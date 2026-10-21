@@ -63,9 +63,9 @@ RTB_U4B_REOPEN_PROOF_CORE=C:/Users/Administrator/orca/workspaces/RTB-MT5/final-r
 
 Configured hooks directory contains samples only; no hooks were bypassed. No tracked repository-local AGENTS or `.github` PR template/workflow was found. Loaded skill examples do not establish this repository's remote issue/label policy. Local checks are ordinary evidence; do not fabricate hosted CI, issue IDs, PR numbers or links.
 
-- [ ] Obtain separate remote/push/issue/PR authorization; then check actual remote freshness and required approved issue/policy linkage.
-- [ ] Prepare future review summaries with exact immediate-parent target, actual changed paths/line counts, tests, skipped checks and rollback; tracker remains draft/no-merge until the chain is reviewed.
-- [ ] Human selects final integration/publication/deployment; local commits and passing checks grant none of these.
+- [x] Owner explicitly authorized publication; exact HTTPS remote/actor verified and scoped approved issue #284 created after duplicate checks.
+- [x] Child PRs #286/#287 used exact immediate-parent bases and164/381-line boundaries; tracker #285 stayed draft until both checked scopes were integrated.
+- [x] Owner-authorized final integration/publication completed through #285; runtime deployment, native jobs and service restart remain unauthorized.
 
 ## Delivery evidence ledger
 
@@ -78,4 +78,15 @@ Configured hooks directory contains samples only; no hooks were bypassed. No tra
 - Future parent-relative authored review sizes: tracker66, points164, IS381 including this ledger (behavior364). No combined528-line behavior PR is prepared. Do not promote the original source branch, which still carries unrelated ancestors.
 - No full build, after-reopen heavy proof or native/MT5 suite was run; three skips remain. No browser rerun or deployment claim: earlier coordinator matrix is prior independent evidence. Preview50931, live8010, operational database and primary processes were untouched.
 - Full authoritative mirror/readback destination: Engram12711, `odd/final-results-is-phase-evidence/tasks`; source historical archive is separately retained under `odd/final-results-is-phase-evidence/source-archive` and in its original branch. Resolve this ledger's own commit with `git log -1 --format=%H -- odd/tasks/final-results-is-phase-evidence.md`, avoiding a self-hash rewrite loop.
-- After normal bookkeeping commits, recheck both owned worktrees clean and all frozen blobs/bytes unchanged; final native receipts supply those outcomes. Remote freshness, actual external issue/policy linkage and all publication remain deliberately unchecked/unauthorized. Local preparation does not grant delivery authority.
+- After normal bookkeeping commits, recheck both owned worktrees clean and all frozen blobs/bytes unchanged; final native receipts supply those outcomes. Remote freshness, actual external issue/policy linkage and all publication were unchecked/unauthorized during that earlier local-only phase; the publication receipt below records the later explicit grant and observed outcomes.
+
+## Published feature receipt (2026-10-21)
+
+- Approved bug issue: https://github.com/ramtraderbook/RTB-MT5/issues/284. It closed only after the tracker reached main; no synthetic close reason or review approval was submitted.
+- Points child https://github.com/ramtraderbook/RTB-MT5/pull/286:164 authored lines, merged into tracker as `71ef13cd230d280b5107ebd283422dee98e49101`. Own-run child https://github.com/ramtraderbook/RTB-MT5/pull/287:381 lines, merged into points as `2c2bcbea049269a4cc2c224a0404f27d8914cfab`; every remote changed-file blob was matched to its inspected local slice.
+- Tracker https://github.com/ramtraderbook/RTB-MT5/pull/285 reached main as `11d8b999a467882a402c119a2819e90c416a3ad3`. Explicit tracker integration `a4275d3db71fa381013aca46a64ff86fbe129cd2` had the exact whole tree `f15cac139d9ab94685cc57dc6ae0bf8e2f8f185d` of fresh tested composite `49457037`; aggregate609 lines came from the bounded children plus passive plan, not a new combined code unit.
+- Fresh main-based checks:190 backend passed/zero skips/2 known warnings in111.52s;104 frontend passed/3 offline heavy-proof skips in7.29s; fresh points-only98 passed/3 skips in7.23s. Scoped Ruff(no-cache), both JS syntax and whitespace checks passed. No full build, heavy proof, native job, deployment or new browser run. Logs: ignored `frontend/node_modules/.cache/final-results-publication/`.
+- Eleven frozen files remained exact. Backtesting equals fresh main's38-line addition plus precisely the original accepted21-line feature insertion, independently checked after ordinary merges. Legitimate existing EA ancestry was inherited from current main, never re-promoted through the original source branch.
+- GitHub reports zero configured hosted workflows and empty PR check rollups. Protection/ruleset APIs returned private-plan403: unknown/unavailable, not a claim of no protection. Ordinary exact-head merges succeeded without admin bypass, self-approval, policy change or forced Git operation; every PR had exactly one actual type label and linked the approved issue.
+- Final synchronization must compare the preexisting primary foreign-untracked manifest (316848 non-following metadata entries,30635 reparse entries), unchanged primary main/index, and untracked-path collisions before one ordinary primary FF; retain all foreign paths and report any concurrent drift instead of overwriting. Source archive `e1d250a4` remains retained, not synchronized/promoted. Final native synchronization receipt is reported separately, avoiding a self-hash rewrite loop.
+- This passive closure changes only this task document; its own final merge identity is discoverable from repository history. Full authoritative mirror remains Engram12711; source archive12741 is preserved. RDD stays clone-local OFF.
