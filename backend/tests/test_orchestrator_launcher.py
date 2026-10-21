@@ -733,6 +733,97 @@ def test_orchestrator_facade_and_bootstrap_preflight_compatibility() -> None:
     assert driver.verify_robustness_config_usable is preflight.verify_robustness_config_usable
 
 
+def test_typed_screening_insufficient_evidence_is_exit_four_not_a_technical_failure() -> None:
+    """A typed screening stop reaches the launcher's exit-4 document, unretried.
+
+    Everything in the chain below is production code -- the driver's 3-way
+    retry classification, the launcher's document/exit-code mapper and the
+    operator-jobs native-outcome classifier -- with three faked boundaries: the
+    pipeline STEP (it raises the gate's real typed error instead of dispatching
+    MT5), the retry policy, and the campaign/strategy rows that
+    `run_candidate_pipeline()` would read (`strategy=None`). No MT5, no SDK, no
+    terminal, no operational database. This proves the TYPE -> stdout document
+    -> mission classifier wire; it is NOT a claim that the whole native program
+    was reproduced end to end.
+
+    This is a POSITIVE CONTROL and it is expected to hold on the base revision
+    as well: `NoSelectablePointError` was already a member of
+    `NONRETRYABLE_INCONCLUSIVE`. The RED half of this phase lives in
+    `test_screening_metric_rejection.py`, which proves the screening guard
+    actually RAISES that type instead of a plain `ValueError`.
+    """
+    from rtb.operator_jobs.native_outcome import classify_native_inconclusive
+    from rtb.optimization.errors import NoSelectablePointError
+    from rtb.orchestrator.bootstrap import outcome_to_document
+    from rtb.orchestrator.models import RetryPolicy, TerminalRetryDisposition
+
+    attempts: list[int] = []
+
+    def step() -> None:
+        attempts.append(1)
+        raise NoSelectablePointError("screening grid is not a sufficiently measured finite loss")
+
+    with pytest.raises(driver._InconclusiveStop) as stopped:
+        driver._run_with_retry(step, RetryPolicy(max_attempts=3))
+
+    # A deterministic evidence shortage is never retried on its own.
+    assert len(attempts) == 1
+    assert stopped.value.attempts == 1
+    assert stopped.value.terminal_retry_disposition is TerminalRetryDisposition.NONRETRYABLE
+    assert "NoSelectablePointError" in stopped.value.failure
+
+    # The driver's own `except _InconclusiveStop` construction, field for field.
+    outcome = PipelineOutcome(
+        kind=OutcomeKind.INCONCLUSIVE,
+        final_state="BACKTESTED",
+        stopped_at="OPTIMIZED",
+        failure=stopped.value.failure,
+        attempts=stopped.value.attempts,
+        terminal_retry_disposition=stopped.value.terminal_retry_disposition,
+    )
+    document, exit_code = outcome_to_document(
+        outcome,
+        candidate_id="cand_typed_insufficient",
+        campaign_id="camp_typed_insufficient",
+        strategy=None,
+        max_attempts=3,
+    )
+
+    assert (document["kind"], exit_code) == ("INCONCLUSIVE", 4)
+    assert document["retry_hint"] == "retry-will-not-help"
+    assert document["stopped_at"] == "OPTIMIZED"
+    assert document["failure"] == stopped.value.failure
+
+    # For its exact subject the emitted document IS typed insufficient evidence.
+    native = classify_native_inconclusive(
+        state="failed",
+        exit_code=exit_code,
+        stdout=json.dumps(document),
+        candidate_id="cand_typed_insufficient",
+        campaign_id="camp_typed_insufficient",
+    )
+    assert native is not None
+    assert "NoSelectablePointError" in native.detail
+
+    # ... while a technical (exit-1) job is never read as insufficient evidence,
+    assert classify_native_inconclusive(
+        state="failed",
+        exit_code=1,
+        stdout=json.dumps(document),
+        candidate_id="cand_typed_insufficient",
+        campaign_id="camp_typed_insufficient",
+    ) is None
+
+    # ... and an unknown program error is still NOT translated: it propagates
+    # unchanged out of the retry classification, where the launcher's own
+    # catch-all reports `FAILED`/exit 1 as the technical failure it is.
+    def unknown_step() -> None:
+        raise ValueError("unknown program failure")
+
+    with pytest.raises(ValueError, match="unknown program failure"):
+        driver._run_with_retry(unknown_step, RetryPolicy(max_attempts=3))
+
+
 # ---------------------------------------------------------------------------
 # `_drive()`/`main()` integration -- refusal ordering, stdout purity, exit
 # codes (tasks 5.5, 6.4, 8.1, 8.2, 8.4)
@@ -1255,6 +1346,62 @@ class TestOutcomeClassMapping:
         assert exit_code == 4
         assert "retry_hint" in document
         assert document["retry_hint"] == "retry-may-help"
+
+    def test_typed_screening_stop_reaches_the_launcher_as_a_native_exit_four(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A typed screening stop survives the REAL `_drive()` as exit 4.
+
+        `run_candidate_pipeline()` is the one faked boundary (this file's own
+        scope -- see the module docstring), and it fakes only its STEP: it runs
+        the REAL `_run_with_retry()` over a step that raises the gate's own
+        typed error and translates the resulting stop the way the driver's own
+        `except _InconclusiveStop` does. Everything around it is production
+        code -- `_drive()`'s preflight, the durable reads, the document
+        mapper and the operator-jobs classifier -- against a TEMP database. No
+        MT5, no SDK, no terminal, no operational database.
+        """
+        from rtb.operator_jobs.native_outcome import classify_native_inconclusive
+        from rtb.optimization.errors import NoSelectablePointError
+        from rtb.orchestrator.models import RetryPolicy
+
+        def pipeline(_conn, **_kwargs) -> PipelineOutcome:
+            def step() -> None:
+                raise NoSelectablePointError(
+                    "screening grid is not a sufficiently measured finite loss"
+                )
+
+            try:
+                driver._run_with_retry(step, RetryPolicy(max_attempts=3))
+            except driver._InconclusiveStop as stop:
+                return PipelineOutcome(
+                    kind=OutcomeKind.INCONCLUSIVE,
+                    final_state="BACKTESTED",
+                    stopped_at="OPTIMIZED",
+                    failure=stop.failure,
+                    attempts=stop.attempts,
+                    terminal_retry_disposition=stop.terminal_retry_disposition,
+                )
+            raise AssertionError("a typed screening stop must not complete a step")
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_screening_insufficient",
+            run_candidate_pipeline_fake=pipeline,
+        )
+
+        assert document["kind"] == "INCONCLUSIVE"
+        assert exit_code == 4
+        assert document["retry_hint"] == "retry-will-not-help"
+        assert "NoSelectablePointError" in document["failure"]
+        # The mission projection reads the same subject ids off the persisted
+        # operator-job row; here they come from the launcher's own document.
+        native = classify_native_inconclusive(
+            state="failed", exit_code=exit_code, stdout=json.dumps(document),
+            candidate_id=document["candidate_id"], campaign_id=document["campaign_id"],
+        )
+        assert native is not None
+        assert "NoSelectablePointError" in native.detail
 
     def test_unclassified_exception_from_dispatch_is_failed_exit_one(
         self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

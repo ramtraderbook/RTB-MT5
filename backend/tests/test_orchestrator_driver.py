@@ -4113,7 +4113,7 @@ def test_pending_divergence_pause_precedes_policy_preflight_without_campaign_aut
         candidate=SimpleNamespace(state=CandidateState.GENERATED.value, id=11),
         strategy=object(),
         artifacts=object(),
-        configs=SimpleNamespace(execution_fidelity=None),
+        configs=SimpleNamespace(execution_fidelity=None, stop_after_in_sample=False),
         usage=object(),
         now_fn=lambda: "2026-01-01T00:00:00Z",
         tick_pin_terminal_dir=tmp_path,
@@ -6755,3 +6755,195 @@ def test_selected_expectancy_rejection_refuses_positive_or_unbound_evidence(
     assert transition_calls[0]["reason"] == (
         "winner-revalidation:rejected:selected-expectancy-non-positive"
     )
+
+# --- In-sample checkpoint (task `in-sample-checkpoint`, SC1) --------------
+#
+# `stop_after_in_sample` is an OPERATOR CHECKPOINT, never an economic verdict:
+# it stops the drive at persisted `BACKTESTED` before `_step_backtested()`,
+# leaving the in-sample measurement it already persisted exactly as found.
+
+_IN_SAMPLE_CHECKPOINT_RETRY_HINT = "confirm-in-sample-checkpoint"
+
+
+def _checkpoint_configs() -> PipelineConfigs:
+    return dataclasses.replace(_configs(), stop_after_in_sample=True)
+
+
+def _checkpoint_deps(fake: FakeTester) -> tuple[_TesterDeps, list[tuple[str, str]]]:
+    """`fake`'s own deps plus a reservation spy (mission-bound authority)."""
+    reservations: list[tuple[str, str]] = []
+    spy = dataclasses.replace(
+        fake.deps(), reserve_execution_fn=lambda k, s: reservations.append((k, s))
+    )
+    return spy, reservations
+
+
+def test_in_sample_checkpoint_stops_a_fresh_drive_before_optimization(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="is_checkpoint_fresh", entry_state=CandidateState.SMOKE_TEST_PASSED
+    )
+    before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+    # A RED (unguarded) drive would run the real grid on calls 1..3.
+    fake = FakeTester(
+        [_make_profitable_report()] + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+    )
+    deps, reservations = _checkpoint_deps(fake)
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=deps,
+        configs=_checkpoint_configs(),
+    )
+
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.retry_hint == _IN_SAMPLE_CHECKPOINT_RETRY_HINT
+    assert outcome.divergence_incident_id is None
+    assert outcome.final_state == CandidateState.BACKTESTED.value
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    # Exactly the one full in-sample dispatch: no grid point, no downstream
+    # stage, and no reservation beyond that single ordinary-M1 measurement.
+    assert len(fake.calls) == 1
+    assert [kind for kind, _ in reservations] == ["MODEL1"]
+    assert "stage=in-sample" in reservations[0][1]
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.BACKTESTED.value
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+    # The measurement itself is RETAINED evidence, not rolled back.
+    assert CandidateBacktestRepository(conn).get(candidate.id, "in-sample") is not None
+    new_entries = TransitionLogRepository(conn).list_for_campaign(campaign.id)[before:]
+    assert [entry.to_state for entry in new_entries] == [CandidateState.BACKTESTED.value]
+
+
+def test_in_sample_checkpoint_resume_at_backtested_dispatches_nothing(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="is_checkpoint_resume", entry_state=CandidateState.BACKTESTED
+    )
+    in_sample_before = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
+    backtests_before = conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0]
+    transitions_before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+    fake = FakeTester([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE)
+    deps, reservations = _checkpoint_deps(fake)
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=deps,
+        configs=_checkpoint_configs(),
+    )
+
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.retry_hint == _IN_SAMPLE_CHECKPOINT_RETRY_HINT
+    assert outcome.final_state == CandidateState.BACKTESTED.value
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    # The RESUME half of the contract: nothing at all was dispatched, so the
+    # persisted in-sample evidence and the candidate's own state are unchanged.
+    assert fake.calls == []
+    assert reservations == []
+    assert CandidateBacktestRepository(conn).get(candidate.id, "in-sample") == in_sample_before
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == backtests_before
+    assert len(TransitionLogRepository(conn).list_for_campaign(campaign.id)) == transitions_before
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.BACKTESTED.value
+
+
+def test_in_sample_checkpoint_refuses_a_state_already_past_it(conn: sqlite3.Connection) -> None:
+    """A knob that cannot be honoured is refused, never silently ignored."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="is_checkpoint_past", entry_state=CandidateState.OPTIMIZED
+    )
+    before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(InputBindingError, match="stop_after_in_sample"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=fake.deps(),
+            configs=_checkpoint_configs(),
+        )
+
+    assert fake.calls == []
+    assert len(TransitionLogRepository(conn).list_for_campaign(campaign.id)) == before
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.OPTIMIZED.value
+
+
+def test_in_sample_checkpoint_false_keeps_the_optimization_route(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="is_checkpoint_false", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [_make_profitable_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        configs=dataclasses.replace(_configs(), stop_after_in_sample=False),
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert len(fake.calls) >= _OPTIMIZATION_GRID_SIZE
+    assert len(OptimizationResultRepository(conn).list_for_candidate(candidate.id)) == 1
+
+
+@pytest.mark.parametrize(
+    ("report", "kind", "state"),
+    [
+        (_make_losing_report(), OutcomeKind.REJECTED_BY_GATE, CandidateState.CANDIDATE_REJECTED),
+        (
+            _make_losing_report(n_trades=1, net_profit=-10.0),
+            OutcomeKind.INCONCLUSIVE,
+            CandidateState.BACKTESTED,
+        ),
+    ],
+)
+def test_in_sample_checkpoint_omitted_leaves_the_economic_verdicts_unchanged(
+    conn: sqlite3.Connection, report: BacktestReport, kind: OutcomeKind, state: CandidateState
+) -> None:
+    """Rejection and `INCONCLUSIVE` are ECONOMIC answers; the omitted (default
+    `False`) knob must not touch them, and neither may the checkpoint state."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name=f"is_checkpoint_verdict_{kind.value}", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester([report])
+
+    outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    assert outcome.kind is kind
+    assert outcome.final_state == state.value
+    assert outcome.retry_hint is None
+
+
+def test_in_sample_checkpoint_leaves_terminal_states_out_of_scope(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(conn, name="is_checkpoint_terminal", entry_state=CandidateState.BACKTESTED)
+    candidate = machine.transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=_now_fn_factory()(),
+        usage=_SAFE_USAGE,
+    )
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(UnsupportedEntryStateError):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=fake.deps(),
+            configs=_checkpoint_configs(),
+        )
+
+    assert fake.calls == []

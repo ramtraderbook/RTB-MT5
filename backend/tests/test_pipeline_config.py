@@ -277,3 +277,73 @@ def test_percentage_api_and_loaders_refuse_malformed_axis_controls(tmp_path, sec
     for load in (lambda: load_profile_document(target), lambda: load_pipeline_configs(raw)):
         with pytest.raises((ValueError, OptimizationError, SensitivityError)):
             load()
+
+
+# --- In-sample checkpoint knob (task `in-sample-checkpoint`, SC1) --------
+
+
+def _in_sample_checkpoint_payload(**overrides):
+    return {
+        "walk_forward": {},
+        "sensitivity": {"perturbations": [{"name": "period", "step": 1}]},
+        "monte_carlo": {},
+        "optimization": {
+            "axes": [{"name": "period", "step": 1}],
+            "promotion_shortlist_k": 2,
+        },
+        "smoke": {"window_days": 1},
+    } | overrides
+
+
+def _load_in_sample_checkpoint_profile(tmp_path, **overrides):
+    target = tmp_path / "in-sample-checkpoint-profile.json"
+    target.write_text(
+        json.dumps(_in_sample_checkpoint_payload(**overrides)), encoding="utf-8"
+    )
+    return load_profile_document(target)
+
+
+def test_in_sample_checkpoint_defaults_false_when_the_profile_omits_it(tmp_path) -> None:
+    """Omission is the whole compatibility story: an existing profile keeps driving."""
+    loaded = _load_in_sample_checkpoint_profile(tmp_path)
+
+    assert loaded.profile.stop_after_in_sample is False
+    assert loaded.profile.to_pipeline_configs().stop_after_in_sample is False
+
+
+def test_in_sample_checkpoint_true_reaches_the_existing_composition_seam(tmp_path) -> None:
+    """`PipelineProfile -> to_pipeline_configs()` is the ONLY seam the CLI, the
+    staged service and the service composition share; the knob must cross it."""
+    loaded = _load_in_sample_checkpoint_profile(tmp_path, stop_after_in_sample=True)
+
+    configs = loaded.profile.to_pipeline_configs()
+    assert loaded.profile.stop_after_in_sample is True
+    assert configs.stop_after_in_sample is True
+    # Nothing else in the adapted configs may move with it.
+    assert configs.optimization == loaded.profile.optimization
+    assert configs.smoke.window_days == 1
+
+
+@pytest.mark.parametrize(
+    "value", [None, 0, 1, "true", "false", 1.0, 0.0, {}, [], ["true"]]
+)
+def test_in_sample_checkpoint_refuses_any_non_bool_profile_value(tmp_path, value) -> None:
+    target = tmp_path / "in-sample-checkpoint-invalid.json"
+    target.write_text(
+        json.dumps(_in_sample_checkpoint_payload(stop_after_in_sample=value)),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="stop_after_in_sample must be a bool"):
+        load_profile_document(target)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", 1.0, {}, [], object()])
+def test_in_sample_checkpoint_refuses_any_non_bool_programmatic_value(tmp_path, value) -> None:
+    """A programmatic caller cannot bypass the closed loader's own validation."""
+    from rtb.orchestrator.errors import OrchestratorError
+
+    configs = _load_in_sample_checkpoint_profile(tmp_path).profile.to_pipeline_configs()
+
+    with pytest.raises(OrchestratorError, match="stop_after_in_sample must be a bool"):
+        replace(configs, stop_after_in_sample=value)

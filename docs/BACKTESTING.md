@@ -211,6 +211,44 @@ event**; a distinct peak can have the largest relative percentage.
 
 ---
 
+### Bounded authoring verification runtime
+
+The shared unattended runner accepts optional `tester_timeout_seconds` and
+`diagnostic_capture_limit_bytes` only under full-config `mission` or compact-config
+`prepare`. These execution-policy fields apply to `run_smoke`, `run_semantic`
+and `freeze_and_mint`, not orchestrator full in-sample, optimization, Model4 revalidation,
+final OOS or driver runs. Verification telemetry is not a performance measurement.
+
+Defaults remain **300 seconds** and **8388608 bytes (8 MiB)**. Timeout must be a
+finite number with `0 < timeout <= 3600` seconds; capture must be an integer in
+`1..134217728` bytes (128 MiB). Null, booleans, strings and invalid values refuse
+before transport or artifact creation. Explicit defaults add no MCP payload keys.
+
+Partial snippet for either section, **not a runnable complete config**:
+
+```json
+{
+  "tester_timeout_seconds": 900,
+  "diagnostic_capture_limit_bytes": 134217728
+}
+```
+
+The capture bound covers raw diagnostic appends **per file**, with 4096-byte
+historical anchors and limit+1 overflow detection. Oversize evidence refuses;
+it is not silently truncated. Derived metadata JSON may exceed the raw bound.
+These fields do not enable diagnostics (`smoke_diagnostics` still defaults to
+false); semantic verification retains its existing diagnostic behavior. Mint still
+runs fresh static checks and a fresh diagnostic, never reusing cached semantic
+evidence. Its diagnostic consumes its own Model1 reservation under the selected
+limits; changing limits does not authorize replay of a spent reservation.
+
+Limits do not alter EA inputs or logic, risk, capital, the minimum-30-trades rule,
+mission bundle/authorization digests, budgets, expiry or owned-job deadlines.
+Custom timeouts must fit applicable remaining authorization expiry and original
+wall-clock budget at atomic reservation; they never extend either. A shorter job
+deadline can still stop work sooner: a timeout is not a completion guarantee.
+Native execution still requires a separate explicit grant; no prior grant is renewed.
+
 ## 3. Stage flow, eligibility and which data each stage reads
 
 | Stage | Data | Decisive? | Persisted as a run role? |

@@ -1,5 +1,11 @@
 # Final-results evidence: local delivery chain
 
+## Publication authority (2026-10-21)
+
+Current dispatch `task_9d5d7137ce81` / `ctx_27000538dade` explicitly authorizes scoped issue/PR handling, nonforced HTTPS push/merge and guarded synchronization to `ramtraderbook/RTB-MT5:main`; prior local-only restrictions below are historical. No new product logic, native jobs, database/service work, policy changes, force operations or foreign-work mutation is authorized; RDD remains OFF.
+
+Fetched main `a197b64a15339548c8ca5af9c454f3add603bc13` advances the old base legitimately. Coordinator approved preserving its38 nonoverlapping Backtesting guide lines plus exactly our accepted21-line section; the other11 frozen files must remain exact. Formerly excluded EA ancestors may now legitimately belong to main and must not be duplicated. Sequence: merge fresh main into tracker and propagate parents; focused composite gates; duplicate-safe approved bug issue and bounded child PRs; integrate reviewed children into tracker; final merge; guarded primary FF preserving its foreign untracked manifest; concise closure/mirror. Existing approval/type labels are available, no `.github` templates or hosted workflows were found, and protection/ruleset APIs return private-plan403 (unknown/unavailable, not a no-protection assertion); server requirements remain authoritative.
+
 ## Decision and authority
 
 Use a **feature-branch-chain** rooted at exact local main `69a62192b55b355061144dda5d691bc304a91386`. This is local preparation only under `task_113a7979faa1` / `ctx_7800f3f83df9`: preserve all twelve accepted product/test/docs files byte-for-byte, verify isolated slices, and record the chain. No new implementation, agents, remote calls, push, issue/PR creation, merge, deployment, database/native operation or process change is authorized. RDD is clone-local OFF; it must not be toggled or invoked.

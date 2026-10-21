@@ -4962,6 +4962,11 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
         ):
             results[name] = _payload(server.dispatch(name, {}))
             assert results[name]["status"] == "error"
+        results["grant_post_mint_validation"] = _payload(
+            server.dispatch("grant_post_mint_validation", {})
+        )
+        assert results["grant_post_mint_validation"]["ok"] is False
+        assert results["grant_post_mint_validation"]["error"] == "MissingArgumentError"
         assert set(results) == server.tool_names
     finally:
         connection.disconnect()
@@ -5963,6 +5968,14 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
             connection.disconnect()
 
         for name, payload in results.items():
+            if name == "grant_post_mint_validation":
+                # This sweep supplies {}, not a human permission declaration.
+                # Valid native grant dispatch is exercised by the dedicated
+                # temporary publication/session fixture, never skipped there.
+                assert payload["ok"] is False
+                assert payload["status"] == "error"
+                assert payload["error"] == "MissingArgumentError"
+                continue
             if name in {
                 "list_selectable_execution_profiles",
                 "create_campaign",

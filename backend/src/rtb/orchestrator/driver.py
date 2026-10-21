@@ -154,6 +154,8 @@ from rtb.campaign.staged_optimization_gate import (
     reconstruct_staged_optimization,
 )
 from rtb.campaign.states import (
+    CANDIDATE_TERMINAL_STATES,
+    CANDIDATE_TRANSITIONS,
     CampaignState,
     CandidateState,
 )
@@ -183,6 +185,7 @@ from rtb.orchestrator.errors import (
 )
 from rtb.orchestrator.handoff import claim_handoff
 from rtb.orchestrator.models import (
+    DEFAULT_M1_TESTER_TIMEOUT_SECONDS,
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
     CandidateArtifacts,
@@ -324,6 +327,30 @@ now input-bind for the compile + smoke-test front. `IDEA` still carries
 no evidence to input-bind (generation truthing is out of scope, a
 future generation orchestrator's job); `APPROVED_FOR_DEMO`/
 `CANDIDATE_REJECTED` are already terminal."""
+
+_IN_SAMPLE_CHECKPOINT_STATE = CandidateState.BACKTESTED
+"""The persisted state the optional `stop_after_in_sample` checkpoint stops at."""
+
+
+def _states_past_in_sample_checkpoint() -> frozenset[CandidateState]:
+    """Every NON-TERMINAL state reachable FROM the in-sample checkpoint.
+
+    DERIVED from `CANDIDATE_TRANSITIONS`, never hand-listed: a state added to
+    the graph later cannot then be silently exempt from the refusal below.
+    """
+    reachable: set[CandidateState] = set()
+    pending = [_IN_SAMPLE_CHECKPOINT_STATE]
+    while pending:
+        for destination in CANDIDATE_TRANSITIONS[pending.pop()]:
+            if destination not in reachable and destination not in CANDIDATE_TERMINAL_STATES:
+                reachable.add(destination)
+                pending.append(destination)
+    return frozenset(reachable)
+
+
+_PAST_IN_SAMPLE_CHECKPOINT_STATES = _states_past_in_sample_checkpoint()
+"""`OPTIMIZED` .. `MONTE_CARLO_PASSED`, i.e. what the checkpoint precedes."""
+
 
 def _model_kwargs(
     artifacts: CandidateArtifacts, configs: PipelineConfigs, *, robustness: bool = False
@@ -4881,6 +4908,45 @@ def _step_monte_carlo_passed(
 # Model4 professional producer turns into its reservation and its tester run.
 
 
+def _with_m1_tester_timeout(run_backtest_fn, timeout_seconds: float):
+    """Wrap ONE tester seam so ordinary Model1 dispatches carry `timeout`.
+
+    Task `m1-driver-timeout`. Wrapping the seam (the same reason
+    `_with_target_owned_magic()` wraps it) is what makes the coverage
+    complete rather than an enumerated list of call sites: the driver's
+    own smoke / full in-sample / legacy out-of-sample runs AND the
+    optimization / sensitivity / walk-forward runners all dispatch
+    through this one callable. Those runners forward `**backtest_kwargs`
+    verbatim, so `kwargs.setdefault()` is what preserves an explicit
+    caller-supplied `timeout` (`CandidateArtifacts.backtest_kwargs`).
+
+    Deliberately narrow in two directions:
+
+    - ONLY an ordinary Model1 dispatch is bounded. An explicit
+      `model` other than 1 (the funnel's decisive Model4
+      revalidation, or a caller's own `backtest_kwargs={'model': 4}`)
+      is passed through untouched. Those runs have their own producer
+      arguments and their own cost; this operational bound is not
+      their authority.
+    - The wrapper is only ever installed for a CONFIGURED NON-DEFAULT
+      value (`run_candidate_pipeline()` does that), so the exact
+      legacy call shape -- no `timeout` key at all -- survives an
+      omitted/default setting and cannot surprise a strict fake.
+
+    This is transient dispatch configuration, never persisted evidence:
+    it never touches `_model_kwargs()` or the walk-forward provenance
+    dictionaries, which are byte-checked on resume.
+    """
+
+    def dispatch(approved, ex5_path, **kwargs):
+        model = kwargs.get("model")
+        if model is None or model == 1:
+            kwargs.setdefault("timeout", timeout_seconds)
+        return run_backtest_fn(approved, ex5_path, **kwargs)
+
+    return dispatch
+
+
 def _with_target_owned_magic(
     run_backtest_fn, magic_number: int, verify_dispatch_fn=None, *,
     effective_inputs=None,
@@ -5135,6 +5201,27 @@ def _reused_target_magic(
     return target
 
 
+def _require_in_sample_checkpoint(configs: PipelineConfigs, candidate: Candidate) -> None:
+    """Stop BEFORE `_step_backtested()` when the operator pinned the checkpoint.
+
+    Raised at the BRANCH, never inside the step, so the optimization grid is
+    never generated, no grid point is dispatched, no reservation is taken and
+    nothing downstream runs. The in-sample measurement the smoke step already
+    persisted is therefore untouched: a decision, not an economic verdict.
+    """
+    if not configs.stop_after_in_sample:
+        return
+    raise OperatorDecisionRequiredError(
+        reason=(
+            "in-sample checkpoint: stop_after_in_sample is set, so this drive stops at "
+            f"persisted BACKTESTED for candidate {candidate.candidate_id!r} before any "
+            "optimization grid, robustness, Model4 or out-of-sample dispatch; resume by "
+            "explicitly authorizing a new invocation whose profile omits the checkpoint"
+        ),
+        retry_hint="confirm-in-sample-checkpoint",
+    )
+
+
 def run_candidate_pipeline(
     conn: sqlite3.Connection,
     *,
@@ -5216,6 +5303,21 @@ def run_candidate_pipeline(
             f"{sorted(state.value for state in _ENTRY_STATES)} may be driven "
             "by this driver -- candidate generation/compilation truthing is "
             "out of scope for rtb.orchestrator"
+        )
+
+    # An in-sample checkpoint that this candidate's own persisted state can no
+    # longer honour is a REFUSAL, never a silent no-op: ignoring it would drive
+    # the very stages the caller asked to pause, downgrading it would claim an
+    # earlier stop than the evidence shows, and remeasuring would spend real
+    # dispatch to reproduce evidence that already exists. Raised HERE, before
+    # every campaign-invariant write and reservation below, so nothing moves.
+    if configs.stop_after_in_sample and entry_state in _PAST_IN_SAMPLE_CHECKPOINT_STATES:
+        raise InputBindingError(
+            "stop_after_in_sample was requested but candidate "
+            f"{candidate.candidate_id!r} is already past the in-sample checkpoint at "
+            f"{candidate.state!r}; refusing this incompatible scope before any dispatch "
+            "rather than ignoring the checkpoint or remeasuring the persisted in-sample "
+            "evidence"
         )
 
     divergence_decisions = DivergenceDecisionRepository(conn)
@@ -5340,6 +5442,29 @@ def run_candidate_pipeline(
             effective_inputs=bound_inputs,
             declared_parameter_names=declared_parameter_names,
             verify_dispatch_fn=verify_dispatch,
+        )
+
+    # The ordinary-M1 tester timeout (task `m1-driver-timeout`), applied at the
+    # SAME per-invocation seam and AFTER the target-owned-magic wrapping above,
+    # so this is the FINAL shape of `deps` before any external dispatch.
+    #
+    # `dataclasses.replace()` on the LOCAL binding is the whole isolation
+    # story: the caller's own `TesterDeps` object (and the module-level
+    # `_DEFAULT_TESTER_DEPS`) keep their original `run_backtest_fn`, so nothing
+    # this drive configures can leak into a later invocation that passes the
+    # same object again.
+    #
+    # Installed ONLY for a configured non-default value. The default is the
+    # tester's own default, so an omitted setting keeps the byte-identical
+    # legacy call shape instead of re-stating a value the seam already knows.
+    # It is NOT execution authority: a frozen job/mission deadline is
+    # untouched, and it never reaches an explicit Model4 dispatch.
+    if configs.m1_tester_timeout_seconds != DEFAULT_M1_TESTER_TIMEOUT_SECONDS:
+        deps = dataclasses.replace(
+            deps,
+            run_backtest_fn=_with_m1_tester_timeout(
+                deps.run_backtest_fn, configs.m1_tester_timeout_seconds
+            ),
         )
     # Refuse an unusable robustness config BEFORE `put_once()` below
     # binds it to the campaign write-once (change
@@ -5598,6 +5723,7 @@ def run_candidate_pipeline(
                     before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.BACKTESTED:
+                _require_in_sample_checkpoint(configs, current)
                 _run_with_retry(
                     functools.partial(
                         _step_backtested,

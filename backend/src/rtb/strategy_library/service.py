@@ -110,6 +110,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -179,13 +180,33 @@ from rtb.strategy_library.models import (
     TechnicalQualification,
     declared_direction_labels,
 )
+from rtb.strategy_library.origins import OriginRegistrationError, register_origin
 
 __all__ = [
     "AUTHORING_INPUT_NAMES",
+    "CATALOGUE_ORIGIN_DEFERRED",
+    "CATALOGUE_ORIGIN_UNAVAILABLE",
     "StrategyLibraryPublicationService",
     "qualification_from_evidence",
     "verify_reuse_dispatch_provenance",
 ]
+
+CATALOGUE_ORIGIN_UNAVAILABLE = "catalogue_origin_unavailable"
+"""Why a publication is not visible from a shared catalogue: the index failed.
+
+A STABLE, PATH-FREE CODE on purpose. The publication succeeded and the shared
+reference did not, so the honest report is one of bounded vocabulary rather than
+a repr of the fault: an internal filesystem path in a public payload is a leak,
+and the fault itself is already visible in the local logs.
+"""
+
+CATALOGUE_ORIGIN_DEFERRED = "catalogue_origin_deferred"
+"""Why a publication is not visible from a shared catalogue: a transaction is open.
+
+This service will not commit or roll back a caller's transaction to make its own
+reference durable, so an observation taken while one is open claims nothing and
+is repaired by the next publication replay rather than by a forced commit.
+"""
 AUTHORING_INPUT_NAMES: tuple[str, ...] = (
     "InpMaxPositions",
     "InpRiskPerTrade",
@@ -614,6 +635,63 @@ class StrategyLibraryPublicationService:
         )
 
     def _register(
+        self,
+        *,
+        design_id: str,
+        campaign_id: str,
+        candidate_id: str,
+        now_utc: str,
+        metadata: PublicationMetadata | None,
+        attested_semantic: SemanticObservation | None,
+    ) -> PublicationResult:
+        """Publish locally, then register this database's shared catalogue origin.
+
+        THE ORDER IS THE CONTRACT. `db.connect()` opens in true autocommit mode
+        (`isolation_level=None`) and every writer reached below closes its own
+        `transaction()`, so the local publication has already COMMITTED by the
+        time this returns -- which is what lets a failed origin be a VISIBILITY
+        warning instead of a lost mint. Nothing is rolled back here, no caller
+        transaction is committed or rolled back, and no LOCAL failure is caught:
+        only an origin registration fault is.
+        """
+        result = self._register_local(
+            design_id=design_id,
+            campaign_id=campaign_id,
+            candidate_id=candidate_id,
+            now_utc=now_utc,
+            metadata=metadata,
+            attested_semantic=attested_semantic,
+        )
+        return self._attach_catalogue_visibility(result)
+
+    def _attach_catalogue_visibility(self, result: PublicationResult) -> PublicationResult:
+        """Report whether a SHARED catalogue reader can reach this publication.
+
+        `indexed` is claimed ONLY when this database's descriptor was written or
+        already matched. An in-memory source has no durable origin and reports
+        nothing at all, never a visibility it cannot have. A failure -- and a
+        caller's still-open transaction, which this method will not commit on
+        their behalf -- reports `unavailable` with a stable code and no path.
+        """
+        if self._conn.in_transaction:
+            return replace(
+                result,
+                catalogue_visibility="unavailable",
+                catalogue_warning=CATALOGUE_ORIGIN_DEFERRED,
+            )
+        try:
+            registration = register_origin(conn=self._conn, artifact_root=self._artifacts.root)
+        except OriginRegistrationError:
+            return replace(
+                result,
+                catalogue_visibility="unavailable",
+                catalogue_warning=CATALOGUE_ORIGIN_UNAVAILABLE,
+            )
+        if registration is None:
+            return result
+        return replace(result, catalogue_visibility="indexed")
+
+    def _register_local(
         self,
         *,
         design_id: str,

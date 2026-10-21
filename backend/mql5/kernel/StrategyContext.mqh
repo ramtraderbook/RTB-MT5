@@ -126,7 +126,32 @@
 // arithmetic, SL/TP selection, sizing and risk path are untouched. This changes
 // the kernel behaviour surface (one new enum member plus a diagnostic event), so
 // workspace copies pinned before it remain stale.
-#define RTB_KERNEL_VERSION "1.10.0"
+// 1.11.0 -- Trade_TightenOwnStop adds unique-owned-position monotonic SL
+// tightening, preserving TP. Checked ticket/ownership/identifier snapshots,
+// tick-grid and stop/freeze guards precede one synchronous modify; only completed
+// retcode plus authenticated readback returns true. Uncertain mutation blocks
+// entries without retry/close. No missing-SL installation or bulk update; native
+// generated-source bypass bans remain intact. Workspace pins become stale.
+// 1.12.0 -- checked owned stop placement/cancellation/status with persistent
+// one-use intents, exact broker identity, synchronous RETURN pending dispatch,
+// shared market/pending admission and bounded 65536-intent/128-MiB replay.
+// Status may persist verified lifecycle settlement. Default empty custody grants
+// no pending authority; existing workspace pins are never rewritten.
+// 1.13.0 -- read-only owned stop enumeration/ticket snapshots and independent
+// ticket-scoped monotonic tightening. TP and neighboring positions stay intact;
+// legacy global unique-position semantics and entry uncertainty latch remain.
+// Snapshot indices are transient; ticket operations reauthenticate ownership.
+// 1.15.0 -- checked read-only own book, bounded two-pass broker inventory.
+// False clears counts but never proves flatness; existing workspace pins stay unchanged.
+#define RTB_KERNEL_VERSION "1.15.0"
+
+// Program-owned tester scope, never generated during EA initialization.
+// Empty means no pending registry authority; lifecycle support is separate.
+input string InpRTBPendingNamespace = "";
+// Pending operations authenticate the observed native common root and existing
+// externally provisioned genesis before FILE_COMMON access grants authority.
+input string InpRTBPendingCommonRoot = "";
+input string InpRTBPendingProfileSha256 = "";
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

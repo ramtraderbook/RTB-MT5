@@ -74,6 +74,9 @@ def canonical_json(value: object) -> str:
 def validate_runtime_profile_values(values: Mapping[str, object]) -> None:
     """Validate the canonical runtime profile shape without importing tester."""
     expected = V1_FIELDS if "timezone" in values else V2_FIELDS
+    if "commondata_path" in values:
+        expected = expected | {"commondata_path"}
+        _text("commondata_path", values["commondata_path"])
     if set(values) != expected or values.get("schema_version") != 1:
         raise ValueError("schema_version must be 1 with exact canonical profile fields")
     if type(values.get("model")) is not int or values["model"] not in {0, 1, 2, 4}:
@@ -147,6 +150,8 @@ def validate_v2_profile_identity(model: object, payload: object) -> dict[str, ob
     ):
         raise ValueError("profile_json v2 must contain canonical provenance fields")
     expected = V2_FIELDS if "broker_clock" in payload else V1_FIELDS
+    if "commondata_path" in payload:
+        expected = expected | {"commondata_path"}
     if payload["schema_version"]["value"] != 1 or set(payload) != expected:
         raise ValueError("profile_json v2 must contain the exact canonical profile fields")
     values = {name: field["value"] for name, field in payload.items()}

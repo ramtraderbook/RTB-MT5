@@ -48,6 +48,68 @@ class FakeSession:
         return item
 
 
+@pytest.mark.parametrize("limits, expected", [
+    ({}, {}),
+    ({"tester_timeout_seconds": 300, "diagnostic_capture_limit_bytes": 8388608}, {}),
+    ({"tester_timeout_seconds": 900}, {"tester_timeout_seconds": 900.0}),
+    ({"diagnostic_capture_limit_bytes": 134217728},
+     {"diagnostic_capture_limit_bytes": 134217728}),
+    ({"tester_timeout_seconds": 3600, "diagnostic_capture_limit_bytes": 1},
+     {"tester_timeout_seconds": 3600.0, "diagnostic_capture_limit_bytes": 1}),
+])
+def test_verification_limits_forward_only_nondefaults(limits, expected):
+    session = FakeSession(_success())
+    config = _config(**limits)
+    bundle, authorization = deepcopy(config.bundle), deepcopy(config.authorization)
+    asyncio.run(UnattendedMissionClient(session).run(config))
+    for tool, suffix in (("run_smoke", "smoke"), ("run_semantic", "semantic"),
+                         ("freeze_and_mint", "mint")):
+        arguments = next(args for name, args in session.calls if name == tool)
+        assert arguments == {
+            "design_id": DESIGN_ID, "mission_id": MISSION_ID,
+            "idempotency_key": f"{config.idempotency_prefix}:{suffix}", **expected,
+            **({"campaign_id": CAMPAIGN_ID, "candidate_id": config.candidate_id}
+               if tool == "freeze_and_mint" else {}),
+        }
+        if "tester_timeout_seconds" in expected:
+            assert type(arguments["tester_timeout_seconds"]) is float
+    assert config.bundle == bundle
+    assert config.authorization == authorization
+
+
+@pytest.mark.parametrize("field", ["tester_timeout_seconds", "diagnostic_capture_limit_bytes"])
+@pytest.mark.parametrize("value", [None, True, False, "900", 0, -1, float("nan"),
+                                  float("inf"), -float("inf"), [], {}, 10**1000])
+def test_invalid_verification_limits_never_call_transport(field, value):
+    session = FakeSession({})
+    with pytest.raises(MissionClientError):
+        asyncio.run(UnattendedMissionClient(session).run(_config(**{field: value})))
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("diagnostic", [False, True])
+def test_smoke_diagnostics_forwarding_and_failed_gate(diagnostic: bool) -> None:
+    replies = _success()
+    replies["run_smoke"] = [_result({"ok": True, "passed": False})]
+    session = FakeSession(replies)
+    with pytest.raises(MissionClientError):
+        asyncio.run(UnattendedMissionClient(session).run(_config(smoke_diagnostics=diagnostic)))
+    arguments = next(args for name, args in session.calls if name == "run_smoke")
+    if diagnostic:
+        assert arguments["smoke_diagnostics"] is True
+    else:
+        assert "smoke_diagnostics" not in arguments
+    assert "run_semantic" not in [name for name, _ in session.calls]
+
+
+@pytest.mark.parametrize("diagnostic", [None, 0, 1, "true"])
+def test_smoke_diagnostics_requires_boolean_before_transport(diagnostic) -> None:
+    session = FakeSession({})
+    with pytest.raises(MissionClientError, match="smoke_diagnostics must be a boolean"):
+        asyncio.run(UnattendedMissionClient(session).run(_config(smoke_diagnostics=diagnostic)))
+    assert session.calls == []
+
+
 def _pending(action: str, effect_id: str) -> dict[str, object]:
     return {
         "mission_id": MISSION_ID,
@@ -125,7 +187,9 @@ def _success() -> dict[str, list[object]]:
                 }
             )
         ],
-        "write_project_file": [_result({"ok": True, "relpath": "client.mq5", "bytes_written": 9})],
+        "write_project_file": [
+            _result({"ok": True, "relpath": f"{DESIGN_ID}.mq5", "bytes_written": 9})
+        ],
         "compile_project": [_result({"ok": True, "ex5_path": "C:/workspace/client.ex5"})],
         "run_static_checks": [_result({"ok": True, "passed": True})],
         "run_smoke": [_result({"ok": True, "passed": True})],
@@ -184,14 +248,14 @@ def _config(**changes: object) -> MissionRunConfig:
                 "campaign_id": CAMPAIGN_ID,
                 "limits": {"max_strategy_complexity_score": 2.0},
             },
-            "strategy_design": {"schema_version": 1},
+            "strategy_design": {"schema_version": 1, "strategy_id": DESIGN_ID},
         },
         "authorization": {
             "mission_digest": None,
             "expires_at_utc": "2099-01-01T00:00:00Z",
             "allow_final_oos": True,
         },
-        "design": {"schema_version": 1},
+        "design": {"schema_version": 1, "strategy_id": DESIGN_ID},
         "source": "// source",
         "design_id": DESIGN_ID,
         "candidate_id": CANDIDATE_ID,
@@ -200,7 +264,7 @@ def _config(**changes: object) -> MissionRunConfig:
         "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
         "idempotency_prefix": "client-001",
         "max_polls": 2,
-        "source_relpath": "client.mq5",
+        "source_relpath": f"{DESIGN_ID}.mq5",
     }
     values.update(changes)
     return MissionRunConfig(**values)
@@ -242,6 +306,7 @@ def _error(raised: pytest.ExceptionInfo[MissionClientError], stage: str, tool: s
         {"source": ""},
         {"profile": ""},
         {"idempotency_prefix": ""},
+        {"source_relpath": "wrong.mq5"},
         {"source_relpath": "nested/source.mq5"},
         {"source_relpath": "nested\\source.mq5"},
         {"source_relpath": "."},

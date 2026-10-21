@@ -262,6 +262,7 @@ __all__ = [
     "SensitivityConfigRequest",
     "SensitivityResultResponse",
     "StoredExecutionProfileResponse",
+    "StrategyLibraryCatalogueResponse",
     "StrategyLibraryDependenciesResponse",
     "StrategyLibraryDependencyResponse",
     "StrategyLibraryEvaluationLinkResponse",
@@ -271,6 +272,7 @@ __all__ = [
     "StrategyLibraryReusePreviewResponse",
     "StrategyLibraryStrategyResponse",
     "StrategyLibrarySupportedInputResponse",
+    "StrategyLibraryUnavailableOriginResponse",
     "StrategyLibraryVersionDetailResponse",
     "StrategyLibraryVersionSummaryResponse",
     "ExecutionProfileCompatibilityResponse",
@@ -2069,7 +2071,12 @@ class StrategyLibraryPendingResponse(BaseModel):
 
 
 class StrategyLibraryStrategyResponse(BaseModel):
-    """One library strategy grouping: identity, versions and pending items."""
+    """One library strategy grouping: identity, versions and pending items.
+
+    `origin_key` is the ADDITIVE source tag: `None` for the database this process
+    serves, the origin's opaque 64-lowerhex key for a federated one -- validated
+    as an opaque token, never a free string.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2079,6 +2086,52 @@ class StrategyLibraryStrategyResponse(BaseModel):
     created_at_utc: StrictStr | None = None
     versions: list[StrategyLibraryVersionSummaryResponse]
     pending_registrations: list[StrategyLibraryPendingResponse]
+    origin_key: StrictStr | None = None
+
+    @field_validator("origin_key")
+    @classmethod
+    def _validate_origin_key_is_opaque(cls, value: str | None) -> str | None:
+        """Accept `None` (the primary database) or a 64-lowercase-hex origin key."""
+        if value is None:
+            return None
+        if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            raise ValueError("origin_key must be a 64-character lowercase hex token")
+        return value
+
+
+class StrategyLibraryUnavailableOriginResponse(BaseModel):
+    """One source this build could not read: opaque key plus generic reason code.
+
+    Closed on purpose, so a LOCATION is unrepresentable here rather than filtered
+    out of a diagnostic later: `origin_key` is `None` only for a registry fault.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    origin_key: StrictStr | None = None
+    reason: StrictStr
+
+    @field_validator("reason")
+    @classmethod
+    def _require_a_reason_code(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reason must be a non-empty generic reason code")
+        return value
+
+
+class StrategyLibraryCatalogueResponse(BaseModel):
+    """The OPT-IN federated catalogue: groups, source health, completeness.
+
+    `strategies` keeps the primary answer's flat array shape with an `origin_key`
+    per group; `partial` is true exactly when `unavailable_origins` is non-empty,
+    because availability is PER SOURCE and one gap never empties the whole.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    strategies: list[StrategyLibraryStrategyResponse]
+    unavailable_origins: list[StrategyLibraryUnavailableOriginResponse]
+    partial: bool
 
 
 class StrategyLibraryEvidenceResponse(BaseModel):

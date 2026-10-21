@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -67,11 +68,14 @@ def _config() -> dict[str, object]:
                 }
             },
             "authorization": {"expires_at_utc": "2099-01-01T00:00:00Z", "allow_final_oos": True},
-            "design": {"schema_version": 1},
+            "design": {
+                "schema_version": 1,
+                "strategy_id": "20260101-eurusd-h1-runner-design-001",
+            },
             "source": "// source",
             "design_id": "20260101-eurusd-h1-runner-design-001",
             "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
-            "source_relpath": "runner.mq5",
+            "source_relpath": "20260101-eurusd-h1-runner-design-001.mq5",
             "bind_arguments": {"min_trades": 1, "staging_root": "staging"},
             "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
             "idempotency_prefix": "runner-001",
@@ -144,6 +148,90 @@ def _compact_config(
             "paths": {"kernel_root": str(checkout / "backend" / "mql5" / "kernel")},
         }
     }
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("limits", [
+    {}, {"tester_timeout_seconds": 300, "diagnostic_capture_limit_bytes": 8388608},
+    {"tester_timeout_seconds": 900}, {"diagnostic_capture_limit_bytes": 134217728},
+    {"tester_timeout_seconds": 3600, "diagnostic_capture_limit_bytes": 1},
+])
+def test_optional_verification_limits_normalize(tmp_path, monkeypatch, compact, limits):
+    runner = _runner()
+    body = _compact_config(tmp_path) if compact else _config()
+    section = body["prepare" if compact else "mission"]
+    section.update(limits)
+    path = _write_config(tmp_path, body, create_kernel=not compact)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    existing = set(tmp_path.rglob("*"))
+    config = runner.load_config(path)
+    assert config.mission.tester_timeout_seconds == limits.get("tester_timeout_seconds", 300.0)
+    assert type(config.mission.tester_timeout_seconds) is float
+    assert config.mission.diagnostic_capture_limit_bytes == limits.get(
+        "diagnostic_capture_limit_bytes", 8388608
+    )
+    assert type(config.mission.diagnostic_capture_limit_bytes) is int
+    assert config.mission.smoke_diagnostics is False
+    assert set(tmp_path.rglob("*")) == existing
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("field,value", [
+    (field, value)
+    for field in ("tester_timeout_seconds", "diagnostic_capture_limit_bytes")
+    for value in (None, True, False, "900", 0, -1, float("nan"), float("inf"),
+                  -float("inf"), [], {}, 10**1000)
+] + [("tester_timeout_seconds", 3600.01), ("diagnostic_capture_limit_bytes", 134217729),
+     ("diagnostic_capture_limit_bytes", 1.5), ("diagnostic_capture_limit_bytes", 8388608.0)])
+def test_invalid_limits_refuse_before_transport_and_artifacts(
+    tmp_path, monkeypatch, compact, field, value
+):
+    runner = _runner()
+    body = _compact_config(tmp_path) if compact else _config()
+    body["prepare" if compact else "mission"][field] = value
+    path = _write_config(tmp_path, body, create_kernel=not compact)
+    existing = set(tmp_path.rglob("*"))
+    calls = []
+    monkeypatch.setattr(runner, "stdio_client", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(runner.ConfigError, match="timeout_seconds|capture_limit_bytes"):
+        runner.load_config(path)
+    assert runner.main(["--config", str(path)]) == 1
+    assert calls == []
+    assert set(tmp_path.rglob("*")) == existing
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_registered_resume_fields_preserve_raw_source(tmp_path, monkeypatch, compact):
+    runner = _runner()
+    raw = b"// approved\r\n// source\r\n"
+    digest = hashlib.sha256(raw).hexdigest()
+    if compact:
+        body = _compact_config(tmp_path)
+        body["prepare"]["resume_existing_registration"] = True
+        (tmp_path / "declarations" / "source file.mq5").write_bytes(raw)
+        monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+        path = tmp_path / "compact.json"
+    else:
+        body = _config()
+        body["mission"].update(source=raw.decode(), source_sha256=digest,
+                               resume_existing_registration=True)
+        path = _write_config(tmp_path, body)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    loaded = runner.load_config(path).mission
+    assert loaded.resume_existing_registration is True
+    assert loaded.source.encode() == raw
+    assert loaded.source_sha256 == digest
+    section = body["prepare" if compact else "mission"]
+    section["resume_existing_registration"] = "true"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="boolean"):
+        runner.load_config(path)
+    if not compact:
+        section["resume_existing_registration"] = True
+        section["source_sha256"] = "f" * 64
+        path.write_text(json.dumps(body), encoding="utf-8")
+        with pytest.raises(runner.ConfigError, match="exact source bytes"):
+            runner.load_config(path)
 
 
 def test_compact_library_mode_omits_source_path_and_derives_source_filename(
@@ -230,6 +318,17 @@ def test_library_config_rejects_mixed_source_declaration_before_launch(
         runner.load_config(path)
 
 
+def test_full_authored_filename_mismatch_refuses_before_artifacts(tmp_path: Path) -> None:
+    runner = _runner()
+    body = _config()
+    body["mission"]["source_relpath"] = "strategy.mq5"
+    config_path = _write_config(tmp_path, body)
+    existing = set(tmp_path.iterdir())
+    with pytest.raises(runner.ConfigError, match="source_relpath must equal"):
+        runner.load_config(config_path)
+    assert set(tmp_path.iterdir()) == existing
+
+
 def test_compact_config_normalizes_to_the_existing_runner_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -252,9 +351,10 @@ def test_compact_config_normalizes_to_the_existing_runner_contract(
     assert loaded.server.workspace_root == loaded.server.local_root / "generation"
     assert loaded.evidence_path == loaded.server.local_root / "evidence" / "unattended-run.json"
     assert loaded.stderr_path == loaded.server.local_root / "evidence" / "unattended-run.stderr.log"
+    assert loaded.mission.smoke_diagnostics is False
     assert loaded.mission.design == _bundle(1)["strategy_design"]
     assert loaded.mission.design_id == "stdio-mission-design"
-    assert loaded.mission.source_relpath == "source file.mq5"
+    assert loaded.mission.source_relpath == "stdio-mission-design.mq5"
     assert loaded.mission.drive_arguments["terminal_id"] == "research_01"
     assert loaded.server.kernel_root == Path(body["prepare"]["paths"]["kernel_root"])  # type: ignore[index]
 
@@ -308,7 +408,8 @@ def test_compact_and_full_configs_normalize_equivalently(
             "source": "// source",
             "design_id": bundle["strategy_design"]["strategy_id"],
             "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
-            "source_relpath": "source file.mq5",
+            "source_relpath": "stdio-mission-design.mq5",
+            "source_sha256": hashlib.sha256(b"// source").hexdigest(),
             "bind_arguments": {"min_trades": 1, "staging_root": "C:/MT5/Research-01/staging"},
             "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
             "idempotency_prefix": bundle["campaign"]["campaign_id"],
@@ -615,6 +716,7 @@ def test_full_config_compares_normalized_designs(tmp_path: Path) -> None:
     normalized_design["acceptance_examples"][0].pop("condition_tolerances")
     body["mission"]["design"] = normalized_design  # type: ignore[index]
     body["mission"]["design_id"] = bundle["strategy_design"]["strategy_id"]  # type: ignore[index]
+    body["mission"]["source_relpath"] = "stdio-mission-design.mq5"  # type: ignore[index]
     config_path = _write_config(tmp_path, body)
 
     assert runner.load_config(config_path).mission.design == normalized_design
@@ -628,6 +730,7 @@ def test_full_config_refuses_design_identity_contradictions(tmp_path: Path) -> N
     body["mission"]["bundle"] = bundle  # type: ignore[index]
     body["mission"]["design"] = bundle["strategy_design"]  # type: ignore[index]
     body["mission"]["design_id"] = bundle["strategy_design"]["strategy_id"]  # type: ignore[index]
+    body["mission"]["source_relpath"] = "stdio-mission-design.mq5"  # type: ignore[index]
     config_path = _write_config(tmp_path, body)
 
     body["mission"]["drive_arguments"]["terminal_id"] = "other"  # type: ignore[index]
@@ -648,12 +751,30 @@ def test_full_config_refuses_design_identity_contradictions(tmp_path: Path) -> N
         runner.load_config(config_path)
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("diagnostic", [False, True, None, 0, 1, "true"])
+def test_smoke_diagnostics_closed_config(tmp_path, monkeypatch, compact, diagnostic) -> None:
+    runner = _runner()
+    body = _compact_config(tmp_path) if compact else _config()
+    body["prepare" if compact else "mission"]["smoke_diagnostics"] = diagnostic
+    path = _write_config(tmp_path, body, create_kernel=not compact)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    if type(diagnostic) is bool:
+        assert runner.load_config(path).mission.smoke_diagnostics is diagnostic
+    else:
+        with pytest.raises(runner.ConfigError, match="smoke_diagnostics must be a boolean"):
+            runner.load_config(path)
+    assert not (tmp_path / "evidence.json").exists()
+    assert not (tmp_path / "mission root").exists()
+
+
 def test_load_config_resolves_all_local_paths_and_derives_workspace(tmp_path: Path) -> None:
     runner = _runner()
     config_path = _write_config(tmp_path)
 
     loaded = runner.load_config(config_path)
 
+    assert loaded.mission.smoke_diagnostics is False
     assert loaded.server.local_root == tmp_path
     assert loaded.server.db == tmp_path / "mission.sqlite3"
     assert loaded.server.active_binding == tmp_path / "active-research.json"
@@ -1003,15 +1124,20 @@ def diagnostic_factory(
     report_sink=None,
     report_identity=None,
 ):
-    prefix = 'RTB|1.10.0|SIGNAL_EVAL|'
+    from rtb.flow.verification import read_workspace_kernel_version
+
     fields = (
         'shift=1;signal=long;own_count=0;max_positions=1;'
         'lot=0.10;fast_ma=1.2345;end=1'
     )
-    return lambda _ex5, _inputs: '\\n'.join((
-        prefix + 'bar_time=2024.01.02 09:45:00;' + fields,
-        prefix + 'bar_time=2024.01.02 10:00:00;' + fields,
-    ))
+    def run(ex5, _inputs):
+        version = read_workspace_kernel_version(Path(ex5).parent.parent)
+        prefix = f'RTB|{version}|SIGNAL_EVAL|'
+        return '\\n'.join((
+            prefix + 'bar_time=2024.01.02 09:45:00;' + fields,
+            prefix + 'bar_time=2024.01.02 10:00:00;' + fields,
+        ))
+    return run
 
 
 def fake_launch(db_path, job_id, _arguments):

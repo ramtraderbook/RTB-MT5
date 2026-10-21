@@ -390,10 +390,109 @@ def test_bind_campaign_persists_before_publishing_the_complete_candidate(
     assert reference.current() is candidate
 
 
+@pytest.mark.parametrize("fault", ["database is locked", "disk I/O error", "no such table"])
+@pytest.mark.parametrize("rebind", [False, True])
+def test_pending_projection_fault_prevents_initial_and_rebind_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, rebind: bool,
+) -> None:
+    campaign = SimpleNamespace(
+        id=42, campaign_id="campaign-b", spec_json="{}",
+        train_start_utc="2024-01-01T00:00:00Z", train_end_utc="2024-01-31T00:00:00Z",
+        oos_start_utc="2024-02-01T00:00:00Z",
+    )
+    monkeypatch.setattr(session_module, "binding_for_campaign", lambda **kwargs: {
+        "campaign_id": "campaign-b", "symbol": "EURUSD", "period": "H1",
+        "from_date": "2024-01-01", "to_date": "2024-01-31",
+        "min_trades": 1, "staging_root": "C:/synthetic",
+    })
+    class UncertainProfiles:
+        def __init__(self, conn):
+            pass
+        def project_for_campaign(self, campaign_id):
+            raise sqlite3.OperationalError(fault)
+    monkeypatch.setattr(session_module, "ExecutionProfileRepository", UncertainProfiles)
+    events = []
+    monkeypatch.setattr(
+        session_module, "_authoring_deposit_for_campaign",
+        lambda *_args: events.append("deposit") or None,
+    )
+    def adapter(*args, **kwargs):
+        events.append("adapter")
+        return lambda *_args: None
+    conn = sqlite3.connect(":memory:")
+    infrastructure = ResearchSessionInfrastructure(
+        conn=conn, approved=object(), binding_path=tmp_path / "binding.json",
+        workspace_root=tmp_path, kernel_root=tmp_path, report_base_url="",
+        reports_enabled=False, now_fn=lambda: "now", compile_factory=adapter,
+        smoke_factory=adapter, diagnostic_factory=adapter,
+    )
+    previous = SimpleNamespace(
+        binding=SimpleNamespace(public_id="campaign-a"),
+        values=ResearchBindingValues(
+            "campaign-a", "EURUSD", "H1", "2024-01-01", "2024-01-31", 1, "C:/synthetic",
+        ),
+    )
+    reference = LiveResearchSessionRef(previous) if rebind else None
+    if rebind:
+        infrastructure.binding_path.write_text(
+            json.dumps(previous.values.as_file_values()), encoding="utf-8",
+        )
+        prior_binding = infrastructure.binding_path.read_bytes()
+        monkeypatch.setattr(
+            research_workflow, "CampaignRepository",
+            lambda _conn: SimpleNamespace(get=lambda _id: campaign),
+        )
+        context = ResearchWorkflowContext(
+            conn=conn, now_fn=lambda: "now", live_session=reference,
+            session_infrastructure=infrastructure, binding_path=infrastructure.binding_path,
+        )
+        definition = next(item for item in build_research_workflow_tool_definitions(context)
+                          if item.tool.name == "bind_campaign")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            if rebind:
+                definition.handler(None, {"campaign_id": "campaign-b"})
+            else:
+                build_live_research_session(
+                    infrastructure, campaign, min_trades=1, staging_root="C:/synthetic",
+                )
+        assert events == []
+        if reference is not None:
+            assert reference.current() is previous
+            assert infrastructure.binding_path.read_bytes() == prior_binding
+        else:
+            assert not infrastructure.binding_path.exists()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("profile_present", [False, True])
+def test_pending_projection_proves_legitimate_absence(monkeypatch, profile_present):
+    from tests.test_professional_evidence import _profile
+
+    class Profiles:
+        def __init__(self, conn):
+            pass
+        def project_for_campaign(self, campaign_id):
+            return SimpleNamespace(profile_id=1 if profile_present else None)
+        def runtime_projection(self, profile_id):
+            assert profile_present and profile_id == 1
+            return SimpleNamespace(runtime_profile=_profile())
+    monkeypatch.setattr(session_module, "ExecutionProfileRepository", Profiles)
+    assert session_module._authoring_pending_authority_for_campaign(
+        object(), SimpleNamespace(id=42),
+    ) is None
+
+
 def test_live_session_factory_constructs_every_campaign_coupled_carrier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conn = sqlite3.connect(":memory:")
+    # This carrier-wiring fixture has no native profile tables. Explicitly model
+    # nonpending authority; missing tables are not production legacy evidence.
+    monkeypatch.setattr(
+        session_module, "_authoring_pending_authority_for_campaign", lambda *_args: None,
+    )
     campaign = SimpleNamespace(
         id=42,
         campaign_id="campaign-b",
@@ -491,11 +590,30 @@ def test_live_session_rebind_rebuilds_adapters_with_new_profile_deposit(
         session_module, "_authoring_deposit_for_campaign",
         lambda _conn, campaign: {1: 10_000.0, 2: 25_000.0}[campaign.id],
     )
+    from dataclasses import replace
+
+    from rtb.tester import pending_registry
+    from tests.test_professional_evidence import _profile
+
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
+    authorities = {}
+    for campaign in campaigns:
+        root = tmp_path / f"common-{campaign.id}"
+        (root / "Files").mkdir(parents=True)
+        authorities[campaign.id] = pending_registry.PendingRegistryAuthority.from_profile(
+            replace(_profile(), commondata_path=str(root))
+        )
+    monkeypatch.setattr(
+        session_module, "_authoring_pending_authority_for_campaign",
+        lambda _conn, campaign: authorities[campaign.id],
+    )
     deposits: list[float] = []
+    observed_authorities = []
     def compile_factory(*_args: object):
         return lambda *_args: None
     def adapter_factory(*_args: object, **kwargs: object):
         deposits.append(float(kwargs["deposit"]))
+        observed_authorities.append(kwargs["pending_registry_authority"])
         return lambda *_args: None
     infrastructure = ResearchSessionInfrastructure(
         conn=conn,
@@ -520,6 +638,7 @@ def test_live_session_rebind_rebuilds_adapters_with_new_profile_deposit(
     reference.publish(second)
     assert reference.current().binding.public_id == "campaign-b"
     assert deposits == [10_000.0, 10_000.0, 25_000.0, 25_000.0]
+    assert observed_authorities == [authorities[1], authorities[1], authorities[2], authorities[2]]
 
 
 def test_bind_failure_before_persistence_keeps_old_live_and_file(
@@ -731,7 +850,7 @@ def test_driver_honors_divergence_pause_without_pre_oos_confirmation(monkeypatch
             candidate=candidate,  # type: ignore[arg-type]
             strategy=object(),
             artifacts=object(),
-            configs=SimpleNamespace(execution_fidelity=None),
+            configs=SimpleNamespace(execution_fidelity=None, stop_after_in_sample=False),
             usage=object(),
             now_fn=lambda: "2026-08-14T00:00:00Z",
             tick_pin_terminal_dir=Path("C:/tick-pin"),
@@ -764,7 +883,7 @@ def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(
         lambda path, values: path.write_text(json.dumps(values), encoding="utf-8"),
     )
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(("guard", campaign.public_id)))  # noqa: E501
-    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None: observed.append(("smoke", deps.tag)) or {"status": "ok"})  # noqa: E501
+    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None, diagnostic=False: observed.append(("smoke", deps.tag)) or {"status": "ok"})  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_semantic", lambda _workspace, deps, *, design_id: observed.append(("diagnostic", deps.tag)) or {"status": "ok"})  # noqa: E501
     monkeypatch.setattr(
         "rtb.mcp.verification._reserve_mission_model1_dispatch",
@@ -863,7 +982,7 @@ def test_real_server_rebind_serializes_dispatch_and_keeps_prior_attempts_cross_c
     monkeypatch.setattr(research_workflow, "build_live_research_session", build)
     monkeypatch.setattr(research_workflow, "write_binding", lambda path, values: path.write_text(json.dumps(values), encoding="utf-8"))  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(campaign.public_id))  # noqa: E501
-    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None: {"status": "ok", "identity": deps.tag})  # noqa: E501
+    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None, diagnostic=False: {"status": "ok", "identity": deps.tag})  # noqa: E501
     monkeypatch.setattr(
         "rtb.mcp.authoring.CampaignRepository",
         lambda _conn: SimpleNamespace(get=lambda _id: SimpleNamespace(id=2)),

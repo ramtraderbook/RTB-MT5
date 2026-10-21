@@ -1,0 +1,17 @@
+{
+  "mission_digest": null,
+  "expires_at_utc": "PENDING_REAL_EXPIRY_NOT_SET_PLACEHOLDER",
+  "allow_final_oos": false,
+  "prior_family_policy": "stop",
+  "screening_policy": "pause",
+  "divergence_policy": "needs_decision",
+  "retry_budget": 0,
+  "execution_budget": {
+    "model1_dispatches": 5,
+    "model4_revalidation_dispatches": 0,
+    "final_oos_dispatches": 0,
+    "drive_admissions": 1,
+    "global_transient_retries": 0,
+    "wall_clock_seconds": 7200.0
+  }
+}

@@ -2630,7 +2630,7 @@ class TestJD2SystematicSweeps:
 
 
 class TestTradeResultUncheckedIsDetected:
-    """`TRADE_RESULT_UNCHECKED`: the five position-mutating kernel
+    """`TRADE_RESULT_UNCHECKED`: the position-mutating kernel
     wrappers carry the same "the return value IS the outcome" contract
     `COPYBUFFER_UNCHECKED` already enforced for `CopyBuffer`, and until
     this check landed nothing enforced it -- every fixture in this
@@ -2648,9 +2648,28 @@ class TestTradeResultUncheckedIsDetected:
         "Trade_OpenLong(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenShort(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0)",
+        "Trade_TightenOwnStop(g_ctx, 96.0)",
+        "Trade_TightenOwnStopByTicket(g_ctx, ticket, 96.0)",
         "Trade_CloseOwn(g_ctx, ticket)",
         "Trade_CloseAllOwn(g_ctx)",
+        'Trade_PlaceOwnStop(g_ctx, ORDER_TYPE_BUY_STOP, 2000, 1990, 0, 0.1, 123, "i", 50)',
+        'Trade_CancelOwnStop(g_ctx, "i")',
+        'Trade_OwnStopStatus(g_ctx, "i")',
     )
+
+    def test_wrapper_inputs_match_the_authoritative_checked_set(self) -> None:
+        from rtb.flow.staticcheck import _CHECKED_TRADE_WRAPPERS
+
+        assert {call.split("(", 1)[0].removeprefix("Trade_")
+                for call in self._MUTATING_CALLS} == set(_CHECKED_TRADE_WRAPPERS)
+
+    def test_pending_direct_calls_and_status_enum_are_sanctioned(self) -> None:
+        for call in self._MUTATING_CALLS:
+            source = f"void OnTick() {{ const ENUM_TRADE_PENDING_STATUS status = {call}; }}"
+            codes = self._codes(source)
+            assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in codes
+            assert StaticCheckCode.TRADE_BYPASS not in codes
+            assert StaticCheckCode.POSITION_BYPASS not in codes
 
     def _codes(self, source: str) -> set[StaticCheckCode]:
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -2684,6 +2703,19 @@ class TestTradeResultUncheckedIsDetected:
             source = f"void f(){{ const double lot = 0.1; ulong ticket = 1; {call}; }}"
             assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source), call
 
+    def test_book_getter_is_readonly_but_native_inventory_stays_forbidden(self) -> None:
+        from rtb.flow.staticcheck import _CHECKED_TRADE_WRAPPERS
+
+        assert "ReadOwnBook" not in _CHECKED_TRADE_WRAPPERS
+        codes = self._codes(
+            "void OnTick(){ int p, o; Trade_ReadOwnBook(g_ctx, p, o); }"
+        )
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in codes
+        assert StaticCheckCode.POSITION_BYPASS not in codes
+        assert StaticCheckCode.POSITION_BYPASS in self._codes(
+            "void OnTick(){ int p = PositionsTotal(); }"
+        )
+
     def test_result_predicate_is_deliberately_not_covered(self) -> None:
         """`Trade_ResultIsSuccess` is a pure predicate over a retcode.
         Discarding it is dead code, not a state desynchronisation, so it
@@ -2702,11 +2734,17 @@ class TestTradeResultUncheckedIsDetected:
             "const bool ok = Trade_OpenShort(g_ctx, lot, 0.0, 0.0);",
             "const ENUM_TRADE_BRACKET_RESULT bracket = "
             "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0);",
+            "if(Trade_TightenOwnStop(g_ctx, 96.0)) g_dir = 1;",
+            "if(Trade_TightenOwnStopByTicket(g_ctx, ticket, 96.0)) g_dir = 1;",
             "if(Trade_CloseAllOwn(g_ctx) < 1) return;",
             "const int closed = Trade_CloseAllOwn(g_ctx);",
         )
         for shape in shapes:
-            function_name = "OnTick" if "Trade_OpenLongPostFillBracket" in shape else "f"
+            function_name = (
+                "OnTick" if any(name in shape for name in (
+                    "Trade_OpenLongPostFillBracket", "Trade_TightenOwnStop"
+                )) else "f"
+            )
             source = (
                 f"void {function_name}(){{ double lot = 0.1; int g_dir = 0; {shape} }}"
             )
@@ -2733,6 +2771,19 @@ class TestTradeResultUncheckedIsDetected:
         rule permanently disarmed."""
         source = "void f(){ int g_dir = 1; Trade_CloseAllOwn(g_ctx); g_dir = 0; }"
         assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+
+def test_owned_close_getter_is_read_only_but_native_history_stays_forbidden():
+    getter = run_static_checks(
+        "void OnTick(){ bool closed; Trade_ReadOwnCloseBetween(g_ctx, 1, 2, closed); }",
+        _ONE_PARAM_DESIGN,
+    )
+    assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in {
+        finding.code for finding in getter.findings
+    }
+    for native in ("HistorySelect(1,2)", "HistorySelectByPosition(1)"):
+        report = run_static_checks(f"void OnTick(){{ {native}; }}", _ONE_PARAM_DESIGN)
+        assert any(native.split("(")[0] in finding.message for finding in report.findings)
 
 
 class TestTradeResultUncheckedDisclosedResiduals:

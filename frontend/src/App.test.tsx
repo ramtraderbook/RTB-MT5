@@ -158,7 +158,7 @@ describe("strategy library navigation", () => {
   it("opens a version dossier by clicking a published version from the catalogue", async () => {
     mockFetchByPath({
       "/api/results-source": operatorMode,
-      "/api/strategy-library": { status: 200, body: [strategyLibraryResponse()] },
+      "/api/strategy-library?include_sources=true": { status: 200, body: [strategyLibraryResponse()] },
       "/api/strategy-library/library-turtle/versions/version-1": {
         status: 200,
         body: strategyVersionDetailResponse(),
