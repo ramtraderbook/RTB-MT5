@@ -1,6 +1,6 @@
 # Close H1 BB-ATR testing and synchronize delivery
 
-Status: Feature-chain commits PUSHED and draft PRs confirmed; main integration remains PENDING. This is NOT a main-merge approval. EA testing is CLOSED; no more native runs are authorized by this task.
+Status: Operator explicitly requested main integration and full Git synchronization. Resolve the inherited code-lint gate, independently check the changed test modules, integrate the selected chain, and verify local main equals origin/main. EA testing remains CLOSED; no new native runs.
 
 ## Authority and scope
 The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `github.com/ramtraderbook/RTB-MT5` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
@@ -76,3 +76,36 @@ All PRs are DRAFT, with exactly one type label and nonclosing `Refs #275`. No pr
 ## Final synchronization observation
 
 Actual remote OID readback matched all seven local feature refs. Current branch upstream divergence0/0; tracked index/worktree clean. No backend/var database, EX5, tester output, backup or unrelated tracker entered the179-path delivered history. Both local main and origin/main remain69a62192. PR276 and PR282 read back OPEN/DRAFT; PR282 head82704b69 before this documentation-only completion commit. Main was not merged.
+
+## Explicit main-integration continuation
+
+The operator requested merge to main and synchronization on this turn. GitHub already holds the feature branches; main is still at69a62192 before integration. This authorizes normal commits/pushes/PR integration for the delivery, not force pushes, deletion of unrelated work, bypassing gates or further EA execution.
+
+- [x] M1 - Correct only the35 inherited lint diagnostics in four test modules; preserve assertions and application/EA behavior. Delegated bounded writer; lint-only changes have no meaningful behavioral RED, so observe lint RED/GREEN and existing non-native tests instead.
+- [x] M2 - Independent canonical194/194 PASS in four test modules, global code Ruff GREEN; all569 assertion ASTs preserved. Six committed child snapshots passed isolated source imports from their own TEMP trees (syntax/import proof, not full per-child suites). No Native/operational DB access. GitHub main protectedfalse; rulesets API unavailable403(plan), ordinary non-admin merge will enforce target policy.
+- [ ] M3 - Integrate reviewed eligible child branches into the tracker without losing later child changes or force-updating refs; preserve chain evidence and exact remote heads.
+- [ ] M4 - Merge final tracker into main only after required checks, fast-forward local main, and verify local main/origin/main/GitHub main equality and preserved excluded files. No Native/operational DB actions.
+
+## M1 lint-correction evidence (bounded writer, 2026 session)
+
+**RED observed** (`PYTHONDONTWRITEBYTECODE=1 ./.venv/Scripts/python.exe -B -m ruff check backend/src backend/tests scripts`): exactly 35 diagnostics, matching the inherited baseline — `test_orchestrator.py` 28 (11× I001, 7× E731, 10× E501), `test_orchestrator_profile_evidence_binding.py` 4 (1× I001, 3× E501), `test_orchestrator_report_emission.py` 1 (I001), `test_storage_schema_migration_093.py` 2 (E501).
+
+**Changes, lint-only and minimal:**
+- 13× I001 resolved with `ruff check --select I001 --fix` scoped to the four allowed test files (import reordering/sorting only; one E501 at the former `test_orchestrator.py:1881` was legitimately resolved by the same expansion of the 102-char `profile_config` import line).
+- 7× E731: assigned lambdas converted to named `def` (two `smoke_sink(request)`, one `now_fn()`, four `call()`), preserving parameters, closures and call tracking; grep confirmed no `__name__`/`inspect` dependency on the fakes.
+- 15× E501: pure line wraps; no assertion text, fixture or semantic change.
+- No `ruff format`, no rule config changes, no `noqa`/suppression, no app/EA/SQL/policy edits, no assertions deleted, EOLs byte-preserved.
+
+**GREEN observed:** the same exact `ruff check` command reports `All checks passed!`, exit 0.
+
+**Functional verification (no behavioral RED applies to lint-only; exception recorded):** four changed modules executed under default addopts markers (`-m 'not mt5live and not real_terminal'`), 194 node IDs collected, split into children of ≤20 tests (9×20 + 9 for the three orchestrator modules; 20 + 5 for migration 093): **194 passed, 0 failed**. Largest child wall time 20s (budget 100s); no operational DB touched. The 093 children there used `PYTHONPATH=backend/tests` due to the collection dependency above; the canonical import fix now supersedes that workaround — see below.
+
+**Collection dependency — RESOLVED in-source (follow-up correction):** `test_storage_schema_migration_093.py:12` originally used a rootless import `from test_unattended_mission_budgets import ...` (byte-identical at HEAD). Its canonical collection failed standalone with `ModuleNotFoundError` — a packaging failure, not a behavioral defect — and only collected in the full suite because `test_statistical_equivalence.py:25` performs a top-level `sys.path.insert(0, ...)` before it. The earlier four-module evidence ran that module via `PYTHONPATH=backend/tests` (retained as historical qualification). The import is now the package-qualified `from tests.test_unattended_mission_budgets import ...` — same helpers, matching sibling modules and the project `pythonpath = ["backend/src", "backend"]` — so the module collects under the canonical project config with no sys.path/env workaround. One-line import change only; no assertions, app or EA changes.
+
+**Canonical 093 collection re-verification (follow-up):** observed RED first — `pytest -q -p no:cacheprovider --collect-only backend/tests/test_storage_schema_migration_093.py` with NO added `PYTHONPATH` fails collection (`ModuleNotFoundError: No module named 'test_unattended_mission_budgets'`), recorded as a packaging failure, not a behavior RED. After the one-line import fix, the same canonical command collects 25 nodes, executed in ≤20-node batches (20 passed in 15.86s; 5 passed in 4.68s) under default project config from root `pyproject.toml` — **25/25 passed**, resolving the workaround dependency. Global lint re-run: `ruff check backend/src backend/tests scripts` → `All checks passed!`.
+
+**M1 status: done** — all requested checks pass (lint 35→0 GREEN, four-module functional 194/194 with canonical 093 25/25 follow-up, scope confined to the four test files plus this documentation append).
+
+## Main-merge gate resolution
+
+Independent M2: orchestrator47 + profile-binding102 + report-emission20 + migration09325 =194 unique canonical PASS, no environment path workaround. Earlier scoped2970/frontend1191+7skip evidence remains qualified historical scope, not a fresh full-suite run. Global Ruff on backend/src, backend/tests and scripts now passes. All569 assertion ASTs unchanged; seven named fake functions preserve lambda arguments/defaults/returned expressions. No application, EA, SQL or policy behavior changed. The prior35-lint blocker is resolved. Current test files are CRLF; pre-writer physical EOL preservation was not independently established, while normalized diff and AST proof are preserved. Six archived child commits passed isolated imports; no full suite per intermediate child is claimed.
