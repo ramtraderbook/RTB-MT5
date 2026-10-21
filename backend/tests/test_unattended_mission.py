@@ -8,6 +8,10 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
+import os
+import subprocess
+import sys
+from dataclasses import replace
 from threading import Barrier
 
 import pytest
@@ -113,6 +117,88 @@ def _bundle(
         campaign, request, design, "Trade a confirmed crossover.", (), (),
         f"mission-request-{suffix}", ResearchExecutionMode.AUTOMATIC,
     )
+
+
+def _direction_preview_process(database, tmp_path, *, digest=None):
+    script = '''
+import sys
+sys.path[:0] = ["backend/src", "backend"]
+from dataclasses import replace
+from tests.test_unattended_mission import _bundle
+from rtb.flow.models import Direction
+from rtb.mission import MissionCoordinator, MissionAuthorization
+from rtb.storage import db
+from datetime import UTC, datetime
+from pathlib import Path
+_, bundle = _bundle(Path(sys.argv[2]), database=Path(sys.argv[1]), profile_id=1)
+bundle = replace(bundle, strategy_request=bundle.strategy_request.model_copy(
+    update={"directions": frozenset(Direction)}))
+conn = db.connect(Path(sys.argv[1]))
+coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+preview = coordinator.preview_bundle(bundle)
+if sys.argv[3]:
+    auth = MissionAuthorization(mission_digest=sys.argv[3], expires_at_utc="2099-01-01T00:00:00Z")
+    coordinator.admit_bundle(bundle, preview, auth)
+print(preview.digest)
+conn.close()
+'''
+    return [subprocess.check_output(
+        [sys.executable, "-c", script, str(database), str(tmp_path), digest or ""],
+        env={**os.environ, "PYTHONHASHSEED": str(seed)}, text=True,
+    ).strip() for seed in (1, 2, 3, 4)]
+
+
+def test_two_direction_preview_is_stable_across_hash_seeds(tmp_path):
+    database, _ = _bundle(tmp_path)
+    assert len(set(_direction_preview_process(database, tmp_path))) == 1
+
+
+@pytest.mark.parametrize("order", [("long", "short"), ("short", "long")])
+def test_two_direction_legacy_replay_preserves_frozen_authority(tmp_path, monkeypatch, order):
+    import rtb.mission as mission_module
+    database, bundle = _bundle(tmp_path)
+    bundle = replace(bundle, strategy_request=bundle.strategy_request.model_copy(
+        update={"directions": frozenset(Direction)}))
+    conn = db.connect(database)
+    coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    original_digest = mission_module._digest
+
+    def legacy_digest(payload):
+        payload = deepcopy(payload)
+        payload["strategy_request"]["directions"] = list(order)
+        return original_digest(payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mission_module, "_digest", legacy_digest)
+        preview = coordinator.preview_bundle(bundle)
+        auth = MissionAuthorization(mission_digest=preview.digest, expires_at_utc="2099-01-01T00:00:00Z")
+        mission, campaign, request = coordinator.admit_bundle(bundle, preview, auth)
+    before = conn.serialize()
+    assert _direction_preview_process(database, tmp_path, digest=preview.digest) == [preview.digest] * 4
+    assert conn.serialize() == before
+    assert coordinator.admit_bundle(bundle, coordinator.preview_bundle(bundle), auth) == (mission, campaign, request)
+    changed = replace(bundle, instruction=bundle.instruction + " changed")
+    fresh = coordinator.preview_bundle(changed)
+    assert fresh.digest != preview.digest
+    with pytest.raises(ValueError, match="stale preview"):
+        coordinator.admit_bundle(changed, fresh, auth)
+    for update in ({"expires_at_utc": "2098-01-01T00:00:00Z"}, {"retry_budget": 1}):
+        with pytest.raises(ValueError, match="different authority"):
+            coordinator.admit_bundle(bundle, coordinator.preview_bundle(bundle), auth.model_copy(update=update))
+    assert conn.serialize() == before
+    conn.close()
+
+
+def test_two_direction_digest_ambiguity_refuses(tmp_path, monkeypatch):
+    database, bundle = _bundle(tmp_path)
+    bundle = replace(bundle, strategy_request=bundle.strategy_request.model_copy(
+        update={"directions": frozenset(Direction)}))
+    conn = db.connect(database)
+    coordinator = MissionCoordinator(conn)
+    monkeypatch.setattr(coordinator._repo, "get_by_digest", lambda digest: object())
+    with pytest.raises(ValueError, match="ambiguous"):
+        coordinator.preview_bundle(bundle)
+    conn.close()
 
 
 def _admitted(
@@ -557,6 +643,152 @@ def test_mismatched_terminal_native_subjects_fail_closed_without_economic_or_fal
 
     assert result.state is MissionState.NEEDS_DECISION
     assert result.measured_outcome == "native_execution_binding_mismatch"
+
+
+def test_native_exit_four_is_typed_insufficient_evidence_not_a_technical_failure(tmp_path) -> None:
+    """The exact exit-4 document resolves to INSUFFICIENT_EVIDENCE, never technical.
+
+    Boundary: `OperatorJobRepository.finish()` writes the durable terminal row a
+    detached owner would write -- no process is spawned, no MT5 is touched, no
+    SDK is initialised and no operational database is opened. Everything after
+    that row -- `_native_pipeline_fact()`, `classify_native_inconclusive()` and
+    the mission transition -- is the production projection.
+
+    `BACKTESTED` is deliberate. The typed screening stop leaves the candidate
+    there, and a `CANDIDATE_REJECTED` candidate would take the
+    economic/technical evidence branch first, proving nothing about exit 4.
+    """
+    coordinator, mission = _admitted(tmp_path)
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, candidate_state="BACKTESTED"
+    )
+    candidate_public_id, campaign_public_id = coordinator._conn.execute(
+        "SELECT candidate_public_id,campaign_public_id FROM operator_jobs WHERE id=?",
+        (job.id,),
+    ).fetchone()
+    failure = (
+        "NoSelectablePointError('screening grid is not a sufficiently measured finite loss')"
+    )
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="failed", exit_code=4,
+        stdout=json.dumps({
+            "kind": "INCONCLUSIVE", "exit_code": 4,
+            "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+            "failure": failure,
+        }), stderr="",
+    )
+
+    result = coordinator.derive_native_outcome(mission.mission_id)
+
+    assert result.state is MissionState.INSUFFICIENT_EVIDENCE
+    assert result.measured_outcome == failure
+    # Not the technical bucket, and not an economic verdict on the candidate.
+    assert result.state is not MissionState.NEEDS_DECISION
+    assert result.state is not MissionState.REJECTED
+    # Reconciliation is a projection: the same durable fact must not append a
+    # second transition or a technical-execution-failure effect.
+    assert coordinator.derive_native_outcome(mission.mission_id) == result
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_effects "
+        "WHERE mission_id=? AND kind='technical_execution_failure'",
+        (mission.mission_id,),
+    ).fetchone() == (0,)
+
+
+def _in_sample_checkpoint_result(
+    coordinator, mission, candidate_state: str = "BACKTESTED", **document_overrides: object
+):
+    """Write the durable terminal row a detached owner would write, then project it.
+
+    Boundary: `OperatorJobRepository.finish()` only -- no process is spawned, no
+    MT5 is touched, no SDK is initialised and no operational database is opened.
+    Everything after that row is the production `derive_native_outcome()` path.
+    """
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, candidate_state=candidate_state
+    )
+    candidate_public_id, campaign_public_id = coordinator._conn.execute(
+        "SELECT candidate_public_id,campaign_public_id FROM operator_jobs WHERE id=?", (job.id,)
+    ).fetchone()
+    document = {
+        "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+        "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+        "retry_hint": "confirm-in-sample-checkpoint", "divergence_incident_id": None,
+        "final_state": "BACKTESTED", "stopped_at": "BACKTESTED",
+        **document_overrides,
+    }
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="succeeded", exit_code=0, stdout=json.dumps(document), stderr=""
+    )
+    return coordinator.derive_native_outcome(mission.mission_id)
+
+
+def test_native_in_sample_checkpoint_pause_is_needs_decision_not_insufficient_evidence(
+    tmp_path,
+) -> None:
+    """RED (SC2): an exit-0 document with this hint matched NEITHER classifier, so
+    it fell through to the generic `job_state == "succeeded"` branch and was
+    reported as INSUFFICIENT_EVIDENCE -- i.e. an operator checkpoint was read as
+    missing evidence.
+    """
+    coordinator, mission = _admitted(tmp_path)
+
+    result = _in_sample_checkpoint_result(coordinator, mission)
+
+    assert result.state is MissionState.NEEDS_DECISION
+    assert result.measured_outcome == "native_in_sample_operator_decision_required"
+    # Reconciliation is a projection: no second transition, and resume stays an
+    # explicit operator invocation rather than an automatic dispatch.
+    assert coordinator.derive_native_outcome(mission.mission_id) == result
+
+
+@pytest.mark.parametrize(
+    "document_overrides",
+    (
+        {"final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED"},
+        {"retry_hint": "screening-continue"},
+    ),
+    ids=("stale-stage", "stale-hint"),
+)
+def test_native_in_sample_checkpoint_requires_its_own_document(
+    tmp_path, document_overrides: dict[str, str]
+) -> None:
+    """A screening or stale-stage document bound to the same job is not this pause."""
+    coordinator, mission = _admitted(tmp_path, screening_opt_in=True)
+
+    result = _in_sample_checkpoint_result(coordinator, mission, **document_overrides)
+
+    assert result.measured_outcome not in {
+        "native_in_sample_operator_decision_required",
+        "native_screening_operator_decision_required",
+    }
+
+
+@pytest.mark.parametrize("candidate_state", ("GENERATED", "COMPILED"))
+def test_native_in_sample_checkpoint_requires_the_persisted_backtested_state(
+    tmp_path, candidate_state: str
+) -> None:
+    """A well-formed document for a candidate that never reached IS grants nothing."""
+    coordinator, mission = _admitted(tmp_path)
+
+    result = _in_sample_checkpoint_result(coordinator, mission, candidate_state)
+
+    assert result.measured_outcome != "native_in_sample_operator_decision_required"
+
+
+def test_native_screening_checkpoint_projection_is_unchanged(tmp_path) -> None:
+    """Control: the existing screening acceptance and reason are untouched."""
+    coordinator, mission = _admitted(tmp_path, screening_opt_in=True)
+
+    result = _in_sample_checkpoint_result(
+        coordinator, mission, "OPTIMIZED",
+        retry_hint="screening-continue", final_state="OPTIMIZED", stopped_at="OPTIMIZED",
+    )
+
+    assert (result.state, result.measured_outcome) == (
+        MissionState.NEEDS_DECISION,
+        "native_screening_operator_decision_required",
+    )
 
 
 def test_rejected_candidate_without_exact_technical_attempt_remains_economic_rejection(tmp_path) -> None:

@@ -35,6 +35,7 @@ import type {
   FinalResultDetailResponse,
   FinalResultListResponse,
   FinalResultReportResponse,
+  StrategyLibraryCatalogueResponse,
   StrategyLibraryStrategyResponse,
   StrategyLibraryVersionDetailResponse,
 } from "./types";
@@ -175,11 +176,26 @@ export function useStrategyLibrary(): ApiState<StrategyLibraryStrategyResponse[]
   return useApi(() => getStrategyLibrary(), []);
 }
 
+/** The canonical catalogue envelope, including the origins that could not be
+ * read. This is a SEPARATE hook rather than a change to `useStrategyLibrary`:
+ * the structured contract is a different shape, and the page that consumes it
+ * switches over by name instead of every existing caller changing at once. */
+export function useStrategyCatalogue(): ApiState<StrategyLibraryCatalogueResponse> {
+  return useApi(() => getStrategyLibrary({ includeSources: true }), []);
+}
+
 export function useStrategyLibraryVersion(
   strategyId: string,
   versionId: string,
+  originKey?: string | null,
 ): ApiState<StrategyLibraryVersionDetailResponse> {
-  return useApi(() => getStrategyLibraryVersion(strategyId, versionId), [strategyId, versionId]);
+  // `originKey` is in the dependency array because it is part of the request
+  // IDENTITY: without it, switching origin would keep rendering the previous
+  // origin's version under the new selector.
+  return useApi(
+    () => getStrategyLibraryVersion(strategyId, versionId, originKey),
+    [strategyId, versionId, originKey],
+  );
 }
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {

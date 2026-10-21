@@ -28,6 +28,7 @@ be mistaken for containment.
 from __future__ import annotations
 
 import ast
+import symtable
 from pathlib import Path
 
 import pytest
@@ -111,14 +112,55 @@ def _function_writes_under_approved(node: ast.FunctionDef) -> bool:
     )
     if not derives_from_approved:
         return False
-    return any(
-        isinstance(child, ast.Call)
-        and (
-            (isinstance(child.func, ast.Attribute) and child.func.attr in _WRITE_CALLS)
-            or (isinstance(child.func, ast.Name) and child.func.id in _WRITE_CALLS)
-        )
+    writes = [child for child in ast.walk(node) if isinstance(child, ast.Call) and (
+        (isinstance(child.func, ast.Attribute) and child.func.attr in _WRITE_CALLS)
+        or (isinstance(child.func, ast.Name) and child.func.id in _WRITE_CALLS)
+    )]
+    # The smoke artifact has a read-only approved.path marker, not a terminal
+    # write. Recognize only its exact workspace binding and direct destinations;
+    # missing proof, rebinding or any other write retains conservative detection.
+    binding = ast.parse(
+        "artifact = expert.parent.parent / '.rtb-verification/smoke-diagnostics.json'"
+    ).body[0]
+    bindings = [child for child in node.body if ast.dump(child) == ast.dump(binding)]
+    stores = [child.id for child in ast.walk(node) if isinstance(child, ast.Name)
+              and isinstance(child.ctx, ast.Store) and child.id in {"artifact", "expert"}]
+    mutated_roots = any(isinstance(child, ast.Attribute) and isinstance(child.ctx, ast.Store)
+                        and any(isinstance(name, ast.Name) and name.id in {"artifact", "expert"}
+                                for name in ast.walk(child)) for child in ast.walk(node))
+    destinations = {ast.dump(ast.parse(expr, mode="eval").body) for expr in (
+        "artifact.parent.mkdir", "artifact.write_bytes")}
+    # Unsupported scopes and non-Name binding forms cannot establish identity.
+    unsupported = any(
+        (child is not node and isinstance(child, (
+            ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)))
+        or isinstance(child, ast.Match)
+        or (isinstance(child, ast.ExceptHandler) and child.name is not None)
         for child in ast.walk(node)
     )
+    try:
+        function_table, = (
+            table for table in symtable.symtable(
+                ast.unparse(node), "<workspace-write-proof>", "exec").get_children()
+            if table.get_type() == symtable.SymbolTableType.FUNCTION
+            and table.get_name() == node.name
+        )
+        artifact_symbol = function_table.lookup("artifact")
+        expert_symbol = function_table.lookup("expert")
+        lexical_proof = (function_table.get_name() == node.name
+                         and all(symbol.is_local() and not symbol.is_imported()
+                                 and not symbol.is_global() and not symbol.is_nonlocal()
+                                 for symbol in (artifact_symbol, expert_symbol))
+                         and expert_symbol.is_parameter() and not expert_symbol.is_assigned()
+                         and not artifact_symbol.is_parameter())
+    except (SyntaxError, KeyError, ValueError):
+        lexical_proof = False
+    if (lexical_proof and not unsupported and len(bindings) == 1
+            and stores == ["artifact"] and not mutated_roots
+            and all(call.lineno > bindings[0].lineno
+                    and ast.dump(call.func) in destinations for call in writes)):
+        return False
+    return bool(writes)
 
 
 def _calls_guard(node: ast.FunctionDef) -> bool:
@@ -130,6 +172,103 @@ def _calls_guard(node: ast.FunctionDef) -> bool:
         )
         for child in ast.walk(node)
     )
+
+
+@pytest.mark.parametrize("mutation", ["workspace", "terminal", "reassigned", "extra",
+                                       "alias", "missing", "expert-reassigned", "attribute",
+                                       "wrong-path", "duplicate", "before-binding", "nonparameter"])
+def test_workspace_artifact_destination_proof(mutation: str) -> None:
+    source = (
+        "def capture(approved, expert):\n"
+        "    marker = approved.path\n"
+        "    artifact = expert.parent.parent / '.rtb-verification/smoke-diagnostics.json'\n"
+        "    artifact.parent.mkdir(exist_ok=True)\n"
+        "    artifact.write_bytes(b'payload')\n"
+    )
+    if mutation == "terminal":
+        source = source.replace("expert.parent.parent", "approved.path.parent")
+    elif mutation == "reassigned":
+        source += "    artifact = approved.path\n"
+    elif mutation == "extra":
+        source += "    approved.path.write_bytes(b'extra')\n"
+    elif mutation == "alias":
+        source = source.replace("    artifact.write_bytes",
+                                "    alias = artifact\n    alias.write_bytes")
+    elif mutation == "missing":
+        source = source.replace("    artifact = expert.parent.parent / "
+                                "'.rtb-verification/smoke-diagnostics.json'\n", "")
+    elif mutation == "expert-reassigned":
+        source = source.replace("    marker", "    expert = approved.path\n    marker")
+    elif mutation == "attribute":
+        source += "    artifact.parent = approved.path\n"
+    elif mutation == "wrong-path":
+        source = source.replace("smoke-diagnostics.json", "other.json")
+    elif mutation == "duplicate":
+        source += source.splitlines(keepends=True)[2]
+    elif mutation == "before-binding":
+        source = source.replace("    marker", "    artifact.write_bytes(b'early')\n    marker")
+    elif mutation == "nonparameter":
+        source = source.replace("approved, expert", "approved")
+    node = ast.parse(source).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    assert _function_writes_under_approved(node) is (mutation != "workspace")
+
+
+@pytest.mark.parametrize("form", ["function", "async", "lambda", "class", "except", "match",
+                                  "except-expert", "match-expert"])
+def test_workspace_proof_refuses_unsupported_bindings(form: str) -> None:
+    source = (
+        "def capture(approved, expert):\n"
+        "    marker = approved.path\n"
+        "    artifact = expert.parent.parent / '.rtb-verification/smoke-diagnostics.json'\n"
+    )
+    bodies = {
+        "function": "    def overwrite(artifact):\n        artifact.write_bytes(b'x')\n"
+                    "    overwrite(approved.path)\n",
+        "async": "    async def overwrite(artifact):\n        artifact.write_bytes(b'x')\n"
+                 "    overwrite(approved.path)\n",
+        "lambda": "    overwrite = lambda artifact: artifact.write_bytes(b'x')\n"
+                  "    overwrite(approved.path)\n",
+        "class": "    class Writer:\n        artifact = approved.path\n"
+                 "        artifact.write_bytes(b'x')\n",
+        "except": "    try:\n        pass\n    except Exception as artifact:\n"
+                  "        artifact.write_bytes(b'x')\n",
+        "match": "    match approved.path:\n        case artifact:\n"
+                 "            artifact.write_bytes(b'x')\n",
+    }
+    if form.endswith("-expert"):
+        rebinding = bodies[form.removesuffix("-expert")].replace("artifact", "expert")
+        source = source.replace("    artifact =", rebinding + "    artifact =")
+        body = "    artifact.write_bytes(b'x')\n"
+    else:
+        body = bodies[form]
+    node = ast.parse(source + body).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    assert _function_writes_under_approved(node)
+
+
+@pytest.mark.parametrize("binding", [
+    "from target_module import target as artifact",
+    "import target_module as artifact", "import target_module as expert",
+    "import artifact.target_module", "from target_module import artifact",
+    "global artifact", "global expert", "nonlocal artifact", "nonlocal expert",
+])
+def test_workspace_proof_refuses_lexical_rebinding(binding: str) -> None:
+    source = (
+        "def capture(approved, expert):\n"
+        f"    {binding}\n"
+        "    marker = approved.path\n"
+        "    artifact = expert.parent.parent / '.rtb-verification/smoke-diagnostics.json'\n"
+        "    artifact.write_bytes(b'payload')\n"
+    )
+    if binding.startswith(("import ", "from ")) and "artifact" in binding:
+        source = source.replace(f"    {binding}\n", "").replace(
+            "    artifact.write_bytes", f"    {binding}\n    artifact.write_bytes")
+    # ast.parse admits scope-invalid declarations; the lexical proof must refuse
+    # them too. No imported module or write operation is executed by this test.
+    node = ast.parse(source).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    assert _function_writes_under_approved(node)
 
 
 def _offending_functions() -> list[str]:

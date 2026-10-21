@@ -16,6 +16,12 @@ from typing import Protocol
 
 from mcp import types
 
+from rtb.flow.run_limits import (
+    DEFAULT_DIAGNOSTIC_CAPTURE_LIMIT_BYTES,
+    DEFAULT_TESTER_TIMEOUT_SECONDS,
+    TesterRunLimits,
+)
+
 JsonObject = dict[str, object]
 EvidenceSink = Callable[[JsonObject], None]
 SleepFn = Callable[[float], Awaitable[None]]
@@ -75,6 +81,15 @@ class MissionRunConfig:
     expected_workspace_dir: str | None = None
     source_mode: str = "authored"
     library_declaration: JsonObject | None = None
+    resume_existing_registration: bool = False
+    source_sha256: str | None = None
+    smoke_diagnostics: bool = False
+    tester_timeout_seconds: float = DEFAULT_TESTER_TIMEOUT_SECONDS
+    diagnostic_capture_limit_bytes: int = DEFAULT_DIAGNOSTIC_CAPTURE_LIMIT_BYTES
+
+    def verification_limits(self) -> TesterRunLimits:
+        """Validate execution policy without inferring native permission."""
+        return TesterRunLimits(self.tester_timeout_seconds, self.diagnostic_capture_limit_bytes)
 
 
 class MissionClientError(RuntimeError):
@@ -109,6 +124,12 @@ class UnattendedMissionClient:
 
     async def run(self, config: MissionRunConfig) -> JsonObject:
         self._validate_config(config)
+        limits = config.verification_limits()
+        verification_arguments: JsonObject = {}
+        if limits.timeout_seconds != DEFAULT_TESTER_TIMEOUT_SECONDS:
+            verification_arguments["tester_timeout_seconds"] = limits.timeout_seconds
+        if limits.capture_limit_bytes != DEFAULT_DIAGNOSTIC_CAPTURE_LIMIT_BYTES:
+            verification_arguments["diagnostic_capture_limit_bytes"] = limits.capture_limit_bytes
         campaign_id, maximum = self._campaign(config.bundle)
 
         preview = await self._call(
@@ -131,7 +152,12 @@ class UnattendedMissionClient:
             mission, "mission_id", "authorize", "authorize_unattended_mission"
         )
         self._expect(mission, "digest", digest, "authorize", "authorize_unattended_mission")
-        self._expect(mission, "state", "AUTHORIZED", "authorize", "authorize_unattended_mission")
+        # Replayed admission projects ACTIVE after the prior AUTHOR action was pulled.
+        allowed_states = ("AUTHORIZED", "ACTIVE") if config.resume_existing_registration else (
+            "AUTHORIZED",
+        )
+        if mission.get("state") not in allowed_states:
+            self._fail("authorize", "authorize_unattended_mission", "unexpected mission state")
         self._expect(
             mission, "readiness", "ready_to_author", "authorize", "authorize_unattended_mission"
         )
@@ -178,27 +204,34 @@ class UnattendedMissionClient:
         request = self._object(advanced, "request", "advance", "advance_research_request")
         self._expect(request, "request_id", request_id, "advance", "advance_research_request")
         self._expect(request, "campaign_id", row_id, "advance", "advance_research_request")
-        registered = await self._call(
-            "register",
-            "register_strategy_design",
-            {
-                "campaign_id": row_id,
-                "request_id": request_id,
-                "design_id": config.design_id,
-                "design": config.design,
-            },
-        )
-        self._expect(
-            registered, "design_id", config.design_id, "register", "register_strategy_design"
-        )
-        self._expect(registered, "request_id", request_id, "register", "register_strategy_design")
-        self._expect(registered, "status", "DRAFTED", "register", "register_strategy_design")
-        if config.expected_workspace_dir is not None:
-            actual = self._string(
-                registered, "workspace_dir", "register", "register_strategy_design"
+        if config.resume_existing_registration:
+            await self._prove_registration(config, row_id, request_id)
+        else:
+            registered = await self._call(
+                "register",
+                "register_strategy_design",
+                {
+                    "campaign_id": row_id,
+                    "request_id": request_id,
+                    "design_id": config.design_id,
+                    "design": config.design,
+                },
             )
-            if _portable_path(actual) != _portable_path(config.expected_workspace_dir):
-                self._fail("register", "register_strategy_design", "workspace directory mismatch")
+            self._expect(
+                registered, "design_id", config.design_id, "register", "register_strategy_design"
+            )
+            self._expect(
+                registered, "request_id", request_id, "register", "register_strategy_design"
+            )
+            self._expect(registered, "status", "DRAFTED", "register", "register_strategy_design")
+            if config.expected_workspace_dir is not None:
+                actual = self._string(
+                    registered, "workspace_dir", "register", "register_strategy_design"
+                )
+                if _portable_path(actual) != _portable_path(config.expected_workspace_dir):
+                    self._fail(
+                        "register", "register_strategy_design", "workspace directory mismatch"
+                    )
 
         if config.source_mode == "library":
             declaration = config.library_declaration
@@ -235,6 +268,8 @@ class UnattendedMissionClient:
             )
             author_source_stage = "write"
             author_source_tool = "write_project_file"
+        if config.resume_existing_registration:
+            await self._prove_source(config, f"Experts/{config.source_relpath}")
         compiled = await self._call("compile", "compile_project", {"design_id": config.design_id})
         self._string(compiled, "ex5_path", "compile", "compile_project")
         static = await self._call("static", "run_static_checks", {"design_id": config.design_id})
@@ -246,6 +281,8 @@ class UnattendedMissionClient:
                 "design_id": config.design_id,
                 "mission_id": mission_id,
                 "idempotency_key": f"{config.idempotency_prefix}:smoke",
+                **({"smoke_diagnostics": True} if config.smoke_diagnostics else {}),
+                **verification_arguments,
             },
         )
         self._expect(smoke, "passed", True, "smoke", "run_smoke")
@@ -256,6 +293,7 @@ class UnattendedMissionClient:
                 "design_id": config.design_id,
                 "mission_id": mission_id,
                 "idempotency_key": f"{config.idempotency_prefix}:semantic",
+                **verification_arguments,
             },
         )
         self._expect(semantic, "outcome", "VERIFIED", "semantic", "run_semantic")
@@ -268,6 +306,7 @@ class UnattendedMissionClient:
                 "candidate_id": config.candidate_id,
                 "mission_id": mission_id,
                 "idempotency_key": f"{config.idempotency_prefix}:mint",
+                **verification_arguments,
             },
         )
         self._expect(minted, "design_id", config.design_id, "mint", "freeze_and_mint")
@@ -517,7 +556,58 @@ class UnattendedMissionClient:
             self._fail("config", "run", "invalid campaign identity or complexity maximum")
         return campaign_id, float(maximum)
 
+    async def _prove_source(self, config: MissionRunConfig, relpath: str) -> None:
+        tool = "read_project_file"
+        proof = await self._call("resume", tool, {
+            "design_id": config.design_id, "relpath": relpath, "include_sha256": True,
+        })
+        self._expect(proof, "relpath", relpath, "resume", tool)
+        self._expect(proof, "source_sha256", config.source_sha256, "resume", tool)
+        text = config.source.replace("\r\n", "\n").replace("\r", "\n")
+        self._expect(proof, "content", text, "resume", tool)
+
+    async def _prove_registration(
+        self, config: MissionRunConfig, row_id: int, request_id: str
+    ) -> None:
+        # Public bound reads only; native DRAFTED write and fresh budget guards remain.
+        from rtb.flow.models import StrategyDesign
+
+        tool = "get_research_request"
+        response = await self._call("resume", tool, {
+            "campaign_id": row_id, "request_id": request_id,
+        })
+        request = self._object(response, "request", "resume", tool)
+        self._positive_int(request, "campaign_id", "resume", tool)
+        for field, expected in (("request_id", request_id), ("campaign_id", row_id),
+                                ("design_id", config.design_id), ("stage", "READY_FOR_AUTHORING")):
+            self._expect(request, field, expected, "resume", tool)
+        try:
+            design = StrategyDesign.model_validate(request.get("design")).model_dump(mode="json")
+            frozen_design = StrategyDesign.model_validate(
+                config.bundle["strategy_design"]
+            ).model_dump(mode="json")
+        except (TypeError, ValueError) as exc:
+            self._fail("resume", tool, str(exc))
+        if design != frozen_design:
+            self._fail("resume", tool, "frozen design mismatch")
+        tool = "list_project_files"
+        listing = await self._call("resume", tool, {"design_id": config.design_id})
+        files = listing.get("files")
+        if not isinstance(files, list) or any(not isinstance(path, str) for path in files):
+            self._fail("resume", tool, "invalid file inventory")
+        canonical = f"Experts/{config.source_relpath}".casefold()
+        sources = [path for path in files if path.casefold().endswith(".mq5")]
+        if (any(path.casefold() == canonical or path.casefold().endswith(".ex5") for path in files)
+                or len(sources) != 1 or not sources[0].startswith("Experts/")
+                or "/" in sources[0][len("Experts/"):]):
+            self._fail("resume", tool, "not a single wrong-name precompiler source")
+        await self._prove_source(config, sources[0])
+
     def _validate_config(self, config: MissionRunConfig) -> None:
+        try:
+            config.verification_limits()
+        except ValueError as exc:
+            self._fail("config", "run", str(exc))
         bundle = config.bundle
         if not isinstance(bundle, dict):
             self._fail("config", "run", "bundle must be an object")
@@ -554,7 +644,28 @@ class UnattendedMissionClient:
                 or ":" in source_relpath
             ):
                 self._fail("config", "run", "source_relpath must be a bare filename")
+            strategy_id = self._config_string(config.design.get("strategy_id"), "strategy_id")
+            if source_relpath != f"{strategy_id}.mq5":
+                self._fail("config", "run", "source_relpath must equal <strategy_id>.mq5")
 
+        if type(config.smoke_diagnostics) is not bool:
+            self._fail("config", "run", "smoke_diagnostics must be a boolean")
+        if type(config.resume_existing_registration) is not bool:
+            self._fail("config", "run", "resume_existing_registration must be a boolean")
+        if config.resume_existing_registration and config.source_mode != "authored":
+            self._fail("config", "run", "registered continuation requires authored mode")
+        digest = config.source_sha256
+        if config.resume_existing_registration and digest is None:
+            self._fail("config", "run", "registered continuation requires source_sha256")
+        if digest is not None:
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)
+                    or hashlib.sha256(config.source.encode("utf-8")).hexdigest() != digest):
+                self._fail("config", "run", "source_sha256 must match exact source bytes")
+        spec = campaign.get("spec", {})
+        if isinstance(spec, dict) and "source_sha256" in spec:
+            if spec["source_sha256"] != hashlib.sha256(config.source.encode("utf-8")).hexdigest():
+                self._fail("config", "run", "campaign source_sha256 mismatch")
         self._validate_authorization(config.authorization)
 
         self._validate_bind_arguments(config.bind_arguments)

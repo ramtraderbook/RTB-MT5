@@ -155,6 +155,7 @@ from rtb.mcp.strategy_library import (
 from rtb.mcp.verification import (
     VerificationContext,
     build_mint_tool_definitions,
+    build_post_mint_validation_tool_definitions,
     build_verify_tool_definitions,
 )
 from rtb.mt5client import account, history, market
@@ -625,7 +626,10 @@ class RtbMcpServer:
                     )
                 continue
             if capability is Capability.VERIFY_STRATEGY:
-                for definition in build_verify_tool_definitions(current_verification_context):
+                for definition in (
+                    *build_verify_tool_definitions(current_verification_context),
+                    *build_post_mint_validation_tool_definitions(current_verification_context),
+                ):
                     tool_definitions[definition.tool.name] = _ToolDefinition(
                         definition.tool, require_bound(definition.handler)
                     )

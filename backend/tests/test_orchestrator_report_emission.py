@@ -2006,6 +2006,7 @@ def _assert_optional_profile_grid(tmp_path, monkeypatch, *, binder_failure):
         # Optional fallback must not turn failed native reconstruction into a grid.
         from dataclasses import replace
         from unittest import TestCase
+
         from rtb.orchestrator import driver
 
         invalid = replace(binding_calls[0], plan_sha256='0' * 64)

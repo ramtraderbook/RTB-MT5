@@ -59,12 +59,16 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import logging
 import math
+import ntpath
 import os
+import re
 import shutil
-from dataclasses import replace
-from datetime import date
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from rtb.flow.deps import (
@@ -75,10 +79,12 @@ from rtb.flow.deps import (
     VerificationSmokeBacktestFn,
 )
 from rtb.flow.errors import GenerationConfigError
+from rtb.flow.run_limits import DEFAULT_TESTER_RUN_LIMITS, TesterRunLimits
 from rtb.flow.workspace_paths import reject_reserved_windows_device_name
-from rtb.tester.backtest import run_backtest
+from rtb.tester.backtest import _reject_pending_namespace, run_backtest
 from rtb.tester.compile import compile_ea
 from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
+from rtb.tester.pending_registry import PendingRegistryAuthority
 from rtb.tester.report import parse_report
 
 __all__ = [
@@ -349,6 +355,213 @@ def _validated_authoring_deposit(deposit: float) -> float:
     return resolved
 
 
+@dataclass(frozen=True, slots=True)
+class _LimitedAdapter[T]:
+    """Explicit per-call policy; cloning never changes the captured native config."""
+
+    _run: Callable[[Path, AuthoringInputMap, TesterRunLimits], T]
+    limits: TesterRunLimits = DEFAULT_TESTER_RUN_LIMITS
+
+    def __call__(self, ex5_path: Path, inputs: AuthoringInputMap) -> T:
+        return self._run(ex5_path, inputs, self.limits)
+
+    def with_limits(self, limits: TesterRunLimits) -> _LimitedAdapter[T]:
+        if type(limits) is not TesterRunLimits:
+            raise GenerationConfigError("limits must be a canonical TesterRunLimits value")
+        return _LimitedAdapter(self._run, limits)
+
+
+_SMOKE_LOG_LIMIT = 8 * 1024 * 1024
+_SMOKE_ANCHOR_LIMIT = 4096
+
+
+def _bounded_smoke_log(path: Path, before=None, *, capture_limit_bytes=_SMOKE_LOG_LIMIT):
+    # Fixed local agent only; never follow an alias into another job/terminal.
+    for component in (path, path.parent, path.parent.parent, path.parent.parent.parent):
+        if component.is_symlink() or component.is_junction():
+            raise ValueError("aliased-log")
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            if before is None:
+                size = stat.st_size
+                head = stream.read(min(size, _SMOKE_ANCHOR_LIMIT))
+                stream.seek(max(0, size - _SMOKE_ANCHOR_LIMIT))
+                tail = stream.read(min(size, _SMOKE_ANCHOR_LIMIT))
+                if os.fstat(stream.fileno()).st_size != size:
+                    raise ValueError("changing-snapshot")
+                return (identity, size, head, tail)
+            old_identity, size, head, tail = before
+            if old_identity is not None and identity != old_identity:
+                raise ValueError("changed-log-identity")
+            if stat.st_size < size or stat.st_size - size > capture_limit_bytes:
+                raise ValueError("invalid-delta-size")
+            if stream.read(len(head)) != head:
+                raise ValueError("changed-prefix-anchor")
+            stream.seek(size - len(tail))
+            if stream.read(len(tail)) != tail:
+                raise ValueError("changed-tail-anchor")
+            stream.seek(size)
+            raw = stream.read(capture_limit_bytes + 1)
+            if len(raw) > capture_limit_bytes:
+                raise ValueError("oversized-delta")
+            return raw
+    except FileNotFoundError:
+        if before is not None:
+            if before[0] is not None:
+                raise ValueError("missing-old-log") from None
+            return b""
+        return (None, 0, b"", b"")
+
+
+def _smoke_log_snapshot(approved: ApprovedTarget) -> dict | None:
+    # Three closed date names cover a midnight rollover without inventorying logs.
+    today = datetime.now(UTC).date()
+    root = Path(approved.path).parent / "Tester/Agent-127.0.0.1-3000/logs"
+    try:
+        snapshots = {}
+        for offset in (-1, 0, 1):
+            path = root / f"{today + timedelta(days=offset):%Y%m%d}.log"
+            snapshots[path] = _bounded_smoke_log(path)
+        return snapshots
+    except (OSError, ValueError):
+        return None
+
+
+def _select_agent_payloads(delta, marker, own_starts=0, *, require_finish=False):
+    """Select one staged expert using the agent's existing execution markers.
+
+    This is cooperative run correlation, not authentication of concurrent writers.
+    Diagnostic capture additionally requires a complete start/finish pair per file;
+    split rollover runs refuse rather than claiming a partial capture is complete.
+    """
+    active = False
+    selected = []
+    for line in delta.splitlines():
+        normalized = line.replace("/", "\\").casefold()
+        start = re.search(
+            r"(?:^|[\t ])testing of (.+?) from .+ started with inputs:$", normalized)
+        finish = re.search(
+            r"(?:^|[\t ])test (.+?) on .+ thread finished$", normalized)
+        if start:
+            if ntpath.normcase(ntpath.normpath(start[1])) != marker:
+                raise ValueError("overlapping-execution")
+            own_starts += 1
+            if own_starts != 1:
+                raise ValueError("ambiguous-execution-marker")
+            active = True
+            continue
+        if finish:
+            if not active or ntpath.normcase(ntpath.normpath(finish[1])) != marker:
+                raise ValueError("unmatched-execution-finish")
+            active = False
+            continue
+        if "testing of " in normalized or "thread finished" in normalized:
+            raise ValueError("unrecognized-execution-boundary")
+        if "RTB|" in line:
+            if not active:
+                raise ValueError("unattributed-payload")
+            selected.append(line[line.index("RTB|"):])
+    if require_finish and active:
+        raise ValueError("unfinished-execution")
+    return selected, own_starts
+
+
+def _capture_smoke_diagnostics(
+    approved, expert, staged, report_path, before, binary_sha256,
+    *, limits: TesterRunLimits = DEFAULT_TESTER_RUN_LIMITS,
+):
+    """Observational delta evidence, not cryptographic proof of native execution.
+
+    Only RTB payloads leave the agent journal. A staged-expert start marker must
+    precede them; changed anchors/rotation and overlapping starts refuse.
+    Identity, size and old-offset prefix/tail samples are cooperative append
+    evidence, not a full historical digest: middle-only rewrites are undetectable.
+    Reads retain two 4096-byte anchors plus the selected bounded raw delta per file.
+    capture_limit_bytes bounds newly appended raw log bytes, not derived JSON:
+    escaping, parsed records and metadata may expand the serialized artifact.
+    Capture failures never alter the activity gate. No full journal is persisted.
+    """
+    result = {"status": "unavailable", "reason": "snapshot-unavailable"}
+    artifact = expert.parent.parent / ".rtb-verification/smoke-diagnostics.json"
+    try:
+        if before is None:
+            raise ValueError("snapshot-unavailable")
+        payloads, logs = [], []
+        marker = str(staged.relative_to(Path(approved.path).parent / "MQL5"))
+        marker = ntpath.normcase(ntpath.normpath(marker))
+        own_starts = 0
+        for path, snapshot in before.items():
+            identity, size, head, tail = snapshot
+            current = _bounded_smoke_log(
+                path, snapshot, capture_limit_bytes=limits.capture_limit_bytes)
+            if not current:
+                continue
+            sample = head or current
+            encoding = ("utf-16-le" if sample.startswith(b"\xff\xfe") else
+                        "utf-16-be" if sample.startswith(b"\xfe\xff") else
+                        "utf-16-le" if b"\x00" in sample[:256] else "utf-8-sig")
+            if encoding.startswith("utf-16") and (size % 2 or len(current) % 2):
+                raise ValueError("partial-utf16-boundary")
+            # Only the line ending is decoded: an anchor can begin inside a UTF-8 character.
+            newline = "\n".encode(encoding.replace("-sig", ""))
+            carriage = "\r".encode(encoding.replace("-sig", ""))
+            if size and not tail.endswith((newline, carriage)):
+                raise ValueError("partial-preimage-line")
+            delta = current.decode(encoding)
+            if not delta.endswith(("\n", "\r")):
+                raise ValueError("partial-delta-line")
+            selected, own_starts = _select_agent_payloads(delta, marker, own_starts)
+            if selected:
+                payloads.extend(selected)
+                logs.append({"path": str(path), "before_size": size,
+                             "before_identity": identity,
+                             "prefix_anchor_sha256": hashlib.sha256(head).hexdigest(),
+                             "old_tail_anchor_sha256": hashlib.sha256(tail).hexdigest(),
+                             "anchor_bytes": _SMOKE_ANCHOR_LIMIT,
+                             "historic_identity_proof": "sampled-anchors-only",
+                             "delta_sha256": hashlib.sha256(current).hexdigest()})
+        if not payloads:
+            raise ValueError("no-attributed-payloads")
+        raw = "\n".join(payloads) + "\n"
+        from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
+        from rtb.flow.verification import read_workspace_kernel_version
+
+        result = {"status": "captured", "logs": logs, "binary_sha256": binary_sha256,
+                  "workspace": str(expert.parent.parent), "job_path": str(report_path.parent),
+                  "staged_expert": str(staged), "payload_sha256":
+                  hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                  "record_count": len(payloads), "parse_status": "unavailable"}
+        if limits != DEFAULT_TESTER_RUN_LIMITS:
+            result["run_limits"] = asdict(limits)
+            result["capture_limit_basis"] = "new-appended-raw-log-bytes-per-file"
+        document = {"evidence": result, "payload": raw}
+        try:
+            records = parse_diagnostic_log(raw, expected_kernel_version=
+                                          read_workspace_kernel_version(expert.parent.parent))
+            signals = extract_signal_evals(records)
+            document["records"] = [dict(sequence=r.sequence, event=r.event,
+                                        fields=dict(r.fields)) for r in records]
+            document["signal_evals"] = [asdict(s) for s in signals]
+            result["parse_status"] = "parsed"
+            result["signal_eval_count"] = len(signals)
+            result["event_counts"] = {event: sum(r.event == event for r in records)
+                                      for event in sorted({r.event for r in records})}
+        except Exception:
+            result["parse_error"] = "diagnostic-parse-unavailable"
+        if artifact.is_symlink() or artifact.parent.is_symlink() or artifact.parent.is_junction():
+            raise ValueError("aliased-artifact")
+        encoded = json.dumps(document, default=str, ensure_ascii=True).encode("utf-8")
+        artifact.parent.mkdir(exist_ok=True)
+        artifact.write_bytes(encoded)
+        result = dict(result, artifact_path=str(artifact),
+                      artifact_sha256=hashlib.sha256(encoded).hexdigest())
+    except (OSError, ValueError, UnicodeError):
+        result = {"status": "unavailable", "reason": "capture-refused"}
+    return result
+
+
 def make_real_smoke_fn(
     approved: ApprovedTarget,
     *,
@@ -357,6 +570,7 @@ def make_real_smoke_fn(
     from_date: date,
     to_date: date,
     min_trades: int,
+    pending_registry_authority: PendingRegistryAuthority | None = None,
     deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
@@ -383,9 +597,21 @@ def make_real_smoke_fn(
         )
     resolved_deposit = _validated_authoring_deposit(deposit)
 
-    def _smoke(ex5_path: Path, inputs: AuthoringInputMap) -> SmokeReport:
+    def _smoke(
+        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits
+    ) -> SmokeReport:
+        _reject_pending_namespace(inputs)
+        custody = {}
+        if limits.timeout_seconds != DEFAULT_TESTER_RUN_LIMITS.timeout_seconds:
+            custody["timeout"] = limits.timeout_seconds
+        if pending_registry_authority is not None:
+            pending_registry_authority.recheck()
+            custody["pending_registry_authority"] = pending_registry_authority
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
+        capture = inputs.get("InpDiagnosticMode") is True
+        before = _smoke_log_snapshot(approved) if capture else None
+        binary_sha256 = hashlib.sha256(ex5_path.read_bytes()).hexdigest() if capture else None
         try:
             report_path = run_backtest(
                 approved,
@@ -396,6 +622,7 @@ def make_real_smoke_fn(
                 to_date=to_date,
                 inputs=inputs,
                 deposit=resolved_deposit,
+                **custody,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
@@ -411,9 +638,16 @@ def make_real_smoke_fn(
                 f"{min_trades}",
             )
         )
-        return SmokeReport(passed=passed, trades=trades, messages=messages)
+        diagnostics = None
+        if capture:
+            diagnostics = _capture_smoke_diagnostics(
+                approved, ex5_path, staged_ex5_path, report_path, before, binary_sha256,
+                limits=limits,
+            )
+        return SmokeReport(passed=passed, trades=trades, messages=messages,
+                           diagnostics=diagnostics)
 
-    return _smoke
+    return _LimitedAdapter(_smoke)
 
 
 # MT5 likely writes tester `Print()`/`PrintFormat()` output under
@@ -424,44 +658,16 @@ _DIAGNOSTIC_LOG_SUBDIR = ("Tester", "logs")
 _DIAGNOSTIC_LOG_DATE_FORMAT = "%Y%m%d"
 
 
-def _snapshot_log(log_path: Path) -> tuple[int, int, str] | None:
-    """#8 (round 3, cross-agent Judgment Day, parent-verification
-    follow-up -- W1's freshness predicate was unsound): returns
-    `(size, mtime_ns, content_sha256)` for `log_path`, or `None` if it
-    does not currently exist as a regular file. `st_mtime_ns` is used
-    (not the float-seconds `st_mtime` the original W1 fix compared)
-    because a rewrite that lands within the SAME timer-resolution tick as
-    the pre-run snapshot can leave `st_mtime`/`st_mtime_ns` UNCHANGED on
-    some filesystems/hosts -- confirmed on this host: a freshly-written
-    file's mtime compared strictly-greater-than its own pre-write
-    snapshot can be `False`. Size is snapshotted alongside it for exactly
-    that reason: a log that GREW is evidence of a rewrite even when mtime
-    granularity cannot prove one.
+def _snapshot_log(log_path: Path):
+    """Snapshot identity and two bounded anchors, never historical log content.
 
-    `content_sha256` is the THIRD field, and it answers a question size
-    and mtime together cannot: a file that grew was either APPENDED to
-    (the prefix survives, and only the tail is this run's) or REWRITTEN
-    longer (the prefix is gone, and all of it is this run's). Both look
-    identical to `current_size > previous_size`. Digesting the pre-run
-    content lets `diagnostic_log_text_for_this_run()` DISTINGUISH them by
-    checking whether the post-run prefix still hashes to this value,
-    rather than assuming whichever case happens to be more common. Note
-    the digest covers the whole pre-run file, so the comparison is
-    against `raw[:previous_size]` -- the region the pre-run file
-    occupied."""
-    if not log_path.is_file():
-        return None
+    Missing files have an explicit empty snapshot. Read failures propagate: an
+    unreadable preimage must not later masquerade as a newly created log.
+    """
     try:
-        # Size comes from the bytes actually hashed, never from a
-        # separate `stat()`: the two can disagree if the file changes
-        # between the calls, and the whole point of the digest is that it
-        # covers EXACTLY the first `size` bytes it is later compared
-        # against.
-        raw = log_path.read_bytes()
-        mtime_ns = log_path.stat().st_mtime_ns
-    except OSError:
-        return None
-    return (len(raw), mtime_ns, hashlib.sha256(raw).hexdigest())
+        return _bounded_smoke_log(log_path)
+    except (OSError, ValueError) as exc:
+        raise GenerationConfigError("diagnostic pre-run snapshot refused") from exc
 
 
 def _decode_diagnostic_log_bytes(raw: bytes, *, codec: str | None = None) -> str:
@@ -508,6 +714,8 @@ def _diagnostic_log_codec(raw: bytes) -> str:
         return "utf-16-be"
     if raw.startswith(codecs.BOM_UTF8):
         return "utf-8-sig"
+    if b"\x00" in raw[:256]:
+        return "utf-16-le"
     try:
         raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -515,17 +723,18 @@ def _diagnostic_log_codec(raw: bytes) -> str:
     return "utf-8"
 
 
-def _read_diagnostic_log_text(log_path: Path) -> str:
-    """Whole-file read -- kept as the behaviour for every case where the
-    entire file IS this run's own output (see
-    `diagnostic_log_text_for_this_run()`)."""
-    return _decode_diagnostic_log_bytes(log_path.read_bytes())
-
-
 def diagnostic_log_text_for_this_run(
-    log_path: Path, previous_snapshot: tuple[int, int, str] | None
+    log_path: Path, previous_snapshot, *, capture_limit_bytes: int = _SMOKE_LOG_LIMIT
 ) -> str | None:
-    """The diagnostic-log text THIS run produced at `log_path`, given the
+    """Read only a bounded append under exact file identity and sampled anchors.
+
+    Changed identity, rewritten/shrunk history, overflow and partial character
+    boundaries refuse. Missing or unchanged output returns None, never empty
+    successful evidence. Two 4096-byte anchors cannot detect middle-only rewrites
+    or attribute concurrent writers; the existing sequential guard still matters.
+
+    Historical whole-file algorithm (superseded by bounded append-only capture):
+    The diagnostic-log text THIS run produced at `log_path`, given the
     `(size, mtime_ns, content_sha256)` snapshot `_snapshot_log()` took
     BEFORE the run -- or `None` when the file cannot be correlated to
     this run at all (the caller then moves on to the next candidate
@@ -622,59 +831,27 @@ def diagnostic_log_text_for_this_run(
       UTF-8). That heuristic is inherited unchanged from the pre-existing
       whole-file read, not introduced here, and the real terminal's log
       is not in that shape (a live run parses 2112 records)."""
-    current_snapshot = _snapshot_log(log_path)
-    if current_snapshot is None:
-        return None
-    if previous_snapshot is None:
-        # #8: did not exist before the run -- unambiguously new.
-        return _read_diagnostic_log_text(log_path)
-
-    # CONTENT decides, not the metadata. `size`/`mtime_ns` are kept in
-    # the snapshot as diagnostics, but neither is consulted here: the
-    # digest strictly dominates both. Size cannot see an equal-length
-    # rewrite; mtime cannot see a rewrite that lands in the SAME
-    # timer-resolution tick, which `_snapshot_log()`'s own docstring
-    # records as CONFIRMED on this host. Gating on either therefore
-    # DISCARDED a run's genuine evidence in exactly the cases they are
-    # blind to -- an equal-size same-tick rewrite moved neither signal
-    # and was dropped as "not this run's". The digest sees all of them.
-    previous_size, _previous_mtime_ns, previous_digest = previous_snapshot
-    _current_size, _current_mtime_ns, current_digest = current_snapshot
-
-    if current_digest == previous_digest:
-        # Byte-identical to the pre-run file. Whether this run wrote
-        # nothing, or wrote content indistinguishable from what was
-        # already there, is UNDECIDABLE from the filesystem -- the bytes
-        # are the same either way, and no amount of metadata resolves it
-        # (see the residual disclosed below; do NOT restate this as
-        # "demonstrably an earlier run's", which the equal-content
-        # rewrite makes false).
-        #
-        # Refusing is the fail-closed direction, and the direction is the
-        # whole point: the permissive answer hands the parser bytes this
-        # run may not have produced, which is the silent verdict
-        # corruption this function exists to prevent. Refusing instead
-        # surfaces a LOUD `GenerationConfigError` at the caller.
-        return None
-
-    # The content changed, so this run did write here. The only remaining
-    # question is HOW MUCH of the file is its own.
-    raw = log_path.read_bytes()
-    # Re-derive from the bytes actually read rather than trusting the
-    # snapshot: the file can change between the two, and a shrink would
-    # make `previous_size` an out-of-range offset that silently yields an
-    # EMPTY tail -- evidence loss reported as success.
-    prefix_survived = (
-        len(raw) > previous_size
-        and hashlib.sha256(raw[:previous_size]).hexdigest() == previous_digest
-    )
-    if prefix_survived:
-        # APPEND: the pre-run content is still sitting in front, so only
-        # what follows it is this run's.
-        return _decode_diagnostic_log_bytes(raw[previous_size:], codec=_diagnostic_log_codec(raw))
-    # REWRITE: the pre-run content is not the prefix any more, so it is
-    # genuinely gone and all of the file is this run's own output.
-    return _decode_diagnostic_log_bytes(raw)
+    before = previous_snapshot if previous_snapshot is not None else (None, 0, b"", b"")
+    try:
+        raw = _bounded_smoke_log(log_path, before, capture_limit_bytes=capture_limit_bytes)
+        if not raw:
+            return None
+        _, size, head, tail = before
+        codec = _diagnostic_log_codec(head or raw)
+        if codec.startswith("utf-16") and (size % 2 or len(raw) % 2):
+            raise ValueError("partial-utf16-boundary")
+        newline = "\n".encode(codec.replace("-sig", ""))
+        carriage = "\r".encode(codec.replace("-sig", ""))
+        if size and not tail.endswith((newline, carriage)):
+            raise ValueError("partial-preimage-line")
+        text = _decode_diagnostic_log_bytes(raw, codec=codec)
+        if not text.endswith(("\n", "\r")):
+            raise ValueError("partial-delta-line")
+        return text
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise GenerationConfigError(
+            "diagnostic capture refused: incomplete or changed log"
+        ) from exc
 
 
 def make_real_diagnostic_fn(
@@ -684,6 +861,7 @@ def make_real_diagnostic_fn(
     period: str,
     from_date: date,
     to_date: date,
+    pending_registry_authority: PendingRegistryAuthority | None = None,
     deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
@@ -692,9 +870,12 @@ def make_real_diagnostic_fn(
     front`, Slice 3, design-slice3.md § "Real adapter seam") that runs a
     backtest with `InpDiagnosticMode` forced `True` via `rtb.tester.
     backtest.run_backtest(..., inputs=...)` UNCHANGED, then locates and
-    reads back whatever text MT5 wrote for that run's `Print()`/
-    `PrintFormat()` output.
+    reads bounded RTB payloads from the fixed local agent journal, never the
+    clipped terminal projection. UTC today +/- one day supplies candidate names;
+    exactly one staged-expert start/finish pair must own the returned payloads.
+    Snapshot anchors retain the helper's documented historical/concurrency limits.
 
+    Historical design notes (channel selection below is superseded):
     GATED, UNEXECUTED by any default test -- constructed solely by the
     one `@pytest.mark.real_terminal` test, same discipline as
     `make_real_compile_fn`/`make_real_smoke_fn`. The exact diagnostic
@@ -738,27 +919,22 @@ def make_real_diagnostic_fn(
 
     resolved_deposit = _validated_authoring_deposit(deposit)
 
-    def _diagnostic(ex5_path: Path, inputs: AuthoringInputMap) -> str:
+    def _diagnostic(
+        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits
+    ) -> str:
+        _reject_pending_namespace(inputs)
+        custody = {}
+        if limits.timeout_seconds != DEFAULT_TESTER_RUN_LIMITS.timeout_seconds:
+            custody["timeout"] = limits.timeout_seconds
+        if pending_registry_authority is not None:
+            pending_registry_authority.recheck()
+            custody["pending_registry_authority"] = pending_registry_authority
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
-        terminal_dir = Path(approved.path).parent
-        log_dir = terminal_dir.joinpath(*_DIAGNOSTIC_LOG_SUBDIR)
-        candidate_names = sorted(
-            (
-                current_date.strftime(_DIAGNOSTIC_LOG_DATE_FORMAT) + ".log"
-                for current_date in (from_date, to_date, date.today())
-            ),
-            reverse=True,
-        )
-        # #8: snapshot BEFORE the run -- see this function's own
-        # docstring, and `_snapshot_log()`'s own docstring, for the full
-        # rationale.
-        pre_run_snapshots: dict[str, tuple[int, int, str] | None] = {
-            candidate_name: _snapshot_log(log_dir / candidate_name)
-            for candidate_name in candidate_names
-        }
-
         try:
+            pre_run_snapshots = _smoke_log_snapshot(approved)
+            if pre_run_snapshots is None:
+                raise GenerationConfigError("diagnostic capture refused: snapshot unavailable")
             report_path = run_backtest(
                 approved,
                 staged_ex5_path,
@@ -768,45 +944,50 @@ def make_real_diagnostic_fn(
                 to_date=to_date,
                 inputs={**inputs, "InpDiagnosticMode": True},
                 deposit=resolved_deposit,
+                **custody,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
 
-        for candidate_name in candidate_names:
-            # Correlation AND attribution both live in the helper -- see
-            # its docstring for why returning the whole file on the
-            # "grew" branch was a defect, not a simplification.
-            text = diagnostic_log_text_for_this_run(
-                log_dir / candidate_name, pre_run_snapshots[candidate_name]
+        selected, own_starts = [], 0
+        marker = ntpath.normcase(ntpath.normpath(str(staged_ex5_path.relative_to(
+            Path(approved.path).parent / "MQL5"))))
+        for path, snapshot in pre_run_snapshots.items():
+            delta = diagnostic_log_text_for_this_run(
+                path, snapshot, capture_limit_bytes=limits.capture_limit_bytes)
+            if delta is not None:
+                try:
+                    payloads, own_starts = _select_agent_payloads(
+                        delta, marker, own_starts, require_finish=True)
+                except ValueError as exc:
+                    raise GenerationConfigError(
+                        "diagnostic capture refused: ambiguous or incomplete agent run"
+                    ) from exc
+                selected.extend(payloads)
+        if selected and own_starts == 1:
+            text = "\n".join(selected) + "\n"
+            # The report is parsed ONLY when a sink was supplied.
+            # This adapter's contract is to return log TEXT, and
+            # parsing a report it does not otherwise need would add a
+            # failure mode to the diagnostic path for every caller
+            # that generates no report.
+            _emit_operator_report(
+                None,
+                report_sink,
+                report_identity,
+                stage="diagnostic",
+                report_path=report_path,
+                journal_text=text,
+                design_root=Path(ex5_path).parent.parent,
             )
-            if text is not None:
-                # The report is parsed ONLY when a sink was supplied.
-                # This adapter's contract is to return log TEXT, and
-                # parsing a report it does not otherwise need would add a
-                # failure mode to the diagnostic path for every caller
-                # that generates no report.
-                _emit_operator_report(
-                    None,
-                    report_sink,
-                    report_identity,
-                    stage="diagnostic",
-                    report_path=report_path,
-                    journal_text=text,
-                    design_root=Path(ex5_path).parent.parent,
-                )
-                return text
+            return text
         raise GenerationConfigError(
-            f"no diagnostic-mode tester log found under {log_dir} for any of "
-            f"{candidate_names!r} whose evidence could be ATTRIBUTED to THIS run (#8: "
-            "pre-run (size, mtime_ns, content_sha256) snapshot -- none was newly created, "
-            "grown with a surviving prefix, or rewritten to different content; an mtime "
-            "that moved without the content changing is a metadata-only touch and is not "
-            "this run's output) -- the real diagnostic-log source location is an unverified "
-            "Open Question (design-slice3.md); this adapter's guess did not resolve against "
-            "this real terminal, or only a stale pre-existing log was found."
+            "no diagnostic agent payloads attributed to THIS run: fixed local agent "
+            "requires a bounded append and unique staged-expert start/finish pair; "
+            "missing, stale or metadata-only output grants no evidence"
         )
 
-    return _diagnostic
+    return _LimitedAdapter(_diagnostic)
 
 
 def _emit_operator_report(

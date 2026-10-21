@@ -27,6 +27,68 @@ from rtb.storage.campaigns import CampaignRobustnessConfigRecord
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 
+DEFAULT_M1_TESTER_TIMEOUT_SECONDS = 300.0
+"""Default bound, in seconds, for one ordinary Model1 tester dispatch.
+
+Mirrors `rtb.tester.backtest.run_backtest()`'s own `timeout` default and
+`rtb.flow.run_limits.DEFAULT_TESTER_TIMEOUT_SECONDS`. Declared locally:
+`rtb.pipeline_config` is imported by `rtb.api`, which must never eagerly
+import `rtb.orchestrator`, `rtb.tester` or `rtb.flow`, and the mirror is
+pinned equal by a test rather than by an import.
+"""
+
+MAX_M1_TESTER_TIMEOUT_SECONDS = 3600.0
+"""Inclusive upper bound; mirrors `rtb.flow.run_limits.MAX_TESTER_TIMEOUT_SECONDS`."""
+
+
+def validate_m1_tester_timeout_seconds(value: object) -> float:
+    """Fail-closed validation of the optional ordinary-M1 tester bound.
+
+    Pure: stdlib only, no `rtb` import, so this module's import graph (and
+    therefore `rtb.api`'s) is unchanged. `bool` is refused explicitly
+    because it is an `int` subclass; `None`, `str`, every other type, a
+    non-finite value (`0 < nan <= 3600` is `False`), a non-positive value
+    and anything above `MAX_M1_TESTER_TIMEOUT_SECONDS` are all refused. An
+    accepted `int` is normalized to `float`.
+
+    The range is judged on the RAW value, before any conversion: converting
+    first raised `OverflowError` for a huge Python/JSON integer and escaped
+    this closed refusal. `int`/`float` comparison is exact in Python, so the
+    bound is lossless either way, and `0 < value <= 3600` still excludes
+    `NaN`, both infinities, zero/negative values and huge magnitudes of
+    either sign -- all of them as the same `ValueError`.
+    """
+    message = (
+        "pipeline profile m1_tester_timeout_seconds must be an int or float in "
+        f"(0, {MAX_M1_TESTER_TIMEOUT_SECONDS}], got {value!r}"
+    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(message)
+    if not (0 < value <= MAX_M1_TESTER_TIMEOUT_SECONDS):
+        raise ValueError(message)
+    return float(value)
+
+
+def validate_stop_after_in_sample(value: object) -> bool:
+    """Fail-closed exact-`bool` validation of the optional IS-only checkpoint.
+
+    Declared locally, like `validate_m1_tester_timeout_seconds()` above and
+    for the same reason: this module's import graph (and therefore
+    `rtb.api`'s) must stay free of `rtb.orchestrator`, so the check cannot
+    borrow `rtb.orchestrator.models._require_stop_after_in_sample()`. The
+    two are pinned equal by a test rather than by an import.
+
+    ONLY the two booleans are accepted. `0`, `1`, `None`, `"true"`, floats,
+    objects and lists are all refused rather than coerced, because JSON
+    `true` and JSON `1` are different declarations and a stopped drive is
+    an operator checkpoint, not a truthiness accident.
+    """
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"pipeline profile stop_after_in_sample must be a bool, got {value!r}"
+        )
+    return value
+
 
 @dataclass(frozen=True, slots=True)
 class PipelineProfile:
@@ -39,6 +101,18 @@ class PipelineProfile:
     oos_criterion_name: str
     oos_promotion_policy_name: str | None = None
     execution_fidelity: ExecutionFidelityPolicy = field(default_factory=default_execution_fidelity)
+    m1_tester_timeout_seconds: float = DEFAULT_M1_TESTER_TIMEOUT_SECONDS
+    """Per-dispatch ordinary-M1 tester bound; see `validate_m1_tester_timeout_seconds`."""
+    stop_after_in_sample: bool = False
+    """Operator checkpoint: stop the canonical drive at persisted `BACKTESTED`.
+
+    `False` (omitted, or explicitly `false`) preserves the normal pipeline.
+    `True` makes `run_candidate_pipeline()` pause BEFORE optimization and
+    every downstream stage under `OPERATOR_DECISION_REQUIRED`; the in-sample
+    measurement already persisted is kept as evidence, never reinterpreted
+    as rejection, approval or budget exhaustion. See
+    `rtb.orchestrator.models.PipelineConfigs.stop_after_in_sample`.
+    """
 
     def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
         return (
@@ -64,6 +138,8 @@ class PipelineProfile:
             oos_criterion=default_oos_criterion,
             oos_promotion_policy=self.to_oos_promotion_policy(),
             execution_fidelity=self.execution_fidelity,
+            m1_tester_timeout_seconds=self.m1_tester_timeout_seconds,
+            stop_after_in_sample=self.stop_after_in_sample,
         )
 
 
@@ -108,8 +184,10 @@ def load_profile_document(path: Path) -> LoadedPipelineProfile:
     required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
     allowed = required | {
         "execution_fidelity",
+        "m1_tester_timeout_seconds",
         "oos_criterion",
         "oos_promotion_policy",
+        "stop_after_in_sample",
         "true_walk_forward",
     }
     if missing := required - set(document):
@@ -161,6 +239,14 @@ def load_profile_document(path: Path) -> LoadedPipelineProfile:
             oos_criterion_name=oos_criterion_name,
             oos_promotion_policy_name=oos_promotion_policy_name,
             execution_fidelity=execution_fidelity,
+            m1_tester_timeout_seconds=validate_m1_tester_timeout_seconds(
+                document.get(
+                    "m1_tester_timeout_seconds", DEFAULT_M1_TESTER_TIMEOUT_SECONDS
+                )
+            ),
+            stop_after_in_sample=validate_stop_after_in_sample(
+                document.get("stop_after_in_sample", False)
+            ),
         ),
         sha256=hashlib.sha256(raw).hexdigest(),
     )
@@ -189,10 +275,14 @@ def profile_matches(profile: PipelineProfile, record: CampaignRobustnessConfigRe
 
 
 __all__ = [
+    "DEFAULT_M1_TESTER_TIMEOUT_SECONDS",
     "LoadedPipelineProfile",
+    "MAX_M1_TESTER_TIMEOUT_SECONDS",
     "PipelineProfile",
     "SmokeProfile",
     "load_profile",
     "load_profile_document",
     "profile_matches",
+    "validate_m1_tester_timeout_seconds",
+    "validate_stop_after_in_sample",
 ]

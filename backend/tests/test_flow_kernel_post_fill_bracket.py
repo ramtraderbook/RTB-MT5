@@ -373,7 +373,11 @@ class TestPostFillBracketSourceContract:
             "ticket=%I64u;modified=%s;retcode=%u",
         )
         assert not [item for item in required if item not in text]
-        body = text[text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :]
+        # Assertions concern the bracket transaction, not later independent wrappers.
+        body = text[
+            text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :
+            text.index("struct STradeStopSnapshot")
+        ]
         assert "Trade_SnapshotOwnTickets" not in body
         assert "Trade_FindExactNewOwnPosition" not in body
         assert "POSITION_VOLUME" not in body

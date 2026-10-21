@@ -330,6 +330,7 @@ class TestNoGenericDispatchEntryPoint:
         self, fake_mt5, authoring_context, verification_context
     ) -> None:
         known_tool_names = {
+            "grant_post_mint_validation",
             "read_account",
             "read_history",
             "read_market",
@@ -514,6 +515,7 @@ class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:
         )
 
         expected = {
+            "grant_post_mint_validation",
             "read_account",
             "read_history",
             "read_market",

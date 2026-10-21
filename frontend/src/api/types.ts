@@ -774,6 +774,37 @@ export interface StrategyLibraryStrategyResponse {
   created_at_utc: string | null;
   versions: StrategyLibraryVersionResponse[];
   pending_registrations: StrategyLibraryPendingResponse[];
+  /** Canonical origin identity (`64` lowercase hex characters) of the source
+   * this strategy was read from, or `null` for the primary origin.
+   *
+   * OPTIONAL because a response from a server that does not select sources
+   * predates the field. Absence states nothing about an origin and is never
+   * normalised into one: a caller that needs an origin identity must treat an
+   * absent value as unknown, not as primary. */
+  origin_key?: string | null;
+}
+
+/** One declared origin whose results could not be read.
+ *
+ * `origin_key` is the canonical identity of the origin that failed, or `null`
+ * when the failure is about the catalogue as a whole (a legacy server with no
+ * source health at all). `reason` is the backend's own cause vocabulary and is
+ * deliberately NOT enumerated here: a new cause is not a client-side outage. */
+export interface StrategyLibraryUnavailableOriginResponse {
+  origin_key: string | null;
+  reason: string;
+}
+
+/** `GET /strategy-library?include_sources=true`.
+ *
+ * A CANONICAL envelope, never a bare array. `partial` is the catalogue's own
+ * completeness claim, and `unavailable_origins` names every origin that could
+ * not be read; a strategy absent from the list has NOT been proven healthy.
+ * Only `partial: false` with an empty list means nothing was missing. */
+export interface StrategyLibraryCatalogueResponse {
+  strategies: StrategyLibraryStrategyResponse[];
+  unavailable_origins: StrategyLibraryUnavailableOriginResponse[];
+  partial: boolean;
 }
 
 export interface StrategyLibraryEvidenceResponse {
@@ -856,6 +887,10 @@ export interface StrategyLibraryReusePreviewRequest {
   requested_capital: number;
   inputs_json: string;
   evaluation_windows_json: string;
+  /** Origin selector. `undefined`/`null` are the ONLY absent forms; a present
+   * value is forwarded verbatim so the backend refuses an unusable selector
+   * rather than this client previewing the primary origin instead. */
+  origin_key?: string | null;
 }
 
 export interface AuditResultResponse {

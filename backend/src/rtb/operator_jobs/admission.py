@@ -263,6 +263,26 @@ def admit_candidate_drive(
     _require_detached_terminal(terminal.path)
     try:
             with transaction(conn):
+                if request.mission_id is not None:
+                    from rtb.storage.missions import MissionRepository
+
+                    try:
+                        mission = MissionRepository(conn).get(request.mission_id)
+                        binding = conn.execute(
+                            "SELECT 1 FROM unattended_mission_campaign_bindings "
+                            "WHERE mission_id=? AND campaign_id=?",
+                            (request.mission_id, campaign.id),
+                        ).fetchone()
+                        expiry = datetime.fromisoformat(
+                            mission.expires_at_utc.replace("Z", "+00:00")
+                        )
+                        if binding is None or expiry.tzinfo != UTC or expiry <= datetime.now(UTC):
+                            raise ValueError("mission expiry or binding is invalid")
+                    except (KeyError, TypeError, AttributeError, ValueError) as error:
+                        raise ValueError("mission expiry or binding is invalid") from error
+                    deadline = min(
+                        datetime.fromisoformat(deadline.replace("Z", "+00:00")), expiry,
+                    ).isoformat().replace("+00:00", "Z")
                 job = repository.create(kind="drive", candidate_public_id=candidate.candidate_id, campaign_public_id=campaign.campaign_id, terminal_id=terminal.id, arguments=arguments, action="drive", intent_sha256=intent, idempotency_key=request.idempotency_key, deadline_at_utc=deadline, _commit=False)  # noqa: E501
                 OperatorWatchdogRepository(conn).ensure_admission_policy(
                     job.id, deadline_at_utc=deadline

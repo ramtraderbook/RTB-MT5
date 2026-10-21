@@ -629,6 +629,39 @@ class TestVerifyStatic:
 
 
 class TestVerifySmoke:
+    @pytest.mark.parametrize("diagnostic", [False, True])
+    def test_diagnostic_input_is_explicit(
+        self, conn: sqlite3.Connection, tmp_path: Path, diagnostic: bool
+    ) -> None:
+        design = _design(strategy_id="vsm-flag-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-flag-01")
+        _write_fake_ex5(tmp_path, "design-vsm-flag-01", design.strategy_id)
+        captured = []
+
+        def smoke(_path, inputs):
+            captured.append(inputs["InpDiagnosticMode"])
+            return SmokeReport(passed=False, trades=0,
+                               diagnostics={"status": "captured", "record_count": 2})
+
+        result = verify_smoke(
+            _verification_workspace(conn, tmp_path), _make_deps(smoke_fn=smoke),
+            design_id="design-vsm-flag-01", diagnostic=diagnostic,
+        )
+        assert captured == [diagnostic]
+        assert result["passed"] is False
+        if diagnostic:
+            assert result["diagnostics"] == {"status": "captured", "record_count": 2}
+        else:
+            assert "diagnostics" not in result
+
+    @pytest.mark.parametrize("diagnostic", [None, 0, 1, "true"])
+    def test_diagnostic_refuses_non_boolean(self, conn, tmp_path, diagnostic) -> None:
+        with pytest.raises(ValueError, match="diagnostic must be a boolean"):
+            verify_smoke(
+                _verification_workspace(conn, tmp_path), _make_deps(),
+                design_id="absent", diagnostic=diagnostic,
+            )
+
     def test_ex5_present_returns_smoke_data(self, conn: sqlite3.Connection, tmp_path: Path) -> None:
         design = _design(strategy_id="vsm-happy-01")
         _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-happy-01")

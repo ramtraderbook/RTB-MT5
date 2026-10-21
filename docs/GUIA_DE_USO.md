@@ -368,6 +368,26 @@ transition calendar differs from the broker rule.
 El LLM debe validar fechas, aislamiento OOS, ejes acotados, costos, identidad de
 terminal/símbolo, estructura del pipeline y coincidencia con el pin de campaña.
 
+#### Tiempo máximo del tester M1 (opcional)
+
+El documento JSON del pipeline puede declarar `m1_tester_timeout_seconds` en el
+nivel superior. Es un límite operativo para cada ejecución ordinaria del tester
+en Model1: smoke, in-sample completo, optimización heredada, sensibilidad y
+walk-forward clásico.
+
+- Valor por omisión: `300` segundos.
+- Se aceptan valores numéricos, finitos, mayores que `0` y menores o iguales que
+  `3600`. Se rechazan `null`, booleanos, texto, `0`, negativos, `NaN`, infinito y
+  cualquier valor por encima del máximo; el rechazo ocurre al cargar el archivo,
+  antes de despachar el tester.
+- Ejemplo: `"m1_tester_timeout_seconds": 900`.
+
+No altera criterios económicos, el código del EA ni ningún permiso, y no es
+autoridad de ejecución. No aplica a la revalidación decisiva ni al OOS final en
+Model4, ni a los tiempos de arranque, terminación o limpieza de los runners
+profesionales, y no extiende un deadline de job o de misión ya fijado. Omitir el
+campo conserva el comportamiento anterior.
+
 ```text
 Prepara una campaña profesional. Genera archivos nuevos para perfil, campaña y
 pipeline; no asumas que config/pipeline.json o config/pipeline-h4.json existen.
@@ -534,6 +554,26 @@ admitida, perfil, capital, inputs y ventanas declaradas. La lista, el detalle y 
 vista previa son de solo lectura. Si la compatibilidad resulta ejecutable, copie la
 instrucción de preparación que presenta la vista; no descarga código ni EX5.
 
+### Catálogo automático de orígenes
+
+El catálogo automático por origen pertenece al horizonte de este documento y aún
+no está visible en la interfaz. Cuando lo esté, `/strategies` reunirá el origen
+primario y los catálogos externos aislados, cada uno consultado en modo de solo
+lectura; no se copian filas entre bases de datos ni se ejecutan migraciones sobre
+ellas.
+
+Una versión pendiente de publicación aparece como registro pendiente: es
+visibilidad del trámite y no constituye aprobación técnica ni económica.
+
+Si el servidor informa orígenes ilegibles, la lista advierte que puede estar
+incompleta y evita afirmar que no existen estrategias. Si no informa estado de
+origen alguno, la completitud del catálogo es desconocida, no completa.
+
+El detalle de una versión de origen externo es de solo lectura y no consulta los
+perfiles locales: la reutilización desde ese origen no está soportada. El detalle
+muestra únicamente digests; la fuente original y el binario EX5 no se sirven ni se
+descargan.
+
 La autorización debe confirmar la interpretación exacta del objetivo AUDCAD/H1
 (identificador y revisión) antes de cualquier preparación o ejecución. Se conserva
 el mismo algoritmo y los bytes originales de la fuente: no se reescribe ni adapta
@@ -587,8 +627,15 @@ ya tuvo éxito pero falló la publicación del catálogo, conserve el resultado 
 y reintente solo el registro/proyección idempotente (`register_strategy_version`);
 no vuelva a mintear ni a ejecutar backtests para reparar el catálogo. Si la
 evidencia de smoke original quedó obsoleta por la instrumentación del mint ligado
-al perfil, ejecute la compilación y el smoke post-mint por la vía nativa sancionada
-**para ese sujeto original** y luego reintente su publicación. La evaluación
+al perfil y ya existen el binario recién minteado y su receipt válidos, use
+**ese sujeto original exacto**, sin recompilar, para el smoke post-mint por la vía
+nativa sancionada y luego reintente su publicación. Si falta o está alterado un
+artefacto, deténgase: no lo reconstruya. Una misión vencida o con presupuesto
+agotado requiere una autorización independiente y limitada para un único smoke;
+no modifica el presupuesto anterior ni autoriza compilar, mintear, Model4 u OOS.
+La creación de esa autorización y su ejecución requieren permiso operativo
+explícito; esta guía no lo concede. Consulte
+[la guía de validación post-mint](POST_MINT_VALIDATION.md). La evaluación
 reutilizada tiene verificaciones propias y un enlace a la versión, no publica
 otra versión ni hereda esa evidencia. Un paquete solo puede estar disponible
 tras `APPROVED_FOR_DEMO` de ese objetivo y la exportación existente; `/packages`

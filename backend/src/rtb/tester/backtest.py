@@ -30,8 +30,8 @@ Given `approved`, this function:
 2. Relativizes `ex5_path` against the terminal's own `MQL5\\Experts`
    directory (see "Real-terminal compatibility fixes").
 3. Builds a `config_gen.BacktestConfig` and writes a tester-section-only
-   `.ini` (`config_gen.write_tester_ini()`) into the job directory. If
-   EA `inputs` were given, also writes a `.set` file
+   `.ini` (`config_gen.write_tester_ini()`) into the job directory.
+   Writes a `.set` with ordinary EA inputs and the program-owned namespace
    (`config_gen.write_ea_set_file()`) — see "EA inputs (`.set`) wiring"
    below for WHERE, which is NOT the job directory.
 4. Calls `process.launch(approved, args=["/config:<ini>"], ...)`.
@@ -137,16 +137,19 @@ job's own working directory. A prior version of this module wrote a
 `ExpertParameters=` at all, so every backtest silently ran with
 compiled EA defaults regardless of `inputs=`.
 
-When `inputs` is non-empty, `run_backtest()` now writes the `.set` file
+For every run, `run_backtest()` writes the `.set` file
 to `<terminal_dir>/MQL5/Profiles/Tester/<unique_name>.set` (parents
 created as needed; `<unique_name>` is a fresh `rtb_<uuid8>` per run, so
 concurrent runs against the same terminal can never collide) and sets
 `BacktestConfig.expert_parameters` to that bare filename, so
 `config_gen._build_tester_ini_lines()` emits the `ExpertParameters=`
-line. When `inputs` is empty (the common case), NEITHER the
-`ExpertParameters=` line NOR any `.set` file is written — input-less
-runs are byte-for-byte unchanged from before this fix. After the run
-(success or failure), the written `Profiles\\Tester` `.set` file is
+line. Every run now writes a `.set`, even with empty ordinary inputs,
+to inject the program-owned `InpRTBPendingNamespace`. It binds the job's
+resolved path, encoded ordinary inputs, effective tester configuration and
+expert digest; scratch report/set filenames do not affect it. Caller
+substitution is refused before artifacts or dispatch. Nonkernel experts may
+ignore this input. This is not attestation and changes no receipt identity.
+After the run (success or failure), the written `Profiles\\Tester` `.set` file is
 best-effort deleted (`unlink(missing_ok=True)`, same discipline as the
 report-artifact cleanup above) — it is scratch state for a single run,
 not something that should accumulate in the terminal's own directory.
@@ -181,7 +184,12 @@ from rtb.tester.attestation import (
     extract_attestation_frames,
         reconstruct_owned_attestation,
 )
-from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
+from rtb.tester.config_gen import (
+    BacktestConfig,
+    _build_tester_ini_lines,
+    write_ea_set_file,
+    write_tester_ini,
+)
 from rtb.tester.errors import (
     BacktestError,
     BacktestJournalSealError,
@@ -198,6 +206,7 @@ from rtb.tester.guard import (
     assert_write_destination_approved,
     resolve_research_prefix,
 )
+from rtb.tester.pending_registry import PendingRegistryAuthority, PendingRegistryRefusal
 from rtb.tester.profile import TesterExecutionProfile
 from rtb.tester.receipt import (
     DatasetAttestation,
@@ -275,6 +284,62 @@ _EXPERTS_SUBDIR = Path("MQL5") / "Experts"
 # MT5 at all — `ExpertParameters=` was never emitted in the `.ini` in
 # the first place, so every EA `inputs=` value was silently ignored.
 _PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
+_PENDING_NAMESPACE_INPUT = "InpRTBPendingNamespace"
+
+
+def _reject_pending_namespace(inputs: object) -> None:
+    if isinstance(inputs, Mapping) and any(key in inputs for key in (
+        _PENDING_NAMESPACE_INPUT, "InpRTBPendingCommonRoot", "InpRTBPendingProfileSha256",
+    )):
+        raise BacktestError("caller attempted to substitute program-owned pending namespace")
+
+
+def _bind_profile_pending_authority(profile: TesterExecutionProfile, kwargs: dict) -> None:
+    supplied = kwargs.get("pending_registry_authority")
+    if supplied is not None:
+        if not isinstance(supplied, PendingRegistryAuthority):
+            raise PendingRegistryRefusal("pending authority must be profile-derived")
+        supplied.require_profile(profile)
+    else:
+        # Existing no-root custom boundary seams remain unchanged. Any present
+        # root still requires the actual validated typed profile, never a duck
+        # typed object or caller root string.
+        if getattr(profile, "commondata_path", None) is None:
+            return
+        supplied = PendingRegistryAuthority.from_profile(profile)
+        if supplied is not None:
+            kwargs["pending_registry_authority"] = supplied
+
+
+def _inject_pending_namespace(
+    path: Path, *, config: BacktestConfig, job_dir: Path, ex5_path: str | Path,
+) -> str:
+    """Bind encoded inputs and effective configuration, excluding scratch filenames.
+
+    Use the existing writers' encoding rather than imposing JSON-compatible EA
+    value types. Hashing is scope separation, not proof of EA/file persistence.
+    """
+    encoded = path.read_bytes()
+    # Only the writer's physical CRLF separates inputs. Unicode line/paragraph
+    # separators are permitted value bytes, not delimiters: splitlines() would
+    # erase their distinction and grant different configurations the same scope.
+    text = encoded.decode("utf-16-le").removeprefix("\ufeff")
+    lines = text.removesuffix("\r\n").split("\r\n") if text else []
+    configuration = [
+        line for line in _build_tester_ini_lines(config)
+        if not line.startswith(("Report=", "ExpertParameters="))
+    ]
+    payload = json.dumps(
+        {"domain": "rtb.pending-namespace.v1", "job": str(job_dir.resolve()),
+         "configuration": configuration, "inputs": sorted(lines),
+         "expert_sha256": hash_report(str(ex5_path))},
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    namespace = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # Empty ordinary inputs have no BOM; non-empty inputs already have it.
+    prefix = encoded or "\ufeff".encode("utf-16-le")
+    path.write_bytes(prefix + f"{_PENDING_NAMESPACE_INPUT}={namespace}\r\n".encode("utf-16-le"))
+    return namespace
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,6 +501,8 @@ def execute_attested_backtest(
     inferring consumption from a stable cache pin.
     """
     inputs = kwargs.get("inputs", {})
+    _reject_pending_namespace(inputs)
+    _bind_profile_pending_authority(profile, kwargs)
     pre = _pre_run_snapshot or dataset_probe("pre")
     pre_run_sha256, requested_parameters_json = _prepare_attested_request(
         ex5_path,
@@ -615,6 +682,9 @@ def execute_attested_diagnostic_backtest(
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Capture and bind the exact log append produced by one tester runner call."""
+    _reject_pending_namespace(kwargs.get("inputs"))
+    if "profile" in kwargs:
+        _bind_profile_pending_authority(kwargs["profile"], kwargs)
     runner = tester_runner or run_backtest
     if independent_observer is not None and (
         not isinstance(attestation_attempt_id, str) or not attestation_attempt_id
@@ -829,6 +899,8 @@ def run_attested_backtest(
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Own one attempt lifecycle around the ledger-free execution primitive."""
+    _reject_pending_namespace(kwargs.get("inputs"))
+    _bind_profile_pending_authority(profile, kwargs)
     if decisive:
         profile.require_decisive()
     pre = dataset_probe("pre")
@@ -1063,6 +1135,7 @@ def run_backtest(
     timeout: float = 300,
     portable: bool = True,
     report_wait_seconds: float = DEFAULT_REPORT_WAIT_SECONDS,
+    pending_registry_authority: PendingRegistryAuthority | None = None,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -1111,14 +1184,14 @@ def run_backtest(
     approved against (change `tester-single-research-boundary`, raised
     HERE, before any write or spawn); the per-run `.set` destination
     resolves outside that boundary (`assert_write_destination_approved`,
-    immediately before the write -- reached ONLY when `inputs` is
-    non-empty, since a run with no inputs writes no `.set` at all); and
+    immediately before every run's `.set` write); and
     the spawn-time realpath re-check inside `launch()`.
 
     See this module's docstring, "Real-terminal compatibility fixes",
     for the `Expert=` relativization, report-location resolution, and
     absolute-path details.
     """
+    _reject_pending_namespace(inputs)
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
             "run_backtest() requires a guard.ApprovedTarget, got "
@@ -1134,6 +1207,11 @@ def run_backtest(
     # here on `research_prefix` IS the token's own, and a caller argument
     # naming a different boundary has already been refused.
     research_prefix = resolve_research_prefix(approved, research_prefix)
+
+    if pending_registry_authority is not None:
+        if not isinstance(pending_registry_authority, PendingRegistryAuthority):
+            raise PendingRegistryRefusal("pending authority must be profile-derived")
+        pending_registry_authority.recheck()
 
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -1183,19 +1261,20 @@ def run_backtest(
 
     ini_path = job_dir / _INI_FILENAME
 
-    # F1: EA inputs (`.set`) wiring — see this module's docstring, "EA
-    # inputs (`.set`) wiring", for the full rationale. Only written (and
-    # only referenced from the `.ini` via `expert_parameters`) when
-    # `inputs` is genuinely non-empty, so an input-less run's generated
-    # `.ini` is byte-for-byte unchanged from before this fix.
-    effective_inputs = inputs or {}
+    # Keep ordinary caller inputs untouched. Every run needs the kernel's
+    # namespace through the same existing ExpertParameters channel.
+    effective_inputs = dict(inputs or {})
+    if pending_registry_authority is not None:
+        effective_inputs.update({
+            "InpRTBPendingCommonRoot": str(pending_registry_authority.root),
+            "InpRTBPendingProfileSha256": pending_registry_authority.profile_sha256,
+        })
     profile_set_path: Path | None = None
     expert_parameters: str | None = None
-    if effective_inputs:
-        set_basename = f"rtb_{uuid.uuid4().hex[:8]}"
-        profiles_tester_dir = terminal_dir / _PROFILES_TESTER_SUBDIR
-        profile_set_path = profiles_tester_dir / f"{set_basename}.set"
-        expert_parameters = f"{set_basename}.set"
+    set_basename = f"rtb_{uuid.uuid4().hex[:8]}"
+    profiles_tester_dir = terminal_dir / _PROFILES_TESTER_SUBDIR
+    profile_set_path = profiles_tester_dir / f"{set_basename}.set"
+    expert_parameters = f"{set_basename}.set"
 
     try:
         try:
@@ -1246,6 +1325,11 @@ def run_backtest(
                 assert_write_destination_approved(profile_set_path, approved)
                 profile_set_path.parent.mkdir(parents=True, exist_ok=True)
                 write_ea_set_file(effective_inputs, profile_set_path)
+                namespace = _inject_pending_namespace(
+                    profile_set_path, config=config, job_dir=job_dir, ex5_path=ex5_path,
+                )
+                if pending_registry_authority is not None:
+                    pending_registry_authority.provision(namespace, job_dir)
         except (ConfigError, ValueError) as exc:
             # F5: `BacktestConfig(...)`/`write_tester_ini()`/
             # `write_ea_set_file()` can raise `ConfigError` (CRLF/injection,

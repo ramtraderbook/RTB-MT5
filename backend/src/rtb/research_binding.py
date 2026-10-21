@@ -263,13 +263,13 @@ def merge_into(args: object, binding: ActiveBinding) -> tuple[str, ...]:
     return tuple(taken)
 
 
-DEFAULT_MIN_TRADES = 30
-"""The smoke adapter's trade floor when nothing else declares one.
+DEFAULT_MIN_TRADES = 1
+"""The mechanical smoke liveness floor when nothing else declares one.
 
-A real default rather than a guess: it is the value every existing
-`.mcp.json` on this machine carried, and it is a property of the SMOKE
-GATE rather than of the campaign -- which is why the campaign is not
-asked for it.
+Matches the existing orchestrator smoke default: one trade is liveness
+evidence, not a sufficient statistical sample or semantic verification.
+Explicit caller values are preserved; existing binding files are not migrated.
+Research and sample-size criteria remain independent of this technical default.
 """
 
 

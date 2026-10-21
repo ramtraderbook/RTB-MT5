@@ -306,6 +306,8 @@ def capture_profile(
     budget_us = capture_budget_microseconds(timeout)
     if not actor or actor.strip() != actor:
         raise CaptureBlocked("actor must be non-empty and have no surrounding whitespace")
+    if "commondata_path" in declarations:
+        raise CaptureBlocked("commondata_path must be observed, never declared")
     corrections = declarations.get("observed_corrections", {})
     if not isinstance(corrections, Mapping) or not corrections.keys() <= _OBSERVED:
         raise CaptureBlocked("observed_corrections must contain only observed profile fields")
@@ -567,7 +569,14 @@ def _observe_terminal(
         contract = mt5.symbol_info(symbol)
         if None in (account, terminal, contract):
             raise CaptureBlocked("MetaTrader5 profile observation is incomplete")
-        return {
+        # terminal_info exposes this optional native field. Never derive it from
+        # environment/declared paths; older SDK objects may omit it entirely.
+        root = getattr(terminal, "commondata_path", None)
+        if root is not None and not isinstance(root, str):
+            raise CaptureBlocked("native commondata_path must be text")
+        if isinstance(root, str) and root and root.strip() != root:
+            raise CaptureBlocked("native commondata_path must have no surrounding whitespace")
+        observed = {
             "currency": account.currency, "leverage": account.leverage,
             "terminal_build": terminal.build, "broker": account.company,
             "data_server": account.server,
@@ -581,6 +590,9 @@ def _observe_terminal(
             "freeze_level_points": contract.trade_freeze_level, "spread_points": contract.spread,
             "swap_long": contract.swap_long, "swap_short": contract.swap_short,
         }
+        if root:
+            observed["commondata_path"] = root
+        return observed
     finally:
         mt5.shutdown()
 def _read_profile_worker(conn, operation_id, deadline_text, path, owned, inventory):
