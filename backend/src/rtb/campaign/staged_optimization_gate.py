@@ -10,6 +10,7 @@ from collections.abc import Mapping
 
 from rtb.campaign.errors import CampaignClosedError, IllegalTransitionError
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.optimization.errors import NoSelectablePointError
 from rtb.optimization.models import (
     FunnelSelectionResult,
     OptimizationPointResult,
@@ -402,7 +403,7 @@ def require_staged_screening_loss(
             ordinal, {}, metrics.total_net_profit, metrics.max_drawdown, metrics.total_trades,
         ))
     if not whole_grid_unprofitable(tuple(measured), min_trades_per_point=minimum_trades):
-        raise ValueError("screening grid is not a sufficiently measured finite loss")
+        raise NoSelectablePointError("screening grid is not a sufficiently measured finite loss")
     return tuple(measured)
 
 

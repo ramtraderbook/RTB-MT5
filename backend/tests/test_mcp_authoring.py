@@ -12,6 +12,7 @@ fixture convention (`_terminal_config` is likewise duplicated across
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -75,6 +76,7 @@ _KNOWN_RESEARCH_TOOL_NAMES = frozenset(
         "run_smoke",
         "run_semantic",
         "freeze_and_mint",
+        "grant_post_mint_validation",
     }
 )
 
@@ -262,8 +264,50 @@ def _research_server(
     )
 
 
+@pytest.mark.parametrize("raw", [b"a\r\nb\r\n", b"a\nb\n", b"a\rb\r"])
+def test_read_snapshot_dispatch(fake_mt5, conn, tmp_path, monkeypatch, raw):
+    campaign = _make_campaign(conn)
+    server = _research_server(fake_mt5, conn, tmp_path, terminal_id="snapshot")
+    design_id = "20260804-snapshot-01"
+    registered = _result_payload(server.dispatch("register_strategy_design", {
+        "design": _design_payload(design_id), "design_id": design_id,
+        "campaign_id": campaign.id,
+    }))
+    assert registered["status"] == "DRAFTED"
+    target = tmp_path / "generation" / design_id / "Experts" / "old.mq5"
+    written = _result_payload(server.dispatch("write_project_file", {
+        "design_id": design_id, "relpath": "old.mq5", "content": raw.decode(),
+    }))
+    assert written["bytes_written"] == len(raw)
+    assert target.read_bytes() == raw
+    original = Path.read_bytes
+    reads = []
+
+    def counted(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    args = {"design_id": design_id, "relpath": "Experts/old.mq5"}
+    proof = _result_payload(server.dispatch("read_project_file", {
+        **args, "include_sha256": True,
+    }))
+    assert proof == {"ok": True, "relpath": args["relpath"], "content": "a\nb\n",
+                     "source_sha256": hashlib.sha256(raw).hexdigest()}
+    assert reads == [target]
+    ordinary = _result_payload(server.dispatch("read_project_file", args))
+    assert ordinary == {"ok": True, "relpath": args["relpath"], "content": "a\nb\n"}
+    for flag in (1, "true", None):
+        assert not _result_payload(server.dispatch("read_project_file", {
+            **args, "include_sha256": flag,
+        }))["ok"]
+    assert not _result_payload(server.dispatch("read_project_file", {
+        **args, "relpath": "../outside", "include_sha256": True,
+    }))["ok"]
+
+
 class TestResearchServerRegistersAuthoringTools:
-    def test_research_server_with_authoring_context_registers_exactly_the_ten_tools(
+    def test_research_server_with_authoring_context_registers_the_expected_tool_set(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_01")

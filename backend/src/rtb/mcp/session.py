@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TypeVar
 
@@ -24,6 +24,10 @@ from rtb.research_binding import binding_for_campaign
 from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.storage.strategy_library import StrategyLibraryArtifactStore
 from rtb.strategy_library import StrategyLibraryPublicationService
+from rtb.strategy_library.post_mint_validation import (
+    PostMintValidationContext,
+    PostMintValidationService,
+)
 from rtb.tester.guard import ApprovedTarget
 
 DEFAULT_STRATEGY_LIBRARY_ROOT = DEFAULT_WORKSPACE_ROOT.parent / "strategy-library"
@@ -265,6 +269,17 @@ def build_live_research_session(
             now_fn=infrastructure.now_fn,
             usage_fn=make_usage_fn(infrastructure.conn),
             campaign=binding,
+            post_mint_validation_service=PostMintValidationService(
+                publication=library,
+                context=lambda: PostMintValidationContext(
+                    campaign_id=values.campaign_id, symbol=values.symbol, period=values.period,
+                    from_date=values.from_date, to_date=values.to_date,
+                    smoke_minimum=values.min_trades,
+                ),
+                now_utc=lambda: datetime.fromisoformat(
+                    infrastructure.now_fn().replace("Z", "+00:00")
+                ),
+            ),
             publication_sink=library.mint_publication_sink(),
             smoke_evidence_sink=lambda request: library.record_native_smoke_evidence(
                 request, now_utc=infrastructure.now_fn()

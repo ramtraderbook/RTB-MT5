@@ -595,7 +595,7 @@ def test_live_session_rebind_rebuilds_adapters_with_new_profile_deposit(
     from rtb.tester import pending_registry
     from tests.test_professional_evidence import _profile
 
-    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path: None)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
     authorities = {}
     for campaign in campaigns:
         root = tmp_path / f"common-{campaign.id}"
@@ -850,7 +850,7 @@ def test_driver_honors_divergence_pause_without_pre_oos_confirmation(monkeypatch
             candidate=candidate,  # type: ignore[arg-type]
             strategy=object(),
             artifacts=object(),
-            configs=SimpleNamespace(execution_fidelity=None),
+            configs=SimpleNamespace(execution_fidelity=None, stop_after_in_sample=False),
             usage=object(),
             now_fn=lambda: "2026-08-14T00:00:00Z",
             tick_pin_terminal_dir=Path("C:/tick-pin"),
@@ -883,7 +883,7 @@ def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(
         lambda path, values: path.write_text(json.dumps(values), encoding="utf-8"),
     )
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(("guard", campaign.public_id)))  # noqa: E501
-    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None: observed.append(("smoke", deps.tag)) or {"status": "ok"})  # noqa: E501
+    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None, diagnostic=False: observed.append(("smoke", deps.tag)) or {"status": "ok"})  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_semantic", lambda _workspace, deps, *, design_id: observed.append(("diagnostic", deps.tag)) or {"status": "ok"})  # noqa: E501
     monkeypatch.setattr(
         "rtb.mcp.verification._reserve_mission_model1_dispatch",
@@ -982,7 +982,7 @@ def test_real_server_rebind_serializes_dispatch_and_keeps_prior_attempts_cross_c
     monkeypatch.setattr(research_workflow, "build_live_research_session", build)
     monkeypatch.setattr(research_workflow, "write_binding", lambda path, values: path.write_text(json.dumps(values), encoding="utf-8"))  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(campaign.public_id))  # noqa: E501
-    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None: {"status": "ok", "identity": deps.tag})  # noqa: E501
+    monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id, evidence_sink=None, diagnostic=False: {"status": "ok", "identity": deps.tag})  # noqa: E501
     monkeypatch.setattr(
         "rtb.mcp.authoring.CampaignRepository",
         lambda _conn: SimpleNamespace(get=lambda _id: SimpleNamespace(id=2)),

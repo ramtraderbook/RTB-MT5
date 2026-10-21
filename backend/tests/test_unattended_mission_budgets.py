@@ -296,6 +296,113 @@ def test_refused_reservation_never_reaches_the_external_boundary(tmp_path: Path)
         conn.close()
 
 
+# LT3 exercises storage admission directly; MCP wiring is deliberately separate.
+def _duration_reserve(conn, mission_id, *, duration=None, now=_NOW, ordinal=1,
+                      kind="MODEL1", omit=False):
+    kwargs = {} if omit else {"minimum_remaining_seconds": duration}
+    return MissionRepository(conn).reserve_execution_budget(
+        mission_id, reservation_id=f"duration-{ordinal}", kind=kind,
+        logical_subject=f"duration-subject-{ordinal}", intent_sha256=_SHA,
+        now=now, **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    ("wall", "elapsed", "duration", "expiry_remaining", "accepted"),
+    [(60, 0, 61, 86400, False), (5400, 4900, 600, 81500, False),
+     (5400, 0, 600, 500, False), (5400, 4900, 500, 81500, True),
+     (5400, 0, 500, 500, True), (60, 0, 0.25, 86400, True),
+     (5400, 5400, 0.25, 81000, False), (5400, 0, 1e300, 86400, False)],
+)
+def test_duration_fits_actual_expiry_and_original_wall_atomically(
+    tmp_path, wall, elapsed, duration, expiry_remaining, accepted,
+):
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "duration.db",
+        limits=MissionExecutionBudgetLimits(model1_dispatches=3, wall_clock_seconds=wall),
+    )
+    try:
+        # The immutable fixture expires at _NOW + one day. Move only the clock.
+        now = _NOW + timedelta(seconds=86400 - expiry_remaining)
+        if elapsed:
+            _duration_reserve(conn, mission.mission_id, omit=True,
+                              now=now - timedelta(seconds=elapsed), ordinal=0)
+        before = list(conn.iterdump())
+        if accepted:
+            assert _duration_reserve(conn, mission.mission_id, duration=duration,
+                                     now=now) == "reserved"
+        else:
+            with pytest.raises(ValueError, match="wall-clock|remaining.*expiry"):
+                _duration_reserve(conn, mission.mission_id, duration=duration, now=now)
+            assert list(conn.iterdump()) == before
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("duration", [True, False, "600", 0, -1,
+                                     float("nan"), float("inf"), -float("inf"),
+                                     10 ** 1000])
+def test_invalid_duration_refuses_before_database_access(duration):
+    class NoDatabase:
+        def __getattr__(self, name):
+            pytest.fail(f"invalid duration accessed database: {name}")
+
+    with pytest.raises(ValueError, match="minimum_remaining_seconds"):
+        _duration_reserve(NoDatabase(), "missing", duration=duration)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_duration_default_and_none_preserve_existing_admission(tmp_path, legacy):
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "defaults.db",
+        limits=None if legacy else MissionExecutionBudgetLimits(
+            model1_dispatches=2, wall_clock_seconds=1),
+    )
+    try:
+        expected = "legacy_unbounded" if legacy else "reserved"
+        # Default requests do not prospectively require the historical 300 seconds.
+        assert _duration_reserve(conn, mission.mission_id, omit=True) == expected
+        assert _duration_reserve(conn, mission.mission_id, ordinal=2) == expected
+    finally:
+        conn.close()
+
+
+def test_legacy_custom_duration_checks_expiry_without_reserving(tmp_path):
+    conn, coordinator, mission = _active_mission(tmp_path / "legacy-fit.db", limits=None)
+    try:
+        before = list(conn.iterdump())
+        with pytest.raises(ValueError, match="remaining.*expiry"):
+            _duration_reserve(conn, mission.mission_id, duration=86401)
+        assert _duration_reserve(conn, mission.mission_id, duration=86400) == "legacy_unbounded"
+        assert list(conn.iterdump()) == before
+    finally:
+        conn.close()
+
+
+def test_duration_replay_and_cross_operation_never_restart_tester_window(tmp_path):
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "retained-clock.db",
+        limits=MissionExecutionBudgetLimits(model1_dispatches=3, drive_admissions=1,
+                                           wall_clock_seconds=5400),
+    )
+    try:
+        assert _duration_reserve(conn, mission.mission_id, duration=600) == "reserved"
+        before = list(conn.iterdump())
+        assert _duration_reserve(conn, mission.mission_id, duration=99999,
+                                 now=_NOW + timedelta(days=2)) == "replayed"
+        assert list(conn.iterdump()) == before
+        later = _NOW + timedelta(seconds=4900)
+        assert _duration_reserve(conn, mission.mission_id, ordinal=2,
+                                 kind="DRIVE_ADMISSION", now=later, omit=True) == "reserved"
+        before = list(conn.iterdump())
+        with pytest.raises(ValueError, match="remaining.*wall-clock"):
+            _duration_reserve(conn, mission.mission_id, ordinal=3,
+                              now=later, duration=600)
+        assert list(conn.iterdump()) == before
+    finally:
+        conn.close()
+
+
 # F1 fixtures use the native planner and public budget admission, not tester/report sinks.
 def _f1_subjects(*, anchor_provenance=None):
     import hashlib

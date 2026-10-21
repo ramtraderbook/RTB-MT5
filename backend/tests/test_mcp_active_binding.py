@@ -478,6 +478,75 @@ class TestTheLauncherReadsItAtTheAssemblyPoint:
         assert args.campaign_id == "c-1"
 
 
+class TestTechnicalSmokeDefault:
+    @staticmethod
+    def binding(**overrides: object) -> dict[str, object]:
+        from rtb.research_binding import binding_for_campaign
+
+        return binding_for_campaign(
+            campaign_id="c-smoke",
+            spec_json='{"symbol": "EURUSD", "timeframe": "H1"}',
+            train_start_utc="2024-01-01T00:00:00Z",
+            train_end_utc="2024-06-01T00:00:00Z",
+            oos_start_utc="2024-06-01T00:00:00Z",
+            staging_root="C:/x",
+            **overrides,
+        )
+
+    def test_omitted_floor_matches_orchestrator_mechanical_default(self) -> None:
+        from rtb.orchestrator.models import SmokeConfig
+
+        assert self.binding()["min_trades"] == SmokeConfig(window_days=7).min_smoke_trades == 1
+
+    def test_explicit_thirty_survives_write_load_and_merge(self, tmp_path: Path) -> None:
+        from rtb.research_binding import write_binding
+
+        path = tmp_path / "binding.json"
+        write_binding(path, self.binding(min_trades=30))
+        args = _namespace()
+        merge_into(args, load_active_binding(path))
+
+        assert args.min_trades == 30
+
+    @pytest.mark.parametrize("trades, passed", [(0, False), (1, True)])
+    def test_default_binding_smoke_count_with_fake_tester(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trades: int, passed: bool
+    ) -> None:
+        from rtb.flow import adapters
+        from tests.test_flow_adapters import _research_terminal_under
+
+        expert = tmp_path / "workspace" / "candidate" / "Experts" / "strategy.ex5"
+        expert.parent.mkdir(parents=True)
+        expert.write_bytes(b"fake-expert")
+        monkeypatch.setattr(adapters, "run_backtest", lambda *a, **kw: tmp_path / "fake.htm")
+        monkeypatch.setattr(
+            adapters, "parse_report",
+            lambda _path: SimpleNamespace(metrics=SimpleNamespace(total_trades=trades)),
+        )
+        smoke = adapters.make_real_smoke_fn(
+            _research_terminal_under(tmp_path), symbol="EURUSD", period="H1",
+            from_date=date(2024, 1, 1), to_date=date(2024, 1, 7),
+            min_trades=self.binding()["min_trades"],
+        )
+
+        result = smoke(expert, {})
+
+        assert result.passed is passed
+        assert result.trades == trades
+
+    @pytest.mark.parametrize("minimum", [0, -1, True, "invalid"])
+    def test_invalid_floor_refuses_at_adapter_boundary(self, minimum: object) -> None:
+        from rtb.flow.adapters import make_real_smoke_fn
+        from rtb.flow.errors import GenerationConfigError
+
+        with pytest.raises(GenerationConfigError, match="real int >= 1"):
+            make_real_smoke_fn(
+                None, symbol="EURUSD", period="H1",
+                from_date=date(2024, 1, 1), to_date=date(2024, 1, 7),
+                min_trades=minimum,
+            )
+
+
 class TestTheDerivedWindowEndsBeforeTheOutOfSample:
     """THE CRITICAL BOTH JUDGES FOUND, and it was measured before it was
     fixed.

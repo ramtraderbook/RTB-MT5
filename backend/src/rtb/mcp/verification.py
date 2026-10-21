@@ -89,7 +89,9 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 
 from mcp import types
@@ -100,8 +102,11 @@ from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source
 from rtb.flow.errors import FlowError
 from rtb.flow.models import StrategyDesign
+from rtb.flow.run_limits import DEFAULT_TESTER_RUN_LIMITS, TesterRunLimits
 from rtb.flow.verification import (
     PublicationSink,
+    SmokeEvidenceClaim,
+    SmokeEvidenceObservation,
     SmokeEvidenceSink,
     VerificationDeps,
     VerificationWorkspace,
@@ -137,6 +142,7 @@ from rtb.strategy_library.materialization import (
     StrategyMagicBindingUnknownDesignError,
     StrategyReuseMagicAuthority,
 )
+from rtb.strategy_library.post_mint_validation import PostMintValidationService
 from rtb.tester.errors import (
     BacktestError,
     CompileLaunchError,
@@ -145,7 +151,10 @@ from rtb.tester.errors import (
     ReportParseError,
 )
 
-__all__ = ["VerificationContext", "build_mint_tool_definitions", "build_verify_tool_definitions"]
+__all__ = [
+    "VerificationContext", "build_mint_tool_definitions", "build_verify_tool_definitions",
+    "build_post_mint_validation_tool_definitions",
+]
 
 _VerificationToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
 
@@ -214,6 +223,12 @@ class VerificationContext:
     campaign: BoundCampaign
     publication_sink: PublicationSink | None = None
     smoke_evidence_sink: SmokeEvidenceSink | None = None
+    post_mint_validation_service: PostMintValidationService | None = None
+    """Optional independent permission creator; absent contexts fail closed.
+
+    This does not change the ordinary smoke handler or its mission authority.
+    Live dispatch resolves this field from the current session bundle.
+    """
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -314,6 +329,7 @@ def _reserve_mission_model1_dispatch(
     arguments: dict[str, object],
     *,
     operation: str,
+    limits: TesterRunLimits | None = None,
 ) -> None:
     """Reserve a mission-bound authoring tester dispatch before its seam.
 
@@ -373,6 +389,9 @@ def _reserve_mission_model1_dispatch(
     ).hexdigest()
     from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
 
+    duration_kwargs = {}
+    if limits is not None and limits.timeout_seconds != 300.0:
+        duration_kwargs["minimum_remaining_seconds"] = limits.timeout_seconds
     reservation = MissionCoordinator(ctx.workspace.conn).reserve_execution_budget(
         mission_id,
         reservation_id=reservation_id,
@@ -382,6 +401,7 @@ def _reserve_mission_model1_dispatch(
             f"idempotency_key={idempotency_key}"
         ),
         intent_sha256=intent,
+        **duration_kwargs,
     )
     if reservation.replayed:
         raise ValueError(
@@ -394,20 +414,23 @@ def _with_mission_model1_reservation(
     arguments: dict[str, object],
     *,
     operation: str,
+    deps: VerificationDeps | None = None,
+    limits: TesterRunLimits | None = None,
 ) -> VerificationDeps:
     """Wrap exactly one tester seam so preflight failures spend no capacity."""
+    deps = ctx.deps if deps is None else deps
     if operation == "run_smoke":
         def smoke(ex5_path, input_map):
-            _reserve_mission_model1_dispatch(ctx, arguments, operation=operation)
-            return ctx.deps.smoke_fn(ex5_path, input_map)
+            _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)
+            return deps.smoke_fn(ex5_path, input_map)
 
-        return replace(ctx.deps, smoke_fn=smoke)
+        return replace(deps, smoke_fn=smoke)
 
     def diagnostic(ex5_path, input_map):
-        _reserve_mission_model1_dispatch(ctx, arguments, operation=operation)
-        return ctx.deps.diagnostic_backtest_fn(ex5_path, input_map)
+        _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)
+        return deps.diagnostic_backtest_fn(ex5_path, input_map)
 
-    return replace(ctx.deps, diagnostic_backtest_fn=diagnostic)
+    return replace(deps, diagnostic_backtest_fn=diagnostic)
 
 
 def _publication_sink(ctx: VerificationContext) -> PublicationSink | None:
@@ -592,7 +615,37 @@ def _make_static_handler(
     return _handler
 
 
-_SMOKE_ARGUMENTS: tuple[str, ...] = ("design_id", "mission_id", "idempotency_key")
+def _validate_run_limits(arguments: dict[str, object]) -> TesterRunLimits:
+    return TesterRunLimits(
+        timeout_seconds=arguments.get("tester_timeout_seconds", 300.0),
+        capture_limit_bytes=arguments.get("diagnostic_capture_limit_bytes", 8388608),
+    )
+
+
+def _configured_run_deps(
+    ctx: VerificationContext, limits: TesterRunLimits, *, operation: str,
+) -> VerificationDeps:
+    if limits == DEFAULT_TESTER_RUN_LIMITS:
+        return ctx.deps
+    adapter = ctx.deps.smoke_fn if operation == "run_smoke" else ctx.deps.diagnostic_backtest_fn
+    try:
+        configure = adapter.with_limits
+    except AttributeError as exc:
+        raise ValueError(f"{operation} adapter does not support custom tester limits") from exc
+    if not callable(configure):
+        raise ValueError(f"{operation} adapter does not support custom tester limits")
+    configured = configure(limits)
+    if not callable(configured):
+        raise ValueError(f"{operation} configured adapter must be callable")
+    if operation == "run_smoke":
+        return replace(ctx.deps, smoke_fn=configured)
+    return replace(ctx.deps, diagnostic_backtest_fn=configured)
+
+
+_SMOKE_ARGUMENTS: tuple[str, ...] = (
+    "design_id", "mission_id", "idempotency_key", "smoke_diagnostics",
+    "tester_timeout_seconds", "diagnostic_capture_limit_bytes", "validation_authorization_id",
+)
 """Every key `run_smoke` accepts, and therefore every key a caller may send.
 
 CLOSED ON PURPOSE. The tool observes a smoke run and persists what it observed;
@@ -619,6 +672,152 @@ def _unexpected_smoke_argument_result(name: str) -> list[types.TextContent]:
     )
 
 
+def _run_post_mint_smoke(
+    ctx: VerificationContext, current_session: Callable[[], VerificationContext],
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    """Independent one-use route; never wraps or consumes the authoring mission."""
+    if "mission_id" in arguments or "idempotency_key" in arguments:
+        raise ValueError("validation authorization and mission arguments are mutually exclusive")
+    diagnostic = arguments.get("smoke_diagnostics", False)
+    if type(diagnostic) is not bool or diagnostic:
+        raise ValueError("post-mint validation requires smoke_diagnostics=false")
+    service = ctx.post_mint_validation_service
+    if service is None:
+        raise ValueError("post-mint validation service is unavailable")
+    _require_bound_design(ctx, arguments["design_id"])
+    _require_no_pending_library_reuse(ctx, arguments["design_id"])
+    if (Path(ctx.workspace.workspace_root).resolve() != service.publication.workspace_root.resolve()
+            or Path(ctx.workspace.kernel_root).resolve()
+            != service.publication.kernel_root.resolve()):
+        raise ValueError("validation publication and verification workspaces differ")
+    grant = service.prepare_consumption(
+        arguments["validation_authorization_id"], design_id=arguments["design_id"],
+        campaign_row_id=ctx.campaign.row_id, campaign_id=ctx.campaign.public_id,
+    )
+    limits = TesterRunLimits(
+        timeout_seconds=arguments.get("tester_timeout_seconds", grant.runtime_seconds),
+        capture_limit_bytes=arguments.get("diagnostic_capture_limit_bytes", grant.capture_bytes),
+    )
+    if (limits.timeout_seconds, limits.capture_limit_bytes) != (
+        grant.runtime_seconds, grant.capture_bytes
+    ):
+        raise ValueError("effective smoke limits must equal the validation authorization")
+    sink = _smoke_evidence_sink(ctx)
+    if not callable(sink):
+        raise ValueError("post-mint validation requires the native smoke evidence sink")
+    try:
+        configure = ctx.deps.smoke_fn.with_limits
+    except AttributeError as exc:
+        raise ValueError("post-mint smoke adapter must support immutable with_limits") from exc
+    if not callable(configure):
+        raise ValueError("post-mint smoke adapter must support immutable with_limits")
+    # ALWAYS clone, including exact generic defaults: no legacy default shortcut.
+    bounded = configure(limits)
+    try:
+        retained = bounded.limits
+    except AttributeError as exc:
+        raise ValueError("configured smoke adapter does not retain exact immutable limits") from exc
+    if not callable(bounded) or type(retained) is not TesterRunLimits or retained != limits:
+        raise ValueError("configured smoke adapter does not retain exact immutable limits")
+    def dispatch_bounded(path, inputs):
+        # Innermost boundary: even target-owned input preparation is finished.
+        # No resolver, file hashing or scope work may follow this clock check.
+        service.check_dispatch_deadline(grant)
+        return bounded(path, inputs)
+
+    owned = _with_target_owned_magic(ctx, replace(ctx.deps, smoke_fn=dispatch_bounded),
+                                     arguments["design_id"])
+
+    def current():
+        if current_session() is not ctx:
+            raise ValueError("live research session changed during validation")
+        service.check_consumption(grant)
+        try:
+            retained = bounded.limits
+        except AttributeError as exc:
+            raise ValueError("configured smoke limits changed during validation") from exc
+        if type(retained) is not TesterRunLimits or retained != limits:
+            raise ValueError("configured smoke limits changed during validation")
+
+    current()
+    reservation = service.reserve_consumption(grant, execution_intent={
+        "operation": "run_smoke", "smoke_diagnostics": False,
+        "runtime_seconds": limits.timeout_seconds, "capture_bytes": limits.capture_limit_bytes,
+    })
+    claim = None
+    linked = None
+    called = False
+
+    def evidence(request):
+        nonlocal claim, linked
+        if type(request.evidence) is SmokeEvidenceClaim:
+            if claim is not None:
+                raise ValueError("validation cannot claim a second execution")
+            current()
+            service.validate_native_request(grant, request)
+            service.check_dispatch_deadline(grant)
+            payload = sink(request)
+            current()
+            linked = service.link_native_claim(reservation, request, payload)
+            claim = request
+            return payload
+        if type(request.evidence) is not SmokeEvidenceObservation or claim is None or not called:
+            raise ValueError("observation has no exact dispatched native claim")
+        claimed = asdict(claim.evidence)
+        observed = asdict(request.evidence)
+        # A claim field missing from the observation is a refusal, never a skip;
+        # an observation-only field (the verdict) is legitimately extra.
+        if (request.run_identity != claim.run_identity
+                or not claimed.keys() <= observed.keys()
+                or any(observed[name] != value for name, value in claimed.items())):
+            raise ValueError("observation differs from the actual claimed run")
+        # An already taken result is cleanup, not fresh execution authority.
+        service.validate_native_request(grant, request, observation=True)
+        service.require_claim_link(linked)
+        payload = sink(request)
+        service.require_native_observation(request, payload)
+        return payload
+
+    def smoke(path, inputs):
+        nonlocal called
+        current()
+        if called or claim is None or linked is None:
+            raise ValueError("validation requires one newly committed native claim link")
+        service.validate_native_request(grant, claim)
+        service.require_claim_link(linked)
+        service.require_smoke_artifact(grant, path)
+        if inputs.get("InpDiagnosticMode") is not False:
+            raise ValueError("post-mint smoke diagnostic inputs differ from the frozen intent")
+        called = True  # A failed adapter call never becomes retry authority.
+        return owned.smoke_fn(path, inputs)
+
+    try:
+        result = verify_smoke(ctx.workspace, replace(owned, smoke_fn=smoke),
+                              design_id=arguments["design_id"], evidence_sink=evidence,
+                              diagnostic=False)
+    except sqlite3.DatabaseError as exc:
+        result = {
+            "status": "error", "error": "DatabaseError",
+            "message": str(exc) if is_expected_sqlite_error(exc) else "database operation failed",
+        }
+    except (FlowError, ValidationError, OSError, UnicodeError, ValueError, TypeError,
+            AttributeError, CompileLaunchError, GuardRefusal, ProcessLaunchError,
+            BacktestError, ReportParseError) as exc:
+        result = {"status": "error", "error": type(exc).__name__, "message": str(exc)}
+    qualified = False
+    observation = result.get("smoke_evidence")
+    if isinstance(observation, dict) and observation.get("status") == "recorded":
+        qualified = service.smoke_qualified(grant)
+    result["post_mint_validation"] = {
+        "validation_authorization_id": grant.grant_id,
+        "reservation_id": reservation.reservation_id, "consumed": True,
+        "run_identity": None if linked is None else linked.run_identity,
+        "smoke_qualified": qualified,
+    }
+    return result
+
+
 def _make_smoke_handler(
     current_session: Callable[[], VerificationContext],
 ) -> _VerificationToolHandler:
@@ -628,6 +827,14 @@ def _make_smoke_handler(
         del connection
         ctx = current_session()
         try:
+            _require_arguments(arguments, ("design_id",))
+            if "validation_authorization_id" in arguments:
+                for name in arguments:
+                    if name not in _SMOKE_ARGUMENTS:
+                        return _unexpected_smoke_argument_result(name)
+                return _text_result(_run_post_mint_smoke(ctx, current_session, arguments))
+            limits = _validate_run_limits(arguments)
+            configured_deps = _configured_run_deps(ctx, limits, operation="run_smoke")
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
             # presence check changes no outcome -- the binding check's
@@ -641,9 +848,15 @@ def _make_smoke_handler(
             for name in arguments:
                 if name not in _SMOKE_ARGUMENTS:
                     return _unexpected_smoke_argument_result(name)
+            diagnostic = arguments.get("smoke_diagnostics", False)
+            if type(diagnostic) is not bool:
+                raise ValueError("smoke_diagnostics must be a boolean")
             deps = _with_target_owned_magic(
                 ctx,
-                _with_mission_model1_reservation(ctx, arguments, operation="run_smoke"),
+                _with_mission_model1_reservation(
+                    ctx, arguments, operation="run_smoke",
+                    deps=configured_deps, limits=limits,
+                ),
                 arguments["design_id"],
             )
             result = verify_smoke(
@@ -651,6 +864,7 @@ def _make_smoke_handler(
                 deps,
                 design_id=arguments["design_id"],
                 evidence_sink=_smoke_evidence_sink(ctx),
+                diagnostic=diagnostic,
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
@@ -676,6 +890,9 @@ def _make_semantic_handler(
         del connection
         ctx = current_session()
         try:
+            _require_arguments(arguments, ("design_id",))
+            limits = _validate_run_limits(arguments)
+            configured_deps = _configured_run_deps(ctx, limits, operation="run_semantic")
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
             # presence check changes no outcome -- the binding check's
@@ -688,7 +905,10 @@ def _make_semantic_handler(
             _require_no_pending_library_reuse(ctx, arguments["design_id"])
             deps = _with_target_owned_magic(
                 ctx,
-                _with_mission_model1_reservation(ctx, arguments, operation="run_semantic"),
+                _with_mission_model1_reservation(
+                    ctx, arguments, operation="run_semantic",
+                    deps=configured_deps, limits=limits,
+                ),
                 arguments["design_id"],
             )
             result = verify_semantic(ctx.workspace, deps, design_id=arguments["design_id"])
@@ -742,6 +962,8 @@ def _make_freeze_and_mint_handler(
             # design belongs to, and reporting it as a binding failure
             # sends the reader to the wrong place.
             validate_identifier(arguments["candidate_id"], kind="candidate_id")
+            limits = _validate_run_limits(arguments)
+            configured_deps = _configured_run_deps(ctx, limits, operation="freeze_and_mint")
             # Agreement check SECOND, but still before `freeze_and_mint()`
             # runs a single thing -- that call re-compiles nothing but
             # DOES run a fresh diagnostic backtest and, on success,
@@ -773,7 +995,8 @@ def _make_freeze_and_mint_handler(
             deps = _with_target_owned_magic(
                 ctx,
                 _with_mission_model1_reservation(
-                    ctx, arguments, operation="freeze_and_mint"
+                    ctx, arguments, operation="freeze_and_mint",
+                    deps=configured_deps, limits=limits,
                 ),
                 arguments["design_id"],
             )
@@ -844,6 +1067,11 @@ _STATIC_TOOL = types.Tool(
     },
 )
 
+_RUN_LIMIT_PROPERTIES = {
+    "tester_timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600},
+    "diagnostic_capture_limit_bytes": {"type": "integer", "minimum": 1, "maximum": 134217728},
+}
+
 _SMOKE_TOOL = types.Tool(
     name="run_smoke",
     description=(
@@ -865,6 +1093,12 @@ _SMOKE_TOOL = types.Tool(
             "design_id": {"type": "string"},
             "mission_id": {"type": "string"},
             "idempotency_key": {"type": "string"},
+            "validation_authorization_id": {
+                "type": "string", "minLength": 1,
+                "description": "Independent post-mint smoke grant; excludes mission arguments.",
+            },
+            "smoke_diagnostics": {"type": "boolean", "default": False},
+            **_RUN_LIMIT_PROPERTIES,
         },
         "required": ["design_id"],
     },
@@ -888,6 +1122,7 @@ _SEMANTIC_TOOL = types.Tool(
             "design_id": {"type": "string"},
             "mission_id": {"type": "string"},
             "idempotency_key": {"type": "string"},
+            **_RUN_LIMIT_PROPERTIES,
         },
         "required": ["design_id"],
     },
@@ -921,6 +1156,7 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
                 ),
             },
             "candidate_id": {"type": "string"},
+            **_RUN_LIMIT_PROPERTIES,
             "mission_id": {"type": "string"},
             "idempotency_key": {"type": "string"},
         },
@@ -950,6 +1186,81 @@ def build_verify_tool_definitions(
             handler=_map_database_error(_make_semantic_handler(current_session))
         ),
     )
+
+
+_POST_MINT_ARGUMENTS = (
+    "version_id", "actor", "idempotency_key", "expires_at_utc",
+    "total_wall_seconds", "runtime_seconds", "capture_bytes",
+)
+_POST_MINT_TOOL = types.Tool(
+    name="grant_post_mint_validation",
+    description=(
+        "Create or replay one finite independent permission for at most one Model1 smoke "
+        "of an existing published native version. Derives subject pins from current native "
+        "publication and bound research context. Creates no native claim, reservation or "
+        "execution, and changes no qualification or original mission authority."
+        + OK_CONTRACT_NOTE
+    ),
+    inputSchema={
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "version_id": {"type": "string"},
+            "actor": {"type": "string"},
+            "idempotency_key": {"type": "string"},
+            "expires_at_utc": {"type": "string", "format": "date-time"},
+            "total_wall_seconds": {"type": "number", "exclusiveMinimum": 0},
+            "runtime_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600},
+            "capture_bytes": {"type": "integer", "minimum": 1, "maximum": 134217728},
+        },
+        "required": list(_POST_MINT_ARGUMENTS),
+    },
+)
+
+
+def build_post_mint_validation_tool_definitions(
+    ctx: VerificationContext | None | Callable[[], VerificationContext | None],
+) -> tuple[_VerificationToolDefinition, ...]:
+    """Closed VERIFY_STRATEGY surface; resolving metadata performs no writes."""
+    current = ctx if callable(ctx) else lambda: ctx
+
+    def handler(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
+        # The connection is intentionally unused: this tool creates permission only.
+        try:
+            _require_arguments(arguments, _POST_MINT_ARGUMENTS)
+            if set(arguments) != set(_POST_MINT_ARGUMENTS):
+                raise ValueError("only the declared post-mint grant arguments are accepted")
+            context = current()
+            if context is None or context.post_mint_validation_service is None:
+                raise ValueError("post-mint validation requires a bound native research context")
+            expiry = arguments["expires_at_utc"]
+            if type(expiry) is not str:
+                raise ValueError("expires_at_utc must be an explicit UTC datetime string")
+            grant = context.post_mint_validation_service.issue_grant(
+                version_id=arguments["version_id"], actor=arguments["actor"],
+                idempotency_key=arguments["idempotency_key"],
+                expires_at_utc=datetime.fromisoformat(expiry.replace("Z", "+00:00")),
+                total_wall_seconds=arguments["total_wall_seconds"],
+                runtime_seconds=arguments["runtime_seconds"],
+                capture_bytes=arguments["capture_bytes"],
+            )
+            return _text_result({
+                "status": "ok", "grant_id": grant.grant_id,
+                "version_id": grant.subject.version_id, "actor": grant.actor,
+                "idempotency_key": grant.idempotency_key,
+                "issued_at_utc": grant.issued_at_utc.isoformat(),
+                "expires_at_utc": grant.expires_at_utc.isoformat(),
+                "deadline_utc": grant.deadline_utc.isoformat(),
+                "total_wall_seconds": grant.total_wall_seconds,
+                "runtime_seconds": grant.runtime_seconds, "capture_bytes": grant.capture_bytes,
+                "purpose": "smoke", "model": 1, "max_dispatches": 1,
+                "execution_performed": False, "qualification_changed": False,
+            })
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except (FlowError, StorageError, OSError, UnicodeError, ValueError, TypeError) as exc:
+            return _error_result(exc)
+
+    return (_VerificationToolDefinition(_POST_MINT_TOOL, _map_database_error(handler)),)
 
 
 def build_mint_tool_definitions(
