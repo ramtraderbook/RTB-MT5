@@ -668,9 +668,19 @@ def read_project_file(
     workspace. Same shape-check + realpath-containment discipline as
     `write_project_file()`'s steps 4-5, but resolved under the WHOLE
     `design_root` rather than only `Experts/`."""
-    target = _resolve_read_target(workspace, design_id=design_id, relpath=relpath)
+    snapshot = read_project_file_snapshot(workspace, design_id=design_id, relpath=relpath)
+    return {"relpath": relpath, "content": snapshot["content"]}
 
-    return {"relpath": relpath, "content": target.read_text(encoding="utf-8")}
+
+def read_project_file_snapshot(
+    workspace: AuthoringWorkspace, *, design_id: str, relpath: str
+) -> dict[str, object]:
+    """Hash raw bytes and decode universal-newline text from ONE confined read."""
+    snapshot = read_project_file_bytes(workspace, design_id=design_id, relpath=relpath)
+    raw = snapshot["content"]
+    content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return {"relpath": relpath, "content": content,
+            "source_sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def read_project_file_bytes(

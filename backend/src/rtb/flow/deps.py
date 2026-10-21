@@ -75,6 +75,7 @@ class SmokeReport:
     passed: bool
     trades: int
     messages: tuple[str, ...] = ()
+    diagnostics: dict[str, object] | None = None
 
 
 # `ex5_path: Path -> SmokeReport`.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -16,6 +17,11 @@ from rtb.api.models import CampaignCreateRequest
 from rtb.flow.errors import KernelIntegrityError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, validate_source_kernel_root
 from rtb.flow.models import StrategyDesign, StrategyRequest
+from rtb.flow.run_limits import (
+    DEFAULT_DIAGNOSTIC_CAPTURE_LIMIT_BYTES,
+    DEFAULT_TESTER_TIMEOUT_SECONDS,
+    TesterRunLimits,
+)
 from rtb.mcp.unattended_client import MissionClientError, MissionRunConfig, UnattendedMissionClient
 from rtb.mission import MissionAuthorization
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
@@ -53,9 +59,13 @@ _PREPARE = frozenset({
     "local_root", "terminal_id", "registry", "pipeline_profile", "bundle_path",
     "authorization_path", "source_path", "source_mode", "library_declaration",
     "candidate_id", "bind_arguments", "drive_arguments", "max_polls",
-    "poll_interval_seconds", "paths",
+    "poll_interval_seconds", "paths", "resume_existing_registration", "smoke_diagnostics",
+    "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 })
-_PREPARE_REQUIRED = _PREPARE - {"paths", "source_path", "source_mode", "library_declaration"}
+_PREPARE_REQUIRED = _PREPARE - {
+    "paths", "source_path", "source_mode", "library_declaration", "resume_existing_registration",
+    "smoke_diagnostics", "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
+}
 _PREPARE_PATHS = frozenset({
     "db", "active_binding", "workspace_root", "kernel_root", "evidence_path", "stderr_path",
 })
@@ -74,10 +84,14 @@ _SERVER = frozenset(
 _MISSION = frozenset({
     "bundle", "authorization", "design", "source", "design_id", "candidate_id", "source_relpath",
     "source_mode", "library_declaration", "bind_arguments", "drive_arguments",
-    "idempotency_prefix", "max_polls", "poll_interval_seconds",
+    "resume_existing_registration", "source_sha256",
+    "idempotency_prefix", "max_polls", "poll_interval_seconds", "smoke_diagnostics",
+    "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 })
 _MISSION_REQUIRED = _MISSION - {
-    "source", "source_relpath", "source_mode", "library_declaration"
+    "source", "source_relpath", "source_mode", "library_declaration",
+    "resume_existing_registration", "source_sha256", "smoke_diagnostics",
+    "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 }
 _OUTPUT = frozenset({"evidence_path", "stderr_path"})
 _PROTECTED = frozenset(
@@ -193,6 +207,7 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
     """Expand compact declarations, then use the complete-config parser unchanged."""
     prepare = _object(root["prepare"], "prepare")
     _closed(prepare, _PREPARE, "prepare", required=_PREPARE_REQUIRED)
+    limits = _verification_limits(prepare)
     paths = _object(prepare.get("paths", {}), "prepare.paths")
     _closed(paths, _PREPARE_PATHS, "prepare.paths", required=frozenset())
     base = config_path.parent.resolve()
@@ -227,12 +242,12 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
             raise ConfigError("authored mode requires source_path and forbids library_declaration")
         source_path = _path(base, prepare, "source_path")
         try:
-            source = source_path.read_text(encoding="utf-8")
+            source = source_path.read_bytes().decode("utf-8")
         except OSError as exc:
             raise ConfigError(f"cannot read source: {exc}") from exc
         if not source_path.name.endswith(".mq5"):
             raise ConfigError("source_path must name a bare .mq5 file")
-        source_relpath = source_path.name
+        source_relpath = f"{design.strategy_id}.mq5"
     else:
         if "source_path" in prepare or not isinstance(library_declaration, dict):
             raise ConfigError("library mode requires library_declaration and forbids source_path")
@@ -263,8 +278,13 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
             "design_id": design.strategy_id,
             "candidate_id": _string(prepare, "candidate_id"),
             "source_mode": source_mode,
+            "resume_existing_registration": prepare.get("resume_existing_registration", False),
+            "smoke_diagnostics": prepare.get("smoke_diagnostics", False),
+            "tester_timeout_seconds": limits.timeout_seconds,
+            "diagnostic_capture_limit_bytes": limits.capture_limit_bytes,
             **(
-                {"source": source, "source_relpath": source_relpath}
+                {"source": source, "source_relpath": source_relpath,
+                 "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()}
                 if source_mode == "authored"
                 else {"library_declaration": library_declaration}
             ),
@@ -288,6 +308,17 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
     return _parse_full_config(expanded, config_path)
 
 
+def _verification_limits(body: dict[str, object]) -> TesterRunLimits:
+    """Use the canonical strict policy before preparing paths or transport."""
+    try:
+        return TesterRunLimits(
+            body.get("tester_timeout_seconds", DEFAULT_TESTER_TIMEOUT_SECONDS),
+            body.get("diagnostic_capture_limit_bytes", DEFAULT_DIAGNOSTIC_CAPTURE_LIMIT_BYTES),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConfig:
     """Validate and normalize the complete public runner contract."""
     _closed(root, _TOP_LEVEL, "config")
@@ -297,6 +328,10 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
     _closed(server_body, _SERVER, "server")
     _closed(mission_body, _MISSION, "mission", required=_MISSION_REQUIRED)
     _closed(output_body, _OUTPUT, "output")
+    limits = _verification_limits(mission_body)
+    smoke_diagnostics = mission_body.get("smoke_diagnostics", False)
+    if type(smoke_diagnostics) is not bool:
+        raise ConfigError("smoke_diagnostics must be a boolean")
     base = config_path.parent.resolve()
     local_root = _path(base, server_body, "local_root")
     if local_root.is_file():
@@ -372,6 +407,27 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
             raise ConfigError("mission.design must match bundle.strategy_design")
         if design_id != validated_design.strategy_id:
             raise ConfigError("mission.design_id contradicts bundle.strategy_design")
+    if source_mode == "authored":
+        strategy_id = _string(_object(mission_body["design"], "mission.design"), "strategy_id")
+        if source_relpath != f"{strategy_id}.mq5":
+            raise ConfigError("authored source_relpath must equal <strategy_id>.mq5")
+    resume = mission_body.get("resume_existing_registration", False)
+    source_sha256 = mission_body.get("source_sha256")
+    if type(resume) is not bool or (resume and source_mode != "authored"):
+        raise ConfigError("resume_existing_registration requires a boolean and authored mode")
+    actual_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if resume and source_sha256 is None:
+        raise ConfigError("registered continuation requires source_sha256")
+    if source_sha256 is not None and (
+        not isinstance(source_sha256, str) or len(source_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in source_sha256)
+        or source_sha256 != actual_sha256
+    ):
+        raise ConfigError("source_sha256 must match exact source bytes")
+    spec = _object(bundle.get("campaign", {}), "campaign").get("spec", {})
+    if isinstance(spec, dict) and "source_sha256" in spec:
+        if spec["source_sha256"] != actual_sha256:
+            raise ConfigError("campaign source_sha256 mismatch")
     bind_arguments = _arguments(mission_body, "bind_arguments")
     staging_root = bind_arguments.get("staging_root")
     if isinstance(staging_root, str) and staging_root:
@@ -413,6 +469,11 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         expected_workspace_dir=str(server.workspace_root / design_id),
         source_mode=source_mode,
         library_declaration=library_declaration,
+        resume_existing_registration=resume,
+        source_sha256=source_sha256,
+        smoke_diagnostics=smoke_diagnostics,
+        tester_timeout_seconds=limits.timeout_seconds,
+        diagnostic_capture_limit_bytes=limits.capture_limit_bytes,
     )
     return RunnerConfig(server, mission, evidence_path, stderr_path)
 
@@ -476,6 +537,7 @@ def _mission_error_record(exc: MissionClientError) -> dict[str, object]:
 
 
 async def _run(config: RunnerConfig) -> dict[str, object]:
+    config.mission.verification_limits()
     events: list[dict[str, object]] = []
     try:
         config.stderr_path.parent.mkdir(parents=True, exist_ok=True)

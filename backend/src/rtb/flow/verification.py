@@ -1307,6 +1307,7 @@ def verify_smoke(
     *,
     design_id: str,
     evidence_sink: SmokeEvidenceSink | None = None,
+    diagnostic: bool = False,
 ) -> dict[str, object]:
     """Run one sanity smoke backtest over the design's compiled `.ex5`
     (terminal-backed, faked in default tests). Requires the `.ex5`
@@ -1366,6 +1367,8 @@ def verify_smoke(
     destroy the only fact the run produced. An absent sink keeps the payload
     exactly as it was before the seam existed.
     """
+    if type(diagnostic) is not bool:
+        raise ValueError("diagnostic must be a boolean")
     record, design = _load_design(workspace.conn, design_id)
     # Resolved BEFORE the run when an evidence sink is present: a design whose
     # campaign row cannot be read must fail before a backtest is spent, not
@@ -1471,7 +1474,7 @@ def verify_smoke(
             )
         )
 
-    report = deps.smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=False))
+    report = deps.smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=diagnostic))
 
     # The POST-run subject, and the point of the pair. A run whose artifacts
     # changed underneath it is evidence about neither state.
@@ -1502,6 +1505,8 @@ def verify_smoke(
         "trades": report.trades,
         "messages": list(report.messages),
     }
+    if diagnostic and report.diagnostics is not None:
+        result["diagnostics"] = report.diagnostics
     if evidence_sink is not None and campaign_public_id is not None:
         # Both phases are reported BESIDE the verdict rather than instead of it,
         # with one asymmetry: the CLAIM already had to be durable for the run to

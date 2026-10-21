@@ -1335,6 +1335,15 @@ def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -
             activity_id="oos-spend-confirmation", phase="COMPLETE",
             unit="Explicit authorization required before OOS expenditure", total_units=1,
         )
+    elif getattr(outcome, "retry_hint", None) == "confirm-in-sample-checkpoint":
+        recorder.begin(
+            activity_id="in-sample-checkpoint", phase="COMPLETE",
+            unit=(
+                "In-sample measurement complete; explicit resume required before "
+                "optimization"
+            ),
+            total_units=1,
+        )
     else:
         recorder.record_screening_decision_required()
 

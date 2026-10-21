@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -419,15 +420,31 @@ class MissionRepository:
         logical_subject: str,
         intent_sha256: str,
         now: datetime,
+        minimum_remaining_seconds: float | None = None,
     ) -> str:
         """Append exactly one pre-dispatch reservation under the frozen authority.
 
         The ``BEGIN IMMEDIATE`` transaction serializes every global count and the
         first tester-dispatch clock.  A reservation deliberately has no release:
         a caller that crashes after this method returns has spent the unit.
+
+        Optional prospective tester duration must fit remaining expiry and wall
+        time. It grants no execution permission or end-to-end completion promise.
+        Exact replay remains a stored fact, never permission to dispatch again.
         """
         from rtb.mission import MissionExecutionBudgetKind, MissionExecutionBudgetLimits
 
+        if minimum_remaining_seconds is not None:
+            try:
+                valid_duration = (
+                    type(minimum_remaining_seconds) in (int, float)
+                    and math.isfinite(minimum_remaining_seconds)
+                    and minimum_remaining_seconds > 0
+                )
+            except OverflowError:
+                valid_duration = False
+            if not valid_duration:
+                raise ValueError("minimum_remaining_seconds must be a finite positive int or float")
         try:
             budget_kind = MissionExecutionBudgetKind(kind)
         except ValueError as error:
@@ -476,6 +493,9 @@ class MissionRepository:
                 )
             except (AttributeError, TypeError, ValueError, json.JSONDecodeError) as error:
                 raise ValueError("mission execution authority is malformed") from error
+            if (minimum_remaining_seconds is not None
+                    and minimum_remaining_seconds > (expires - now).total_seconds()):
+                raise ValueError("requested tester duration exceeds remaining mission expiry")
             if limits is None:
                 return "legacy_unbounded"
             first_tester = self._conn.execute(
@@ -484,10 +504,15 @@ class MissionRepository:
                 "ORDER BY reserved_at_utc,rowid LIMIT 1",
                 (mission_id,),
             ).fetchone()
+            remaining_wall = limits.wall_clock_seconds
             if first_tester is not None:
                 started = datetime.fromisoformat(first_tester[0].replace("Z", "+00:00"))
+                remaining_wall -= (now - started).total_seconds()
                 if now >= started + timedelta(seconds=limits.wall_clock_seconds):
                     raise ValueError("mission execution wall-clock budget has expired")
+            if (minimum_remaining_seconds is not None
+                    and minimum_remaining_seconds > remaining_wall):
+                raise ValueError("requested tester duration exceeds remaining mission wall-clock budget")
             limit_field = {
                 MissionExecutionBudgetKind.MODEL1: "model1_dispatches",
                 MissionExecutionBudgetKind.MODEL4_REVALIDATION: "model4_revalidation_dispatches",
