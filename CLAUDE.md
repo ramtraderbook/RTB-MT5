@@ -650,9 +650,13 @@ native execution proof; those custody/dispatch protections belong to K2q.
 derives optional custody only from the validated captured profile's `commondata_path`;
 absence retains nonpending compatibility. It never guesses APPDATA, broadens the
 research prefix, changes ACLs or selects tester agents. All path components refuse
-symlinks/reparse aliases. Mutable root/Files, RTB subtree and issuance files require
-current-user ownership and no active foreign writable principals beyond SYSTEM and
-Administrators; unreadable/null/unrecognized ACL authority refuses.
+symlinks/reparse aliases. Only the exact captured Common root and its Files directory
+accept either current-user or Builtin Administrators ownership; SYSTEM and foreign
+owners still refuse. Private RTB subtree, job, receipt and journal objects require
+current-user ownership. All objects refuse active foreign writable principals beyond
+SYSTEM and Administrators; unreadable/null/unrecognized ACL authority refuses.
+Fresh owner/DACL checks run on recheck even when filesystem identity is unchanged.
+This policy exception changes no Windows ownership or ACLs.
 
 Before dispatch, exclusive `pending-registry-issued.json` creation in the existing
 job directory consumes issuance, then creates only
@@ -1951,8 +1955,11 @@ There is no second pipeline or alternate driver.
 From the explicit mission `local_root`, compact preparation derives only the
 isolated database, active binding, generation workspace, and evidence/stderr
 paths. It derives the design and design id from the bundle, the source filename
-from the selected `.mq5`, the idempotency prefix from the campaign id, and the
+from the typed design's strategy id (`<strategy_id>.mq5`), independently of the selected `.mq5`
+input filename, whose content supplies the source; the idempotency prefix from the campaign id, and the
 source kernel from `DEFAULT_KERNEL_ROOT` when no valid override is supplied.
+The native write target is always `<strategy_id>.mq5`; complete authored configs
+with a different `source_relpath` refuse before transport or artifact creation.
 Explicit path overrides remain supported and confined. Contradictory terminal,
 market, timeframe, risk, design, or identity declarations fail before stdio or
 artifact creation.
@@ -1966,6 +1973,17 @@ identities and neither is inferred from the other. Profile-only preparation
 remains the existing Doctor CLI surface because it captures operational state;
 the compact preparer never hides or performs that work. This is deterministic
 configuration normalization, not a natural-language planner or budget estimator.
+
+Registered precompiler continuation is default-off (`resume_existing_registration`),
+for authored source only, under the same frozen mission authority. It requires the
+exact ready request/design, a bound registered workspace with one wrong-name source,
+no canonical source or EX5, and matching raw `source_sha256` plus normalized text
+before writing; the canonical write is read back before compile. Public reads opt
+into the raw-byte SHA with strict `include_sha256=true`; text remains universal-newline
+normalized, from the same snapshot. Compact preparation preserves raw UTF-8 input;
+full continuation configs must supply and recheck the digest. The old file stays.
+These are bounded precompiler proofs, not zero-consumption or runtime proof: native
+DRAFTED, fresh-budget, verification, replay and expiry guards remain unchanged.
 
 Pi should translate the operator's intent into the normalized declaration files,
 write one compact `prepare` config, and invoke the shared command above. Complete
@@ -1998,10 +2016,20 @@ work is uncertain. A reservation replay is not permission to replay external exe
 authoring and driver dispatch refuse it unless a higher-level operation returns its own
 already-committed durable result.
 
+Mission bundle digests locally sort request directions for new identities. A bounded
+lookup of both direction orders preserves a unique existing frozen digest (including
+expired/revoked identities); multiple existing variants refuse as ambiguous. Exact
+authorization equality remains required. This is not a global request-hash fix.
+
 Mission terminal outcomes come from native candidate, job, and OOS facts: `REJECTED`,
 `INSUFFICIENT_EVIDENCE`, `NEEDS_DECISION`, or `APPROVED`. Unknown choices, exhausted
 recovery, expiration, revocation, or uncertain execution remain actionable stops; approval
 still requires acknowledged final-OOS evidence, and final OOS remains unique per mission.
+
+New mission-bound drive jobs and their watchdog policies use the earlier of the
+campaign runtime deadline and the exact bound mission's stored authorization expiry.
+Admission refuses invalid or elapsed mission expiry; replay retains the existing
+immutable job deadline. Missionless admission keeps its campaign deadline unchanged.
 
 Legacy missionless paths remain compatible and unbounded. Historical missions with no
 `execution_budget` are not retroactively bounded. This integration adds no live-trading or
