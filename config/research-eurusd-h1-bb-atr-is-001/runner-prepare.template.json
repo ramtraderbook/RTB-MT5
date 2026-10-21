@@ -1,0 +1,33 @@
+{
+  "prepare": {
+    "local_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/missions/20261021-eurusd-h1-bb-atr-is-001",
+    "terminal_id": "research_01",
+    "registry": "C:/Users/Administrator/Desktop/RTB-MT5/config/terminals.yaml",
+    "pipeline_profile": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-eurusd-h1-bb-atr-is-001/pipeline.json",
+    "bundle_path": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-eurusd-h1-bb-atr-is-001/bundle.template.json",
+    "authorization_path": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-eurusd-h1-bb-atr-is-001/authorization.template.json",
+    "source_path": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-h1-bb-atr-portable-r1/strategy.mq5",
+    "source_mode": "authored",
+    "resume_existing_registration": false,
+    "candidate_id": "20261021-eurusd-h1-bb-atr-is-run-001",
+    "bind_arguments": {
+      "min_trades": 1,
+      "staging_root": "C:/MT5/Research-01/MQL5/Experts"
+    },
+    "drive_arguments": {
+      "oos_spend_confirmed": false
+    },
+    "max_polls": 17280,
+    "poll_interval_seconds": 5,
+    "tester_timeout_seconds": 900,
+    "diagnostic_capture_limit_bytes": 134217728,
+    "paths": {
+      "db": "research.db",
+      "active_binding": "active-research.json",
+      "workspace_root": "generation",
+      "kernel_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/mql5/kernel",
+      "evidence_path": "evidence/unattended-run.json",
+      "stderr_path": "evidence/mcp-stderr.log"
+    }
+  }
+}
