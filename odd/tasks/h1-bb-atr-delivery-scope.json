@@ -1,0 +1,380 @@
+{
+  "issue": 275,
+  "strategy": "feature-branch-chain",
+  "remote": "https://github.com/ramtraderbook/RTB-MT5.git",
+  "base": "69a62192",
+  "initial_head": "0b57f5835f035190cc009a534fb201221cc806ff",
+  "tracker_branch": "feat/h1-bb-atr-integration",
+  "tracker_seed": "odd/tasks/h1-bb-atr-delivery-closure.md",
+  "groups": [
+    {
+      "unit": 1,
+      "title": "Pending custody, bounded limits, frozen EA fixtures",
+      "paths": [
+        "backend/mql5/kernel/TradeManagement.mqh",
+        "backend/src/rtb/flow/run_limits.py",
+        "backend/src/rtb/tester/pending_registry.py",
+        "backend/tests/fixtures/mql5/post_fill_bracket_probe.mq5",
+        "backend/tests/fixtures/strategy_designs/h1_bb_atr_own_close_observer.json",
+        "backend/tests/test_flow_bb_atr_authoring.py",
+        "backend/tests/test_flow_bb_atr_cache_initialization.py",
+        "backend/tests/test_flow_bb_atr_grid_normalization.py",
+        "backend/tests/test_flow_bb_atr_own_close_observer.py",
+        "backend/tests/test_flow_bb_atr_pending_price_observer.py",
+        "backend/tests/test_flow_bb_atr_r2_admission.py",
+        "backend/tests/test_flow_kernel_pending_expiry.py",
+        "backend/tests/test_flow_kernel_pending_observation.py",
+        "backend/tests/test_flow_kernel_position_management_probe.py",
+        "backend/tests/test_flow_kernel_price_identity.py",
+        "backend/tests/test_flow_post_fill_bracket_live.py",
+        "backend/tests/test_flow_post_fill_bracket_live_config.py",
+        "backend/tests/test_flow_run_limits.py",
+        "backend/tests/test_pending_registry_profile_root.py",
+        "backend/tests/test_tester_pending_namespace.py",
+        "backend/tests/test_tester_pending_registry.py",
+        "backend/tests/test_tester_write_containment_structural.py",
+        "config/research-20261014-xauusd-h1-bb-atr/strategy.mq5",
+        "config/research-20261015-xauusd-h1-bb-atr-cachefix/strategy.mq5",
+        "config/research-20261015-xauusd-h1-bb-atr-r2/strategy.mq5",
+        "config/research-20261016-xauusd-h1-bb-atr-expiry/strategy.mq5",
+        "config/research-20261016-xauusd-h1-bb-atr-r2-admission/strategy-design.json",
+        "config/research-20261017-xauusd-h1-bb-atr-quote-causality/strategy.mq5",
+        "config/research-20261018-xauusd-h1-bb-atr-own-close-observe/observation-contract.json",
+        "config/research-20261018-xauusd-h1-bb-atr-own-close-observe/strategy.mq5",
+        "config/strategy-20261014-xauusd-h1-bb-atr-001.json",
+        "config/strategy-20261015-xauusd-h1-bb-atr-r2-001.json"
+      ],
+      "current_total_lines": 10360
+    },
+    {
+      "unit": 2,
+      "title": "Post-mint grant storage and migrations",
+      "paths": [
+        "backend/src/rtb/storage/post_mint_validation.py",
+        "backend/src/rtb/storage/schema.py",
+        "backend/tests/test_storage_post_mint_claim_links.py",
+        "backend/tests/test_storage_post_mint_validation.py",
+        "backend/tests/test_storage_schema_migration_094.py",
+        "backend/tests/test_storage_schema_migration_095.py"
+      ],
+      "current_total_lines": 8441
+    },
+    {
+      "unit": 3,
+      "title": "Automatic origin-aware strategy catalogue",
+      "paths": [
+        "backend/src/rtb/api/models.py",
+        "backend/src/rtb/api/routes/strategy_library.py",
+        "backend/src/rtb/strategy_library/catalogue.py",
+        "backend/src/rtb/strategy_library/catalogue_origins.py",
+        "backend/src/rtb/strategy_library/models.py",
+        "backend/src/rtb/strategy_library/origins.py",
+        "backend/src/rtb/strategy_library/service.py",
+        "backend/tests/test_api_strategy_library.py",
+        "backend/tests/test_strategy_library_origins.py",
+        "backend/tests/test_strategy_library_publication.py",
+        "frontend/src/App.test.tsx",
+        "frontend/src/api/guards.ts",
+        "frontend/src/api/hooks.ts",
+        "frontend/src/api/strategyLibrary.test.ts",
+        "frontend/src/api/strategyLibrary.ts",
+        "frontend/src/api/types.ts",
+        "frontend/src/pages/StrategyLibraryPage.test.tsx",
+        "frontend/src/pages/StrategyLibraryPage.tsx",
+        "frontend/src/pages/StrategyVersionDetailPage.test.tsx",
+        "frontend/src/pages/StrategyVersionDetailPage.tsx",
+        "odd/tasks/automatic-strategy-catalogue.md"
+      ],
+      "current_total_lines": 19070
+    },
+    {
+      "unit": 4,
+      "title": "Bounded authoring, driver and checkpoint integration",
+      "paths": [
+        "backend/src/rtb/campaign/staged_optimization_gate.py",
+        "backend/src/rtb/flow/adapters.py",
+        "backend/src/rtb/flow/authoring.py",
+        "backend/src/rtb/flow/deps.py",
+        "backend/src/rtb/flow/verification.py",
+        "backend/src/rtb/mcp/authoring.py",
+        "backend/src/rtb/mcp/server.py",
+        "backend/src/rtb/mcp/session.py",
+        "backend/src/rtb/mcp/unattended_client.py",
+        "backend/src/rtb/mcp/verification.py",
+        "backend/src/rtb/mission/__init__.py",
+        "backend/src/rtb/operator_jobs/admission.py",
+        "backend/src/rtb/operator_jobs/native_outcome.py",
+        "backend/src/rtb/orchestrator/__main__.py",
+        "backend/src/rtb/orchestrator/bootstrap.py",
+        "backend/src/rtb/orchestrator/driver.py",
+        "backend/src/rtb/orchestrator/models.py",
+        "backend/src/rtb/pipeline_config.py",
+        "backend/src/rtb/research_binding.py",
+        "backend/src/rtb/storage/missions.py",
+        "backend/src/rtb/strategy_library/post_mint_validation.py",
+        "backend/tests/test_api_operator_workflow.py",
+        "backend/tests/test_flow_adapters.py",
+        "backend/tests/test_flow_verification.py",
+        "backend/tests/test_in_sample_checkpoint_projection.py",
+        "backend/tests/test_m1_tester_timeout_config.py",
+        "backend/tests/test_mcp_active_binding.py",
+        "backend/tests/test_mcp_authoring.py",
+        "backend/tests/test_mcp_post_mint_validation.py",
+        "backend/tests/test_mcp_server.py",
+        "backend/tests/test_mcp_verification.py",
+        "backend/tests/test_one_session_research_flow.py",
+        "backend/tests/test_orchestrator_bootstrap.py",
+        "backend/tests/test_orchestrator_driver.py",
+        "backend/tests/test_orchestrator_launcher.py",
+        "backend/tests/test_pipeline_config.py",
+        "backend/tests/test_post_mint_validation_integration.py",
+        "backend/tests/test_post_mint_validation_service.py",
+        "backend/tests/test_production_path_integration.py",
+        "backend/tests/test_screening_metric_rejection.py",
+        "backend/tests/test_unattended_mission.py",
+        "backend/tests/test_unattended_mission_budgets.py",
+        "backend/tests/test_unattended_mission_client.py",
+        "backend/tests/test_unattended_mission_resume.py",
+        "backend/tests/test_unattended_mission_runner.py",
+        "docs/BACKTESTING.md",
+        "docs/GUIA_DE_USO.md",
+        "docs/IN_SAMPLE_CHECKPOINT.md",
+        "docs/POST_MINT_VALIDATION.md",
+        "scripts/run_unattended_mission.py"
+      ],
+      "current_total_lines": 65503
+    },
+    {
+      "unit": 5,
+      "title": "Instrument-portable H1 BB-ATR source and inert EURUSD declarations",
+      "paths": [
+        "backend/tests/test_h1_bb_atr_portability.py",
+        "config/research-eurusd-h1-bb-atr-is-001/README.md",
+        "config/research-eurusd-h1-bb-atr-is-001/authorization.template.json",
+        "config/research-eurusd-h1-bb-atr-is-001/bundle.template.json",
+        "config/research-eurusd-h1-bb-atr-is-001/pipeline.json",
+        "config/research-eurusd-h1-bb-atr-is-001/profile-declaration.template.json",
+        "config/research-eurusd-h1-bb-atr-is-001/profile-preparation.template.json",
+        "config/research-eurusd-h1-bb-atr-is-001/runner-prepare.template.json",
+        "config/research-h1-bb-atr-portable-r1/README.md",
+        "config/research-h1-bb-atr-portable-r1/strategy.mq5",
+        "odd/tasks/h1-bb-atr-instrument-portability.md"
+      ],
+      "current_total_lines": 2178
+    },
+    {
+      "unit": 6,
+      "title": "Testing closure and evidence documentation",
+      "paths": [
+        ".pi/settings.json",
+        "CLAUDE.md",
+        "odd/tasks/eurusd-h1-bb-atr-full-pipeline.md",
+        "odd/tasks/in-sample-checkpoint.md",
+        "odd/tasks/m1-driver-timeout.md",
+        "odd/tasks/mint-run-limits.md",
+        "odd/tasks/post-mint-validation-authority.md",
+        "odd/tasks/screening-insufficient-evidence.md",
+        "odd/tasks/semantic-agent-diagnostic-capture.md",
+        "odd/tasks/technical-smoke-minimum.md",
+        "odd/tasks/verification-runtime-limits.md",
+        "odd/tasks/xauusd-h1-bb-atr-agent-front.md",
+        "odd/tasks/xauusd-h1-bb-atr-authoring.md",
+        "odd/tasks/xauusd-h1-bb-atr-cachefix.md",
+        "odd/tasks/xauusd-h1-bb-atr-continuous-is.md",
+        "odd/tasks/xauusd-h1-bb-atr-diagnostic.md",
+        "odd/tasks/xauusd-h1-bb-atr-expiry-diagnostic.md",
+        "odd/tasks/xauusd-h1-bb-atr-full-pipeline.md",
+        "odd/tasks/xauusd-h1-bb-atr-library-registration.md",
+        "odd/tasks/xauusd-h1-bb-atr-own-close-front.md",
+        "odd/tasks/xauusd-h1-bb-atr-own-close-observer.md",
+        "odd/tasks/xauusd-h1-bb-atr-position-check.md",
+        "odd/tasks/xauusd-h1-bb-atr-post-mint-ready.md",
+        "odd/tasks/xauusd-h1-bb-atr-post-mint-smoke.md",
+        "odd/tasks/xauusd-h1-bb-atr-price-identity.md",
+        "odd/tasks/xauusd-h1-bb-atr-price-native.md",
+        "odd/tasks/xauusd-h1-bb-atr-quote-causality.md",
+        "odd/tasks/xauusd-h1-bb-atr-r2-admission.md",
+        "odd/tasks/xauusd-h1-bb-atr-r2-native.md",
+        "odd/tasks/xauusd-h1-bb-atr-r2.md",
+        "odd/tasks/xauusd-h1-bb-atr-smoke-telemetry.md",
+        "odd/tasks/xauusd-h1-position-management-probe.md",
+        "odd/tasks/xauusd-h1-position-probe-json-management.md",
+        "odd/tasks/xauusd-h1-position-probe-native.md",
+        "odd/tasks/xauusd-h1-position-probe-test-setup.md"
+      ],
+      "current_total_lines": 5455
+    }
+  ],
+  "excluded_unrelated": [
+    "odd/tasks/final-results-charts-refinement.md",
+    "odd/tasks/final-results-metrics-redesign.md",
+    "odd/tasks/fix-doctor-screening-option.md",
+    "odd/tasks/run-eurusd-turtle-unattended.md",
+    "odd/tasks/run-usdjpy-turtle-unattended.md",
+    "odd/tasks/run-xtiusd-turtle-unattended.md"
+  ],
+  "merge_status": "MERGED into main via PR276; observed local main equals origin/main a7d8cdfe,0/0 before documentation closeout.",
+  "notes": [
+    "One honest dependency/cohesion slicing pass. Several units exceed the advisory400-line budget; shared control-plane integration and frozen fixture assets remain cohesive rather than code-golfed.",
+    "These are current-file line counts, not authored diff-line counts.",
+    "Ignored databases, profiles, runtime journals and backups are never staged."
+  ],
+  "committed_units": [
+    {
+      "unit": 1,
+      "commit": "806661f2c624f954ff0cc6e9d920b5311d45e6b6",
+      "branch": "feat/h1-bb-atr-01-custody",
+      "files": 32,
+      "additions": 7268,
+      "deletions": 110,
+      "changed_lines": 7378
+    },
+    {
+      "unit": 2,
+      "commit": "6b19c3bcb3145d9b5cc211312a3014189b0074e9",
+      "branch": "feat/h1-bb-atr-02-grants",
+      "files": 6,
+      "additions": 1476,
+      "deletions": 0,
+      "changed_lines": 1476
+    },
+    {
+      "unit": 3,
+      "commit": "54bdcb30418cd68a6dd3b8bf1f80bf1df485fcfc",
+      "branch": "feat/h1-bb-atr-03-catalogue",
+      "files": 21,
+      "additions": 3286,
+      "deletions": 49,
+      "changed_lines": 3335
+    },
+    {
+      "unit": 4,
+      "commit": "9483ccd77b4b143e6d83a946305f92479d669120",
+      "branch": "feat/h1-bb-atr-04-verification",
+      "files": 50,
+      "additions": 6434,
+      "deletions": 305,
+      "changed_lines": 6739
+    },
+    {
+      "unit": 5,
+      "commit": "8c170f95a30c26425c26e3ea5c6fd5fe09aae30e",
+      "branch": "feat/h1-bb-atr-05-portability",
+      "files": 11,
+      "additions": 2178,
+      "deletions": 0,
+      "changed_lines": 2178
+    },
+    {
+      "unit": 6,
+      "commit": "321c0e58c424fd08fe7ad2eddee513236db34794",
+      "branch": "feat/xauusd-h1-bb-atr-kernel-support",
+      "files": 37,
+      "additions": 2634,
+      "deletions": 31,
+      "changed_lines": 2665
+    }
+  ],
+  "tracker_seed_commit": "72cd1f3e34b6dcc4a2490c79b0b613241342782a",
+  "published_prs": [
+    {
+      "unit": 0,
+      "number": 276,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/276",
+      "base": "main",
+      "head": "feat/h1-bb-atr-integration",
+      "draft": true
+    },
+    {
+      "unit": 1,
+      "number": 277,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/277",
+      "base": "feat/h1-bb-atr-integration",
+      "head": "feat/h1-bb-atr-01-custody",
+      "draft": true
+    },
+    {
+      "unit": 2,
+      "number": 278,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/278",
+      "base": "feat/h1-bb-atr-01-custody",
+      "head": "feat/h1-bb-atr-02-grants",
+      "draft": true
+    },
+    {
+      "unit": 3,
+      "number": 279,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/279",
+      "base": "feat/h1-bb-atr-02-grants",
+      "head": "feat/h1-bb-atr-03-catalogue",
+      "draft": true
+    },
+    {
+      "unit": 4,
+      "number": 280,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/280",
+      "base": "feat/h1-bb-atr-03-catalogue",
+      "head": "feat/h1-bb-atr-04-verification",
+      "draft": true
+    },
+    {
+      "unit": 5,
+      "number": 281,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/281",
+      "base": "feat/h1-bb-atr-04-verification",
+      "head": "feat/h1-bb-atr-05-portability",
+      "draft": true
+    },
+    {
+      "unit": 6,
+      "number": 282,
+      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/282",
+      "base": "feat/h1-bb-atr-05-portability",
+      "head": "feat/xauusd-h1-bb-atr-kernel-support",
+      "draft": true
+    }
+  ],
+  "publication_status": "Tracker276 and children277-282 MERGED; source code synchronized on main. Native EA testing CLOSED.",
+  "tracker_pr": 276,
+  "integrated_children": [
+    {
+      "pr": 277,
+      "head": "806661f2c624f954ff0cc6e9d920b5311d45e6b6",
+      "merge_commit": "165f537e498d0895bf3c95612212dbe8f25d2014",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 278,
+      "head": "6b19c3bcb3145d9b5cc211312a3014189b0074e9",
+      "merge_commit": "bd47b816de89808598bacfdb0b7119617d9b8409",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 279,
+      "head": "54bdcb30418cd68a6dd3b8bf1f80bf1df485fcfc",
+      "merge_commit": "2b1de5cbcb623964d8b6862f52ad4c87f286ee16",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 280,
+      "head": "9483ccd77b4b143e6d83a946305f92479d669120",
+      "merge_commit": "0d591e9257218a5fd99aa039bcc733fa3acac2ef",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 281,
+      "head": "8c170f95a30c26425c26e3ea5c6fd5fe09aae30e",
+      "merge_commit": "b39dfe064acc1c2f89298acdfc4045025fc93849",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 282,
+      "head": "0fd7da692f7cc5b6ca2ed3d23cde7fbefdfeaa4d",
+      "merge_commit": "9f184b606b62143e2e2f02b161c98b42e6a4f7bf",
+      "base": "feat/h1-bb-atr-integration"
+    }
+  ],
+  "integrated_tracker_commit": "9f184b606b62143e2e2f02b161c98b42e6a4f7bf",
+  "verified_integration_tree": "fc5e4d01c34986c5806538bffaa3e27c26b7b787",
+  "main_merge_commit": "a7d8cdfec7acd3f4f61b7ede90f9bf606a2eee2f"
+}

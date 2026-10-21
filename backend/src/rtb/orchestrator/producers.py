@@ -768,6 +768,11 @@ class OwnedMt5ProfessionalBoundary:
         from rtb.tester import backtest as tester_backtest
         from rtb.tester import read_owned_m1_identity
 
+        pending_kwargs = {}
+        if _kwargs.get("pending_registry_authority") is not None:
+            pending_kwargs["pending_registry_authority"] = _kwargs["pending_registry_authority"]
+        tester_backtest._bind_profile_pending_authority(professional_profile, pending_kwargs)
+
         start = datetime.combine(from_date, datetime.min.time(), tzinfo=UTC)
         end = datetime.combine(to_date + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
 
@@ -817,6 +822,7 @@ class OwnedMt5ProfessionalBoundary:
                 model=1,
                 runner=runner,
                 cwd=work_root / "exploratory" / dispatch.dispatch_id,
+                **pending_kwargs,
             )
 
         def owned_evidence():
@@ -866,6 +872,12 @@ class OwnedMt5ProfessionalBoundary:
         if profile is None:
             raise ValueError("professional MT5 boundary lacks runtime profile projection")
         profile.require_professional_decisive()
+        from rtb.tester.backtest import _bind_profile_pending_authority
+
+        pending_kwargs = {}
+        if _kwargs.get("pending_registry_authority") is not None:
+            pending_kwargs["pending_registry_authority"] = _kwargs["pending_registry_authority"]
+        _bind_profile_pending_authority(profile, pending_kwargs)
         if before_prepare is not None:
             before_prepare()
         attempt_id = _kwargs.get("attempt_id")
@@ -988,6 +1000,7 @@ class OwnedMt5ProfessionalBoundary:
             approved,
             artifacts.ex5_path,
             profile=profile,
+            **pending_kwargs,
             timeout=self._tester_timeout_seconds,
             period=reservation.requested_period,
             from_date=date.fromisoformat(reservation.requested_window_from_utc[:10]),

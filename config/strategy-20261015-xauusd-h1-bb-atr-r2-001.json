@@ -1,0 +1,120 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261015-xauusd-h1-bb-atr-r2-001",
+  "market": {"symbol": "XAUUSD", "timeframe": "H1"},
+  "declared_directions": ["long", "short"],
+  "behavior": "XAUUSD-H1-BBATR revision 2, explicitly approved for preparation only. Raw entry formula unchanged; normalize BUY entry upward / SELL downward on observed native tick size, then round the SL outward from executable entry. Both raw and final SL distance must remain 3..20 inclusive, never clamp; size USD 50 nominal risk from final distance. TP remains the configured distance from executable entry and refuses off-grid without rounding. Tick management with new-H1-only entry: when checked flat, without own pending orders or an own close in the current H1 bar, attempt two independent opposite stops. No OCO, online ML, daily count limit or other daily exit. SIGNAL_EVAL long/short denotes a pending PLACEMENT DECISION, not accepted placement or an actual filled position; each direction has its own record. Submission outcomes are separate diagnostics. No later retry of either intent.",
+  "signals": {
+    "entry_description": "Use SMA-close Bollinger(195,2) and ATR(25), all shift 1, after valid warmup. At a new H1 open, offset = entry_multiplier * ((upper-lower)/middle) * current H1 open. Raw buy stop = open+offset, raw sell stop = open-offset. Round BUY entry upward and SELL entry downward on the actual SYMBOL_TRADE_TICK_SIZE. Raw SL distance = sl_atr_multiplier*ATR must be 3..20 price inclusive; compute SL from executable entry minus/plus that raw distance and round BUY SL downward / SELL SL upward. Both raw distance and final executable entry-to-SL distance must be 3..20 inclusive; otherwise no entry, never clamp. TP distance = profit_target_pips*0.10, default 10 price. Entry/SL normalization absorbs only existing tick*1e-8 representation noise, with finite positive inputs, finite price/tick below 2^53, outward movement at most one tick plus that tolerance, and checked on-grid positive outputs; otherwise refuse. TP is computed from executable entry at the unchanged configured distance and must fit the grid without rounding; all broker constraints still apply. Size each independently from final executable entry-to-SL distance / actual SYMBOL_POINT with current kernel cash-risk sizing; below-minimum affordable volume refuses rather than upsizing, USD 50 nominal initial price-stop risk plus costs/gaps. Require successful checked book with both counts zero and successful owned-close query for current H1 start through broker now returning no close before the pair. IDs bind current H1 start and side, expiry is bar start+32 CLOCK hours. Restart reconciles existing recent H1 IDs and cached active IDs, never resends reserved intents or backfills the startup bar.",
+    "exit_description": "Manage each actual filled owned ticket every tick. At profit 25 gold pips (2.5 price), tighten to actual filled entry. At profit 35 pips (3.5 price), trail 35 pips behind executable Bid/Ask. Only strictly monotonic tick-valid owned stops, retaining TP. Friday from 21:00 broker clock cancel own pending stops and close own positions, blocking the remaining Friday; weekends otherwise allowed. Pending cancellation is not exit. exit=1 only after confirmed position release at record time, never inferred from disappearance or a failed query. No time-based position holding cap."
+  },
+  "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50.0, "min_lot": 0.01, "max_lot": 100.0},
+  "execution": {"evaluate_on": "tick", "max_positions": 2},
+  "required_capabilities": [
+    {"name": "tick_signal", "tier": "native", "rationale": "Tick management and separately logged direction-specific pending decisions; static and semantic verification required."},
+    {"name": "fixed_cash_risk", "tier": "audited", "rationale": "Audited kernel sizing and checked pending wrappers; 50 USD nominal per operation, at most two independent positions and 100 USD combined nominal, not a realized-loss ceiling."}
+  ],
+  "parameters": [
+    {"name": "bb_period", "type": "int", "default": 195, "minimum": 195, "maximum": 195, "step": 1, "optimizable": false},
+    {"name": "bb_deviation", "type": "double", "default": 2.0, "minimum": 2.0, "maximum": 2.0, "step": 0.1, "optimizable": false},
+    {"name": "atr_period", "type": "int", "default": 25, "minimum": 25, "maximum": 25, "step": 1, "optimizable": false},
+    {"name": "entry_multiplier", "type": "double", "default": 1.5, "minimum": 1.5, "maximum": 1.5, "step": 0.1, "optimizable": false},
+    {"name": "sl_atr_multiplier", "type": "double", "default": 3.1, "minimum": 3.1, "maximum": 3.1, "step": 0.1, "optimizable": false},
+    {"name": "breakeven_pips", "type": "int", "default": 25, "minimum": 25, "maximum": 25, "step": 1, "optimizable": false},
+    {"name": "trailing_pips", "type": "int", "default": 35, "minimum": 35, "maximum": 35, "step": 1, "optimizable": false},
+    {"name": "pending_valid_bars", "type": "int", "default": 32, "minimum": 32, "maximum": 32, "step": 1, "optimizable": false},
+    {"name": "profit_target_pips", "type": "int", "default": 100, "minimum": 30, "maximum": 200, "step": 10, "optimizable": true}
+  ],
+  "assumptions": [
+    "Hypothetical acceptance predicates below are not measured market examples or native verification evidence. Already-grid-aligned example oracle: open=middle=3000, upper=3010, lower=2990, ATR=4 implies offset=30, entries=3030/2970, SL distance=12.4 and TP distance=10 (100 pips). Price-independent ratios derive from actual request entry/SL/TP versus independently read bands/open/ATR, not from eligible or parameter echoes. ATR=8 implies 24.8 > 20 and no entry. These ratios are exact only for already-aligned cases, not universal after rounding. No tolerance is widened.",
+    "Gold pip is 0.10 price, not point or trade_tick_size. Stored profile 8 observed volume bounds 0.01..100 with step 0.01, point 0.01 and digits 2; trade_tick_size is UNKNOWN here and must be queried at runtime, never inferred.",
+    "Capital/currency authority comes from a later compatible captured profile, not this design. Profile 8 lacks observed common-root custody/full OOS coverage; this artifact grants no execution or campaign authority.",
+    "Kernel 1.15 public APIs and externally provisioned pending journal are required. No journal/root creation or recovery reset by this source. Unknown reads/status block new entries and are never flatness or rejection proof.",
+    "Broker specified-time expiration, USD risk sizing and hedging support must be validated natively. Sequential independent requests are not an atomic pair: the first may fill or refuse before the second; no OCO, TP rounding or compensation trade.",
+    "All original explicit reference parameters are fixed. PT=100 is an AI-filled default within the operator's explicit 30..200 range; only PT may undergo later predeclared native selection, not optimization in this task.",
+    "Startup reconciles pending intents and manages positions immediately but waits for the next observed H1 transition for a fresh pair. Tick/session gaps do not turn clock expiry into a bar-count lifetime. Broker reads are cooperative observations, not atomic transactions."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long-decision",
+      "given": "Hypothetical new H1 open=3000, BB upper=3010/lower=2990/middle=3000, ATR=4: long request entry=3030, SL=3017.6, TP=3040. Checked flat/no pending/no close, valid warmup/grid/lot, not Friday blocked. This is an already-grid-aligned case; quantized cases may have different actual-request ratios.",
+      "expect": "Long pending-placement decision with entry ratio 1.5, SL/ATR 3.1 and TP 100 pips; broker acceptance/fill remains separate.",
+      "conditions": {"phase": 1, "direction": 1, "new_bar": 1, "book_ok": 1, "flat_positions": 0, "own_pending": 0, "close_query_ok": 1, "close_in_bar": 0, "friday_block": 0, "warmup_ok": 1, "lot_positive": 1, "sl_in_range": 1, "entry_ratio": 1.5, "sl_ratio": 3.1, "tp_pips": 100},
+      "expected_long_signal": true, "expected_short_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "eligible-short-decision",
+      "given": "Same hypothetical inputs: short request entry=2970, SL=2982.4, TP=2960, independently of long acceptance. This is an already-grid-aligned case, not a universal post-rounding ratio claim.",
+      "expect": "Short pending-placement decision with entry ratio 1.5, SL/ATR 3.1 and TP 100 pips, in a separate direction record.",
+      "conditions": {"phase": 1, "direction": -1, "new_bar": 1, "book_ok": 1, "flat_positions": 0, "own_pending": 0, "close_query_ok": 1, "close_in_bar": 0, "friday_block": 0, "warmup_ok": 1, "lot_positive": 1, "sl_in_range": 1, "entry_ratio": 1.5, "sl_ratio": 3.1, "tp_pips": 100},
+      "expected_long_signal": false, "expected_short_signal": true, "expected_exit": false
+    },
+    {
+      "example_id": "invalid-stop-distance",
+      "given": "Hypothetical same BB/open inputs, ATR=8: proposed SL distance=24.8 price exceeds 20. Indicator inputs are valid; no order is dispatched and no distance is clamped.",
+      "expect": "No long entry; independently observed ATR/request distance select this case, not final eligibility.",
+      "conditions": {"phase": 1, "atr": 8, "sl_distance_price": 24.8, "sl_ratio": 3.1},
+      "expected_long_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "friday-entry-block",
+      "given": "Hypothetical broker Friday at/after 21:00, direction-neutral entry-block record before position management.",
+      "expect": "No entry. Cancellation alone never emits position exit.",
+      "conditions": {"phase": 1, "friday_block": 1},
+      "expected_long_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "own-close-entry-block",
+      "given": "Hypothetical successful history query finds an owned close in the CURRENT H1 bar, including manual close with owned entry lineage.",
+      "expect": "No entry in that H1; query failure would also block but would not assert a close.",
+      "conditions": {"phase": 1, "close_in_bar": 1},
+      "expected_long_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "invalid-stop-distance-short",
+      "given": "Hypothetical ATR=8 gives proposed SL distance=24.8, same checked input/request facts as the long-negative case.",
+      "expect": "No short entry either; complementary assertions preserve the full no-entry oracle under admission policy B5.",
+      "conditions": {"phase": 1, "atr": 8, "sl_distance_price": 24.8, "sl_ratio": 3.1},
+      "expected_short_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "friday-entry-block-short",
+      "given": "Hypothetical Friday at/after 21:00 broker time, same entry-block record.",
+      "expect": "No short entry; pending cancellation is not a position exit.",
+      "conditions": {"phase": 1, "friday_block": 1},
+      "expected_short_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "own-close-entry-block-short",
+      "given": "Hypothetical successful query found an owned close in the current H1, same entry-block record.",
+      "expect": "No short entry after the own close either.",
+      "conditions": {"phase": 1, "close_in_bar": 1},
+      "expected_short_signal": false, "expected_exit": false
+    },
+    {
+      "example_id": "quantized-long-decision",
+      "given": "Hypothetical verification fixture, not performance: open=middle=1829.46, upper=1849.7720508094683, lower=1809.1479491905318, ATR=2.872, actual tick size=0.01. Raw BUY=1890.396152428405, executable entry=1890.40, SL=1881.49, TP=1900.40, final distance=8.91. Checked flat/no pending/no close and valid lot/warmup; not Friday blocked.",
+      "expect": "Long placement decision with independently calculated actual normalized geometry; not broker acceptance or semantic verification.",
+      "conditions": {
+        "phase": 1,
+        "direction": 1,
+        "new_bar": 1,
+        "book_ok": 1,
+        "flat_positions": 0,
+        "own_pending": 0,
+        "close_query_ok": 1,
+        "close_in_bar": 0,
+        "friday_block": 0,
+        "warmup_ok": 1,
+        "lot_positive": 1,
+        "sl_in_range": 1,
+        "entry_ratio": 1.5000947115490992,
+        "sl_ratio": 3.102367688022284,
+        "tp_pips": 100
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false,
+      "expected_exit": false
+    }
+  ]
+}

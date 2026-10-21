@@ -1,0 +1,103 @@
+{
+  "walk_forward": {
+    "n_folds": 2,
+    "min_fold_days": 365,
+    "min_trades_per_fold": 10,
+    "min_profitable_fold_fraction": 0.6,
+    "max_fold_profit_share": 0.65
+  },
+  "sensitivity": {
+    "perturbations": [
+      {
+        "name": "profit_target_pips",
+        "step": 10,
+        "n_steps": 1,
+        "min_value": 30,
+        "max_value": 200
+      }
+    ],
+    "max_grid_points": 3,
+    "min_trades_per_point": 30,
+    "min_robust_point_fraction": 1,
+    "max_neighbor_profit_degradation": 0.5
+  },
+  "monte_carlo": {
+    "n_simulations": 1000,
+    "methods": [
+      "cost",
+      "reorder",
+      "bootstrap",
+      "dropout"
+    ],
+    "dropout_rate": 0.1,
+    "per_trade_cost": 0,
+    "slippage_max": 0,
+    "ruin_threshold_pct": 50,
+    "starting_balance": 10000,
+    "min_trades": 30,
+    "seed": null,
+    "risk_of_ruin_ceiling": null
+  },
+  "optimization": {
+    "axes": [
+      {
+        "name": "profit_target_pips",
+        "step": 10,
+        "n_steps": 6,
+        "min_value": 30,
+        "max_value": 200
+      }
+    ],
+    "max_grid_points": 13,
+    "min_trades_per_point": 30,
+    "promotion_shortlist_k": 2,
+    "promotion_minimum_k": 1,
+    "promotion_quantum": "0.000001",
+    "promotion_plateau_radius": 1,
+    "promotion_plateau_epsilon": "0",
+    "promotion_minimum_neighbours": 0
+  },
+  "smoke": {
+    "window_days": 365,
+    "min_smoke_trades": 1
+  },
+  "true_walk_forward": {
+    "mode": "ANCHORED",
+    "n_windows": 1,
+    "train_days": 728,
+    "validation_days": 366,
+    "step_days": 366,
+    "min_trades_per_forward_window": 10,
+    "min_profitable_fold_fraction": 1,
+    "max_fold_profit_share": 1
+  },
+  "oos_criterion": "default",
+  "oos_promotion_policy": "professional",
+  "execution_fidelity": {
+    "schema_version": 1,
+    "name": "funnel-v1",
+    "exploration": {
+      "model": 1,
+      "evidence": "selection-only"
+    },
+    "robustness": {
+      "model": 1,
+      "evidence": "selection-only"
+    },
+    "decisive": {
+      "model": 4,
+      "evidence": "decisive-attested",
+      "shortlist_size": 2
+    },
+    "final_oos": {
+      "model": 4,
+      "evidence": "decisive-attested"
+    },
+    "calibration": {
+      "minimum_observations": 10,
+      "minimum_first_choice_pass_rate": 0.7
+    }
+  },
+  "m1_tester_timeout_seconds": 900,
+  "stop_after_in_sample": true
+}

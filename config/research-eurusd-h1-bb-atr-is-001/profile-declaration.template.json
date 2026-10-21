@@ -1,0 +1,13 @@
+{
+  "symbol": "EURUSD",
+  "base_symbol": "EURUSD",
+  "model": 4,
+  "deposit": 10000.0,
+  "tester_agent": "local",
+  "commission_per_lot": "PENDING_CAPTURE_OBSERVED_EURUSD_FACT_NOT_DECLARED",
+  "slippage_points": "PENDING_CAPTURE_OBSERVED_EURUSD_FACT_NOT_DECLARED",
+  "sessions": [
+    "PENDING_CAPTURE_OBSERVED_BROKER_SESSION_FACT_NOT_DECLARED"
+  ],
+  "broker_clock": "PENDING_CAPTURE_OBSERVED_BROKER_CLOCK_FACT_NOT_DECLARED"
+}

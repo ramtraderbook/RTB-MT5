@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TypeVar
 
@@ -24,6 +24,10 @@ from rtb.research_binding import binding_for_campaign
 from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.storage.strategy_library import StrategyLibraryArtifactStore
 from rtb.strategy_library import StrategyLibraryPublicationService
+from rtb.strategy_library.post_mint_validation import (
+    PostMintValidationContext,
+    PostMintValidationService,
+)
 from rtb.tester.guard import ApprovedTarget
 
 DEFAULT_STRATEGY_LIBRARY_ROOT = DEFAULT_WORKSPACE_ROOT.parent / "strategy-library"
@@ -188,8 +192,13 @@ def build_live_research_session(
 
     # Binding creates a new session bundle, so resolve its profile at this
     # boundary rather than retaining the startup campaign's deposit.
+    # Prove optional custody absence before the legacy deposit resolver can
+    # swallow a database fault. Uncertain projection is never nonpending authority.
+    authority = _authoring_pending_authority_for_campaign(infrastructure.conn, campaign)
     deposit = _authoring_deposit_for_campaign(infrastructure.conn, campaign)
     authoring_deposit = {"deposit": deposit} if deposit is not None else {}
+    if authority is not None:
+        authoring_deposit["pending_registry_authority"] = authority
     compile_fn = infrastructure.compile_factory(infrastructure.approved, values.staging_root)
     smoke_fn = infrastructure.smoke_factory(
         infrastructure.approved,
@@ -260,6 +269,17 @@ def build_live_research_session(
             now_fn=infrastructure.now_fn,
             usage_fn=make_usage_fn(infrastructure.conn),
             campaign=binding,
+            post_mint_validation_service=PostMintValidationService(
+                publication=library,
+                context=lambda: PostMintValidationContext(
+                    campaign_id=values.campaign_id, symbol=values.symbol, period=values.period,
+                    from_date=values.from_date, to_date=values.to_date,
+                    smoke_minimum=values.min_trades,
+                ),
+                now_utc=lambda: datetime.fromisoformat(
+                    infrastructure.now_fn().replace("Z", "+00:00")
+                ),
+            ),
             publication_sink=library.mint_publication_sink(),
             smoke_evidence_sink=lambda request: library.record_native_smoke_evidence(
                 request, now_utc=infrastructure.now_fn()
@@ -278,6 +298,18 @@ def build_live_research_session(
         report_sink=report_sink,
         run_identity=run_identity,
     )
+
+
+def _authoring_pending_authority_for_campaign(conn: sqlite3.Connection, campaign: Campaign):
+    """Rebind resolves captured custody before publishing the new session bundle."""
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+
+    profiles = ExecutionProfileRepository(conn)
+    projection = profiles.project_for_campaign(campaign.id)
+    if projection.profile_id is None:
+        return None
+    profile = profiles.runtime_projection(projection.profile_id).runtime_profile
+    return PendingRegistryAuthority.from_profile(profile)
 
 
 def _authoring_deposit_for_campaign(conn: sqlite3.Connection, campaign: Campaign) -> float | None:

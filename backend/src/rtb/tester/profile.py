@@ -54,16 +54,22 @@ class TesterExecutionProfile:
     dataset_snapshot_json: str
     dataset_sha256: str
     broker_clock: BrokerClock | None = None
+    # Native observation only; omission preserves historical canonical identity.
+    commondata_path: str | None = None
 
     def __post_init__(self) -> None:
         values = dataclasses.asdict(self)
         values.pop("broker_clock" if self.broker_clock is None else "timezone")
+        if self.commondata_path is None:
+            values.pop("commondata_path")
         validate_runtime_profile_values(values)
 
     def canonical_json(self) -> str:
         """Stable JSON identity for persistence and cross-boundary comparison."""
         payload = dataclasses.asdict(self)
         payload.pop("broker_clock" if self.broker_clock is None else "timezone")
+        if self.commondata_path is None:
+            payload.pop("commondata_path")
         return json.dumps(
             payload,
             sort_keys=True,

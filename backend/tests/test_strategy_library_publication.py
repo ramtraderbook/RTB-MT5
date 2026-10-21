@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,6 +46,7 @@ from pathlib import Path
 import pytest
 
 import rtb.flow.verification as verification_module
+import rtb.strategy_library.service as publication_service_module
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.deps import SmokeReport
@@ -4809,3 +4811,235 @@ class TestDeclaredDirectionsEnterTheVersionIdentity:
         assert criterion.status == "unknown"
         assert "REFUTED" in criterion.reason
         assert preview.executable is False
+
+
+# --- automatic catalogue origins (feature `automatic-strategy-catalogue`, AC1) ---
+
+
+def _durable_conn(tmp_path: Path) -> sqlite3.Connection:
+    """A FILE-BACKED research database: the only kind of source that HAS an origin.
+
+    The `conn` fixture is `:memory:` and stays that way. Nothing in this module's
+    existing coverage needed a main database FILE, and a memory database has no
+    path and no physical identity, so there is nothing a shared catalogue could
+    point at. The durable cases below take their own connection rather than
+    changing the fixture every other test already builds its world on.
+    """
+    return db.connect(tmp_path / "catalogue-origin-source.db")
+
+
+def _main_database_path(conn: sqlite3.Connection) -> Path:
+    """The resolved main FILE this connection actually opened.
+
+    Derived from SQLite itself -- `PRAGMA database_list`, the same authority the
+    production writer is required to use -- and not from the path the test
+    happens to know, so an origin that merely echoed a caller's string would not
+    satisfy the assertions below.
+    """
+    rows = conn.execute("PRAGMA database_list").fetchall()
+    main = [row for row in rows if row[1] == "main"]
+    assert len(main) == 1, f"expected exactly one main database, saw {rows!r}"
+    return Path(main[0][2]).resolve()
+
+
+def _physical_identity(path: Path) -> dict[str, int]:
+    """The device + file index a durable origin must pin beside the path."""
+    stat = os.stat(path)
+    return {"device": stat.st_dev, "file_index": stat.st_ino}
+
+
+def _origin_descriptors(service: StrategyLibraryPublicationService) -> list[Path]:
+    """Every shared-catalogue origin descriptor under the application's root."""
+    origins = service.artifact_root / "origins"
+    return sorted(origins.glob("*.json")) if origins.is_dir() else []
+
+
+def _registered_origin(
+    service: StrategyLibraryPublicationService, conn: sqlite3.Connection
+) -> dict[str, object]:
+    """The ONE origin descriptor a durable publication must have registered.
+
+    The failure message carries the measured artifact-root listing, because on a
+    tree without this feature the honest observation is "publication succeeded
+    and registered nothing shared" -- not a bare `IndexError` that reads like a
+    broken test.
+
+    THE v1 DOCUMENT THIS EXPECTS, stated so the writer is not guessed at:
+    `schema_version` (1), `origin_key` (the 64-lowerhex name), `database_path`
+    (the canonical main file path) and `database_identity` (device + file
+    index). Nothing else is required, and nothing copied out of a research row
+    may appear -- this is a REFERENCE to a database, which is the whole reason
+    it can be shared without merging anyone's catalogue.
+    """
+    descriptors = _origin_descriptors(service)
+    root = service.artifact_root
+    listing = sorted(str(path) for path in root.rglob("*")) if root.is_dir() else []
+    assert len(descriptors) == 1, (
+        "a durable publication must leave exactly one shared catalogue origin under "
+        f"{root / 'origins'} so an API served from another database can see this "
+        f"database's catalogue; found {descriptors} with the artifact root holding "
+        f"{listing}"
+    )
+    descriptor = descriptors[0]
+    raw = descriptor.read_text(encoding="utf-8")
+    document = json.loads(raw)
+
+    assert descriptor.parent.name == "origins"
+    # An OPAQUE key: 64 lowercase hex, derived by the writer, never a path.
+    assert len(descriptor.stem) == 64
+    assert set(descriptor.stem) <= set("0123456789abcdef")
+    assert document["schema_version"] == 1
+    assert document["origin_key"] == descriptor.stem
+    database = _main_database_path(conn)
+    assert Path(str(document["database_path"])).resolve() == database
+    assert document["database_identity"] == _physical_identity(database)
+    # A REFERENCE, never a copy: the research row's own JSON must not travel.
+    assert "design_json" not in raw
+    assert "spec_json" not in raw
+    return document
+
+
+class TestAutomaticCatalogueOriginRegistration:
+    """AC1: a durable publication registers its origin in the SHARED library root.
+
+    The shared library already holds source blobs for every database, while the
+    catalogue ROWS stay per-database -- so a `/strategies` reader served from one
+    database cannot see a version published into another. The missing half is
+    the reference these tests demand: PUBLICATION (not a human, not a crawl, not
+    a hardcoded mission list) records where a durable database is, and the
+    descriptor is a strict reference to that database rather than a copy of it.
+
+    Both outcomes register. A `registration_pending` item is a durable catalogue
+    fact about an authorship that is waiting only on human metadata, and hiding
+    it from the shared index would be a visibility decision nobody made.
+    """
+
+    def test_a_published_durable_publication_registers_its_origin(
+        self, tmp_path: Path
+    ) -> None:
+        conn = _durable_conn(tmp_path)
+        try:
+            service, result = _published(conn, tmp_path)
+            # Publication must have SUCCEEDED before any absence below is read as
+            # a missing registration: a failed publish also has no descriptor,
+            # and that is a different defect with a different remedy.
+            assert result.status == "published"
+            assert result.version_id is not None
+            assert conn.execute(
+                "SELECT count(*) FROM strategy_library_versions WHERE version_id = ?",
+                (result.version_id,),
+            ).fetchone() == (1,)
+
+            _registered_origin(service, conn)
+            # The UI-visible half: the same fact reaches the payload the MCP/HTTP
+            # consumer holds, and a successful index carries no warning at all.
+            assert result.catalogue_visibility == "indexed"
+            assert result.to_payload()["catalogue_visibility"] == "indexed"
+            assert "catalogue_warning" not in result.to_payload()
+        finally:
+            conn.close()
+
+    def test_a_pending_registration_also_registers_its_origin(
+        self, tmp_path: Path
+    ) -> None:
+        conn = _durable_conn(tmp_path)
+        try:
+            service, result = _published(conn, tmp_path, metadata=None)
+            assert result.status == "registration_pending"
+            assert conn.execute(
+                "SELECT count(*) FROM strategy_library_registration_pending"
+            ).fetchone() == (1,)
+
+            _registered_origin(service, conn)
+        finally:
+            conn.close()
+
+    def test_a_retry_replays_the_version_without_a_second_origin(
+        self, tmp_path: Path
+    ) -> None:
+        conn = _durable_conn(tmp_path)
+        try:
+            service, result = _published(conn, tmp_path)
+            first = _registered_origin(service, conn)
+            descriptor = _origin_descriptors(service)[0]
+            before = descriptor.read_bytes()
+
+            retry = service.register_native_authorship(
+                design_id=result.design_id,
+                campaign_id=result.campaign_id,
+                candidate_id=result.candidate_id,
+                now_utc=_LATER,
+                metadata=_METADATA,
+            )
+
+            # A retry re-mints nothing and reruns nothing: it replays the same
+            # immutable version, so it must also converge on the same origin.
+            # BYTE-identical on purpose: the descriptor describes the DATABASE,
+            # never the publication event, so a replay has nothing new to say
+            # about it and must not rewrite it.
+            assert retry.status == "published"
+            assert retry.version_id == result.version_id
+            assert retry.created is False
+            assert conn.execute(
+                "SELECT count(*) FROM strategy_library_versions"
+            ).fetchone() == (1,)
+            assert _registered_origin(service, conn) == first
+            assert descriptor.read_bytes() == before
+        finally:
+            conn.close()
+
+    def test_an_in_memory_database_has_no_durable_origin(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The `:memory:` fixture is NOT a durable origin and must never get one.
+
+        This is the honesty half of the feature: an in-memory publication is real
+        but LOCAL, and a descriptor naming a path nothing can reopen would make
+        the shared catalogue promise a database no reader could ever reach.
+        """
+        service, result = _published(conn, tmp_path)
+        assert result.status == "published"
+
+        assert _origin_descriptors(service) == []
+
+    def test_a_failed_origin_registration_is_reported_and_never_rolled_back(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The shared index is a VISIBILITY fact: losing it must not cost the mint.
+
+        The fault is injected at the seam the service calls, which is the only way
+        to make a filesystem failure deterministic. What is asserted is the whole
+        contract: the local publication row survives, the payload says
+        `unavailable` rather than `indexed`, the warning is the stable code with no
+        internal path in it, the new value round-trips, an unknown token is
+        refused, and no descriptor exists for a claim nobody could make.
+        """
+        unavailable = publication_service_module.CATALOGUE_ORIGIN_UNAVAILABLE
+
+        def refuse_index(*, conn: sqlite3.Connection, artifact_root: Path) -> None:
+            del conn, artifact_root
+            raise publication_service_module.OriginRegistrationError("injected index fault")
+
+        monkeypatch.setattr(publication_service_module, "register_origin", refuse_index)
+        conn = _durable_conn(tmp_path)
+        try:
+            service, result = _published(conn, tmp_path)
+
+            assert result.status == "published"
+            assert result.version_id is not None
+            assert conn.execute(
+                "SELECT count(*) FROM strategy_library_versions WHERE version_id = ?",
+                (result.version_id,),
+            ).fetchone() == (1,)
+            assert result.catalogue_visibility == "unavailable"
+            assert result.catalogue_warning == unavailable
+            payload = result.to_payload()
+            assert payload["catalogue_visibility"] == "unavailable"
+            assert payload["catalogue_warning"] == unavailable
+            assert str(_main_database_path(conn)) not in json.dumps(payload)
+            assert PublicationResult.from_payload(payload).to_payload() == payload
+            with pytest.raises(PublicationContractError):
+                PublicationResult.from_payload({**payload, "catalogue_visibility": "maybe"})
+            assert _origin_descriptors(service) == []
+        finally:
+            conn.close()

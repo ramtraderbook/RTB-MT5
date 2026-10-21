@@ -229,6 +229,44 @@ class TestLoadPipelineConfigsBadValueRejectedByPostInit:
             load_pipeline_configs(data)
 
 
+class TestLoadPipelineConfigsInSampleCheckpoint:
+    """The older bootstrap loader is the profile-preparation route.
+
+    It must ACCEPT the optional `stop_after_in_sample` key, strictly validate
+    it and FORWARD it to the same `PipelineConfigs` the driver reads. RED
+    (SC2, before the change): the key was an unknown top-level key, so a
+    profile declaring the checkpoint could not be prepared through this
+    loader at all -- Doctor/profile preparation would report a malformed
+    config for a field the canonical loader accepts.
+    """
+
+    def test_in_sample_checkpoint_omitted_and_explicit_false_keep_the_pipeline(
+        self,
+    ) -> None:
+        assert load_pipeline_configs(_valid_config()).stop_after_in_sample is False
+
+        data = _valid_config()
+        data["stop_after_in_sample"] = False
+
+        assert load_pipeline_configs(data).stop_after_in_sample is False
+
+    def test_in_sample_checkpoint_true_is_forwarded_to_the_driver_config(self) -> None:
+        data = _valid_config()
+        data["stop_after_in_sample"] = True
+
+        assert load_pipeline_configs(data).stop_after_in_sample is True
+
+    @pytest.mark.parametrize("value", [None, 0, 1, "true", 1.0, [], {}])
+    def test_in_sample_checkpoint_non_boolean_is_a_config_load_error(
+        self, value: object
+    ) -> None:
+        data = _valid_config()
+        data["stop_after_in_sample"] = value
+
+        with pytest.raises(ConfigLoadError, match="stop_after_in_sample must be a bool"):
+            load_pipeline_configs(data)
+
+
 class TestOosCriterionResolution:
     def test_default_oos_criterion_resolves_when_key_is_absent(self) -> None:
         result = load_pipeline_configs(_valid_config())

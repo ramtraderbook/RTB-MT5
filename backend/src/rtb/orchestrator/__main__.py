@@ -1335,6 +1335,15 @@ def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -
             activity_id="oos-spend-confirmation", phase="COMPLETE",
             unit="Explicit authorization required before OOS expenditure", total_units=1,
         )
+    elif getattr(outcome, "retry_hint", None) == "confirm-in-sample-checkpoint":
+        recorder.begin(
+            activity_id="in-sample-checkpoint", phase="COMPLETE",
+            unit=(
+                "In-sample measurement complete; explicit resume required before "
+                "optimization"
+            ),
+            total_units=1,
+        )
     else:
         recorder.record_screening_decision_required()
 
@@ -1935,6 +1944,24 @@ def _build_tester_deps(
             boundary, reserve_execution_fn=reserve_execution_fn,
         ),
     }
+    # The ordinary M1 driver seam and decisive producers use the same frozen
+    # campaign profile. Omit the keyword entirely for historical absent roots.
+    if conn is not None and candidate is not None:
+        from functools import partial
+
+        from rtb.storage.campaigns import ExecutionProfileRepository
+        from rtb.tester.backtest import run_backtest
+        from rtb.tester.pending_registry import PendingRegistryAuthority
+
+        profiles = ExecutionProfileRepository(conn)
+        projection = profiles.project_for_campaign(candidate.campaign_id)
+        if projection.profile_id is not None:
+            profile = profiles.runtime_projection(projection.profile_id).runtime_profile
+            authority = PendingRegistryAuthority.from_profile(profile)
+            if authority is not None:
+                professional["run_backtest_fn"] = partial(
+                    run_backtest, pending_registry_authority=authority,
+                )
     if args.no_report:
         return TesterDeps(**professional)
     from rtb.reporting import ReportWriter

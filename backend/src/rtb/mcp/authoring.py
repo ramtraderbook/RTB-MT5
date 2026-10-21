@@ -71,6 +71,7 @@ from rtb.flow.authoring import (
     check_prior_attempts,
     list_project_files,
     read_project_file,
+    read_project_file_snapshot,
     register_strategy_design,
     write_project_file,
 )
@@ -321,7 +322,11 @@ def _make_read_handler(current_session: Callable[[], AuthoringContext]) -> _Auth
             # the binding refusal below (see `_require_arguments`).
             _require_arguments(arguments, ("design_id", "relpath"))
             _require_bound_design(ctx, arguments["design_id"])
-            result = read_project_file(
+            include_sha256 = arguments.get("include_sha256", False)
+            if type(include_sha256) is not bool:
+                raise ValueError("include_sha256 must be a boolean")
+            reader = read_project_file_snapshot if include_sha256 else read_project_file
+            result = reader(
                 ctx.workspace,
                 design_id=arguments["design_id"],
                 relpath=arguments["relpath"],
@@ -495,6 +500,7 @@ _READ_TOOL = types.Tool(
         "properties": {
             "design_id": {"type": "string"},
             "relpath": {"type": "string"},
+            "include_sha256": {"type": "boolean", "default": False},
         },
         "required": ["design_id", "relpath"],
     },

@@ -90,6 +90,11 @@ def _validate_decisive_profile(
     profile: dict[str, Any], effective: dict[str, Any], dataset: dict[str, Any], version: int,
 ) -> None:
     fields = _PROFILE_CLOCK_FIELDS if "broker_clock" in profile else _PROFILE_FIELDS
+    if "commondata_path" in profile:
+        fields = fields | {"commondata_path"}
+        root = profile["commondata_path"]
+        if not isinstance(root, str) or not root or root.strip() != root:
+            raise ValueError("receipt profile commondata_path must be non-empty trimmed text")
     _require_exact_fields(profile, fields, "receipt profile")
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or type(profile["model"]) is not int or profile["model"] != 4:
         raise ValueError("receipt profile is not decisive Model4 evidence")
