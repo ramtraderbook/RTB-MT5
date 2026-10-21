@@ -35,8 +35,8 @@ Selected strategy: `feature-branch-chain`. Local observation before new writes: 
       - Whole module (observed): `PYTHONDONTWRITEBYTECODE=1 ./.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider -m 'not mt5live and not real_terminal' backend/tests/test_one_session_research_flow.py` â†’ `37 passed in 6.67s` (under the 100s bound; no node chunking needed).
       - Scoped lint: `./.venv/Scripts/python.exe -m ruff check backend/tests/test_one_session_research_flow.py` â†’ `All checks passed!`.
       - Net scope: test-only, 1 file, 3 one-line fixture corrections; no app/EA logic, no Native/compiler/MT5/research runs, no network, no Git writes. This closes the 3 remaining failures of the D3 source-current coverage observation (2967 PASS / 3 FAIL); no full-suite rerun was performed, so no fresh global count is claimed.
-- [ ] D4 â€” Commit coherent work units with Conventional Commits and tests/docs, push the selected integration chain and create policy-compliant PRs when the required issue authority is available. No AI attribution or force push.
-- [ ] D5 â€” Integrate only verified eligible units, synchronize local/remote refs and report any remaining dirty/excluded material or blocked merges truthfully.
+- [x] D4 - DONE: seed72cd1f3e and six coherent units committed; atomic push confirmed all seven feature refs. Approved issue275; draft tracker276 and children277-282 confirmed with exact bases and one type label each. No force push, AI attribution, or Native continuation.
+- [ ] D5 - MAIN MERGE BLOCKED/PENDING: global Ruff retains35 baseline diagnostics, review is outstanding and intermediate child trees were not individually executed. Feature refs are synchronized and tracked worktree clean. Six unrelated trackers and local runtime/cache/backups are deliberately preserved outside this delivery.
 
 ## Known blocker and evidence
 `backend/tests/test_flow_bb_atr_own_close_observer.py` directly reads ignored `backend/var/missions/20261017-xauusd-h1-bb-atr-continuous-is-003/inputs/strategy-design.json` in two unguarded tests. A clean clone would fail; fix the fixture dependency before publication. Related new source configurations and sibling test modules must travel with their dependent tests.
@@ -72,3 +72,7 @@ Two new test files had extra EOF blank lines detected by staged whitespace check
 | Unit6 | [#282](https://github.com/ramtraderbook/RTB-MT5/pull/282) | `feat/h1-bb-atr-05-portability` | `feat/xauusd-h1-bb-atr-kernel-support` |
 
 All PRs are DRAFT, with exactly one type label and nonclosing `Refs #275`. No protected size-exception label was inferred or applied. The operator-approved status:approved label belongs to issue275 only and is not a code-review verdict. Main remains unchanged. Runtime databases/profiles/tester outputs/backups and six unrelated task documents remain local and deliberately excluded.
+
+## Final synchronization observation
+
+Actual remote OID readback matched all seven local feature refs. Current branch upstream divergence0/0; tracked index/worktree clean. No backend/var database, EX5, tester output, backup or unrelated tracker entered the179-path delivered history. Both local main and origin/main remain69a62192. PR276 and PR282 read back OPEN/DRAFT; PR282 head82704b69 before this documentation-only completion commit. Main was not merged.
