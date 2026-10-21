@@ -1,6 +1,6 @@
 # Close H1 BB-ATR testing and synchronize delivery
 
-Status: Scoped delivery checks complete; publishing a feature-chain backup/review candidate, NOT a main-merge approval. EA testing is CLOSED; no more native runs are authorized by this task.
+Status: Feature-chain commits PUSHED and draft PRs confirmed; main integration remains PENDING. This is NOT a main-merge approval. EA testing is CLOSED; no more native runs are authorized by this task.
 
 ## Authority and scope
 The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `github.com/ramtraderbook/RTB-MT5` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
@@ -58,3 +58,17 @@ Approved issue: https://github.com/ramtraderbook/RTB-MT5/issues/275. Tracker see
 Closure documentation is the final child on `feat/xauusd-h1-bb-atr-kernel-support`, based on unit05. Several cohesive units exceed the advisory400-line budget; frozen source fixtures and shared control-plane integration were retained rather than code-golfed. This is a disclosed review-load risk, not a size-exception approval. PRs remain draft/review candidates; no main merge or global-green claim.
 
 Two new test files had extra EOF blank lines detected by staged whitespace checking. Only EOF blank lines were removed, with byte-level newline preservation and AST equality asserted; staged whitespace check then passed. No EA source bytes changed.
+
+## Published review chain
+
+| Role | PR | Base | Head |
+|---|---|---|---|
+| Tracker | [#276](https://github.com/ramtraderbook/RTB-MT5/pull/276) | `main` | `feat/h1-bb-atr-integration` |
+| Unit1 | [#277](https://github.com/ramtraderbook/RTB-MT5/pull/277) | `feat/h1-bb-atr-integration` | `feat/h1-bb-atr-01-custody` |
+| Unit2 | [#278](https://github.com/ramtraderbook/RTB-MT5/pull/278) | `feat/h1-bb-atr-01-custody` | `feat/h1-bb-atr-02-grants` |
+| Unit3 | [#279](https://github.com/ramtraderbook/RTB-MT5/pull/279) | `feat/h1-bb-atr-02-grants` | `feat/h1-bb-atr-03-catalogue` |
+| Unit4 | [#280](https://github.com/ramtraderbook/RTB-MT5/pull/280) | `feat/h1-bb-atr-03-catalogue` | `feat/h1-bb-atr-04-verification` |
+| Unit5 | [#281](https://github.com/ramtraderbook/RTB-MT5/pull/281) | `feat/h1-bb-atr-04-verification` | `feat/h1-bb-atr-05-portability` |
+| Unit6 | [#282](https://github.com/ramtraderbook/RTB-MT5/pull/282) | `feat/h1-bb-atr-05-portability` | `feat/xauusd-h1-bb-atr-kernel-support` |
+
+All PRs are DRAFT, with exactly one type label and nonclosing `Refs #275`. No protected size-exception label was inferred or applied. The operator-approved status:approved label belongs to issue275 only and is not a code-review verdict. Main remains unchanged. Runtime databases/profiles/tester outputs/backups and six unrelated task documents remain local and deliberately excluded.
