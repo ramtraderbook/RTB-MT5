@@ -28,6 +28,13 @@ make unambiguous, and the one a caller trusted would be whichever they happened
 to open. `rtb.api.routes.requests` already defers `rtb.flow` for the same
 reason; this narrows that precedent to the request that needs it.
 
+THE CATALOGUE IS FEDERATED AND THE DEFAULT SHAPE IS UNCHANGED.
+`GET /strategy-library` answers the served database PLUS every origin the shared
+artifact root names (`rtb.strategy_library.catalogue`, deferred for that same
+reason). The default body stays the array it always was, with one ADDITIVE
+`origin_key` per group; `include_sources=true` opts into the source-health
+envelope, where an unreadable origin is a partial answer and never a 500.
+
 WHY THIS ROUTER DOES NOT USE `get_conn`, and this is the difference between a
 projection and every other route in this app. `rtb.api.deps.get_conn` calls
 `rtb.storage.db.connect()`, which MIGRATES the database on the way in and
@@ -79,6 +86,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from rtb.api.deps import ApiSettings, get_settings
 from rtb.api.models import (
+    StrategyLibraryCatalogueResponse,
     StrategyLibraryReusePreviewResponse,
     StrategyLibraryStrategyResponse,
     StrategyLibraryVersionDetailResponse,
@@ -105,6 +113,13 @@ _MALFORMED_INPUTS_DETAIL = (
 _MALFORMED_WINDOWS_DETAIL = (
     "evaluation_windows_json must be a JSON array of [start_utc, end_utc] pairs"
 )
+_ORIGIN_VERSION_NOT_FOUND_DETAIL = (
+    "strategy library version is not registered in the selected catalogue source"
+)
+_ORIGIN_REUSE_UNSUPPORTED_DETAIL = (
+    "Cross-origin strategy reuse is not supported; this catalogue source is read-only."
+)
+_ORIGIN_KEY_PATTERN = r"^[0-9a-f]{64}$"
 
 
 def get_library_conn(
@@ -182,6 +197,13 @@ def _preview_module() -> Any:
     return module
 
 
+def _catalogue_module() -> Any:
+    """Import the federated catalogue reader, deferred like the preview above."""
+    from rtb.strategy_library import catalogue as module
+
+    return module
+
+
 def _preview_service(
     settings: ApiSettings, conn: sqlite3.Connection
 ) -> Any:
@@ -218,6 +240,36 @@ def _translate(exc: Exception) -> HTTPException:
         "strategy library projection failed: %s: %s", type(exc).__name__, exc
     )
     return HTTPException(status_code=500, detail=_UNAVAILABLE_DETAIL)
+
+
+def _origin_unavailable(exc: Exception) -> HTTPException:
+    """Map an unreadable SELECTED origin onto one generic 503.
+
+    The source's own diagnostic stays in the local log, because it may name the
+    file it could not read and this app's 5xx bodies never carry a filesystem or
+    database diagnostic. The body is `_UNAVAILABLE_DETAIL` -- path-free and
+    identity-free. There is deliberately NO fallback to the primary: an origin
+    selector names a source, so answering from another one is a substitution.
+    """
+    logger.error(
+        "strategy library origin projection failed: %s: %s", type(exc).__name__, exc
+    )
+    return HTTPException(status_code=503, detail=_UNAVAILABLE_DETAIL)
+
+
+def _origin_lookup_failure(exc: StorageError) -> HTTPException:
+    """`_translate`, with only the 404 body made generic enough to cross a source.
+
+    The taxonomy is the primary route's own and unchanged: a malformed value is
+    422, an absent identity is 404, anything else is a generic 500. What changes
+    is the 404 DETAIL, because `_translate` renders it from the message of the
+    database that answered, and a lookup miss under an opaque selector must name
+    no identity at all.
+    """
+    translated = _translate(exc)
+    if translated.status_code != 404:
+        return translated
+    return HTTPException(status_code=404, detail=_ORIGIN_VERSION_NOT_FOUND_DETAIL)
 
 
 def _requested_inputs(inputs_json: str | None) -> dict[str, object] | None:
@@ -264,25 +316,42 @@ def _requested_windows(
     return decoded
 
 
-@router.get("/strategy-library", response_model=list[StrategyLibraryStrategyResponse])
+@router.get(
+    "/strategy-library",
+    response_model=list[StrategyLibraryStrategyResponse] | StrategyLibraryCatalogueResponse,
+)
 def list_strategy_library(
     settings: ApiSettings = Depends(get_settings),
     conn: sqlite3.Connection = Depends(get_library_conn),
-) -> list[StrategyLibraryStrategyResponse]:
-    """Every library strategy, with its versions and pending registrations.
+    include_sources: bool = Query(default=False),
+) -> list[StrategyLibraryStrategyResponse] | StrategyLibraryCatalogueResponse:
+    """Every library strategy: the database this process serves PLUS its origins.
 
-    A strategy that exists only as a pending registration is reported with
-    `name`/`description`/`created_at_utc` as `null`, because inventing a name
-    for it is exactly the guessed metadata the feature forbids.
+    THE DEFAULT ANSWER KEEPS ITS ARRAY SHAPE, now federated, with one additive
+    `origin_key` per group (`null` for this database), so two sources listing the
+    same identity stay two entries. `include_sources` opts into the source-health
+    envelope `{strategies, unavailable_origins, partial}`; an unreadable source is
+    reported against its opaque key, and a pending-only strategy still reports
+    `name`/`description`/`created_at_utc` as `null` rather than a guessed name.
     """
-    service = _preview_service(settings, conn)
+    module = _preview_module()
+    catalogue = _catalogue_module()
     try:
-        views = service.list_library()
+        projection = catalogue.project_catalogue(
+            conn,
+            artifact_root=module.default_library_artifact_root(settings.generation_root),
+            kernel_root=module.default_kernel_root(),
+        )
     except StorageError as exc:
+        # A PRIMARY failure is this surface's own failure; origin faults are
+        # already inside the projection as `unavailable_origins`/`partial`.
         raise _translate(exc) from exc
+    document = projection.to_document()
+    if include_sources:
+        return StrategyLibraryCatalogueResponse.model_validate(document)
     return [
-        StrategyLibraryStrategyResponse.model_validate(view.to_document())
-        for view in views
+        StrategyLibraryStrategyResponse.model_validate(group)
+        for group in document["strategies"]
     ]
 
 
@@ -295,8 +364,36 @@ def get_strategy_library_version(
     version_id: str,
     settings: ApiSettings = Depends(get_settings),
     conn: sqlite3.Connection = Depends(get_library_conn),
+    origin_key: str | None = Query(default=None, pattern=_ORIGIN_KEY_PATTERN),
 ) -> StrategyLibraryVersionDetailResponse:
-    """One version's dossier: contract, dependency set, checks and evaluations."""
+    """One version's dossier: contract, dependency set, checks and evaluations.
+
+    `origin_key` selects WHICH source answers: without it, the database this
+    process serves; with it, exactly that registered origin and never a fallback
+    -- a selector names a source, so a dossier from a different one under that
+    key would be a substitution. The nested strategy retains that origin key so
+    the dossier and the catalogue describe the same source.
+    """
+    if origin_key is not None:
+        catalogue = _catalogue_module()
+        module = _preview_module()
+        try:
+            with catalogue.open_origin(
+                artifact_root=module.default_library_artifact_root(settings.generation_root),
+                kernel_root=module.default_kernel_root(),
+                origin_key=origin_key,
+                detail=True,
+            ) as session:
+                detail = session.preview().get_version(
+                    version_id, library_strategy_id=library_strategy_id
+                )
+        except catalogue.CatalogueOriginError as exc:
+            raise _origin_unavailable(exc) from exc
+        except StorageError as exc:
+            raise _origin_lookup_failure(exc) from exc
+        document = detail.to_document()
+        document["strategy"]["origin_key"] = origin_key
+        return StrategyLibraryVersionDetailResponse.model_validate(document)
     service = _preview_service(settings, conn)
     try:
         detail = service.get_version(version_id, library_strategy_id=library_strategy_id)
@@ -322,6 +419,7 @@ def preview_strategy_library_reuse(
     requested_capital: float | None = Query(default=None),
     inputs_json: str | None = Query(default=None),
     evaluation_windows_json: str | None = Query(default=None),
+    origin_key: str | None = Query(default=None, pattern=_ORIGIN_KEY_PATTERN),
 ) -> StrategyLibraryReusePreviewResponse:
     """Measure a proposed evaluation against one immutable version -- read-only.
 
@@ -334,7 +432,16 @@ def preview_strategy_library_reuse(
     `unknown`, never an unconsulted agreement. This route creates nothing: it is
     preparation evidence for a human decision, never authorization to run
     anything.
+
+    An external `origin_key` is refused 409 BEFORE anything else runs: a reuse
+    evaluation names a profile, a capital figure and an evaluation-window set
+    whose compatibility is measured against this database, and cross-origin
+    measuring is not authorized. Refusing here means no evaluator, no profile
+    lookup and no decoding of the inputs that could never be honoured -- the
+    mode is unsupported, so the arguments are moot.
     """
+    if origin_key is not None:
+        raise HTTPException(status_code=409, detail=_ORIGIN_REUSE_UNSUPPORTED_DETAIL)
     module = _preview_module()
     requested_inputs = _requested_inputs(inputs_json)
     evaluation_windows = _requested_windows(evaluation_windows_json)

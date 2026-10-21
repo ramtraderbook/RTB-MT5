@@ -57,6 +57,7 @@ import type {
   FinalResultReportResponse,
   FinalResultResponse,
   FinalResultSourceCoverageItem,
+  StrategyLibraryCatalogueResponse,
   StrategyLibraryReusePreviewResponse,
   StrategyLibraryStrategyResponse,
   StrategyLibraryVersionDetailResponse,
@@ -713,11 +714,33 @@ const libraryPending: FieldCheck = (value) => matchesSpec(value, {
   authored_source_sha256: nonEmptyStr, missing_metadata: stringArray, reason: nonEmptyStr,
   created_at_utc: str, resolved_version_id: nullable(str),
 });
-const libraryStrategy: FieldCheck = (value) => matchesSpec(value, {
-  library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
-  created_at_utc: nullable(str), versions: arrayOf(libraryVersion),
-  pending_registrations: arrayOf(libraryPending),
-});
+
+/** A canonical origin identity: exactly `64` lowercase hex characters.
+ *
+ * Checked as a PATTERN rather than a non-empty string because this value
+ * SELECTS a source: a truncated or upper-cased key must not reach a request,
+ * where the backend would have to guess which origin was meant. */
+const originKey: FieldCheck = (value) =>
+  typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+
+/** `X | null`, where the FIELD ITSELF may also be absent.
+ *
+ * `matchesSpec` requires every declared field to be present, so a field a
+ * legacy response legitimately omits cannot be declared there. Absence is not
+ * a value and is never rewritten into a `null` that would claim a fact the
+ * response never stated. */
+const optionalNullable =
+  (check: FieldCheck): FieldCheck =>
+  (value) =>
+    value === undefined || value === null || check(value);
+
+const libraryStrategy: FieldCheck = (value) =>
+  matchesSpec(value, {
+    library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
+    created_at_utc: nullable(str), versions: arrayOf(libraryVersion),
+    pending_registrations: arrayOf(libraryPending),
+  }) && isJsonObject(value) && optionalNullable(originKey)(value.origin_key);
+
 const libraryEvidence: FieldCheck = (value) => matchesSpec(value, {
   evidence_id: nonEmptyStr, check_kind: nonEmptyStr, state: nonEmptyStr,
   observed_at_utc: str, recorded_at_utc: str, subject_source_sha256: nullable(str),
@@ -766,6 +789,41 @@ function hasExactKeys(value: Record<string, unknown>, expected: string[]): boole
 
 export function isStrategyLibraryStrategyResponse(value: unknown): value is StrategyLibraryStrategyResponse {
   return libraryStrategy(value);
+}
+
+/** One unavailable origin in the catalogue envelope. `origin_key` is a REQUIRED
+ * key that may be `null`: the canonical envelope always names the failure,
+ * either with an origin identity or with an explicit "no origin" value. */
+const unavailableOrigin: FieldCheck = (value) =>
+  matchesSpec(value, { origin_key: nullable(originKey), reason: nonEmptyStr });
+
+/** The canonical `?include_sources=true` envelope.
+ *
+ * `partial` is validated as a BOOLEAN, not co-erced: a truthy string is a
+ * contract violation, and accepting it would let the client decide for itself
+ * whether a catalogue is complete. */
+export function isStrategyLibraryCatalogueResponse(
+  value: unknown,
+): value is StrategyLibraryCatalogueResponse {
+  return matchesSpec(value, {
+    strategies: arrayOf(libraryStrategy),
+    unavailable_origins: arrayOf(unavailableOrigin),
+    partial: bool,
+  });
+}
+
+/** The body of `GET /strategy-library?include_sources=true`, which is allowed
+ * to be EITHER the canonical envelope or the legacy bare array.
+ *
+ * Keeping both arms in ONE guard is what stops a malformed envelope from being
+ * mistaken for a legacy reply: an object that is not a valid envelope matches
+ * NEITHER arm, so it is refused as an invalid body instead of being normalised
+ * into a partial catalogue that claims a shape the server never sent. */
+export function isStrategyLibraryCatalogueBody(
+  value: unknown,
+): value is StrategyLibraryStrategyResponse[] | StrategyLibraryCatalogueResponse {
+  return isArrayOf(isStrategyLibraryStrategyResponse)(value) ||
+    isStrategyLibraryCatalogueResponse(value);
 }
 
 const STRATEGY_LIBRARY_VERSION_DETAIL_FIELDS: FieldSpec = {
