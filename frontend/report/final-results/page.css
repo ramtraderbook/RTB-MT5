@@ -215,6 +215,16 @@ main.wrap { padding-bottom: 64px; }
 .selected-parameters .parameter-map dt { font-size: 12px; }
 .optimization-visual { grid-template-columns: minmax(180px, .7fr) minmax(0, 1.3fr); gap: 22px; }
 .heatmap-wrap { min-width: 0; overflow-x: auto; }
+.sensitivity-table-region { min-width: 0; max-width: 100%; overflow-x: auto; margin-top: 16px; }
+.sensitivity-table-region:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.sensitivity-point-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.sensitivity-point-table caption { padding: 8px 0; text-align: left; color: var(--muted); }
+.sensitivity-point-table th, .sensitivity-point-table td { padding: 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.sensitivity-point-table th { color: var(--heading); }
+.sensitivity-point-table th small { display: block; max-width: 160px; color: var(--muted); font-weight: 400; }
+.sensitivity-point-table .parameter-map { min-width: 170px; margin: 0; }
+.sensitivity-point-table .parameter-map dd { font-size: 13px; }
+.sensitivity-point-table [data-field] { font-variant-numeric: tabular-nums; }
 .optimization-heatmap { width: 100%; border-collapse: separate; border-spacing: 4px; font-size: 11px; }
 .optimization-heatmap caption { text-align: left; font-weight: 600; color: var(--heading); padding: 0 0 10px; }
 .optimization-heatmap th { color: var(--muted); font-weight: 500; padding: 4px; }
