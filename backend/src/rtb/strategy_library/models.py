@@ -1590,6 +1590,20 @@ class PublicationResult:
     evaluation_link_id: str | None = None
     """Candidate-bound link appended when a native mint completes a reuse."""
 
+    catalogue_visibility: Literal["indexed", "unavailable"] | None = None
+    """Whether this publication's database is reachable from the shared catalogue.
+
+    `indexed` means a durable origin descriptor for THIS database was written (or
+    already matched). `unavailable` means the local publication succeeded and the
+    shared reference did not, which is a VISIBILITY fault and never a reason to
+    undo the publication. Absent (`None`) is the honest reading for a source that
+    has no durable origin at all -- an in-memory database -- and it is OMITTED
+    from the payload rather than serialized as null, so a payload produced before
+    this field existed is byte-identical to the one this codebase produces now.
+    """
+    catalogue_warning: str | None = None
+    """The stable, path-free code naming WHY a catalogue index is unavailable."""
+
     @property
     def published(self) -> bool:
         """`True` when an immutable version now exists for this chain."""
@@ -1636,11 +1650,20 @@ class PublicationResult:
             ),
             attested_evidence=_payload_text_sequence(document, "attested_evidence"),
             evaluation_link_id=_optional_payload_text(document, "evaluation_link_id"),
+            catalogue_visibility=_optional_catalogue_visibility(document),
+            catalogue_warning=_optional_payload_text(document, "catalogue_warning"),
         )
 
     def to_payload(self) -> dict[str, object]:
-        """The JSON-safe projection an MCP/HTTP caller receives."""
-        return {
+        """The JSON-safe projection an MCP/HTTP caller receives.
+
+        THE TWO CATALOGUE KEYS ARE ADDED ONLY WHEN THEY APPLY. A source with no
+        durable origin carries neither, so the payload such a fixture produced
+        before this feature existed is still byte-identical to the one it
+        produces now; writing nulls would have changed every existing payload to
+        say something this codebase never measured.
+        """
+        payload: dict[str, object] = {
             "attested_evidence": list(self.attested_evidence),
             "authored_source_sha256": self.authored_source_sha256,
             "evaluation_link_id": self.evaluation_link_id,
@@ -1664,6 +1687,11 @@ class PublicationResult:
             ),
             "version_id": self.version_id,
         }
+        if self.catalogue_visibility is not None:
+            payload["catalogue_visibility"] = self.catalogue_visibility
+        if self.catalogue_warning is not None:
+            payload["catalogue_warning"] = self.catalogue_warning
+        return payload
 
 
 def _required_payload_text(document: Mapping[str, object], key: str) -> str:
@@ -1704,3 +1732,27 @@ def _optional_payload_text(document: Mapping[str, object], key: str) -> str | No
     """One nullable text field of a publication payload."""
     value = document.get(key)
     return None if value is None else str(value)
+
+
+_ORIGIN_VISIBILITIES = ("indexed", "unavailable")
+"""The closed set of catalogue-visibility tokens a payload may carry."""
+
+
+def _optional_catalogue_visibility(
+    document: Mapping[str, object],
+) -> Literal["indexed", "unavailable"] | None:
+    """The optional catalogue-visibility token of a publication payload.
+
+    A CLOSED SET, refused rather than coerced: an unknown token would otherwise
+    reach a typed field and be re-serialized as though it were a fact this
+    codebase defines. Absence stays absence.
+    """
+    value = document.get("catalogue_visibility")
+    if value is None:
+        return None
+    if value not in _ORIGIN_VISIBILITIES:
+        raise PublicationContractError(
+            "a publication payload's catalogue_visibility must be one of "
+            f"{list(_ORIGIN_VISIBILITIES)}"
+        )
+    return "indexed" if value == "indexed" else "unavailable"

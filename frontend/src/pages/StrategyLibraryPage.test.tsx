@@ -1,9 +1,20 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { StrategyLibraryPage } from "./StrategyLibraryPage";
 import { strategyLibraryResponse } from "../test/fixtures";
 import { mockFetchByPath, mockFetchPending } from "../test/mockFetch";
+
+const EXTERNAL_ORIGIN = "0123456789abcdef".repeat(4);
+
+/** Both catalogue URLs the client may issue: the legacy array path and the
+ * canonical opt-in. The page must be driven the same way whichever it uses. */
+function catalogueRoutes(body: unknown) {
+  return {
+    "/api/strategy-library": { status: 200, body },
+    "/api/strategy-library?include_sources=true": { status: 200, body },
+  };
+}
 
 describe("StrategyLibraryPage", () => {
   it("renders the pending state and makes exact version links without inventing metadata", async () => {
@@ -18,7 +29,10 @@ describe("StrategyLibraryPage", () => {
         resolved_version_id: null,
       }],
     });
-    mockFetchByPath({ "/api/strategy-library": { status: 200, body: [strategy] } });
+    // The page reads the canonical catalogue contract, so the fixture answers it
+    // with a COMPLETE envelope: the assertions below are the same, and a complete
+    // list is what makes them a statement about a healthy catalogue.
+    mockFetchByPath(catalogueRoutes({ strategies: [strategy], unavailable_origins: [], partial: false }));
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByText("Registration pending")).toBeInTheDocument();
     expect(screen.getByText("Missing metadata: name, supported_inputs")).toBeInTheDocument();
@@ -29,7 +43,7 @@ describe("StrategyLibraryPage", () => {
   });
 
   it("distinguishes a genuinely empty catalogue", async () => {
-    mockFetchByPath({ "/api/strategy-library": { status: 200, body: [] } });
+    mockFetchByPath(catalogueRoutes({ strategies: [], unavailable_origins: [], partial: false }));
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByText("No strategies or pending registrations are recorded.")).toBeInTheDocument();
   });
@@ -41,16 +55,63 @@ describe("StrategyLibraryPage", () => {
   });
 
   it("localizes a server error", async () => {
-    mockFetchByPath({ "/api/strategy-library": { status: 503, body: { detail: "private" } } });
+    const unavailable = { status: 503, body: { detail: "private" } };
+    mockFetchByPath({ "/api/strategy-library": unavailable, "/api/strategy-library?include_sources=true": unavailable });
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
     expect(screen.queryByText("private")).not.toBeInTheDocument();
   });
 
   it("rejects malformed list contracts instead of rendering a false empty state", async () => {
-    mockFetchByPath({ "/api/strategy-library": { status: 200, body: [{ library_strategy_id: "broken" }] } });
+    const malformed = { status: 200, body: [{ library_strategy_id: "broken" }] };
+    mockFetchByPath({ "/api/strategy-library": malformed, "/api/strategy-library?include_sources=true": malformed });
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid response body");
     expect(screen.queryByText("No strategies or pending registrations are recorded")).not.toBeInTheDocument();
+  });
+
+  it("keeps one group per catalogue origin and scopes each version link to its own source", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const primary = strategyLibraryResponse();
+    const external = {
+      ...strategyLibraryResponse({ name: "Turtle mirror", origin_key: EXTERNAL_ORIGIN }),
+      versions: [{ ...primary.versions[0], version_id: "version-ext" }],
+    };
+    mockFetchByPath(catalogueRoutes([primary, external]));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Turtle" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Turtle mirror" })).toBeInTheDocument();
+    expect(screen.getByText("Some strategy catalogues are unavailable. This list may be incomplete.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Version version-1" })).toHaveAttribute(
+      "href", "/strategies/library-turtle/versions/version-1",
+    );
+    expect(screen.getByRole("link", { name: "Version version-ext" })).toHaveAttribute(
+      "href", `/strategies/library-turtle/versions/version-ext?origin_key=${EXTERNAL_ORIGIN}`,
+    );
+    expect(consoleError.mock.calls.map((call) => call.join(" ")).some((text) => text.includes("same key"))).toBe(false);
+    consoleError.mockRestore();
+  });
+
+  it("warns and refuses a definitive empty claim when a canonical catalogue is partial", async () => {
+    mockFetchByPath(catalogueRoutes({
+      strategies: [],
+      unavailable_origins: [{ origin_key: EXTERNAL_ORIGIN, reason: "origin_unreadable" }],
+      partial: true,
+    }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("Some strategy catalogues are unavailable. This list may be incomplete.")).toBeInTheDocument();
+    expect(screen.getByText("No catalogue entries were returned.")).toBeInTheDocument();
+    expect(screen.queryByText(/No strategies or pending registrations are recorded/)).not.toBeInTheDocument();
+  });
+
+  it("does not invent an unavailable warning for a complete canonical catalogue", async () => {
+    mockFetchByPath(catalogueRoutes({
+      strategies: [strategyLibraryResponse()],
+      unavailable_origins: [],
+      partial: false,
+    }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Turtle" })).toBeInTheDocument();
+    expect(screen.queryByText("Some strategy catalogues are unavailable. This list may be incomplete.")).not.toBeInTheDocument();
   });
 });
