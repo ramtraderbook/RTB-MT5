@@ -46,6 +46,22 @@ export function parameterDisclosure(run) {
 function facts(rows) { return `<dl class="compact-facts">${rows.map(([key, value]) => `<div><dt>${e(key)}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>`; }
 function array(field) { const value = fieldValue(field); return Array.isArray(value) ? value : []; }
 const net = (point) => point?.net_profit ?? point?.total_net_profit ?? point?.net;
+function pointIndex(row) {
+  const id = row?.index ?? row?.ordinal;
+  return Number.isSafeInteger(id) && id >= 0 && !(row?.index != null && row?.ordinal != null && row.index !== row.ordinal) ? id : null;
+}
+function pointEvidence(points, metrics) {
+  const group = (rows) => {
+    const map = new Map();
+    rows.forEach((row) => { const id = pointIndex(row); if (id !== null) map.set(id, [...(map.get(id) || []), row]); });
+    return map;
+  };
+  const p = group(points), m = group(metrics);
+  return [...new Set([...p.keys(), ...m.keys()])].sort((a, b) => a - b).map((id) => {
+    const ambiguous = (p.get(id)?.length || 0) > 1 || (m.get(id)?.length || 0) > 1;
+    return { id, ambiguous, point: !ambiguous ? p.get(id)?.[0] : null, metric: !ambiguous ? m.get(id)?.[0] : null };
+  });
+}
 const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
 function windowText(window) {
   const from = window?.from_utc || window?.from_date;
@@ -60,9 +76,13 @@ function bars(entries, label, currency) {
 function optimization(row, currency) {
   return (row.passes || []).map((pass) => {
     const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
+    const evidence = pointEvidence(points, metrics);
+    const objectiveOnly = !metrics.some((m) => m && ["net_profit", "total_net_profit", "net", "max_drawdown", "total_trades"].some((key) => Object.hasOwn(m, key))) && (scores.some(Number.isFinite) || metrics.some((m) => Number.isFinite(m?.objective)));
     const indexed = points.map((point, position) => {
-      const metric = metrics.find((m) => (m.index ?? m.ordinal) === point.index) ?? metrics[position];
-      const score = scores[position] ?? metric?.objective;
+      const linked = evidence.find((row) => row.id === pointIndex(point));
+      const metric = linked?.metric;
+      // scores_json is explicitly parallel to grid_points_json; metric rows are not.
+      const score = linked && !linked.ambiguous ? (position < scores.length ? scores[position] : metric?.objective) : null;
       const measured = Number.isFinite(net(metric)) || Number.isFinite(score);
       const state = Number.isFinite(score) ? "scored" : measured && net(metric) <= 0 && pass.objective_name === "net_profit_over_max_drawdown" ? "excluded" : measured ? "unscored" : "unmeasured";
       return { point, position, metric, score, state, selected: position === pass.best_index };
@@ -73,7 +93,7 @@ function optimization(row, currency) {
     const excluded = indexed.filter((item) => item.state === "excluded").length;
     const scored = indexed.filter((item) => item.state === "scored").length;
     const status = (item) => ({ scored: "Puntuación", excluded: "Excluida: beneficio no positivo", unscored: "Medida sin puntuación", unmeasured: "Medición no disponible" }[item.state]);
-    const metricText = (item) => `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`;
+    const metricText = (item) => objectiveOnly ? "Desglose financiero no conservado para este punto." : `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`;
     const cell = (item) => `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}" tabindex="0" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`;
     let visual;
     if (dimensions.length === 2) {
@@ -82,17 +102,20 @@ function optimization(row, currency) {
     } else {
       visual = `<div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>`;
     }
-    return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones comparadas`}</h4><p>${points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto medido." : `${measured} mediciones · ${scored} puntuadas · ${excluded} excluidas de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
+    return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones ${objectiveOnly ? "registradas" : "comparadas"}`}</h4><p>${objectiveOnly && points.length === 1 ? "No hay una grilla multidimensional que comparar. " : ""}${objectiveOnly ? "Solo se conservan puntuaciones y parámetros en este registro. La lista puede ser una selección: no describe la grilla completa ni permite reconstruir beneficio, drawdown u operaciones. La puntuación no sustituye ese desglose financiero." : points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto registrado." : `${measured} registros con beneficio o puntuación · ${scored} puntuados · ${excluded} excluidos de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
   }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
 }
 function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
-  const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => {
-    const point = points.find((p) => p.index === m.index) || points[i];
-    const name = m.param_name ?? point?.param_name;
-    return { label: name ? `${parameterLabel(name)}: ${point?.params?.[name] ?? "valor no disponible"}` : (m.offset === 0 || point?.offset === 0 ? "Configuración base" : `Variante ${i + 1}`), value: net(m) };
+  const evidence = pointEvidence(points, metrics);
+  const entries = evidence.filter(({ metric }) => Number.isFinite(net(metric))).map(({ id, point, metric }) => {
+    const name = point?.param_name ?? metric?.param_name;
+    const label = point?.offset === 0 ? "Configuración base" : name ? `${parameterLabel(name)}: ${point?.params?.[name] ?? "valor no disponible"}` : "Parámetros no disponibles";
+    return { label: `Punto ${id} · ${label}`, value: net(metric) };
   });
-  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} mediciones conservadas. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency)}</div>`;
+  const fields = [["net_profit", "Beneficio neto"], ["profit_factor", "Factor de beneficio"], ["expected_payoff", "Esperanza matemática"], ["max_drawdown", "DD monetario máximo"], ["max_drawdown_percent", "DD asociado (%)"], ["total_trades", "Operaciones según MT5"]];
+  const table = `<div class="sensitivity-table-region" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table"><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido.</caption><thead><tr><th scope="col">Índice y vínculo</th><th scope="col">Parámetros</th><th scope="col">Desplazamiento</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}"><th scope="row">${id}<small>${ambiguous ? "Identidad duplicada; vínculo no disponible" : !point ? "Parámetros no disponibles" : !metric ? "Métricas no disponibles" : "Registro vinculado por índice"}</small></th><td>${parameterTable(point?.params)}</td><td data-field="offset">${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}">${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency)}</div><p class="muted">La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${table}`;
 }
 function walkForward(row, currency) {
   const metrics = array(row.fold_metrics_json), windows = array(row.fold_windows_json);
