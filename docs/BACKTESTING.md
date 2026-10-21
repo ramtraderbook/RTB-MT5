@@ -128,6 +128,27 @@ should be quoted together with the numbers when they appear:
   attempt, receipt and report; `candidate_stage_only` when a curve exists but its
   link to the attempt receipt was not verified.
 
+**Verified native archive without a retained extension.** A selected run may have an
+exact receipt-bound native report but no persisted backtest association from which to
+read a retained extension. Its separate `archive_detail` copies available native
+profit/risk/count scalars and the existing run's derived return/DD and final balance.
+The page uses the same summary cards and grouped tables, explicitly labels the verified
+archive source, and folds the original extension-absence reason into technical evidence.
+It does not set `snapshot.available`, create snapshot identity, or backfill storage.
+Native MT5 trade/deal counts remain native counts, not paired slices or proven completed
+lifecycles. Stagnation, hit rate and other analyses not supplied by this scalar projection
+remain unavailable; no missing value is zero. Receipt hash, attempt, symbol, parameters,
+window, outcome and capital checks must all pass before this detail can be attached.
+
+**The same scalar mapping also serves recorded runs in all three roles.** A separate
+`recorded_detail` is bound to the caller-resolved role and exact persisted backtest ID;
+it neither authenticates a `recorded_only` run nor creates a retained snapshot. An
+accepted retained summary remains preferred. Only a genuinely absent extension allows
+own-run scalar fallback; a malformed, mismatched or unsupported retained payload keeps
+its refusal. The initial IS card exposes its own results in an expandable disclosure,
+while selected IS and final OOS use their own existing views. No role borrows another
+run's metrics, and documented historical alternatives remain separately identified.
+
 ### 2.3 Final out-of-sample (`final_oos`)
 
 The single reserved look at the campaign's out-of-sample period, run on Model4. Its

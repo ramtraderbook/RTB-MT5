@@ -26,7 +26,11 @@ from rtb.storage.evaluation_read_model import (
     get_final_evaluation,
     list_final_evaluations,
 )
-from rtb.storage.final_results_artifacts import archived_selected_report, historical_report
+from rtb.storage.final_results_artifacts import (
+    archived_selected_report,
+    historical_report,
+    run_scalar_detail,
+)
 from rtb.storage.final_results_evidence import (
     authenticate_final_oos_binding,
     authenticate_receipt_row,
@@ -449,6 +453,11 @@ def _selected_revalidation(conn: sqlite3.Connection, candidate_db_id: int, artif
                     metrics["return_to_max_drawdown"] = None
                 metrics["final_balance"] = final_balance({"balance": series})["value"]
                 run.update(available=True, backtest_id=None, balance=series, metrics=metrics, capital={"available": opening is not None, "initial": report.opening_balance, "at_utc": opening[1] if opening else None}, artifact_provenance={"kind": "receipt_hash_bound_native_archive", "sha256": context["report_sha256"]})
+                run["archive_detail"] = {
+                    **run_scalar_detail(metrics), "source": "receipt_hash_bound_native_archive",
+                    "role": RunRole.SELECTED_IS.value, "attempt_id": attempt["attempt_id"],
+                    "report_sha256": context["report_sha256"],
+                }
                 run.pop("unavailable_reason", None)
                 bound = True
         if bound:
@@ -807,6 +816,18 @@ def _attach_role_snapshots(
         stage="out-of-sample",
         attempt_id=(final_attempt or {}).get("attempt_id"),
     )
+    # Reuse the SAME role-resolved objects, never a second latest/first query. These
+    # scalars retain the original run's provenance; they do not authenticate it or
+    # create a retained extension. The renderer prefers an accepted retained summary.
+    for role, run in ((RunRole.INITIAL_IS, exploratory_is),
+                      (RunRole.SELECTED_IS, selected), (RunRole.FINAL_OOS, final)):
+        backtest_id = run.get("backtest_id")
+        if run.get("available") and type(backtest_id) is int and backtest_id > 0:
+            run["recorded_detail"] = {
+                **run_scalar_detail(run.get("metrics", {})),
+                "source": "persisted_backtest_scalars", "role": role.value,
+                "backtest_id": backtest_id,
+            }
 
 
 def _final_oos_authentication(

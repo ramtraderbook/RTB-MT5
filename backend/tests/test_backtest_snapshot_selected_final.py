@@ -1591,6 +1591,56 @@ def test_the_real_archive_reader_serves_the_selected_ratio_path_when_the_persist
     assert selected["curve_authentication"]["status"] == "authenticated"
 
 
+def test_authenticated_archive_detail_keeps_retained_extension_absent(tmp_path: Path) -> None:
+    capture = _f2_archived_selected_capture(tmp_path, drawdown=100.0)
+    conn = capture.connection
+    try:
+        before = conn.total_changes
+        selected = report_projection._selected_revalidation(
+            conn, capture.candidate_db_id, capture.artifact_root,
+        )
+        report_projection._attach_role_snapshots(
+            conn, candidate_db_id=capture.candidate_db_id,
+            exploratory_is={}, selected=selected, final={},
+        )
+        detail = selected["archive_detail"]
+        assert detail["available"] is True
+        assert detail["role"] == "selected_is"
+        assert detail["attempt_id"] == capture.attempt_id
+        assert detail["report_sha256"] == capture.report_sha256
+        values = {item["field"]: item for item in detail["summary"]["values"]}
+        assert values["net_profit"]["value"] == selected["metrics"]["total_net_profit"]
+        assert values["return_to_max_drawdown"]["value"] == 10.0
+        assert values["native_total_trades"]["value"] == selected["metrics"]["total_trades"]
+        assert values["native_total_trades"]["count_basis"] == "native_mt5_trades"
+        assert "trade_count" not in values and "completed_trade_count" not in values
+        assert values["max_stagnation_days"]["status"] == "unavailable"
+        assert selected["snapshot"]["available"] is False
+        assert selected["snapshot"]["identity"] is None
+        assert conn.total_changes == before
+        assert hashlib.sha256(capture.report_path.read_bytes()).hexdigest() == capture.report_sha256
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("tamper", ["missing", "hash", "calibration", "window", "symbol"])
+def test_archive_detail_is_not_admitted_without_its_authenticated_source(
+    tmp_path: Path, tamper: str,
+) -> None:
+    capture = _f2_archived_selected_capture(
+        tmp_path, drawdown=100.0, calibrate=tamper != "calibration",
+        **({"window_shift_days": 7} if tamper == "window"
+           else {"symbol": "XAUUSD"} if tamper == "symbol" else {}),
+    )
+    if tamper == "missing":
+        capture.report_path.unlink()
+    elif tamper == "hash":
+        capture.report_path.write_bytes(capture.report_path.read_bytes() + b"tampered")
+    selected = _f2_selected(capture)
+    assert not selected.get("archive_detail", {}).get("available", False)
+    assert selected["available"] is False
+
+
 @pytest.mark.parametrize(("drawdown", "ratio"), [(100.0, 10.0), (0.0, None)])
 def test_the_real_archive_reader_keeps_the_ratio_truthful_for_positive_and_zero_drawdown(
     tmp_path: Path, drawdown: float, ratio: float | None,

@@ -308,6 +308,63 @@ def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_pat
     assert true_wfo["unavailable_reason"] == "true walk-forward was not persisted"
 
 
+@pytest.mark.parametrize("candidate_key", ["cand_approved", "candidate-rejected"])
+def test_own_recorded_scalars_survive_missing_extensions_for_every_role(
+    tmp_path: Path, candidate_key: str,
+) -> None:
+    from tests.test_api_final_results import _final_backtest
+
+    database = tmp_path / "own-runs.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate_id = conn.execute(
+            "SELECT id FROM candidates WHERE candidate_id=?", (candidate_key,),
+        ).fetchone()[0]
+        ids = {}
+        for role, stage, net, count in (
+            ("exploratory_is", "in-sample", 0.0, 0),
+            ("selected_model4_is", "winner-revalidation", 123.0, 7),
+        ):
+            backtest_id = _final_backtest(
+                conn, strategy_id=f"own-{role}", strategy_version=1,
+                symbol="EURUSD", timeframe="H1", total_net_profit=net,
+                max_drawdown=4.0, max_drawdown_percent=2.0,
+                profit_factor=None if role == "exploratory_is" else 1.2, total_trades=count,
+            )
+            conn.execute(
+                "INSERT INTO candidate_backtests "
+                "(candidate_id,stage,backtest_id,recorded_at_utc) "
+                "VALUES (?,?,?,'2024-02-02T00:00:00Z')",
+                (candidate_id, stage, backtest_id),
+            )
+            ids[role] = backtest_id
+    before = database.read_bytes()
+    detail = _client(database, tmp_path).get(f"/final-results-report/{candidate_key}").json()
+    for key, role in (("exploratory_is", "initial_is"),
+                      ("selected_model4_is", "selected_is"), ("final_oos", "final_oos")):
+        run = detail[key]
+        scalar = run["recorded_detail"]
+        assert scalar["role"] == role and scalar["backtest_id"] == run["backtest_id"]
+        assert scalar["source"] == "persisted_backtest_scalars"
+        assert not scalar.get("authentication") and not run.get("archive_detail")
+        assert run["snapshot"]["available"] is False
+        values = {item["field"]: item for item in scalar["summary"]["values"]}
+        assert values["net_profit"]["value"] == run["metrics"]["total_net_profit"]
+        assert values["native_total_trades"]["value"] == run["metrics"]["total_trades"]
+        if key in ids:
+            assert run["backtest_id"] == ids[key]
+            if key == "selected_model4_is":
+                assert run["authentication"]["status"] == "recorded_only"
+            else:
+                assert "authentication" not in run  # Initial IS has no professional attempt.
+    initial = {item["field"]: item for item in
+               detail["exploratory_is"]["recorded_detail"]["summary"]["values"]}
+    assert initial["net_profit"]["value"] == 0 and initial["net_profit"]["status"] == "available"
+    assert initial["profit_factor"]["value"] is None
+    assert initial["profit_factor"]["status"] == "unavailable"
+    assert database.read_bytes() == before
+
+
 def test_missing_opening_keeps_first_retained_balance_derived_in_api(tmp_path: Path) -> None:
     database = tmp_path / "catalog.db"
     _seed_catalog(database)
@@ -1157,9 +1214,25 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
             source_path = fixture_root / document["filename"]
             assert document["identity"] == captures[stage]["identity"]
             assert document["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
-        assert artifact["dto"] == body
+        def captured_shape(value):
+            # Keep the immutable historical capture exact. The sole additive field is
+            # independently checked against its own run before projecting the old shape.
+            if isinstance(value, dict):
+                if "recorded_detail" in value:
+                    scalar = value["recorded_detail"]
+                    assert scalar["source"] == "persisted_backtest_scalars"
+                    assert scalar["backtest_id"] == value["backtest_id"]
+                    values = {item["field"]: item for item in scalar["summary"]["values"]}
+                    assert values["net_profit"]["value"] == value["metrics"]["total_net_profit"]
+                    assert values["native_total_trades"]["value"] == value["metrics"]["total_trades"]
+                return {key: captured_shape(item) for key, item in value.items()
+                        if key != "recorded_detail"}
+            return [captured_shape(item) for item in value] if isinstance(value, list) else value
+
+        historical = captured_shape(body)
+        assert artifact["dto"] == historical
         assert artifact["dto_sha256"] == hashlib.sha256(
-            json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(historical, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
     assert hashlib.sha256(database.read_bytes()).digest() == before
 
