@@ -45,6 +45,101 @@ describe("typed final report presentation", () => {
     expect(node.textContent).toContain("Una configuración registrada");
     expect(node.textContent).toContain("No hay una grilla multidimensional");
   });
+  it("explains objective-only optimization without inventing a full financial grid", () => {
+    const pass = { best_index: 0, best_score: 4.31, objective_name: "net_profit_over_max_drawdown", passed: true,
+      grid_points_json: { value: [{ index: 1, params: { lookback: 6 } }, { index: 2, params: { lookback: 8 } }] },
+      grid_metrics_json: { value: [{ ordinal: 2, objective: 3.8 }, { ordinal: 1, objective: 4.31 }] }, scores_json: { value: [4.31, 3.8] } };
+    const node = host(journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [pass] }]));
+    expect(node.textContent).toContain("Solo se conservan puntuaciones y parámetros");
+    expect(node.textContent).toContain("no describe la grilla completa");
+    expect(node.textContent).not.toContain("2 mediciones");
+    expect(node.textContent).not.toContain("Neto No disponible · DD");
+    expect([...node.querySelectorAll(".optimization-point strong")].map((el) => el.textContent)).toEqual(["4,31", "3,8"]);
+    expect(node.querySelectorAll("[data-parameter='lookback']")).toHaveLength(2);
+  });
+  it("matches optimization metrics by unique identity, not array position", () => {
+    const row = { key: "optimization", kind: "optimization", available: true, passes: [{ best_index: 0,
+      grid_points_json: { value: [{ index: 1, params: { lookback: 6 } }, { index: 2, params: { lookback: 8 } }] },
+      grid_metrics_json: { value: [{ ordinal: 2, net_profit: 222 }, { ordinal: 1, net_profit: 111 }] } }] };
+    const points = [...host(journeyPresentation([row])).querySelectorAll(".optimization-point")];
+    expect(points[0].textContent).toContain("111"); expect(points[0].textContent).not.toContain("222");
+    row.passes[0].grid_metrics_json.value = [{ ordinal: 2, net_profit: 222 }];
+    expect(host(journeyPresentation([row])).querySelector(".optimization-point").textContent).not.toContain("222");
+    row.passes[0].grid_metrics_json.value.push({ ordinal: 2, net_profit: 999 });
+    expect(host(journeyPresentation([row])).querySelectorAll(".optimization-point")[1].textContent).not.toMatch(/222|999/);
+  });
+  it("preserves an explicit zero score and refuses absent or ambiguous optimization identities", () => {
+    const pass = { grid_points_json: { value: [{ index: 0, params: { lookback: 6 } }, { index: 1, params: { lookback: 8 } }] },
+      scores_json: { value: [0, Infinity] }, grid_metrics_json: { value: [{ index: 1, objective: 99 }] } };
+    const render = () => [...host(journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [pass] }])).querySelectorAll(".optimization-point > strong")].map((el) => el.textContent);
+    expect(render()).toEqual(["0", "No disponible"]);
+    pass.grid_points_json.value[1].index = 0;
+    expect(render()).toEqual(["No disponible", "No disponible"]);
+    delete pass.grid_points_json.value[0].index;
+    expect(render()[0]).toBe("No disponible");
+  });
+  function sensitivityRow(overrides = {}) {
+    return { key: "sensitivity", available: true, baseline_net_profit: 10, robust_point_fraction: 1,
+      grid_points_json: { value: [{ index: 0, offset: 0, params: { lookback: 6 } }, { index: 1, offset: 1, params: { lookback: 8 } }] },
+      grid_metrics_json: { value: [{ index: 1, net_profit: 22, profit_factor: 1.5, expected_payoff: 2, max_drawdown: 5, max_drawdown_percent: 4, total_trades: 11 },
+        { index: 0, net_profit: 10, profit_factor: 1.2, expected_payoff: 1, max_drawdown: 3, max_drawdown_percent: 2, total_trades: 10 }] }, ...overrides };
+  }
+  it("renders retained sensitivity scalars in an accessible exact-index table", () => {
+    const node = host(journeyPresentation([sensitivityRow()]));
+    const region = node.querySelector(".sensitivity-table-region");
+    expect(region.getAttribute("role")).toBe("region"); expect(region.tabIndex).toBe(0);
+    expect(region.getAttribute("aria-label")).toBeTruthy();
+    expect(region.querySelector("caption").textContent).toContain("Sensibilidad");
+    const rows = [...region.querySelectorAll("tbody tr")];
+    expect(rows.map((row) => row.dataset.pointIndex)).toEqual(["0", "1"]);
+    expect(rows[0].querySelector('[data-field="profit_factor"]').textContent).toBe("1,2");
+    expect(rows[1].querySelector('[data-field="net_profit"]').textContent).toBe("22");
+    expect(rows[0].querySelector('[data-field="offset"]').textContent).toBe("0");
+    expect(rows[0].querySelector('[data-parameter="lookback"] dd').textContent).toBe("6");
+    expect(node.textContent).not.toMatch(/USD|GBP|EUR/);
+    expect(region.textContent).toContain("divisa no documentada");
+  });
+  it.each(["approved", "rejected"])("keeps point detail independent of terminal verdict %s", (verdict) => {
+    const node = host(journeyPresentation([sensitivityRow({ verdict, passed: verdict === "approved" })]));
+    expect(node.querySelectorAll(".sensitivity-table-region tbody tr")).toHaveLength(2);
+    expect(node.querySelector('[data-field="net_profit"]').textContent).toBe("10");
+  });
+  it("refuses missing, duplicate, conflicting and untyped point identities without positional repair", () => {
+    for (const metrics of [[], [{ index: 1, net_profit: 222 }], [{ index: 0, net_profit: 111 }, { index: 0, net_profit: 999 }],
+      [{ net_profit: 111 }], [{ index: "0", net_profit: 111 }], [{ index: 0, ordinal: 1, net_profit: 111 }]]) {
+      const node = host(journeyPresentation([sensitivityRow({ grid_metrics_json: { value: metrics } })]));
+      expect(node.querySelector('[data-point-index="0"] [data-field="net_profit"]').textContent).toBe("No disponible");
+    }
+    const row = sensitivityRow();
+    row.grid_points_json.value.push({ index: 0, params: { lookback: 99 } });
+    const node = host(journeyPresentation([row]));
+    expect(node.querySelector('[data-point-index="0"] [data-field="net_profit"]').textContent).toBe("No disponible");
+    expect(node.querySelector('[data-point-index="0"] [data-parameter]')).toBeNull();
+  });
+  it("retains unmatched metric identity without borrowing another point's parameters", () => {
+    const row = sensitivityRow({ grid_points_json: { value: [{ index: 99, params: { lookback: 99 } }] } });
+    const node = host(journeyPresentation([row]));
+    expect(node.querySelector('[data-point-index="0"] [data-field="net_profit"]').textContent).toBe("10");
+    expect(node.querySelector('[data-point-index="0"] [data-parameter]')).toBeNull();
+    expect(node.querySelector('[data-point-index="99"] [data-field="net_profit"]').textContent).toBe("No disponible");
+  });
+  it("distinguishes real zero from absent and nonfinite sensitivity values", () => {
+    const row = sensitivityRow({ grid_metrics_json: { value: [{ index: 0, net_profit: 0, profit_factor: 0, expected_payoff: 0,
+      max_drawdown: 0, max_drawdown_percent: 0, total_trades: 0 }, { index: 1, net_profit: Infinity, profit_factor: NaN,
+      expected_payoff: null, max_drawdown: -Infinity, max_drawdown_percent: "0" }] } });
+    const node = host(journeyPresentation([row]));
+    for (const key of ["net_profit", "profit_factor", "expected_payoff", "max_drawdown", "max_drawdown_percent", "total_trades"]) {
+      expect(node.querySelector(`[data-point-index="0"] [data-field="${key}"]`).textContent).toBe(key === "max_drawdown_percent" ? "0 %" : "0");
+      expect(node.querySelector(`[data-point-index="1"] [data-field="${key}"]`).textContent).toBe("No disponible");
+    }
+    expect(node.querySelectorAll(".evidence-bar")).toHaveLength(1);
+  });
+  it("keeps legacy id-less sensitivity records explicitly unavailable", () => {
+    const node = host(journeyPresentation([sensitivityRow({ grid_points_json: { value: [{ params: { lookback: 6 } }] },
+      grid_metrics_json: { value: [{ net_profit: 10 }] } })]));
+    expect(node.textContent).toContain("identidad de punto");
+    expect(node.querySelectorAll(".sensitivity-table-region tbody tr")).toHaveLength(0);
+  });
   it("keeps stage-unbound journey amounts unqualified even when other runs have GBP", () => {
     const rows = [{ key: "sensitivity", available: true, baseline_net_profit: 25, grid_metrics_json: { value: [{ index: 0, net_profit: 25 }] } },
       { key: "monte_carlo", available: true, real_max_drawdown: 12, result_json: { value: { profit_p10: -5, profit_p90: 30, dd_p95: 12 } } }];

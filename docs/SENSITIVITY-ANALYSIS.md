@@ -215,6 +215,24 @@ as `isolated_local_peak`, `tied_top` or `not_local_peak`, with neighbour summari
 center-minus-neighbour gaps. These are local descriptions, not significance/overfitting
 proof or new promotion thresholds. See [profile_neighbours.py](../backend/src/rtb/reporting/profile_neighbours.py).
 
+## Final-results phase detail
+
+The final-results report copies retained sensitivity point metrics into an accessible,
+locally scrollable table beside the net-profit bars: index, parameters, declared offset,
+net, profit factor, expected payoff, monetary drawdown, its associated percentage and
+MT5 trade count. Missing/nonfinite values stay unavailable; zero remains zero. Point
+and metric identities must be unique numeric indices (or explicit ordinals), never
+matched by array position. Unmatched metric identities retain their own scalars without
+borrowing parameters; duplicate identities cannot establish a link. Id-less legacy
+records remain in the original-evidence disclosure rather than acquiring an invented index.
+Offsets are not inferred percentages, and stage amounts have no borrowed OOS currency.
+
+An optimization record containing only objectives and parameters is displayed as such,
+not as a full measured grid or a reconstructed net/DD/trade breakdown. These descriptive
+views do not change any native gate or terminal verdict. They do not introduce retained
+rich snapshots per grid point, regenerate OAT/OP/SPP descriptions, or establish the
+source-bound profile integration described for the standalone pages below.
+
 ## Existing Reports, provenance and limits
 
 The existing grid/sensitivity pages embed [profile-evidence.js](../frontend/report/shared/profile-evidence.js)

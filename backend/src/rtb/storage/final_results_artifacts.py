@@ -530,6 +530,53 @@ def historical_report(root: Path | None, expected: dict[str, Any]) -> dict[str, 
         return absent
 
 
+def run_scalar_detail(metrics: dict[str, Any]) -> dict[str, Any]:
+    """One scalar display mapping for resolved recorded runs and verified archives.
+
+    No pairing, new statistic, authentication or persistence happens here. Native
+    MT5 counts are not closing slices or completed lifecycles. The caller attaches
+    its resolved source/role identity separately; this mapping grants no authority.
+    """
+    fields = (
+        ("net_profit", "total_net_profit"), ("gross_profit", "gross_profit"),
+        ("gross_loss", "gross_loss"), ("profit_factor", "profit_factor"),
+        ("expected_payoff", "expected_payoff"), ("max_drawdown", "max_drawdown"),
+        ("max_drawdown_percent", "max_drawdown_percent"),
+        ("return_to_max_drawdown", "return_to_max_drawdown"), ("final_balance", "final_balance"),
+        ("max_stagnation_days", None), ("win_rate_percent", None),
+        ("average_win", None), ("average_loss", None),
+    )
+    values = []
+    for field, key in fields:
+        unit = _semantics(field)[0]
+        derived = field in {"return_to_max_drawdown", "final_balance"}
+        item = _metric_item(
+            field, metrics.get(key) if key else None, unit,
+            "rtb_derived" if derived else "native_mt5",
+            "existing_run_projection" if derived else "native_report_summary", "not_applicable",
+        )
+        if item["status"] != "available":
+            item["reason"] = (
+                "La ejecución no aporta este análisis; no se reconstruye ni se sustituye por cero."
+            )
+        values.append(item)
+    for field, key, population in (
+        ("native_total_trades", "total_trades", "native_mt5_trades"),
+        ("native_total_deals", "total_deals", "native_mt5_deals"),
+    ):
+        item = _metric_item(
+            field, metrics.get(key), "count", "native_mt5", "native_report_summary", population,
+        )
+        if item["status"] != "available":
+            item["reason"] = "El informe nativo no documenta este recuento."
+        values.append(item)
+    return {
+        "available": True,
+        "summary": {"available": True, "values": values, "timestamps": []},
+        "groups": [],
+    }
+
+
 def archived_selected_report(
     root: Path | None,
     attempt: dict[str, Any],

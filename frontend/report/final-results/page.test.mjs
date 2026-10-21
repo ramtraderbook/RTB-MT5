@@ -77,7 +77,103 @@ function mockAuthenticatedRegisteredRun() {
   };
 }
 
+function mockAuthenticatedArchiveRun() {
+  const digest = "a".repeat(64), attempt = "b".repeat(64);
+  const run = mockAuthenticatedRegisteredRun();
+  run.attempt = { attempt_id: attempt };
+  run.receipt_context.report_sha256 = digest;
+  run.artifact_provenance = { kind: "receipt_hash_bound_native_archive", sha256: digest };
+  run.snapshot = { available: false, identity: null, unavailable_reason: "no_authenticated_attempt_binding_for_this_role" };
+  const item = (field, value, unit = "account_currency") => ({ field, identifier: field, value, unit,
+    status: value == null ? "unavailable" : "available", source: "native_mt5", basis: "native_report_summary",
+    population: "not_applicable", count_basis: "not_applicable", reason: value == null ? "No documentado en el archivo" : null });
+  run.archive_detail = { available: true, role: "selected_is", source: "receipt_hash_bound_native_archive", attempt_id: attempt,
+    report_sha256: digest, summary: { available: true, values: [item("net_profit", 1000), item("gross_profit", 1200),
+      item("max_drawdown", 100), item("profit_factor", 1.5, "ratio"), item("native_total_trades", 2, "count"),
+      item("max_stagnation_days", null, "days")] }, groups: [] };
+  return run;
+}
+
+function mockRecordedRun(role, id, net, status = "recorded_only") {
+  const run = mockAuthenticatedArchiveRun();
+  const summary = structuredClone(run.archive_detail.summary);
+  summary.values.find((item) => item.field === "net_profit").value = net;
+  delete run.archive_detail;
+  delete run.artifact_provenance;
+  run.backtest_id = id;
+  run.metrics.total_net_profit = net;
+  run.authentication = { status };
+  run.snapshot = { available: false, identity: null, unavailable_reason: "no_retained_extension_for_the_declared_association" };
+  run.recorded_detail = { available: true, source: "persisted_backtest_scalars", role, backtest_id: id, summary, groups: [] };
+  return run;
+}
+
 describe("final-results routes and chart inspection", () => {
+  it.each(["approved", "rejected"])("renders all own recorded roles without upgrading provenance for %s", async (verdict) => {
+    const payload = capturedApiDto();
+    Object.assign(payload, { verdict, exploratory_is: mockRecordedRun("initial_is", 11, 0),
+      selected_is: mockRecordedRun("selected_is", 22, 123, "authenticated"),
+      final_oos: mockRecordedRun("final_oos", 33, 999),
+      historical_reported_is: { available: false }, historical_reported_oos: { available: false } });
+    payload.selected_model4_is = payload.selected_is;
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe(formatSpanishNumber(999));
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe(formatSpanishNumber(123));
+      expect(document.querySelector("#runview .scalar-detail-notice").textContent).toContain("Resultados registrados de esta ejecución");
+      expect(document.querySelector("#runview .archive-detail-notice")).toBeNull();
+      expect(document.querySelector('[data-phase="exploratory-is"] [data-summary-field="net_profit"] dd span').textContent).toBe("0");
+      expect(payload.exploratory_is.authentication.status).toBe("recorded_only");
+      expect(payload.final_oos.authentication.status).toBe("recorded_only");
+    });
+  });
+  it("refuses recorded detail for a foreign role/id, missing run or invalid present snapshot", async () => {
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto())))), async () => {
+      const { ownRunScalarDetail } = await import("./page.js");
+      for (const mutate of [r => { r.recorded_detail.role = "final_oos"; }, r => { r.recorded_detail.backtest_id = 99; },
+        r => { r.available = false; }, r => { r.snapshot = { available: true, identity: { role: "final_oos" } }; },
+        r => { r.snapshot.unavailable_reason = "persisted_snapshot_payload_is_malformed"; }]) {
+        const run = mockRecordedRun("selected_is", 22, 123); mutate(run);
+        expect(ownRunScalarDetail("selected-is", run)).toBeNull();
+      }
+      expect(ownRunScalarDetail("selected-is", mockRecordedRun("selected_is", 22, 0))).not.toBeNull();
+    });
+  });
+  it.each(["approved", "rejected"])("renders own archive scalars in existing groups for %s", async (verdict) => {
+    const payload = capturedApiDto(), run = mockAuthenticatedArchiveRun();
+    Object.assign(payload, { verdict, selected_is: run, selected_model4_is: run,
+      historical_reported_is: { available: false }, historical_reported_oos: { available: false } });
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatSpanishNumber(1000));
+      expect([...document.querySelectorAll("#runview [data-summary-group]")].map((el) => el.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
+      expect(document.querySelector("#runview [data-summary-table-field='native_total_trades']").textContent).toContain("Operaciones según MT5");
+      const notice = document.querySelector("#runview .archive-detail-notice");
+      expect(notice.textContent).toContain("Resultados del archivo nativo verificado");
+      expect(notice.querySelector("details").open).toBe(false);
+      expect(notice.querySelector("details").textContent).toContain("no_authenticated_attempt_binding_for_this_role");
+      expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("No documentado");
+    });
+  });
+  it("refuses archive fallback for a different role, hash, attempt or unauthenticated run", async () => {
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto())))), async () => {
+    const { ownRunScalarDetail } = await import("./page.js");
+    for (const mutate of [r => { r.archive_detail.role = "final_oos"; }, r => { r.archive_detail.report_sha256 = "c".repeat(64); },
+      r => { r.archive_detail.attempt_id = "c".repeat(64); }, r => { r.authentication.status = "recorded_only"; },
+      r => { r.snapshot = { available: true, identity: { role: "final_oos" } }; }]) {
+      const run = mockAuthenticatedArchiveRun(); mutate(run);
+      expect(ownRunScalarDetail("selected-is", run)).toBeNull();
+    }
+    expect(ownRunScalarDetail("selected-is", mockAuthenticatedArchiveRun())).not.toBeNull();
+    expect(ownRunScalarDetail("exploratory-is", mockAuthenticatedArchiveRun())).toBeNull();
+    });
+  });
   it("renders the actual captured IS and OOS reports through their own DOM cards", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
@@ -1175,8 +1271,9 @@ describe("final-results visual DOM contracts", () => {
     ].map(([identifier, source, basis, unit, value]) => ({ identifier, source, basis, unit, value, status: value === null ? "unavailable" : "available", reason: value === null ? "native_label_absent" : null, count_basis: source === "native_mt5" ? "not_applicable" : "paired_net_slices", currency: unit === "account_currency" ? "USD" : null }));
     detail.final_oos.snapshot = { ...baseSnapshot, groups: [...baseSnapshot.groups, { key: "additional", label: "Medidas adicionales", metrics: extraMetrics }] };
     document.querySelector("[data-view='oos']").click();
-    const headlineMetrics = document.querySelectorAll(".primary-summary .summary-card");
+    const headlineMetrics = document.querySelectorAll("#runview .primary-summary .summary-card");
     expect(headlineMetrics).toHaveLength(8);
+    expect(document.querySelectorAll(".initial-run-results .primary-summary .summary-card")).toHaveLength(8);
     expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "completed_trade_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
     expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("65");
     expect(document.querySelector("#runview [data-summary-field='return_to_max_drawdown']").textContent).toContain("×");
