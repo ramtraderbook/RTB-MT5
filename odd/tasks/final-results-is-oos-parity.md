@@ -1,7 +1,7 @@
 # IS/OOS rich metric parity
 Objective: expose the same evidenced supporting metrics for IS as the historical OOS comparison panel.
 Branch: `fix/final-results-is-oos-parity`; base: `1205403410e99ae55d85b5b8c4c9923a9c3eef45`; delivery: feature-branch-chain authorized; no publication without separate user authorization.
-Checks: focused pytest, frontend node tests, fresh API import boundary, differential shared-helper checks, independent verification, MCP Playwright against isolated runtime.
+Checks: focused pytest, frontend Vitest tests, fresh API import boundary, differential shared-helper checks, independent verification, MCP Playwright against isolated runtime.
 
 ## Specs
 - S1 — User: "Is debe tener los mismos campos con valor que OOS." Acceptance: for the reported operational GBPJPY candidate, all 20 evidenced lower-table OOS fields have own-IS values: profitability 9, risk 5, operations/duration 6. Compare like-for-like definitions, including gross closing deals versus net paired slices. Do not replace missing evidence with zeros or OOS values. Preserve existing OOS behavior and source identity.
@@ -12,8 +12,8 @@ Checks: focused pytest, frontend node tests, fresh API import boundary, differen
 ## Tasks
 - T1 | S1–S3 | delegated, read-only mapping needed to distinguish raw evidence from projection loss | complete: PI dispatch `ctx_18b9734730e5`, coordinator source spot check | no source commit.
 - T2 | S1–S2 | delegated, explicit user-selected PI implementation | complete: existing calculations extracted with compatible exports; 408 focused/compatibility tests passed; exact baseline differential stdout/stderr/exit match | commit: `4117ab3c` (860 additions/673 deletions, including about690 moved source lines; indivisible extraction boundary).
-- T3 | S1–S3 | delegated, same user-selected PI | complete: admitted own-archive rich details, count aliases, public API/DOM tests and docs | RED2 failed then GREEN; final focused333 passed; commit: T3 parity commit (this work unit).
-- T4 | S1–S3 | independent verifier for named risk items 2 and 3, then coordinator MCP Playwright | pending: exact 20-field parity, unchanged OOS, integrity failures, no persistent data changes | acceptance pending.
+- T3 | S1–S3 | delegated, same user-selected PI | complete: admitted own-archive rich details, count aliases, public API/DOM tests and docs | RED2 failed then GREEN; final focused333 passed; commit: `ca0114bd42172167bf0f39c9b8c964e16fb0209b`.
+- T4 | S1–S3 | independent verifier for risk items 2 and 3, coordinator MCP Playwright, then PI probe preservation | complete: independent verification and live UI acceptance passed; five preserved public API probes passed; no stored evidence changes | verification closure commit: this work unit; publication awaits user.
 
 ## Log
 ### L1 — User request, 2026-10-21
@@ -30,7 +30,7 @@ Existing analyzer imports reporting/tester launch surfaces transitively, prohibi
 
 Forecast650–1100 authored/moved/test lines; reduce extraction where possible without weakening boundaries. Chain strategy must be selected before the next commit. RDD is OFF (clone_local); do not start or enable native review. Risk items2 (evidence admission boundaries) and3 (shared helper contracts) require one independent verifier after self-checks. Primary DB/artifacts remain read-only; no migration, backfill, native test run or production restart.
 
-### L3 — Next step
+### L3 — Historical next step (superseded by L4–L7)
 Resolve the local delivery chain strategy, then issue a bounded writer task with exact edit surfaces and test commands. No source changes have been applied. Engram MCP transport is unavailable; mirror via independent project CLI save.
 
 ### L4 — Chain authorization, 2026-10-22 UTC
@@ -56,3 +56,26 @@ Authorized preview root: system TEMP rtb-is-oos-parity-bktn7vcz/preview; PID4317
 T3 rollback boundary: revert the archive-detail enrichment, count alias selection, supporting tests and BACKTESTING section; T2 compatible pure calculation extraction can remain independently. Publication and production restart remain unauthorized. Independent T4 and coordinator Playwright acceptance are still pending.
 
 T3 final local checks: touched-path Ruff clean, JS syntax clean, git diff --check clean; no broad/native/EA suite run. Applicable focused suites ran via background execution because observed runtime exceeded30 seconds; exact foreground command body and exit/output retained in tool job logs. The final suite included the fresh-process API import guard. T4 independent verification and final-byte runtime refresh remain coordinator-owned, not completed by this worker.
+
+
+### L7 — T4 verification and acceptance closure, 2026-10-22 UTC
+T4 is complete for S1–S3; publication still awaits explicit user authorization. Earlier next-step/pending statements in L2–L6 describe their historical checkpoints, not the current task state. No production fixes were needed.
+
+**Independent verifier:** dispatch `ctx_b83ec4c46d97` returned NO REPRODUCIBLE BLOCKER for S1–S3 and risk items2/3; report and original probes are at `C:/Users/Administrator/AppData/Local/Temp/2/rtb-parity-verify-7ba37c760bbb4feb971f6b2ba3b77243/verifier-report.md` and sibling `test_independent.py`. Its20 backend tests and86 frontend tests passed, with3 documented offline-core skips. Full final_oos and historical_reported_oos DTOs match baseline; DB/archive SHA256 unchanged; shared stdout/stderr/exit and19 moved definition ASTs unchanged. The first default Vitest attempt refused missing scratch interpreter before tests; corrected explicit offline-core invocation passed, not a source fix.
+
+**Coordinator acceptance:** independently reran existing approved/rejected20-field API tests:2 passed/39 deselected/1 existing deprecation warning. Refreshed preview source bytes match `ca0114bd`380/380. MCP Playwright observed identical20 supporting labels across IS and historical OOS, grouped9/5/6, all IS values populated, and no console errors/warnings. Both complete OOS DTO objects equal live8010 baseline; copied DB SHA256 `da70cc89997a1ea056c79c82a98132912f43c2dd04d677805b19a47e17d0bdcc` remained unchanged after GET. Values: gross averages139.24/-47.17, net averages143.47/-45.61, net extremes160.62/-89.31, DD498.21/4.39%, stagnation372.99 days, streaks2/8, closing deals122, deal rows244, paired wins37, net wins30.33%, mean/median duration6.03/2.53 days, balance11431.38.
+
+**Preserved independent probes:** extended the existing disposable archive helper with explicit profits and reused its close/checkpoint boundary, without changing production code. Five collected public API cases now preserve genuinely distinct gross/net wins for both verdicts, receipt-hash corruption, a wrong-symbol archive whose report/receipt/outcome digests are all rebound, and a nonempty sample without winners. Each asserts HTTP200, exact values or refusal, missing retained snapshot, and unchanged DB/archive SHA256; no duplicate report-byte-hash/attempt/window/parameter cases were added. This preserves previously observed probes, not a new RED claim.
+
+Command from the isolated worktree (primary pinned interpreter; PYTHONDONTWRITEBYTECODE=1; PYTHONPATH=backend/src):
+```text
+C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider --basetemp C:/Users/Administrator/AppData/Local/Temp/2/gpnsVM7K/rtb-parity-t4-closure-yi3e8ufm/pytest
+  backend/tests/test_api_final_results_report.py::test_api_archive_keeps_gross_and_net_winning_populations_distinct[approved]
+  backend/tests/test_api_final_results_report.py::test_api_archive_keeps_gross_and_net_winning_populations_distinct[rejected]
+  backend/tests/test_api_final_results_report.py::test_api_archive_rejects_receipt_hash_or_rehashed_foreign_symbol[symbol]
+  backend/tests/test_api_final_results_report.py::test_api_archive_rejects_receipt_hash_or_rehashed_foreign_symbol[receipt_hash]
+  backend/tests/test_api_final_results_report.py::test_api_archive_with_no_winning_sample_preserves_absence
+```
+Observed:5 passed/1 existing Starlette/httpx deprecation warning, exit0,6.29 seconds. Command argv, stdout/stderr retained in `C:/Users/Administrator/AppData/Local/Temp/2/gpnsVM7K/rtb-parity-t4-closure-yi3e8ufm/command.json`, `pytest.stdout`, `pytest.stderr`; pytest scratch is its `pytest/` child. Nothing deleted; parent owns scratch cleanup. Changed-Python Ruff and git diff --check passed. Native assess was rooted to this worktree and returned reviewDue=false, RDDoff, self-verification only; no native review or receipt created.
+
+Closure slice: tests and this tracker only; rollback removes these preserved probes/helper parameter and closure record without altering T2/T3 behavior. No full-suite rerun, new reviewer, install, production process/data operation or native EA execution. The authorized lifespanoff preview is route/UI evidence, not full production/native lifecycle proof. Local verification closure commit is authorized; push, PR, merge and production restart remain unauthorized.

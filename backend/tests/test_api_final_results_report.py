@@ -1522,7 +1522,10 @@ _PARITY_FIELDS = {
 }
 
 
-def _parity_archive_client(tmp_path: Path, monkeypatch, verdict: str = "approved", tamper: str | None = None):
+def _parity_archive_client(
+    tmp_path: Path, monkeypatch, verdict: str = "approved", tamper: str | None = None,
+    *, profits: list[float] | None = None,
+):
     """Disposable legacy SQL fixture; real archive admission stays unpatched."""
     import hashlib
     from dataclasses import replace
@@ -1535,8 +1538,10 @@ def _parity_archive_client(tmp_path: Path, monkeypatch, verdict: str = "approved
 
     database = tmp_path / "parity.db"
     _seed_authenticated_detail(database, monkeypatch)
-    report = build_report([40.0, -10.0, 0.0, 20.0], commission_per_leg=1.0,
-                          start=datetime(2024, 1, 2))
+    report = build_report(
+        [40.0, -10.0, 0.0, 20.0] if profits is None else profits,
+        commission_per_leg=1.0, start=datetime(2024, 1, 2),
+    )
     report = replace(report, opening_balance=10000.0,
                      deals=tuple(replace(d, balance=d.balance - 90000) for d in report.deals))
     reservation = SimpleNamespace(
@@ -1653,3 +1658,111 @@ def test_api_ambiguous_archive_keeps_gross_summary_but_withholds_paired_values(t
     assert summary["average_win"]["value"] == 30.0
     assert summary["average_win"]["count_basis"] == "winning_closing_deal_rows"
     assert run["snapshot"]["available"] is False and database.read_bytes() == before
+
+
+
+def _parity_file_hashes(database: Path, archive: Path) -> tuple[str | None, ...]:
+    import hashlib
+
+    return tuple(hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+                 for p in (database, archive))
+
+
+def _parity_values(run: dict) -> dict[str, dict]:
+    detail = run["archive_detail"]
+    return {
+        **{m["field"]: m for m in detail["summary"]["values"]},
+        **{m["identifier"]: m for g in detail["groups"] for m in g["metrics"]},
+    }
+
+
+@pytest.mark.parametrize("verdict", ["approved", "rejected"])
+def test_api_archive_keeps_gross_and_net_winning_populations_distinct(
+    tmp_path: Path, monkeypatch, verdict: str,
+) -> None:
+    """Preserve the independent probe where one gross win loses after costs."""
+    client, database, target = _parity_archive_client(
+        tmp_path, monkeypatch, verdict, profits=[1.0, -10.0, 0.0, 20.0],
+    )
+    before = _parity_file_hashes(database, target)
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["verdict"] == verdict
+    run = payload["selected_is"]
+    assert run["snapshot"]["available"] is False
+    values = _parity_values(run)
+    for field, expected in {
+        "average_win": 10.5, "average_loss": -10.0,
+        "extremes.average_net_win": 18.0, "extremes.average_net_loss": -5.0,
+        "paired_win_count": 1, "extremes.net_win_rate_percent": 25.0,
+        "win_rate_percent": 50.0, "final_balance": 10003.0,
+        "trade_count": 4, "deal_count": 8,
+    }.items():
+        assert values[field]["status"] == "available", field
+        assert values[field]["value"] == pytest.approx(expected), field
+    assert values["average_win"]["count_basis"] == "winning_closing_deal_rows"
+    assert values["extremes.average_net_win"]["count_basis"] == "winning_paired_net_slices"
+    assert values["win_rate_percent"]["count_basis"] == "closing_deal_rows"
+    assert values["extremes.net_win_rate_percent"]["count_basis"] == "paired_net_slices"
+    assert _parity_file_hashes(database, target) == before
+
+
+@pytest.mark.parametrize("mutation", ["symbol", "receipt_hash"])
+def test_api_archive_rejects_receipt_hash_or_rehashed_foreign_symbol(
+    tmp_path: Path, monkeypatch, mutation: str,
+) -> None:
+    import hashlib
+
+    client, database, target = _parity_archive_client(tmp_path, monkeypatch)
+    # Mutate only the disposable legacy fixture: reader and admission stay real.
+    with sqlite3.connect(database) as conn:
+        if mutation == "symbol":
+            raw = target.read_bytes().decode("utf-16").replace("EURUSD", "GBPJPY").encode("utf-16")
+            target.write_bytes(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            receipt_json, outcome_json = conn.execute(
+                "SELECT receipt_json,outcome_json FROM professional_stage_attempts "
+                "WHERE stage='winner-revalidation'",
+            ).fetchone()
+            receipt, outcome = json.loads(receipt_json), json.loads(outcome_json)
+            receipt["report_sha256"] = outcome["report_sha256"] = digest
+            encoded = json.dumps(receipt)
+            conn.execute(
+                "UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=?,"
+                "outcome_json=? WHERE stage='winner-revalidation'",
+                (encoded, hashlib.sha256(encoded.encode()).hexdigest(), json.dumps(outcome)),
+            )
+        else:
+            conn.execute(
+                "UPDATE professional_stage_attempts SET receipt_sha256=? "
+                "WHERE stage='winner-revalidation'", ("0" * 64,),
+            )
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    before = _parity_file_hashes(database, target)
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    run = response.json()["selected_is"]
+    assert run["available"] is False
+    assert not run.get("archive_detail")
+    assert run["snapshot"]["available"] is False
+    assert run.get("curve_authentication", {}).get("status") != "authenticated"
+    assert _parity_file_hashes(database, target) == before
+
+
+def test_api_archive_with_no_winning_sample_preserves_absence(tmp_path: Path, monkeypatch) -> None:
+    client, database, target = _parity_archive_client(
+        tmp_path, monkeypatch, profits=[-10.0, -4.0, 0.0, -2.0],
+    )
+    before = _parity_file_hashes(database, target)
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    run = response.json()["selected_is"]
+    assert run["available"] is True and run["snapshot"]["available"] is False
+    values = _parity_values(run)
+    for field in ("average_win", "extremes.average_net_win", "extremes.largest_win"):
+        assert values[field]["status"] == "unavailable" and values[field]["value"] is None
+    for field in ("paired_win_count", "extremes.net_win_rate_percent"):
+        assert values[field]["status"] == "available" and values[field]["value"] == 0
+    assert _parity_file_hashes(database, target) == before
