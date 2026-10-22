@@ -24,8 +24,9 @@ describe("report refinement reader contracts", () => {
     expect(host.querySelectorAll('.heatmap-cell[data-state="excluded"]')).toHaveLength(16);
     expect(host.querySelectorAll('.heatmap-cell[data-state="scored"]')).toHaveLength(9);
     expect(host.querySelectorAll('.heatmap-cell[data-selected="true"]')).toHaveLength(1);
-    expect(host.textContent).toContain("25 mediciones");
-    expect(host.textContent).toContain("16 excluidas");
+    expect(host.querySelector(".optimization-visual > div > p").textContent).toBe(
+      "25 registros con beneficio o puntuación · 9 puntuados · 16 excluidos de selección.",
+    );
     expect(host.querySelectorAll(".optimization-point")).toHaveLength(0);
     const excludedNet = host.querySelector('.heatmap-cell[data-state="excluded"] strong');
     // The excluded cell shows the RAW signed amount. This label used to demand "USD" from a
@@ -45,7 +46,9 @@ describe("report refinement reader contracts", () => {
     pass.grid_metrics_json.value.forEach((metric) => { metric.net_profit = -5; });
     pass.best_index = null;
     let host = node(journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [pass] }]));
-    expect(host.textContent).toContain("0 puntuadas");
+    expect(host.querySelector(".optimization-visual > div > p").textContent).toBe(
+      "25 registros con beneficio o puntuación · 0 puntuados · 25 excluidos de selección.",
+    );
     expect(host.querySelectorAll('[data-state="excluded"]')).toHaveLength(25);
     expect(host.querySelector('[data-selected="true"]')).toBeNull();
     pass.scores_json.value[0] = 0;

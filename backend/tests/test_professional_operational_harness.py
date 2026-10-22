@@ -281,6 +281,57 @@ def test_stable_backup_hash_survives_close_gc_and_checkpoint(tmp_path):
         writer.close()
 
 
+def test_source_checkpoint_changes_physical_bytes_without_changing_logical_snapshot(tmp_path):
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from tests.operational_evidence import stable_database_backup
+
+    source = tmp_path / "source.db"
+    wal = source.with_name(source.name + "-wal")
+    before = tmp_path / "before.db"
+    after = tmp_path / "after.db"
+    changed = tmp_path / "changed.db"
+
+    def logical_contents(snapshot):
+        with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+            return conn.execute("PRAGMA user_version").fetchone()[0], tuple(conn.iterdump())
+
+    # This fixture is synthetic: checkpoint authority never reaches a live database.
+    writer = sqlite3.connect(source)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("PRAGMA user_version=7")
+        writer.execute("CREATE TABLE evidence(id INTEGER PRIMARY KEY, value TEXT)")
+        writer.executemany("INSERT INTO evidence VALUES (?, ?)", [(1, "first"), (2, "second")])
+        writer.commit()
+
+        stable_database_backup(source, before)
+        expected_version, expected_dump = logical_contents(before)
+        assert expected_version == 7
+        physical_before = hashlib.sha256(source.read_bytes()).hexdigest()
+        assert wal.stat().st_size > 0
+
+        # Keep the writer open so only this deliberate scratch checkpoint consumes WAL.
+        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+        assert wal.stat().st_size == 0
+        assert hashlib.sha256(source.read_bytes()).hexdigest() != physical_before
+        stable_database_backup(source, after)
+        assert logical_contents(after) == (expected_version, expected_dump)
+
+        # A real row change must be detected; identical schema/version is insufficient.
+        writer.execute("UPDATE evidence SET value = 'changed' WHERE id = 1")
+        writer.commit()
+        stable_database_backup(source, changed)
+        changed_version, changed_dump = logical_contents(changed)
+        assert changed_version == expected_version
+        assert changed_dump != expected_dump
+    finally:
+        writer.close()
+
+
 def test_native_backtest_job_root_is_scoped_to_authoring_directory(tmp_path):
     from pathlib import Path
 
