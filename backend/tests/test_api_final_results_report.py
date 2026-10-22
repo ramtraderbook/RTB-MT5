@@ -1507,3 +1507,149 @@ def test_readonly_source_preserves_declared_causes_and_never_connects_before_the
         assert raised.value.cause == expected_cause
         assert raised.value.schema == expected_schema
         assert tracked.close_calls == 1
+
+
+_PARITY_FIELDS = {
+    "gross_profit": 60.0, "gross_loss": -10.0, "final_balance": 10042.0,
+    "average_win": 30.0, "average_loss": -10.0,
+    "extremes.average_net_win": 28.0, "extremes.average_net_loss": -7.0,
+    "extremes.largest_win": 38.0, "extremes.largest_loss": -12.0,
+    "max_drawdown": 250.0, "max_drawdown_percent": 0.25,
+    "max_stagnation_days": 12.0, "extremes.max_win_streak": 1,
+    "extremes.max_loss_streak": 2, "trade_count": 4, "deal_count": 8,
+    "paired_win_count": 2, "extremes.net_win_rate_percent": 50.0,
+    "extremes.average_hold_days": 3.0, "extremes.median_hold_days": 3.0,
+}
+
+
+def _parity_archive_client(tmp_path: Path, monkeypatch, verdict: str = "approved", tamper: str | None = None):
+    """Disposable legacy SQL fixture; real archive admission stays unpatched."""
+    import hashlib
+    from dataclasses import replace
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from rtb.api.routes import final_results as routes
+    from tests.reporting_builders import build_report
+    from tests.test_backtest_snapshot_selected_final import _f2_archived_report_bytes
+
+    database = tmp_path / "parity.db"
+    _seed_authenticated_detail(database, monkeypatch)
+    report = build_report([40.0, -10.0, 0.0, 20.0], commission_per_leg=1.0,
+                          start=datetime(2024, 1, 2))
+    report = replace(report, opening_balance=10000.0,
+                     deals=tuple(replace(d, balance=d.balance - 90000) for d in report.deals))
+    reservation = SimpleNamespace(
+        requested_window_from_utc="2024-01-01T00:00:00Z",
+        requested_window_to_utc="2024-02-01T00:00:00Z",
+        requested_period="H1", requested_parameters_json='{"period":20}',
+    )
+    if tamper == "ambiguous":
+        report = replace(report, deals=(replace(report.deals[0], direction="unknown"), *report.deals[1:]))
+    raw = _f2_archived_report_bytes(
+        report, reservation=reservation, attempt_id=("9" if tamper == "attempt" else "1") * 64,
+        window_shift_days=7 if tamper == "window" else 0,
+    )
+    if tamper == "parameters":
+        raw = raw.decode("utf-16").replace("period=20", "period=21").encode("utf-16")
+    elif tamper == "malformed":
+        raw = b"not a native report"
+    digest = hashlib.sha256(raw).hexdigest()
+    target = tmp_path / "artifacts/tester_jobs/professional" / ("1" * 64) / "report.htm"
+    target.parent.mkdir(parents=True)
+    if tamper != "missing":
+        target.write_bytes(raw + (b"changed" if tamper == "hash" else b""))
+    with sqlite3.connect(database) as conn:
+        cid, campaign = conn.execute("SELECT id,campaign_id FROM candidates WHERE candidate_id='cand_approved'").fetchone()
+        conn.execute("DELETE FROM candidate_backtests WHERE candidate_id=? AND stage='winner-revalidation'", (cid,))
+        receipt = json.loads(conn.execute("SELECT receipt_json FROM professional_stage_attempts WHERE stage='winner-revalidation'").fetchone()[0])
+        receipt["report_sha256"] = digest
+        encoded = json.dumps(receipt)
+        outcome = json.dumps({"accepted": True, "status": "completed", "report_sha256": digest,
+                              "net_profit": report.metrics.total_net_profit,
+                              "total_trades": report.metrics.total_trades,
+                              "max_drawdown": report.metrics.max_drawdown})
+        conn.execute("UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=?,outcome_json=? WHERE stage='winner-revalidation'", (encoded, hashlib.sha256(encoded.encode()).hexdigest(), outcome))
+        # Like the existing legacy-catalog fixtures, seed only disposable SQL state;
+        # production reader/authentication/archive functions are never patched here.
+        for trigger in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='strategy_designs'").fetchall():
+            conn.execute(f'DROP TRIGGER "{trigger[0]}"')
+        conn.execute("INSERT INTO strategy_designs (design_id,campaign_id,design_json,status,candidate_id,code_sha256,created_at_utc) VALUES ('parity-design',?,?,'GENERATED',?,?,'2024-01-01T00:00:00Z')", (campaign, '{"market":{"symbol":"EURUSD"}}', cid, "d" * 64))
+        if verdict == "rejected":
+            conn.execute("UPDATE oos_results SET passed=0 WHERE candidate_id=?", (cid,))
+            conn.execute("UPDATE candidates SET state='CANDIDATE_REJECTED' WHERE id=?", (cid,))
+    # sqlite context managers commit but do not close: finish fixture WAL writes
+    # before byte-level GET purity assertions, not during later garbage collection.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({"schema_version": 1, "sources": [{"id": "operational", "label": "Operational", "database": "api", "artifact_root": "artifacts"}]}), encoding="utf-8")
+    monkeypatch.setattr(routes, "_REPO_ROOT", tmp_path)
+    client = TestClient(create_app(ApiSettings(db_path=database, registry_path=tmp_path / "terminals.yaml", final_results_sources_path=registry)), base_url="http://127.0.0.1")
+    return client, database, target
+
+
+@pytest.mark.parametrize("verdict", ["approved", "rejected"])
+def test_api_archive_is_exposes_all_own_supporting_values_without_snapshot(
+    tmp_path: Path, monkeypatch, verdict: str,
+) -> None:
+    client, database, target = _parity_archive_client(tmp_path, monkeypatch, verdict)
+    before, archive_before = database.read_bytes(), target.read_bytes()
+    url = "/final-results-report/sources/operational/cand_approved"
+    first = client.get(url)
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["verdict"] == verdict
+    run = payload["selected_is"]
+    assert run["backtest_id"] is None and run["snapshot"]["available"] is False
+    assert run["curve_authentication"]["status"] == "authenticated"
+    detail = run["archive_detail"]
+    values = {item["field"]: item for item in detail["summary"]["values"]}
+    values.update({m["identifier"]: m for g in detail["groups"] for m in g["metrics"]})
+    assert set(_PARITY_FIELDS) <= values.keys()
+    for field, expected in _PARITY_FIELDS.items():
+        assert values[field]["status"] == "available", field
+        assert values[field]["value"] == pytest.approx(expected), field
+    assert values["average_win"]["count_basis"] == "winning_closing_deal_rows"
+    assert values["extremes.average_net_win"]["count_basis"] == "winning_paired_net_slices"
+    second = client.get(url)
+    assert second.status_code == 200 and second.json() == payload
+    assert second.json()["final_oos"] == payload["final_oos"]
+    assert second.json()["historical_reported_oos"] == payload["historical_reported_oos"]
+    assert database.read_bytes() == before and target.read_bytes() == archive_before
+
+
+@pytest.mark.parametrize("tamper", ["hash", "attempt", "window", "parameters", "missing", "malformed"])
+def test_api_archive_rich_detail_requires_its_own_admitted_bytes(tmp_path: Path, monkeypatch, tamper: str) -> None:
+    client, database, target = _parity_archive_client(tmp_path, monkeypatch, tamper=tamper)
+    before = database.read_bytes()
+    archive_before = target.read_bytes() if target.exists() else None
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    payload = response.json()
+    run = payload["selected_model4_is"]
+    assert run["available"] is False
+    assert not run.get("archive_detail")
+    assert run.get("curve_authentication", {}).get("status") != "authenticated"
+    assert run["snapshot"]["available"] is False
+    assert payload["final_oos"]["available"] is True
+    assert database.read_bytes() == before
+    assert (target.read_bytes() if target.exists() else None) == archive_before
+
+
+def test_api_ambiguous_archive_keeps_gross_summary_but_withholds_paired_values(tmp_path: Path, monkeypatch) -> None:
+    client, database, _ = _parity_archive_client(tmp_path, monkeypatch, tamper="ambiguous")
+    before = database.read_bytes()
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    run = response.json()["selected_is"]
+    assert run["available"] is True
+    detail = run["archive_detail"]
+    assert detail["integrity"]["pairing_ok"] is False
+    for metric in detail["groups"][0]["metrics"]:
+        assert metric["status"] == "unavailable" and metric["value"] is None
+        assert metric["reason"] == "ambiguous_pairing_attribution"
+    summary = {m["field"]: m for m in detail["summary"]["values"]}
+    assert summary["average_win"]["value"] == 30.0
+    assert summary["average_win"]["count_basis"] == "winning_closing_deal_rows"
+    assert run["snapshot"]["available"] is False and database.read_bytes() == before

@@ -1381,3 +1381,21 @@ Related documents in this folder: [ROADMAP.md](ROADMAP.md),
 [ARCHITECTURE.md](ARCHITECTURE.md), [DEFERRED_WORK.md](DEFERRED_WORK.md),
 [NON-GOALS.md](NON-GOALS.md), the [approved plan](plans/model1-is-results.md), and the
 general operator guide [GUIA_DE_USO.md](GUIA_DE_USO.md).
+
+
+### Final-results IS archive detail
+
+When the selected IS has no persisted backtest association, the read-only results
+page can analyze its own retained native report after the existing attempt,
+receipt digest, report digest, symbol, window, parameter and outcome checks pass.
+It reuses the reporting calculations for gross closing-deal averages, realized
+balance stagnation, and net paired-slice averages, extremes, streaks and duration.
+Native counts and closing-deal counts remain distinct in the technical detail;
+the supporting tables choose the evidenced closing-deal population when available.
+
+This is an archive reading, not a new retained snapshot: snapshot absence stays
+visible, no database row is written, and historical OOS remains a separate panel
+with its original provenance. The same rule applies to approved and rejected
+candidates. Missing or mismatched archives do not supply rich values; ambiguous
+pairing withholds net-slice statistics rather than substituting zero. Paired slices
+retain the existing FIFO limitation when native position identity is absent.

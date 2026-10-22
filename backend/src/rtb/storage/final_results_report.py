@@ -27,6 +27,7 @@ from rtb.storage.evaluation_read_model import (
     list_final_evaluations,
 )
 from rtb.storage.final_results_artifacts import (
+    archived_run_detail,
     archived_selected_report,
     historical_report,
     run_scalar_detail,
@@ -454,7 +455,7 @@ def _selected_revalidation(conn: sqlite3.Connection, candidate_db_id: int, artif
                 metrics["final_balance"] = final_balance({"balance": series})["value"]
                 run.update(available=True, backtest_id=None, balance=series, metrics=metrics, capital={"available": opening is not None, "initial": report.opening_balance, "at_utc": opening[1] if opening else None}, artifact_provenance={"kind": "receipt_hash_bound_native_archive", "sha256": context["report_sha256"]})
                 run["archive_detail"] = {
-                    **run_scalar_detail(metrics), "source": "receipt_hash_bound_native_archive",
+                    **archived_run_detail(report, metrics), "source": "receipt_hash_bound_native_archive",
                     "role": RunRole.SELECTED_IS.value, "attempt_id": attempt["attempt_id"],
                     "report_sha256": context["report_sha256"],
                 }

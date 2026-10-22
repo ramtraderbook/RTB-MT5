@@ -6,17 +6,26 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import asdict
 from datetime import date, datetime, time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from rtb.analytics.errors import AnalyticsError
 from rtb.backtest_snapshot_contract import METRIC_DEFINITIONS, RICH_METRIC_DEFINITIONS
 from rtb.native_report import (
     BacktestReport,
     _decode_report_bytes,
     _parse_html_rows,
     parse_report_bytes,
+)
+from rtb.native_report_analysis import _extremes
+from rtb.native_report_performance import summarize_backtest_report
+from rtb.native_report_trades import (
+    build_paired_trades,
+    count_concurrent_same_side,
+    pair_report_deals,
 )
 from rtb.report_archive_binding import read_binding, safe_archive_path
 from rtb.report_errors import ReportParseError
@@ -638,3 +647,63 @@ def archived_selected_report(
         return report
     except OSError, ValueError, TypeError, KeyError, IndexError, ReportParseError:
         return None
+
+
+def archived_run_detail(report: BacktestReport, metrics: dict[str, Any]) -> dict[str, Any]:
+    """Read-only analysis of the already admitted OWN native archive, not a snapshot.
+
+    The caller retains the receipt/hash/attempt admission and attaches its role.
+    Gross closing-deal summary and net paired slices use the same pure helpers
+    as reporting; rejected pairing never acquires plausible net-slice values.
+    Invalid summary inputs retain the existing scalars rather than losing the run.
+    """
+    detail = run_scalar_detail(metrics)
+    try:
+        summary = asdict(summarize_backtest_report(report))
+    except (AnalyticsError, ValueError):
+        summary = None
+    if summary is not None:
+        native_counts = [v for v in detail["summary"]["values"]
+                         if v["field"].startswith("native_total_")]
+        values = [_metric_item(key, summary[key], *_semantics(key)) for key in _SUMMARY_FIELDS]
+        for item in values:
+            definition = RICH_METRIC_DEFINITIONS.get(item["field"])
+            if definition is not None:
+                item["formula_version"] = definition.formula_version
+            if item["status"] != "available":
+                item["reason"] = "own native archive does not support this summary value"
+        detail["summary"]["values"] = values + native_counts
+        detail["summary"]["timestamps"] = [{
+            "field": key, "value": summary[key].isoformat() if summary[key] else None,
+            "status": "available" if summary[key] else "unavailable",
+            "clock": "broker_server_naive_unknown_offset",
+        } for key, _ in _SUMMARY_TIMES]
+    pairing = pair_report_deals(report)
+    trades = build_paired_trades(report, pairing)
+    extremes = asdict(_extremes(trades))
+    paired_values = [
+        _metric_item(
+            f"extremes.{key}", value if pairing.pairing_ok and trades else None, *_semantics(key)
+        )
+        for key, value in extremes.items()
+    ]
+    paired_values.append(_metric_item(
+        "paired_win_count",
+        sum(trade.net > 0 for trade in trades) if pairing.pairing_ok and trades else None,
+        *_semantics("paired_win_count"),
+    ))
+    for item in paired_values:
+        key = item["identifier"].removeprefix("extremes.")
+        item["formula_version"] = RICH_METRIC_DEFINITIONS[key].formula_version
+        if item["status"] != "available":
+            item["reason"] = ("ambiguous_pairing_attribution" if not pairing.pairing_ok
+                              else "own native archive has no matching paired sample")
+    detail["groups"] = [{"key": "extremes", "label": "Extremos, rachas y duración",
+                         "metrics": paired_values}]
+    detail["integrity"] = {
+        "pairing_ok": pairing.pairing_ok,
+        "ambiguous_deal_count": pairing.ambiguous_deal_count,
+        "concurrent_same_side_closes": count_concurrent_same_side(report),
+        "limitation": "paired slices use FIFO; the native report carries no position identity",
+    }
+    return detail

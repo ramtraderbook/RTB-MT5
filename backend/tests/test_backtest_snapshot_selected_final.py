@@ -1613,8 +1613,10 @@ def test_authenticated_archive_detail_keeps_retained_extension_absent(tmp_path: 
         assert values["return_to_max_drawdown"]["value"] == 10.0
         assert values["native_total_trades"]["value"] == selected["metrics"]["total_trades"]
         assert values["native_total_trades"]["count_basis"] == "native_mt5_trades"
-        assert "trade_count" not in values and "completed_trade_count" not in values
-        assert values["max_stagnation_days"]["status"] == "unavailable"
+        assert values["trade_count"]["value"] == selected["metrics"]["total_trades"]
+        assert values["trade_count"]["count_basis"] == "closing_deal_rows"
+        assert "completed_trade_count" not in values
+        assert values["max_stagnation_days"]["status"] == "available"
         assert selected["snapshot"]["available"] is False
         assert selected["snapshot"]["identity"] is None
         assert conn.total_changes == before

@@ -161,6 +161,41 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("No documentado");
     });
   });
+  it.each(["approved", "rejected"])("renders all evidenced archive fields without duplicate native counts for %s", async (verdict) => {
+    const payload = capturedApiDto(), run = mockAuthenticatedArchiveRun();
+    const values = { gross_profit: 60, gross_loss: -10, final_balance: 10042, average_win: 30, average_loss: -10,
+      max_drawdown: 250, max_drawdown_percent: 0.25, max_stagnation_days: 12, trade_count: 4, deal_count: 8 };
+    const paired = { average_net_win: 28, average_net_loss: -7, largest_win: 38, largest_loss: -12,
+      max_win_streak: 1, max_loss_streak: 2, net_win_rate_percent: 50, average_hold_days: 3, median_hold_days: 3 };
+    const metric = (field, value) => ({ field, identifier: field, value, status: "available", unit: "count",
+      source: "rtb_derived", basis: "reported_deal_rows", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+    run.archive_detail.summary.values.push(...Object.entries(values).map(([field, value]) => metric(field, value)),
+      metric("native_total_deals", 8));
+    run.archive_detail.groups = [{ key: "extremes", metrics: [
+      ...Object.entries(paired).map(([field, value]) => metric(`extremes.${field}`, value)),
+      metric("paired_win_count", 2),
+    ] }];
+    Object.assign(payload, { verdict, selected_is: run, selected_model4_is: run, historical_reported_is: { available: false } });
+    const expected = { ...values, ...Object.fromEntries(Object.entries(paired).map(([key, value]) => [`extremes.${key}`, value])), paired_win_count: 2 };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
+      const oos = document.querySelector("#runview").innerHTML;
+      document.querySelector("[data-view='is']").click();
+      const groups = [...document.querySelectorAll("#runview [data-summary-group]")];
+      expect(groups.map((group) => group.querySelectorAll("tbody tr").length)).toEqual([9, 5, 6]);
+      for (const [field, value] of Object.entries(expected)) {
+        const row = document.querySelector(`#runview [data-summary-table-field='${field}']`);
+        expect(row, field).not.toBeNull();
+        expect(row.querySelector("strong").textContent, field).toContain(formatSpanishNumber(value));
+      }
+      expect(document.querySelector("#runview [data-summary-table-field='native_total_trades']")).toBeNull();
+      expect(document.querySelector("#runview .archive-detail-notice").textContent).toContain("no_authenticated_attempt_binding_for_this_role");
+      document.querySelector("[data-view='oos']").click();
+      expect(document.querySelector("#runview").innerHTML).toBe(oos);
+    });
+  });
   it("refuses archive fallback for a different role, hash, attempt or unauthenticated run", async () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto())))), async () => {
     const { ownRunScalarDetail } = await import("./page.js");

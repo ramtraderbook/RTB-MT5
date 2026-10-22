@@ -579,3 +579,19 @@ def test_historical_report_rejects_overflow_anywhere_before_response_serializati
         )
     path.write_text(damaged, encoding="utf-8")
     assert historical_report(tmp_path, IDENTITY)["available"] is False
+
+
+
+def test_empty_native_archive_does_not_invent_paired_statistics() -> None:
+    from dataclasses import asdict
+
+    from rtb.storage.final_results_artifacts import archived_run_detail
+    from tests.reporting_builders import build_report
+
+    report = build_report([])
+    detail = archived_run_detail(report, asdict(report.metrics))
+    for item in detail["groups"][0]["metrics"]:
+        assert item["status"] == "unavailable" and item["value"] is None
+    values = {item["field"]: item for item in detail["summary"]["values"]}
+    assert values["trade_count"]["value"] == 0
+    assert values["net_profit"]["value"] == 0

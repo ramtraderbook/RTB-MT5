@@ -1082,7 +1082,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const SUMMARY_TABLE_GROUPS = [
     ["rentabilidad", "Rentabilidad", ["gross_profit", "gross_loss", "final_balance", "average_win", "average_loss", ["average_net_win", "extremes.average_net_win"], ["average_net_loss", "extremes.average_net_loss"], ["largest_win", "extremes.largest_win"], ["largest_loss", "extremes.largest_loss"]]],
     ["riesgo", "Riesgo", ["max_drawdown", ["balance_drawdown_maximal_percent", "max_drawdown_percent"], "max_stagnation_days", "balance_drawdown_relative_percent", "equity_drawdown_maximal_percent", "equity_drawdown_relative_percent", ["max_win_streak", "extremes.max_win_streak"], ["max_loss_streak", "extremes.max_loss_streak"]]],
-    ["operaciones", "Operaciones y duración", ["trade_count", "deal_count", "native_total_trades", "native_total_deals", "paired_win_count", "significance.win_count", ["net_win_rate_percent", "extremes.net_win_rate_percent"], ["average_hold_days", "extremes.average_hold_days"], ["median_hold_days", "extremes.median_hold_days"]]],
+    ["operaciones", "Operaciones y duración", [["trade_count", "native_total_trades"], ["deal_count", "native_total_deals"], ["paired_win_count", "significance.win_count"], ["net_win_rate_percent", "extremes.net_win_rate_percent"], ["average_hold_days", "extremes.average_hold_days"], ["median_hold_days", "extremes.median_hold_days"]]],
   ];
   const SUPPORT_LABELS = {
     trade_count: "Deals de cierre", deal_count: "Filas de deals", native_total_trades: "Operaciones según MT5",
