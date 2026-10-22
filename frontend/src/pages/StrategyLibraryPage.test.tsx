@@ -17,6 +17,20 @@ function catalogueRoutes(body: unknown) {
 }
 
 describe("StrategyLibraryPage", () => {
+  it("labels source and evidence groups without implying approval", async () => {
+    const primary = strategyLibraryResponse();
+    const external = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, name: "Mirror" });
+    external.versions[0] = { ...external.versions[0], eligible_for_compatibility_execution: false };
+    mockFetchByPath(catalogueRoutes({ strategies: [primary, external], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("2 published versions · 0 pending registrations")).toBeInTheDocument();
+    expect(screen.getByText("Primary catalogue")).toBeInTheDocument();
+    expect(screen.getByText("External catalogue")).toBeInTheDocument();
+    expect(screen.getAllByText("Source evidence")).toHaveLength(2);
+    expect(screen.getByText("not technically qualified for compatibility execution")).toBeInTheDocument();
+    expect(screen.getByText(/A library version is not market approval/)).toBeInTheDocument();
+  });
+
   it("renders the pending state and makes exact version links without inventing metadata", async () => {
     const strategy = strategyLibraryResponse({
       name: null,
