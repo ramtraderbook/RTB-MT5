@@ -21,10 +21,21 @@ position had the account blocked for all of it.
 
 from __future__ import annotations
 
-import statistics
 from collections.abc import Sequence
 
 from rtb.analytics.performance import PerformanceSummary
+from rtb.native_report_analysis import (
+    _extremes as _extremes,
+)
+from rtb.native_report_analysis import (
+    _streaks as _streaks,
+)
+from rtb.native_report_analysis import (
+    breakeven_win_rate_percent as breakeven_win_rate_percent,
+)
+from rtb.native_report_analysis import (
+    payoff_ratio as payoff_ratio,
+)
 from rtb.reporting.models import (
     AnalysisBucket,
     BacktestAnalysis,
@@ -33,7 +44,6 @@ from rtb.reporting.models import (
     MonthCell,
     PairedTrade,
     RunIdentity,
-    TradeExtremes,
 )
 
 __all__ = [
@@ -107,35 +117,6 @@ def _group(
     return tuple(_bucket(key, label, grouped.get(key, [])) for key, label in domain)
 
 
-def payoff_ratio(average_win: float | None, average_loss: float | None) -> float | None:
-    """Average win over the MAGNITUDE of the average loss.
-
-    `None` unless both sides exist and the loss side is non-zero: a run
-    with no losing trade has no payoff ratio, and reporting `inf` would
-    put it at the top of any ranking. Same explicit-`None`-over-a-fake-
-    number discipline `return_to_max_drawdown()` already applies.
-    """
-    if average_win is None or average_loss is None:
-        return None
-    magnitude = abs(average_loss)
-    if magnitude == 0.0:
-        return None
-    return average_win / magnitude
-
-
-def breakeven_win_rate_percent(ratio: float | None) -> float | None:
-    """The hit rate a strategy with this payoff ratio needs to break
-    even: `1 / (1 + ratio)`, as a percentage.
-
-    Reported next to the ACTUAL hit rate because neither number means
-    anything alone. A payoff of 0.428 is not "poor" in the abstract -- it
-    is a standing requirement to win 70.0% of the time, and the gap
-    between that requirement and the measured rate IS the expectancy,
-    expressed in a unit an operator can act on.
-    """
-    if ratio is None or ratio <= -1.0:
-        return None
-    return 100.0 / (1.0 + ratio)
 
 
 def build_histogram(nets: Sequence[float], bins: int = 14) -> tuple[HistogramBin, ...]:
@@ -172,65 +153,6 @@ def build_histogram(nets: Sequence[float], bins: int = 14) -> tuple[HistogramBin
     )
 
 
-def _streaks(nets: Sequence[float]) -> tuple[int, int]:
-    """Longest runs of consecutive wins and of consecutive losses.
-
-    A ZERO-net trade breaks both streaks and starts neither. A scratch
-    trade is a real trade that neither won nor lost, so counting it into
-    either run would overstate that run's length by an event that did not
-    happen.
-    """
-    best_wins = best_losses = current_wins = current_losses = 0
-    for net in nets:
-        if net > 0.0:
-            current_wins += 1
-            current_losses = 0
-        elif net < 0.0:
-            current_losses += 1
-            current_wins = 0
-        else:
-            current_wins = current_losses = 0
-        best_wins = max(best_wins, current_wins)
-        best_losses = max(best_losses, current_losses)
-    return best_wins, best_losses
-
-
-def _extremes(trades: Sequence[PairedTrade]) -> TradeExtremes:
-    """Tail, streak and payoff statistics, all computed on NET.
-
-    Net -- profit plus both legs' commission and swap -- rather than the
-    gross closing profit `PerformanceSummary` uses. See
-    `TradeExtremes`'s own docstring for why the distinction is
-    load-bearing: a breakeven rate derived from net payoff has to be
-    compared against a net hit rate, and quoting it against the gross one
-    understates the gap the whole comparison exists to expose.
-
-    A zero-net trade is counted in neither `wins` nor `losses` and IS
-    counted in the `net_win_rate_percent` denominator, matching
-    `summarize_performance()`'s own rule: a scratch trade is a real trade
-    that did not win.
-    """
-    nets = [trade.net for trade in trades]
-    holds = [trade.hold_days for trade in trades]
-    wins = [net for net in nets if net > 0.0]
-    losses = [net for net in nets if net < 0.0]
-    max_win_streak, max_loss_streak = _streaks(nets)
-    average_win = statistics.fmean(wins) if wins else None
-    average_loss = statistics.fmean(losses) if losses else None
-    ratio = payoff_ratio(average_win, average_loss)
-    return TradeExtremes(
-        largest_win=max(wins) if wins else None,
-        largest_loss=min(losses) if losses else None,
-        max_win_streak=max_win_streak,
-        max_loss_streak=max_loss_streak,
-        median_hold_days=statistics.median(holds) if holds else None,
-        average_hold_days=statistics.fmean(holds) if holds else None,
-        average_net_win=average_win,
-        average_net_loss=average_loss,
-        net_win_rate_percent=(100.0 * len(wins) / len(nets)) if nets else None,
-        payoff_ratio=ratio,
-        breakeven_win_rate_percent=breakeven_win_rate_percent(ratio),
-    )
 
 
 def _years_covered(

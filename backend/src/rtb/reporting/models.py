@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from rtb.analytics.performance import PerformanceSummary
+from rtb.native_report_analysis import PairedTrade as PairedTrade
+from rtb.native_report_analysis import TradeExtremes as TradeExtremes
 from rtb.reports_root import is_servable_segment
 
 __all__ = [
@@ -166,38 +168,6 @@ def is_servable_character(character: str) -> bool:
     while the filename half survived.
     """
     return is_servable_segment(character) and character != "."
-
-@dataclass(frozen=True, slots=True)
-class PairedTrade:
-    """One round-trip position, entry matched to exit.
-
-    `net` is the WHOLE cost of the round trip -- the exit's realised
-    profit plus BOTH legs' commission and swap. An operator comparing
-    this against the tester's own `profit` column will see a different
-    number, and the difference is exactly the costs MT5 reports on
-    separate rows. Reporting gross where the operator expects net is how
-    a strategy that loses money on commission reads as breakeven.
-
-    `hold_days` is ELAPSED calendar time between the two fills, not bar
-    count and not session time. That is the only span derivable from a
-    tester report's deal rows, and it is the span the orphan rule below
-    is defined against.
-    """
-
-    number: int
-    side: str
-    entry_time: datetime
-    exit_time: datetime
-    hold_days: float
-    volume: float
-    entry_price: float
-    exit_price: float
-    gross: float
-    commission: float
-    swap: float
-    net: float
-    balance_after: float | None
-    is_orphan: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,47 +420,6 @@ class MonthCell:
     trade_count: int
     win_count: int
 
-
-@dataclass(frozen=True, slots=True)
-class TradeExtremes:
-    """Tail and streak statistics -- the facts an average hides.
-
-    `payoff_ratio` is average win over the MAGNITUDE of average loss, and
-    `breakeven_win_rate_percent` is the hit rate that ratio needs to
-    break even (`1 / (1 + payoff)`). The pair is reported together
-    because neither is interpretable alone: a payoff of 0.43 is not
-    "bad", it is a requirement to win 70% of the time, and the gap
-    between that requirement and the actual hit rate IS the expectancy.
-
-    EVERYTHING IN THIS TYPE IS COMPUTED ON NET, and that is a correction
-    rather than a preference. Net means the round trip's true result --
-    realised profit plus BOTH legs' commission and swap -- while
-    `PerformanceSummary.average_win`/`average_loss`/`win_rate_percent`
-    are derived from each closing deal's GROSS profit column, because
-    that is what an MT5 summary grid reports.
-
-    The two bases give different answers, and mixing them produces a
-    comparison that looks rigorous and is not: on the run this package
-    was built against, the net payoff of 0.428 demands a 70.0% hit rate
-    while the GROSS hit rate is 61.8% and the NET one is 58.2%. Quoting
-    the net requirement against the gross achievement (which the approved
-    report this package reproduces did) understates the gap. So
-    `net_win_rate_percent` is carried here explicitly: it is the figure
-    `breakeven_win_rate_percent` must be compared against, and the
-    summary's gross rate stays in the metric table under its own name.
-    """
-
-    largest_win: float | None
-    largest_loss: float | None
-    max_win_streak: int
-    max_loss_streak: int
-    median_hold_days: float | None
-    average_hold_days: float | None
-    average_net_win: float | None
-    average_net_loss: float | None
-    net_win_rate_percent: float | None
-    payoff_ratio: float | None
-    breakeven_win_rate_percent: float | None
 
 
 @dataclass(frozen=True, slots=True)
