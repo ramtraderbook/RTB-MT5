@@ -1,6 +1,6 @@
 # IS/OOS rich metric parity
 Objective: expose the same evidenced supporting metrics for IS as the historical OOS comparison panel.
-Branch: `fix/final-results-is-oos-parity`; base: `1205403410e99ae55d85b5b8c4c9923a9c3eef45`; delivery: feature-branch-chain authorized; no publication without separate user authorization.
+Branch: `fix/final-results-is-oos-parity`; base: `1205403410e99ae55d85b5b8c4c9923a9c3eef45`; delivery: feature-branch-chain; separate normal main merge/push authorization recorded in L8.
 Checks: focused pytest, frontend Vitest tests, fresh API import boundary, differential shared-helper checks, independent verification, MCP Playwright against isolated runtime.
 
 ## Specs
@@ -13,7 +13,7 @@ Checks: focused pytest, frontend Vitest tests, fresh API import boundary, differ
 - T1 | S1–S3 | delegated, read-only mapping needed to distinguish raw evidence from projection loss | complete: PI dispatch `ctx_18b9734730e5`, coordinator source spot check | no source commit.
 - T2 | S1–S2 | delegated, explicit user-selected PI implementation | complete: existing calculations extracted with compatible exports; 408 focused/compatibility tests passed; exact baseline differential stdout/stderr/exit match | commit: `4117ab3c` (860 additions/673 deletions, including about690 moved source lines; indivisible extraction boundary).
 - T3 | S1–S3 | delegated, same user-selected PI | complete: admitted own-archive rich details, count aliases, public API/DOM tests and docs | RED2 failed then GREEN; final focused333 passed; commit: `ca0114bd42172167bf0f39c9b8c964e16fb0209b`.
-- T4 | S1–S3 | independent verifier for risk items 2 and 3, coordinator MCP Playwright, then PI probe preservation | complete: independent verification and live UI acceptance passed; five preserved public API probes passed; no stored evidence changes | verification closure commit: this work unit; publication awaits user.
+- T4 | S1–S3 | independent verifier for risk items 2 and 3, coordinator MCP Playwright, then PI probe preservation | complete: independent verification and live UI acceptance passed; five preserved public API probes passed; no stored evidence changes | verification closure commit: `200a5bf23825d89592d27aef5a1ee899cafe7222`; subsequent delivery authorization: L8.
 
 ## Log
 ### L1 — User request, 2026-10-21
@@ -78,4 +78,14 @@ C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -B -m pytest -q 
 ```
 Observed:5 passed/1 existing Starlette/httpx deprecation warning, exit0,6.29 seconds. Command argv, stdout/stderr retained in `C:/Users/Administrator/AppData/Local/Temp/2/gpnsVM7K/rtb-parity-t4-closure-yi3e8ufm/command.json`, `pytest.stdout`, `pytest.stderr`; pytest scratch is its `pytest/` child. Nothing deleted; parent owns scratch cleanup. Changed-Python Ruff and git diff --check passed. Native assess was rooted to this worktree and returned reviewDue=false, RDDoff, self-verification only; no native review or receipt created.
 
-Closure slice: tests and this tracker only; rollback removes these preserved probes/helper parameter and closure record without altering T2/T3 behavior. No full-suite rerun, new reviewer, install, production process/data operation or native EA execution. The authorized lifespanoff preview is route/UI evidence, not full production/native lifecycle proof. Local verification closure commit is authorized; push, PR, merge and production restart remain unauthorized.
+Closure slice: tests and this tracker only; rollback removes these preserved probes/helper parameter and closure record without altering T2/T3 behavior. No full-suite rerun, new reviewer, install, production process/data operation or native EA execution. The authorized lifespanoff preview is route/UI evidence, not full production/native lifecycle proof. Local verification closure commit is authorized; push, PR, merge and production restart remain unauthorized at this historical checkpoint.
+
+### L8 — Main publication authorization, 2026-10-22 UTC
+Coordinator question verbatim: "Autorizas el merge y push a la rama principal?"
+User reply verbatim: "si".
+
+This separately authorizes ordinary Git fetch, ancestry-safe merge and normal `main:main` push for `https://github.com/ramtraderbook/RTB-MT5.git` using its configured HTTPS authentication. It does not authorize unrelated commits, force, reset, rebase, hook/protection bypass, credential discovery, PR creation, production/API restart, native execution, scratch deletion, or branch/worktree removal. Historical publication restrictions in earlier log entries describe their original authority boundary; this entry records the later explicit decision.
+
+Delivery preflight: primary main and index/tracked tree clean at `1205403410e99ae55d85b5b8c4c9923a9c3eef45`; feature tracked-clean at `200a5bf23825d89592d27aef5a1ee899cafe7222`. Normal `git fetch origin main` exited0; FETCH_HEAD and origin/main remained that same main commit, with no pending remote changes. Main and origin/main are both ancestors of the verified feature. Configured hooks directory contains only inactive `.sample` hooks. The only unpublished commits are the three verified feature work units plus this authorization-only tracker update.
+
+Production and test bytes must remain identical to `200a5bf2`; only this tracker may differ. No runtime/full-suite rerun is needed for identical verified bytes. Use fast-forward-only merge with ignored-file overwrite disabled, normal push, then independently compare local main, origin/main and `git ls-remote origin refs/heads/main`. This authorization record is not a claim that a remote publication has succeeded; record exact observed delivery hashes and command outcomes in project memory only after verification. Preserve all unrelated untracked files and running workloads, including existing preview384344/62197 and all TEMP roots; denied cleanup must not be retried.
