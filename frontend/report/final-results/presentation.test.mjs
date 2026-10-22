@@ -84,6 +84,121 @@ describe("typed final report presentation", () => {
       grid_metrics_json: { value: [{ index: 1, net_profit: 22, profit_factor: 1.5, expected_payoff: 2, max_drawdown: 5, max_drawdown_percent: 4, total_trades: 11 },
         { index: 0, net_profit: 10, profit_factor: 1.2, expected_payoff: 1, max_drawdown: 3, max_drawdown_percent: 2, total_trades: 10 }] }, ...overrides };
   }
+  function densityRow() {
+    const common = { InpAtrPeriod: 20, mode: "safe", contract: { ticks: 2, enabled: true } };
+    return sensitivityRow({
+      grid_points_json: { value: [
+        { index: 5, offset: -1, params: { ...common, stop: 1.5, target: 4.5 } },
+        { index: 7, offset: 0, params: { ...common, stop: 1.75, target: 4.5 } },
+        { index: 9, offset: 1, params: { ...common, stop: 1.75, target: 5 } },
+      ] },
+      grid_metrics_json: { value: [5, 7, 9].map((index) => ({ index, net_profit: index,
+        profit_factor: 1.25, expected_payoff: 2, max_drawdown: 3,
+        max_drawdown_percent: 4, total_trades: 10 })) },
+    });
+  }
+  it("compacts sensitivity common parameters and varying columns without losing evidence", () => {
+    const row = densityRow(), original = JSON.stringify(row);
+    const node = host(journeyPresentation([row]));
+    const common = node.querySelector(".sensitivity-common");
+    expect(common).not.toBeNull();
+    expect(common.closest("details")).toBeNull();
+    expect(common.textContent).toContain("todos los puntos");
+    expect([...common.querySelectorAll("[data-parameter]")].map((el) => el.dataset.parameter)).toEqual(["InpAtrPeriod", "mode", "contract"]);
+    expect(common.querySelector('[data-parameter="InpAtrPeriod"]').textContent).toContain("ATR · período");
+    expect(common.querySelector('[data-parameter="contract"] dd').textContent).toBe('{"ticks":2,"enabled":true}');
+    expect([...node.querySelectorAll("[data-parameter-column]")].map((el) => el.dataset.parameterColumn)).toEqual(["stop", "target"]);
+    const rows = [...node.querySelectorAll(".sensitivity-point-table tbody tr")];
+    expect(rows.map((el) => el.dataset.pointIndex)).toEqual(["5", "7", "9"]);
+    const fields = ["net_profit", "profit_factor", "expected_payoff", "max_drawdown", "max_drawdown_percent", "total_trades"];
+    for (const [i, el] of rows.entries()) {
+      for (const key of ["stop", "target"]) {
+        const cell = el.querySelector(`[data-parameter="${key}"]`);
+        expect(cell.querySelector(".sensitivity-parameter-value").textContent).toBe(String(row.grid_points_json.value[i].params[key]));
+        expect(cell.closest("details")).toBeNull();
+      }
+      expect(fields.every((key) => el.querySelector(`[data-field="${key}"]`))).toBe(true);
+      expect(el.querySelector('[data-field="offset"]').textContent).toBe(String(row.grid_points_json.value[i].offset));
+      expect(el.querySelector(".sensitivity-link-status").textContent).toBe("Vinculado");
+    }
+    expect(rows[1].dataset.sensitivityBase).toBe("true");
+    expect(rows[1].querySelector(".sensitivity-base-label").textContent).toBe("Base");
+    expect(node.querySelector(".sensitivity-evidence-legend").textContent).toContain("Configuración base");
+    expect(rows[0].querySelector('[data-parameter="stop"]').dataset.parameterChange).toBe("true");
+    expect(rows[0].querySelector('[data-parameter="stop"]').textContent).toContain("≠ Base: 1.75");
+    expect(rows[2].querySelector('[data-parameter="stop"]').dataset.parameterChange).not.toBe("true");
+    expect(rows[2].querySelector('[data-parameter="target"]').dataset.parameterChange).toBe("true");
+    expect(node.querySelector(".raw-evidence pre").textContent).toBe(JSON.stringify(row, null, 2));
+    expect(JSON.stringify(row)).toBe(original);
+  });
+  it.each([{ params: null }, { params: {} }, { params: [] }, { params: "unknown" }])("never declares missing or ambiguous sensitivity parameters common: %j", ({ params }) => {
+    const row = densityRow(); row.grid_points_json.value[1].params = params;
+    const node = host(journeyPresentation([row]));
+    expect(node.querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+    expect(node.querySelector('[data-point-index="7"] [data-parameter]')).toBeNull();
+    expect(node.querySelector('[data-point-index="7"]').textContent).toContain("No disponible");
+    row.grid_points_json.value.push({ ...row.grid_points_json.value[0] });
+    expect(host(journeyPresentation([row])).querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+  });
+  it("keeps small sensitivity tables fully open with concise links and an always-visible legend", () => {
+    const row = densityRow();
+    let node = host(journeyPresentation([row]));
+    expect(node.querySelector(".sensitivity-table-scroll")).toBeNull();
+    expect([...node.querySelectorAll(".sensitivity-link-status")].map((el) => el.textContent)).toEqual(["Vinculado", "Vinculado", "Vinculado"]);
+    const legend = node.querySelector(".sensitivity-evidence-legend");
+    expect(legend).not.toBeNull();
+    expect(legend.closest("details")).toBeNull();
+    expect(legend.textContent).toContain("Registro vinculado por índice");
+    expect(legend.textContent).toContain("Configuración base");
+    row.grid_points_json.value = Array.from({ length: 9 }, (_, index) => ({ index, offset: index, params: { lookback: index } }));
+    row.grid_metrics_json.value = row.grid_points_json.value.map(({ index }) => ({ index, net_profit: index }));
+    node = host(journeyPresentation([row]));
+    expect(node.querySelector(".sensitivity-table-scroll")).not.toBeNull();
+    expect(node.querySelectorAll(".sensitivity-point-table tbody tr")).toHaveLength(9);
+  });
+  it("keeps typed sensitivity values and unknown escaped keys without false equality", () => {
+    const row = sensitivityRow();
+    row.grid_points_json.value[0].params = { mixed: 1, object: { a: 1, b: true }, unsafe: "<img src=x onerror=alert(1)>" };
+    row.grid_points_json.value[1].params = { mixed: "1", object: { b: true, a: 1 }, unsafe: "other" };
+    const node = host(journeyPresentation([row]));
+    expect([...node.querySelectorAll(".sensitivity-common [data-parameter]")].map((el) => el.dataset.parameter)).toEqual(["object"]);
+    expect(node.querySelector('[data-point-index="0"] [data-parameter="mixed"] .sensitivity-parameter-value').textContent).toBe("1");
+    expect(node.querySelector('[data-point-index="1"] [data-parameter="mixed"] .sensitivity-parameter-value').textContent).toBe('"1"');
+    expect(node.querySelector('[data-point-index="1"] [data-parameter="mixed"]').textContent).toContain("≠ Base: 1");
+    expect(node.querySelector('[data-parameter-column="unsafe"]').textContent).toContain("unsafe");
+    expect(node.querySelector("img")).toBeNull();
+    expect(node.textContent).toContain("<img src=x onerror=alert(1)>");
+    row.grid_points_json.value[1].params.object = { a: 2, b: true };
+    const changed = host(journeyPresentation([row]));
+    expect(changed.querySelector('[data-point-index="1"] [data-parameter="object"]').dataset.parameterChange).toBe("true");
+    expect(changed.querySelector('[data-point-index="1"] [data-parameter="object"] .sensitivity-parameter-value').textContent).toBe('{"a":2,"b":true}');
+  });
+  it("handles all-common, no-common, empty and absent unique sensitivity base without inventing differences", () => {
+    const row = sensitivityRow();
+    row.grid_points_json.value[1].params = { lookback: 6 };
+    let node = host(journeyPresentation([row]));
+    expect(node.querySelectorAll(".sensitivity-common [data-parameter]")).toHaveLength(1);
+    expect(node.querySelectorAll("[data-parameter-column]")).toHaveLength(0);
+    expect(node.querySelectorAll(".sensitivity-point-table tbody tr")).toHaveLength(2);
+    for (const offsets of [[1, 2], [0, 0]]) {
+      row.grid_points_json.value.forEach((point, i) => { point.offset = offsets[i]; point.params = { lookback: i }; });
+      node = host(journeyPresentation([row]));
+      expect(node.querySelector("[data-sensitivity-base='true']")).toBeNull();
+      expect(node.querySelector("[data-parameter-change='true']")).toBeNull();
+      expect(node.querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+    }
+    row.grid_points_json.value[0] = { index: 0, offset: 0, params: { limit: 0 } };
+    row.grid_points_json.value[1] = { index: 1, offset: 1, params: {} };
+    node = host(journeyPresentation([row]));
+    expect(node.querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+    expect(node.querySelector('[data-point-index="0"] [data-parameter="limit"] .sensitivity-parameter-value').textContent).toBe("0");
+    expect(node.querySelector('[data-point-index="1"] [data-missing-parameter="limit"]').textContent).toBe("No disponible");
+    expect(node.querySelector('[data-point-index="1"] [data-parameter-change="true"]')).toBeNull();
+    node = host(journeyPresentation([sensitivityRow({ grid_points_json: { value: [] }, grid_metrics_json: { value: [] } })]));
+    expect(node.querySelectorAll(".sensitivity-point-table tbody tr")).toHaveLength(0);
+    expect(node.querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+    expect(node.querySelector("[data-sensitivity-base='true']")).toBeNull();
+  });
   it("renders retained sensitivity scalars in an accessible exact-index table", () => {
     const node = host(journeyPresentation([sensitivityRow()]));
     const region = node.querySelector(".sensitivity-table-region");
@@ -95,7 +210,7 @@ describe("typed final report presentation", () => {
     expect(rows[0].querySelector('[data-field="profit_factor"]').textContent).toBe("1,2");
     expect(rows[1].querySelector('[data-field="net_profit"]').textContent).toBe("22");
     expect(rows[0].querySelector('[data-field="offset"]').textContent).toBe("0");
-    expect(rows[0].querySelector('[data-parameter="lookback"] dd').textContent).toBe("6");
+    expect(rows[0].querySelector('[data-parameter="lookback"] .sensitivity-parameter-value').textContent).toBe("6");
     expect(node.textContent).not.toMatch(/USD|GBP|EUR/);
     expect(region.textContent).toContain("divisa no documentada");
   });

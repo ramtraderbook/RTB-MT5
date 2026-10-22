@@ -105,6 +105,36 @@ function optimization(row, currency) {
     return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones ${objectiveOnly ? "registradas" : "comparadas"}`}</h4><p>${objectiveOnly && points.length === 1 ? "No hay una grilla multidimensional que comparar. " : ""}${objectiveOnly ? "Solo se conservan puntuaciones y parámetros en este registro. La lista puede ser una selección: no describe la grilla completa ni permite reconstruir beneficio, drawdown u operaciones. La puntuación no sustituye ese desglose financiero." : points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto registrado." : `${measured} registros con beneficio o puntuación · ${scored} puntuados · ${excluded} excluidos de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
   }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
 }
+// Display-only comparisons preserve JSON types; absence never equals zero.
+function sameSensitivityValue(a, b) {
+  if (a === undefined || b === undefined || typeof a !== typeof b) return false;
+  if (typeof a === "number" && (!Number.isFinite(a) || !Number.isFinite(b))) return false;
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length
+    && keys.every((key) => Object.hasOwn(b, key) && sameSensitivityValue(a[key], b[key]));
+}
+const sensitivityParams = (point) => point?.params && typeof point.params === "object" && !Array.isArray(point.params) ? point.params : null;
+const sensitivityValue = (value) => typeof value === "number" ? String(value) : JSON.stringify(value);
+function sensitivityColumns(evidence, points) {
+  const keys = [...new Set(evidence.flatMap(({ point }) => Object.keys(sensitivityParams(point) || {})))];
+  const complete = evidence.length === points.length && evidence.every(({ point }) => sensitivityParams(point));
+  const first = sensitivityParams(evidence[0]?.point);
+  const common = keys.filter((key) => complete && evidence.every(({ point }) =>
+    Object.hasOwn(point.params, key) && sameSensitivityValue(first[key], point.params[key])));
+  const bases = evidence.filter(({ point }) => point?.offset === 0 && sensitivityParams(point));
+  const base = bases.length === 1 && points.filter((point) => point?.offset === 0).length === 1 ? bases[0] : null;
+  return { common: Object.fromEntries(common.map((key) => [key, first[key]])),
+    varying: keys.filter((key) => !common.includes(key)), base };
+}
+function sensitivityParameterCell(point, key, base) {
+  const params = sensitivityParams(point), original = sensitivityParams(base?.point);
+  const present = params && Object.hasOwn(params, key) && params[key] !== undefined;
+  const comparable = present && original && Object.hasOwn(original, key) && original[key] !== undefined;
+  const changed = Boolean(comparable && !sameSensitivityValue(params[key], original[key]));
+  return `<td ${present ? "data-parameter" : "data-missing-parameter"}="${e(key)}" data-parameter-change="${changed}"><span class="sensitivity-parameter-value">${present ? e(sensitivityValue(params[key])) : "No disponible"}</span>${changed ? `<small class="sensitivity-change">≠ Base: ${e(sensitivityValue(original[key]))}</small>` : ""}</td>`;
+}
 function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
   const evidence = pointEvidence(points, metrics);
@@ -114,7 +144,12 @@ function sensitivity(row, currency) {
     return { label: `Punto ${id} · ${label}`, value: net(metric) };
   });
   const fields = [["net_profit", "Beneficio neto"], ["profit_factor", "Factor de beneficio"], ["expected_payoff", "Esperanza matemática"], ["max_drawdown", "DD monetario máximo"], ["max_drawdown_percent", "DD asociado (%)"], ["total_trades", "Operaciones según MT5"]];
-  const table = `<div class="sensitivity-table-region" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table"><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido.</caption><thead><tr><th scope="col">Índice y vínculo</th><th scope="col">Parámetros</th><th scope="col">Desplazamiento</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}"><th scope="row">${id}<small>${ambiguous ? "Identidad duplicada; vínculo no disponible" : !point ? "Parámetros no disponibles" : !metric ? "Métricas no disponibles" : "Registro vinculado por índice"}</small></th><td>${parameterTable(point?.params)}</td><td data-field="offset">${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}">${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const columns = sensitivityColumns(evidence, points);
+  const common = Object.keys(columns.common).length
+    ? `<section class="sensitivity-common"><h4>Configuración común · todos los puntos</h4><p>Estos parámetros conservan el mismo valor en todos los puntos de la tabla.</p>${parameterTable(columns.common)}</section>`
+    : '<p class="sensitivity-common-note">No hay parámetros comunes demostrados para todos los puntos; los valores disponibles se conservan en sus columnas.</p>';
+  const legend = '<p class="sensitivity-evidence-legend"><strong>Base</strong>: Configuración base con offset cero · <strong>Vinculado</strong>: Registro vinculado por índice · <strong>Sin parámetros</strong>: Parámetros no disponibles · <strong>Sin métricas</strong>: Métricas no disponibles · <strong>Duplicado</strong>: Identidad duplicada; vínculo no disponible.</p>';
+  const table = `${common}${legend}<div class="sensitivity-table-region${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table"><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr><th scope="col">Índice y vínculo</th>${columns.varying.map((key) => `<th scope="col" data-parameter-column="${e(key)}">${e(parameterLabel(key))}<small>${e(key)}</small></th>`).join("")}<th scope="col">Desplazamiento</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row">${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset">${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}">${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency)}</div><p class="muted">La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${table}`;
 }
 function walkForward(row, currency) {
