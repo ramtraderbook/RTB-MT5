@@ -269,15 +269,13 @@ los costos por activo: los defines tu investigando en la red/web (es aceptable p
 reglas de aprobación de montecarlo?
 recomiendo detener los RUN nuevos que no tengan límites de riesgo declarados, sin modificar resultados históricos.?? hablas de futuro cierto? detener o con autorizacion que defina el modelo LLM/sesion agentica? cuandos e corra el pipeline?
 
-The coordinator proposed evidence-backed cost research, drawdown/P10-profit/optional ruin checks, and a future preparation boundary: resolve an approved profile automatically within authorized methods and limits; pause before evaluation when required evidence or authority is absent. No new numbers, remote access, live RUN or historical reclassification was implied.
+Proposed evidence-backed costs and DD/P10/optional-ruin policy: resolve only within approved bounds; otherwise pause before evaluation. No operational numbers, remote/live authority or historical reclassification.
 
 Approval (verbatim):
 
 si apruevo. continua con el trabajo y la delegacion... no olvides actualizar docd, claude.md
 
-S2/S3/S6, D1/D2 and T1/T2 now incorporate this accepted policy. CLAUDE.md describes approved scope separately from implemented behavior. Exact PI session remains the sole implementation worker. T4.1 verification remains valid; no existing completed task is reopened. T1 maps the canonical preparation/config/gate seams before a narrowly scoped T2 dispatch. The operational profile can remain undeclared during implementation and be required from the operator before an actual new RUN; no example is promoted into a default.
-
-Memory writes recovered on this turn and the approval was saved as observation 13051. Historical test-first preference 3188 is marked needs_review; current explicit AGENTS.md independently requires RED/GREEN, so the stale memory is not used as authority. No cleanup retry, live database mutation, commit, publication or service restart is authorized by this policy update. Delivery-chain choice remains pending before commits.
+S2/S3/S6 and D1/D2 record this policy; exact PI remains implementation owner, T4.1 proof stands. Require operational values before an actual RUN, not invented defaults during development. Memory13051 saved approval after writes recovered. Stale preference3188 not trusted; current AGENTS.md independently requires RED/GREEN. No cleanup/live/deploy authority. Chain choice was pending then, resolved L22. Duplicate history condensed after L25 for the full memory mirror; user quotes preserved.
 
 ### L14 — Canonical compatibility map and T2a boundary, 2026-10-23
 
