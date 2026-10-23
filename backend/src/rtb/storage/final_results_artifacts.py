@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from rtb.analytics.errors import AnalyticsError
-from rtb.backtest_snapshot_contract import METRIC_DEFINITIONS, RICH_METRIC_DEFINITIONS
+from rtb.backtest_snapshot_contract import (
+    CALCULATION_VERSION,
+    METRIC_DEFINITIONS,
+    RICH_CALCULATION_VERSION,
+    RICH_METRIC_DEFINITIONS,
+    SCHEMA_VERSION,
+)
 from rtb.native_report import (
     BacktestReport,
     _decode_report_bytes,
@@ -357,6 +363,91 @@ def _parse_report_time(
     return parsed
 
 
+def opened_operation_count(
+    snapshot: object, *, candidate_id: str, role: str,
+) -> dict[str, Any]:
+    """Count evidenced position births, never closing rows or current positions."""
+    absent = {
+        "status": "unavailable", "value": None, "role": role,
+        "count_basis": "opening_position_lifecycles",
+        "reason": "opening_lifecycle_evidence_unavailable",
+    }
+    if not isinstance(snapshot, dict) or snapshot.get("available") is not True:
+        return absent
+    identity = snapshot.get("identity")
+    if (not isinstance(identity, dict)
+            or identity.get("candidate_id") != candidate_id or identity.get("role") != role
+            or not isinstance(identity.get("run_identity"), str) or not identity["run_identity"]
+            or type(identity.get("schema_version")) is not int
+            or identity.get("schema_version") != SCHEMA_VERSION
+            or identity.get("calculation_version") != CALCULATION_VERSION
+            or identity.get("rich_calculation_version") != RICH_CALCULATION_VERSION):
+        return absent
+    groups = snapshot.get("groups")
+    if not isinstance(groups, list):
+        return absent
+    metrics = [
+        metric for group in groups if isinstance(group, dict)
+        for metric in (group.get("metrics") if isinstance(group.get("metrics"), list) else [])
+        if isinstance(metric, dict)
+    ]
+    counts = []
+    for identifier in ("completed_trade_count", "incomplete_trade_count"):
+        matches = [metric for metric in metrics if metric.get("identifier") == identifier]
+        if len(matches) != 1:
+            return absent
+        metric, definition = matches[0], METRIC_DEFINITIONS[identifier]
+        value = metric.get("value")
+        if (metric.get("status") != "available" or type(value) is not int
+                or not 0 <= value <= 2**53 - 1 or metric.get("unit") != definition.unit
+                or metric.get("source") != definition.source
+                or metric.get("basis") != definition.basis
+                or metric.get("count_basis") != definition.count_basis
+                or metric.get("formula_version") != definition.algorithm
+                or metric.get("window_basis") != "full_report_window"):
+            return absent
+        counts.append(value)
+    total = sum(counts)
+    if total > 2**53 - 1:
+        return absent
+    return {**absent, "status": "available", "value": total, "reason": None,
+            "candidate_id": candidate_id, "run_identity": identity.get("run_identity")}
+
+
+def _historical_openings(data: dict[str, Any], binding: object) -> dict[str, Any]:
+    identity = data.get("identity", {})
+    role = {"in-sample": "initial_is", "out-of-sample": "final_oos"}.get(identity.get("stage"))
+    unavailable = opened_operation_count(None, candidate_id=identity.get("candidate_id"), role=role)
+    block = data.get("role_snapshot")
+    if (not isinstance(binding, dict) or not isinstance(block, dict)
+            or block.get("available") is not True):
+        return unavailable
+    entry = block.get("entry")
+    if not isinstance(entry, dict) or not isinstance(entry.get("snapshot"), dict):
+        return unavailable
+    snapshot = entry["snapshot"]
+    own = snapshot.get("identity")
+    if (not isinstance(own, dict) or entry.get("role") != role or binding.get("role") != role
+            or entry.get("stage") != identity.get("stage")
+            or own.get("stage") != identity.get("stage")
+            or entry.get("scoped_candidate_id") != identity.get("candidate_id")):
+        return unavailable
+    for field in ("run_identity", "attempt_identity"):
+        if own.get(field) != entry.get(field) or entry.get(field) != binding.get(field):
+            return unavailable
+    context = snapshot.get("context")
+    if not isinstance(context, dict):
+        return unavailable
+    for field, reported in (("report_window_start", "window_from"),
+                            ("report_window_end", "window_to")):
+        fact = context.get(field)
+        if (not isinstance(fact, dict) or fact.get("status") != "available"
+                or fact.get("value") != identity.get(reported)):
+            return unavailable
+    # The report's byte/identity binding is not upgraded to execution authentication.
+    return opened_operation_count(snapshot, candidate_id=identity["candidate_id"], role=role)
+
+
 def historical_report(root: Path | None, expected: dict[str, Any]) -> dict[str, Any]:
     """Read one identity-matched HTML report without authenticating an execution.
 
@@ -523,6 +614,7 @@ def historical_report(root: Path | None, expected: dict[str, Any]) -> dict[str, 
                     "reason": "historical report does not declare currency",
                 },
                 "documented_metrics": _documented_metrics(data),
+                "opened_operations": _historical_openings(data, binding),
                 "artifact_provenance": {
                     "kind": "candidate_identity_bound_historical_report",
                     "sha256": hashlib.sha256(raw).hexdigest(),

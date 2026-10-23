@@ -1215,8 +1215,8 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
             assert document["identity"] == captures[stage]["identity"]
             assert document["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
         def captured_shape(value):
-            # Keep the immutable historical capture exact. The sole additive field is
-            # independently checked against its own run before projecting the old shape.
+            # Preserve the immutable capture exactly; validate additive projections
+            # separately before comparing the original response shape.
             if isinstance(value, dict):
                 if "recorded_detail" in value:
                     scalar = value["recorded_detail"]
@@ -1225,8 +1225,12 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     values = {item["field"]: item for item in scalar["summary"]["values"]}
                     assert values["net_profit"]["value"] == value["metrics"]["total_net_profit"]
                     assert values["native_total_trades"]["value"] == value["metrics"]["total_trades"]
+                if "opened_operations" in value:
+                    # These captures retain closing rows, not opening-lifecycle proof.
+                    assert value["opened_operations"]["status"] == "unavailable"
+                    assert value["opened_operations"]["value"] is None
                 return {key: captured_shape(item) for key, item in value.items()
-                        if key != "recorded_detail"}
+                        if key not in {"recorded_detail", "opened_operations"}}
             return [captured_shape(item) for item in value] if isinstance(value, list) else value
 
         historical = captured_shape(body)
@@ -1766,3 +1770,16 @@ def test_api_archive_with_no_winning_sample_preserves_absence(tmp_path: Path, mo
     for field in ("paired_win_count", "extremes.net_win_rate_percent"):
         assert values[field]["status"] == "available" and values[field]["value"] == 0
     assert _parity_file_hashes(database, target) == before
+
+
+def test_catalogue_marks_openings_undocumented_instead_of_aliasing_mt5_counts(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    response = _client(database, tmp_path).get("/final-results-report")
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert items
+    for item in items:
+        assert "total_trades" in item["metrics"]
+        assert item["opened_operations"]["status"] == "unavailable"
+        assert item["opened_operations"]["value"] is None
