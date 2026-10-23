@@ -39,7 +39,10 @@ from datetime import datetime
 
 import pytest
 
-from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
+from rtb.campaign.montecarlo_gate import (
+    default_monte_carlo_criterion,
+    monte_carlo_criterion_from_config,
+)
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
     OOSPromotionPolicy,
@@ -486,6 +489,68 @@ class TestTheMonteCarloPanelAgreesToo:
             _monte_carlo(dd_p90=208.0, dd_p95=241.0), MonteCarloConfig(), IDENTITY
         )
         assert view.drawdown_verdict == "absent"
+
+
+def _policy_config(**changes: object) -> MonteCarloConfig:
+    # Test-only operational values; never program defaults.
+    policy = {
+        "version": 1, "max_drawdown_pct": 2.0, "drawdown_percentile": 90,
+        "min_profit_p10_pct": -1.0, "ruin_enabled": True,
+        "ruin_critical_loss_pct": 40.0, "ruin_max_frequency_pct": 5.0,
+    }
+    policy.update(changes)
+    return MonteCarloConfig(ruin_threshold_pct=60.0, risk_policy=policy)
+
+
+POLICY_CASES = [
+    # dd_p90, profit_p10, ruin -- the budget is 200.0, the P10 floor -100.0, ruin 5 %.
+    pytest.param(200.0, -100.0, 0.05, id="every-boundary-inclusive"),
+    pytest.param(200.01, 0.0, 0.0, id="drawdown-over-budget"),
+    pytest.param(150.0, -100.01, 0.0, id="profit-p10-under-floor"),
+    pytest.param(150.0, 0.0, 0.0501, id="ruin-frequency-over-maximum"),
+]
+
+
+class TestTheDeclaredPolicyPanelAgreesWithTheGate:
+    @pytest.mark.parametrize("dd_p90,profit_p10,ruin", [p.values for p in POLICY_CASES],
+                             ids=[p.id for p in POLICY_CASES])
+    def test_the_panel_reaches_the_policy_verdict(self, dd_p90, profit_p10, ruin):
+        config = _policy_config()
+        result = dataclasses.replace(
+            _monte_carlo(dd_p90=dd_p90, dd_p95=999.0, ruin=ruin), profit_p10=profit_p10
+        )
+        gate = monte_carlo_criterion_from_config(config)(result, 9999.0)
+        view = monte_carlo_view(result, config, IDENTITY, real_max_drawdown=9999.0)
+        assert _panel_verdict(view) is gate
+
+    def test_policy_rows_state_their_declared_lines(self):
+        view = monte_carlo_view(_monte_carlo(dd_p90=150.0, dd_p95=999.0), _policy_config(),
+                                IDENTITY, real_max_drawdown=9999.0)
+        rows = {row.key: row for row in view.criteria}
+        assert rows["mc_c_policy_drawdown"].threshold == pytest.approx(200.0)
+        assert rows["mc_c_policy_drawdown"].measured == pytest.approx(150.0)
+        assert rows["mc_c_policy_profit_p10"].threshold == pytest.approx(-100.0)
+        assert rows["mc_c_policy_ruin_frequency"].threshold == pytest.approx(0.05)
+        # The legacy comparison stays visible as context and no longer decides.
+        assert rows["mc_c_real_vs_p90"].passed is None
+        assert "mc_c_risk_of_ruin" not in rows
+
+    def test_disabled_ruin_is_context_only(self):
+        config = _policy_config(ruin_enabled=False, ruin_critical_loss_pct=None,
+                                ruin_max_frequency_pct=None)
+        view = monte_carlo_view(_monte_carlo(dd_p90=150.0, dd_p95=999.0, ruin=0.9), config,
+                                IDENTITY, real_max_drawdown=9999.0)
+        rows = {row.key: row for row in view.criteria}
+        assert "mc_c_policy_ruin_frequency" not in rows
+        assert rows["mc_c_risk_of_ruin"].passed is None
+        assert _panel_verdict(view) is True
+
+    def test_the_real_drawdown_reading_stays_descriptive_under_a_policy(self):
+        result = _monte_carlo(dd_p90=208.0, dd_p95=241.0)
+        assert monte_carlo_view(result, _policy_config(), IDENTITY,
+                                real_max_drawdown=215.10).drawdown_verdict == "beyond"
+        assert monte_carlo_view(result, _policy_config(), IDENTITY,
+                                real_max_drawdown=208.0).drawdown_verdict == "within"
 
 
 class TestTheExpectancyVerdictPartitionsTheInterval:

@@ -25,7 +25,7 @@ each label accepts are listed beside it.
 
 from __future__ import annotations
 
-__all__ = ["COPY"]
+__all__ = ["COPY", "MONTE_CARLO_POLICY_COPY"]
 
 COPY: dict[str, object] = {
     # Persisted profile descriptions; no UI verdict or receipt authority.
@@ -1556,4 +1556,21 @@ COPY: dict[str, object] = {
     "cli_grid_median": "score mediano",
     "cli_grid_search": "puntos buscados",
     "cli_grid_discarded": "descartados",
+}
+
+
+MONTE_CARLO_POLICY_COPY: dict[str, str] = {
+    # Merged into a Monte Carlo page's copy ONLY when the campaign pinned a
+    # declared risk policy, so every legacy page keeps embedding COPY unchanged.
+    "mc_c_policy_drawdown": "Drawdown simulado en el percentil declarado contra el presupuesto",
+    "mc_c_policy_profit_p10": "Beneficio neto P10 contra el mínimo declarado",
+    "mc_c_policy_ruin_frequency": "Frecuencia de ruina simulada contra el máximo declarado",
+    "sec_mc_drawdown_note_policy": (
+        "La campaña declaró una política de riesgo y esa política decide: el drawdown "
+        "simulado en el percentil declarado debe quedar dentro del presupuesto, el "
+        "beneficio neto P10 debe alcanzar el mínimo y, si se declaró un límite de ruina, "
+        "la frecuencia simulada no debe superarlo. Presupuesto y mínimo son porcentajes "
+        "del capital inicial registrado. La posición del drawdown real frente al p90 "
+        "simulado se muestra solo como contexto: ya no decide."
+    ),
 }

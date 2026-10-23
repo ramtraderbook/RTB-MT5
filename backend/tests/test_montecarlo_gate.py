@@ -269,6 +269,7 @@ def _make_candidate_at_sensitivity_passed(
     *,
     candidate_id: str,
     real_max_drawdown: float,
+    deals: list[dict[str, object]] | None = None,
 ) -> tuple[Candidate, int]:
     """Correctly-staged raw staircase (change
     `state-machine-structural-hardening`): force-construct a candidate
@@ -319,7 +320,9 @@ def _make_candidate_at_sensitivity_passed(
         total_trades=30,
         max_drawdown=real_max_drawdown,
     )
-    DealRepository(conn).create_many(backtest.id, _mc_deals_for_series())
+    DealRepository(conn).create_many(
+        backtest.id, _mc_deals_for_series() if deals is None else deals
+    )
 
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
@@ -2102,3 +2105,119 @@ class TestAggregateConsistencyGuard:
         reloaded = CandidateRepository(conn).get("cand_mc_agg_ownership_first")
         assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
         assert MonteCarloResultRepository(conn).get(candidate.id) is None
+
+
+# Test-only operational values for a declared risk policy (T2a). They are not
+# the user's examples and never act as program defaults.
+_GATE_POLICY = {
+    "version": 1,
+    "max_drawdown_pct": 20.0,
+    "drawdown_percentile": 90,
+    "min_profit_p10_pct": -15.0,
+    "ruin_enabled": False,
+    "ruin_critical_loss_pct": None,
+    "ruin_max_frequency_pct": None,
+}
+
+
+def _policy_config(**policy_changes: Any) -> MonteCarloConfig:
+    return _config(risk_policy={**_GATE_POLICY, **policy_changes})
+
+
+def _deposit_deals() -> list[dict[str, object]]:
+    """`_mc_deals_for_series()` behind a recorded 10000.0 deposit row, so a
+    declared policy has evidenced starting capital (same series values)."""
+    deposit = {**_mc_deal(seq=0, type="balance", direction=None, profit=10000.0),
+               "balance": 10000.0}
+    shifted = [{**deal, "seq": int(deal["seq"]) + 1,
+                "deal_ticket": int(deal["deal_ticket"]) + 1,
+                "order_ticket": int(deal["order_ticket"]) + 1}
+               for deal in _mc_deals_for_series()]
+    return [deposit, *shifted]
+
+
+def _pin_policy_campaign(conn: sqlite3.Connection, campaign_id: str, config: MonteCarloConfig):
+    campaign = _make_campaign(conn, campaign_id=campaign_id, seed_config=False)
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json=canonical_config_json(WalkForwardConfig()),
+        sensitivity_json=canonical_config_json(
+            SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1),))
+        ),
+        monte_carlo_json=canonical_monte_carlo_json(config),
+        optimization_json=canonical_config_json(
+            OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+        ),
+        recorded_at_utc="2020-01-01T00:00:00Z",
+    )
+    return campaign
+
+
+class TestDeclaredRiskPolicyGate:
+    """A pinned declared policy is the criterion, with a persisted reason."""
+
+    def _evaluate(self, conn, config, *, candidate_id, deals=None, **kwargs):
+        campaign = _pin_policy_campaign(conn, f"camp_{candidate_id}", config)
+        result = _make_result(config=config)
+        candidate, backtest_id = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id=candidate_id,
+            real_max_drawdown=result.dd_p90 + 9999.0,
+            deals=_deposit_deals() if deals is None else deals,
+        )
+        updated = evaluate_monte_carlo_gate(
+            conn, campaign=campaign, candidate=candidate, result=result,
+            real_max_drawdown=result.dd_p90 + 9999.0, series=_series(), config=config,
+            usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z", backtest_id=backtest_id,
+            **kwargs,
+        )
+        logs = [log for log in TransitionLogRepository(conn).list_for_campaign(campaign.id)
+                if log.candidate_id == candidate.id]
+        return updated, result, logs
+
+    def test_policy_passes_even_when_the_legacy_p90_comparison_would_reject(self, conn) -> None:
+        updated, result, logs = self._evaluate(conn, _policy_config(), candidate_id="cand_pol_ok")
+        assert result.dd_p90 <= 0.2 * 10000.0 and result.profit_p10 >= -0.15 * 10000.0
+        assert updated.state == CandidateState.MONTE_CARLO_PASSED.value
+        assert logs[-1].reason == "montecarlo:policy-v1:passed"
+
+    def test_policy_rejection_names_the_failing_checks(self, conn) -> None:
+        config = _policy_config(max_drawdown_pct=0.5, min_profit_p10_pct=50.0)
+        updated, _, logs = self._evaluate(conn, config, candidate_id="cand_pol_rej")
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        assert logs[0].reason == "montecarlo:policy-v1:rejected:drawdown,profit_p10"
+        row = MonteCarloResultRepository(conn).get(updated.id)
+        assert row is not None and row.passed is False
+
+    def test_policy_cannot_be_overridden_by_a_caller_criterion(self, conn) -> None:
+        with pytest.raises(ValueError, match="declared risk policy"):
+            self._evaluate(conn, _policy_config(max_drawdown_pct=0.5),
+                           candidate_id="cand_pol_override",
+                           criterion=lambda result, real_dd: True)
+        reloaded = CandidateRepository(conn).get("cand_pol_override")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(reloaded.id) is None
+
+    def test_policy_refuses_an_unevidenced_capital_without_mutation(self, conn) -> None:
+        with pytest.raises(MonteCarloEvidenceError):
+            self._evaluate(conn, _policy_config(), candidate_id="cand_pol_capital",
+                           deals=_mc_deals_for_series())
+        reloaded = CandidateRepository(conn).get("cand_pol_capital")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(reloaded.id) is None
+
+    def test_absent_policy_keeps_the_legacy_reason_and_criterion(self, conn) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_legacy_reason")
+        result = _make_result()
+        real_dd = result.dd_p90 + 1.0
+        candidate, backtest_id = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_legacy_reason", real_max_drawdown=real_dd
+        )
+        updated = evaluate_monte_carlo_gate(
+            conn, campaign=campaign, candidate=candidate, result=result,
+            real_max_drawdown=real_dd, series=_series(), config=_config(),
+            usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z", backtest_id=backtest_id,
+        )
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        logs = [log for log in TransitionLogRepository(conn).list_for_campaign(campaign.id)
+                if log.candidate_id == candidate.id]
+        assert logs[0].reason == "montecarlo:rejected"

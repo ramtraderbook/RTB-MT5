@@ -74,7 +74,7 @@ from rtb.robustness.models import (
     RepresentativePathV1,
     VisualizationProvenanceV1,
 )
-from rtb.serialization import canonical_config_json
+from rtb.serialization import monte_carlo_provenance_json
 
 __all__ = ["run_monte_carlo", "run_monte_carlo_with_visualization"]
 
@@ -181,7 +181,7 @@ def run_monte_carlo_with_visualization(
         representative_paths=_representative_paths(equity),
         provenance=VisualizationProvenanceV1(
             seed=config.seed,
-            config_json=canonical_config_json(config),
+            config_json=monte_carlo_provenance_json(config),
             input_sha256=pnl_series_sha256(series),
             engine_version=_VISUALIZATION_ENGINE_VERSION,
             numpy_version=np.__version__,

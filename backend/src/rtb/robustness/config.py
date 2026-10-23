@@ -31,11 +31,24 @@ fail partway (or OOM) mid-run.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
 
 from rtb.robustness.errors import RobustnessError
 
-__all__ = ["MonteCarloConfig"]
+__all__ = [
+    "MONTE_CARLO_RISK_POLICY_VERSION",
+    "MonteCarloConfig",
+    "MonteCarloRiskPolicy",
+    "POLICY_DRAWDOWN_PERCENTILES",
+]
+
+MONTE_CARLO_RISK_POLICY_VERSION = 1
+"""The only declared risk-policy version this codebase evaluates."""
+
+POLICY_DRAWDOWN_PERCENTILES = (50, 80, 90, 95)
+"""The adverse drawdown levels `MonteCarloResult` persists (`dd_p50` ..
+`dd_p95`). A policy names one of them; no level is chosen for the operator."""
 
 _KNOWN_METHODS = frozenset({"cost", "reorder", "bootstrap", "dropout"})
 """The only method names `rtb.robustness.engine.run_monte_carlo()`
@@ -220,6 +233,121 @@ def _validate(config: MonteCarloConfig) -> None:
         )
 
 
+def _validate_policy_consistency(config: MonteCarloConfig) -> None:
+    """A declared policy never coexists with a conflicting legacy setting."""
+    policy = config.risk_policy
+    if policy is None:
+        return
+    if config.risk_of_ruin_ceiling is not None:
+        raise RobustnessError(
+            "MonteCarloConfig.risk_of_ruin_ceiling is not evaluated when a risk_policy is "
+            "declared; declare the ruin limit in the policy and leave the ceiling null"
+        )
+    if policy.ruin_enabled:
+        floor = 100.0 - float(policy.ruin_critical_loss_pct)
+        if not math.isclose(config.ruin_threshold_pct, floor, rel_tol=0.0, abs_tol=1e-9):
+            raise RobustnessError(
+                "MonteCarloConfig.ruin_threshold_pct is the REMAINING-balance floor and "
+                f"must equal 100 - ruin_critical_loss_pct = {floor!r}, got "
+                f"{config.ruin_threshold_pct!r}"
+            )
+
+
+def _require_finite_number(name: str, value: object) -> float:
+    if not _is_numeric(value) or not math.isfinite(value):
+        raise RobustnessError(
+            f"MonteCarloRiskPolicy.{name} must be a finite number, got {value!r}"
+        )
+    return float(value)
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloRiskPolicy:
+    """A declared, versioned Monte Carlo acceptance policy (T2a).
+
+    Every operational value is explicit and has no default: the operator
+    supplies the drawdown budget, the adverse drawdown level it is read at,
+    the minimum P10 net profit, and whether a ruin limit applies. Budget and
+    profit are percentages of the same evidenced starting capital and cover
+    the whole evaluated period. Ruin is two separate percentages: the
+    critical LOSS (40 means a 60 % remaining-balance floor) and the maximum
+    share of simulations allowed to reach it (5 means 0.05).
+    """
+
+    version: int
+    max_drawdown_pct: float
+    drawdown_percentile: int
+    min_profit_p10_pct: float
+    ruin_enabled: bool
+    ruin_critical_loss_pct: float | None
+    ruin_max_frequency_pct: float | None
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.version) or self.version != MONTE_CARLO_RISK_POLICY_VERSION:
+            raise RobustnessError(
+                f"MonteCarloRiskPolicy.version must be {MONTE_CARLO_RISK_POLICY_VERSION}, "
+                f"got {self.version!r} -- an unknown policy version is never evaluated"
+            )
+        budget = _require_finite_number("max_drawdown_pct", self.max_drawdown_pct)
+        if not 0.0 < budget <= 100.0:
+            raise RobustnessError(
+                f"MonteCarloRiskPolicy.max_drawdown_pct must be within (0, 100], got {budget!r}"
+            )
+        if (
+            not _is_int(self.drawdown_percentile)
+            or self.drawdown_percentile not in POLICY_DRAWDOWN_PERCENTILES
+        ):
+            raise RobustnessError(
+                "MonteCarloRiskPolicy.drawdown_percentile must be one of the persisted "
+                f"levels {POLICY_DRAWDOWN_PERCENTILES!r}, got {self.drawdown_percentile!r}"
+            )
+        floor = _require_finite_number("min_profit_p10_pct", self.min_profit_p10_pct)
+        if floor <= -100.0:
+            raise RobustnessError(
+                "MonteCarloRiskPolicy.min_profit_p10_pct must be greater than -100 "
+                f"(losing the whole capital), got {floor!r}"
+            )
+        if not isinstance(self.ruin_enabled, bool):
+            raise RobustnessError(
+                f"MonteCarloRiskPolicy.ruin_enabled must be a boolean, got {self.ruin_enabled!r}"
+            )
+        if not self.ruin_enabled:
+            if self.ruin_critical_loss_pct is not None or self.ruin_max_frequency_pct is not None:
+                raise RobustnessError(
+                    "MonteCarloRiskPolicy ruin values must be null when ruin_enabled is false"
+                )
+            return
+        loss = _require_finite_number("ruin_critical_loss_pct", self.ruin_critical_loss_pct)
+        if not 0.0 < loss < 100.0:
+            raise RobustnessError(
+                f"MonteCarloRiskPolicy.ruin_critical_loss_pct must be within (0, 100), got {loss!r}"
+            )
+        frequency = _require_finite_number("ruin_max_frequency_pct", self.ruin_max_frequency_pct)
+        if not 0.0 <= frequency <= 100.0:
+            raise RobustnessError(
+                "MonteCarloRiskPolicy.ruin_max_frequency_pct must be within [0, 100], "
+                f"got {frequency!r}"
+            )
+
+
+def _parse_risk_policy(raw: Mapping[object, object]) -> MonteCarloRiskPolicy:
+    """Strict decoding: the version first, then the exact key set."""
+    names = {item.name for item in fields(MonteCarloRiskPolicy)}
+    if "version" in raw and raw["version"] != MONTE_CARLO_RISK_POLICY_VERSION:
+        raise RobustnessError(
+            f"MonteCarloConfig.risk_policy version {raw['version']!r} is not supported "
+            f"(only version {MONTE_CARLO_RISK_POLICY_VERSION})"
+        )
+    missing = sorted(names - set(raw))
+    unknown = sorted(str(key) for key in set(raw) - names)
+    if missing or unknown:
+        raise RobustnessError(
+            "MonteCarloConfig.risk_policy must declare every value explicitly -- "
+            f"missing {missing!r}, unknown {unknown!r}"
+        )
+    return MonteCarloRiskPolicy(**{name: raw[name] for name in names})
+
+
 @dataclass(frozen=True, slots=True)
 class MonteCarloConfig:
     n_simulations: int = 1000
@@ -242,6 +370,20 @@ class MonteCarloConfig:
     seed: int | None = None
     # Optional, engine-inert -- see module docstring.
     risk_of_ruin_ceiling: float | None = None
+    # Optional declared policy. Absent means the legacy criterion, and an
+    # absent value is omitted from every canonical serialization so legacy
+    # pins, provenance and mission digests stay byte-identical.
+    risk_policy: MonteCarloRiskPolicy | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.risk_policy, Mapping):
+            object.__setattr__(self, "risk_policy", _parse_risk_policy(self.risk_policy))
+        elif self.risk_policy is not None and not isinstance(
+            self.risk_policy, MonteCarloRiskPolicy
+        ):
+            raise RobustnessError(
+                "MonteCarloConfig.risk_policy must be a mapping, a MonteCarloRiskPolicy "
+                f"or None, got {self.risk_policy!r}"
+            )
         _validate(self)
+        _validate_policy_consistency(self)

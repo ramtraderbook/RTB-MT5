@@ -242,14 +242,17 @@ def _professional_profile_values(
     return values
 
 
-# The FOUR fields `rtb.api.models` names as genuinely `| None`-accepting:
+# The fields `rtb.api.models` names as genuinely `| None`-accepting:
 # an explicit `null` is a legitimate VALUE for each ("no declared bound",
 # "no declared ceiling"), not a malformed request. Everything else must be
 # refused, and `TestInvalidInputIsRefusedFailClosed` sweeps exactly that
 # complement. Shrinking this set is a REAL widening of what the API
 # refuses; growing it means a dataclass genuinely gained a `| None` field,
 # and the sweep below follows either way without being re-listed by hand.
-_GENUINELY_NULLABLE_FIELDS = frozenset({"min_value", "max_value", "seed", "risk_of_ruin_ceiling"})
+# `risk_policy`: an explicit null is "no declared policy", the legacy criterion.
+_GENUINELY_NULLABLE_FIELDS = frozenset(
+    {"min_value", "max_value", "seed", "risk_of_ruin_ceiling", "risk_policy"}
+)
 
 # Every request model reachable from a `robustness_config` body, each with
 # the list key its fields live under (`None` for a section's own fields).
@@ -1453,3 +1456,43 @@ def test_creation_persists_explicit_none_and_professional_oos_policy(
     assert none is not None and none.policy_json == '{"name":"none","version":1}'
     assert policy is not None
     assert policy.policy_json == OOSPromotionPolicy.calibrated_defaults().canonical_json()
+
+
+class TestDeclaredRiskPolicyRequest:
+    """The request model accepts the versioned policy strictly (T2a)."""
+
+    # Test-only operational values, never program defaults.
+    _POLICY = {
+        "version": 1, "max_drawdown_pct": 12.5, "drawdown_percentile": 80,
+        "min_profit_p10_pct": 1.0, "ruin_enabled": False,
+        "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+    }
+
+    def test_an_absent_policy_stays_absent(self) -> None:
+        request = MonteCarloConfigRequest(per_trade_cost=0)
+        assert "risk_policy" not in request.model_dump(exclude_unset=True)
+        assert request.to_config().risk_policy is None
+
+    def test_a_declared_policy_reaches_the_engine_config(self) -> None:
+        config = MonteCarloConfigRequest(risk_policy=self._POLICY).to_config()
+        assert dataclasses.asdict(config.risk_policy) == self._POLICY
+
+    @pytest.mark.parametrize(
+        "change",
+        [{"extra": 1}, {"version": "1"}, {"ruin_enabled": 0}, {"max_drawdown_pct": "12.5"}],
+        ids=repr,
+    )
+    def test_malformed_policy_shapes_are_refused(self, change: dict[str, object]) -> None:
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            MonteCarloConfigRequest(risk_policy={**self._POLICY, **change})
+
+    @pytest.mark.parametrize("key", sorted(_POLICY))
+    def test_every_policy_value_is_required(self, key: str) -> None:
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            MonteCarloConfigRequest(
+                risk_policy={name: value for name, value in self._POLICY.items() if name != key}
+            )

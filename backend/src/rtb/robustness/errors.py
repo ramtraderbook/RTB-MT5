@@ -15,6 +15,7 @@ __all__ = [
     "EmptyInputError",
     "InsufficientTradesError",
     "RobustnessError",
+    "UnevidencedCapitalError",
 ]
 
 
@@ -38,3 +39,11 @@ class InsufficientTradesError(RobustnessError):
     """Raised when the number of successfully paired trades is below
     `MonteCarloConfig.min_trades` -- too few trades for the
     distributional statistics to be meaningful."""
+
+
+class UnevidencedCapitalError(DegradedInputError):
+    """Raised when a declared risk policy would be measured against a
+    starting capital the deals do not record. The policy's percentages are
+    of the frozen starting capital, so the legacy `config.starting_balance`
+    fallback is never silently used in its place. A `DegradedInputError`
+    subclass, so every existing fail-closed catcher keeps refusing it."""

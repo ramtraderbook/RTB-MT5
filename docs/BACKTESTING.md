@@ -1359,6 +1359,46 @@ The boundaries between the modules and this one, worth keeping straight:
   delivery. Only the selected/revalidated execution receives the professional run
   roles described here.
 
+### 11.1 Declared Monte Carlo risk policy (partial slice)
+
+A campaign's pinned `MonteCarloConfig` may carry an optional, versioned
+`risk_policy`. When present, it is the Monte Carlo criterion; when absent, the
+legacy `real_max_drawdown <= dd_p90` criterion and every serialized byte stay
+unchanged.
+
+| Policy value (all required, no defaults) | Meaning |
+| --- | --- |
+| `version` | Must be `1`; any other version is refused while loading |
+| `max_drawdown_pct` | Budget in (0, 100] % of the evidenced starting capital; PASS needs the simulated drawdown at the declared level `<=` the budget |
+| `drawdown_percentile` | One of the persisted levels 50, 80, 90 or 95 |
+| `min_profit_p10_pct` | Minimum simulated P10 net profit, > -100 % of the same capital, over the whole evaluated period; PASS needs P10 `>=` it |
+| `ruin_enabled` | `true` enforces ruin; `false` requires both ruin values to be null |
+| `ruin_critical_loss_pct`, `ruin_max_frequency_pct` | Critical loss (40 means a 60 % remaining-balance floor, which `ruin_threshold_pct` must equal) and the maximum share of simulations reaching it (5 means 0.05) |
+
+- The policy reads only simulated tails, so with the same draws more adverse cost
+  cannot turn a failure into a pass. A legacy `risk_of_ruin_ceiling` together with a
+  policy is refused rather than ignored.
+- Capital comes from the recorded leading deposit row. Under a policy the legacy
+  `starting_balance` fallback is refused, so the stage stops instead of measuring
+  against an inferred amount.
+- The persisted reason is `montecarlo:policy-v1:passed` or
+  `montecarlo:policy-v1:rejected:<checks>`, and a caller-supplied criterion is refused.
+  Stored results and historical verdicts are never recomputed.
+- Implemented today (local, verified by tests): the pipeline profile and `--config`
+  loaders, the strict optional `monte_carlo.risk_policy` of the HTTP/MCP campaign
+  request, the pinned canonical config, the gate and driver, and the generated Monte
+  Carlo page. That page shows the policy rows with their own labels and replaces the
+  P90 note with the policy note; a page without a policy is byte-identical. A mission
+  bundle without a policy keeps its frozen digest, because only an absent
+  `risk_policy` is omitted.
+- The read-only `python -m rtb.reporting robustness --stage monte-carlo` recall rebuilds
+  the pinned config through `MonteCarloConfig` and requires it to re-canonicalize to the
+  stored pin, so a policy campaign's page shows the same policy rows and verdict the gate
+  recorded. A malformed, explicitly null or unknown-version pinned policy is refused
+  (exit 4) rather than read as legacy; a pin without a policy recalls exactly as before.
+- **Pending:** requiring a policy at every new-campaign surface and offering it in the
+  creation form (T2b); instrument cost stress (T3).
+
 ---
 
 ## 12. Implemented, legacy and future, kept apart

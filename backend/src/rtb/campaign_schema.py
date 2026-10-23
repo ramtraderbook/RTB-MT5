@@ -95,8 +95,13 @@ def campaign_creation_schema() -> dict[str, object]:
         required_all=True,
     )
     # Seed is accepted by the engine object but deliberately not part of a campaign pin.
+    # The declared risk policy is a nested, versioned object that the HTTP request
+    # model does not accept yet (T2b), so the form must not offer it as a scalar.
     descriptors = [
-        item for item in descriptors if item["path"] != "robustness_config.monte_carlo.seed"
+        item
+        for item in descriptors
+        if item["path"]
+        not in {"robustness_config.monte_carlo.seed", "robustness_config.monte_carlo.risk_policy"}
     ]
     descriptors += _dataclass_fields(
         ParameterPerturbation, "robustness_config.sensitivity.perturbations[]"

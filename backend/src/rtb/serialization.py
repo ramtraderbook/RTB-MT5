@@ -48,6 +48,7 @@ __all__ = [
     "canonical_config_json",
     "canonical_json_matches",
     "canonical_monte_carlo_json",
+    "monte_carlo_provenance_json",
     "sanitize_non_finite",
 ]
 
@@ -227,5 +228,28 @@ def canonical_monte_carlo_json(config: Any) -> str:
     per-candidate derived value, never a fixed part of the campaign's own
     declared config)."""
     return json.dumps(
-        {**dataclasses.asdict(config), "seed": None}, sort_keys=True, separators=(",", ":")
+        {**_monte_carlo_document(config), "seed": None}, sort_keys=True, separators=(",", ":")
     )
+
+
+def monte_carlo_provenance_json(config: Any) -> str:
+    """A `MonteCarloConfig`'s provenance serialization, `seed` included.
+
+    Byte-identical to `canonical_config_json(config)` for every config with
+    no declared `risk_policy`, so existing visualization provenance and its
+    resume check keep matching; a declared policy is part of the bytes.
+    """
+    return json.dumps(_monte_carlo_document(config), sort_keys=True, separators=(",", ":"))
+
+
+def _monte_carlo_document(config: Any) -> dict[str, Any]:
+    """`asdict(config)` minus ONLY an absent `risk_policy`.
+
+    The field was added after configs were pinned, so its absence is omitted
+    rather than serialized as null; every other null field is kept exactly as
+    before (never a global exclude-None).
+    """
+    document = dataclasses.asdict(config)
+    if document.get("risk_policy", ...) is None:
+        del document["risk_policy"]
+    return document

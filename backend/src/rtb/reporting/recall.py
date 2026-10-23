@@ -545,6 +545,41 @@ def recall_sensitivity(
 # --------------------------------------------------------------------------
 
 
+def _pinned_monte_carlo_config(pinned: dict[str, Any]) -> object:
+    """The campaign's frozen `MonteCarloConfig`, risk policy included.
+
+    Any reconstruction failure -- an unknown policy version, a malformed or
+    explicitly null policy, a field the dataclass refuses -- is a
+    `MalformedRow`, never a fallback to the legacy reading. The rebuilt config
+    must canonicalize back to the pinned identity, so nothing the engine
+    would normalize differently is rendered as the campaign's own line.
+    """
+    from rtb.robustness.config import MonteCarloConfig
+    from rtb.serialization import canonical_json_matches, canonical_monte_carlo_json
+
+    with _reconstructing("the pinned monte_carlo config"):
+        fields = dict(pinned)
+        methods = fields.get("methods")
+        if not isinstance(methods, list):
+            raise MalformedRow(
+                f"the pinned monte_carlo config has methods = {methods!r}, expected an array"
+            )
+        fields["methods"] = tuple(methods)
+        config = MonteCarloConfig(**fields)
+        if config.risk_policy is None:
+            raise MalformedRow(
+                "the pinned monte_carlo config carries risk_policy = null; a config with "
+                "no declared policy omits the key, so this pin is not canonical"
+            )
+        stored = json.dumps(pinned, sort_keys=True, separators=(",", ":"))
+        if not canonical_json_matches(canonical_monte_carlo_json(config), stored):
+            raise MalformedRow(
+                "the pinned monte_carlo config does not re-canonicalize to its own "
+                "identity once rebuilt"
+            )
+    return config
+
+
 def recall_monte_carlo(
     conn: sqlite3.Connection,
     candidate_id: str,
@@ -595,9 +630,17 @@ def recall_monte_carlo(
     # 0 % of the initial balance. A fabricated number presented as the
     # campaign's own declared line is worse than a refusal, and the
     # module docstring above claims no threshold is ever defaulted.
-    config = _Thresholds(
+    config: object = _Thresholds(
         ruin_threshold_pct=_threshold(row.monte_carlo, "ruin_threshold_pct", "monte_carlo"),
     )
+    # A DECLARED POLICY IS PART OF THE PIN, and the panel must judge with it:
+    # the legacy thresholds object above drops it, so a policy PASS was
+    # refused as a contradiction and a policy rejection was rendered on the
+    # retired p90 criterion. The pin is rebuilt through the engine's own
+    # dataclass and must re-canonicalize to the stored identity. An absent key
+    # keeps the legacy object, so a page without a policy is unchanged.
+    if "risk_policy" in row.monte_carlo:
+        config = _pinned_monte_carlo_config(row.monte_carlo)
     # THE PROFIT BAND'S MARKER TOO, not only the drawdown's. The driver
     # supplies both; supplying one left the recalled page silently
     # showing LESS than the page it claims to reproduce, on one of the

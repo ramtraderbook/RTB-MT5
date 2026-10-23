@@ -478,3 +478,46 @@ class TestAPositionallyInconsistentRowIsRefusedThroughRecall:
         ])
         with pytest.raises(MalformedRow, match="could not be read back"):
             recall_sensitivity(conn, "cand-bad")
+
+
+class TestADeclaredRiskPolicyComesBackFromThePin:
+    """Recall rebuilds the frozen Monte Carlo config, policy included (T2a)."""
+
+    def _gate_db(self, conn: sqlite3.Connection, candidate_id: str, **changes):
+        from tests import test_montecarlo_gate as gate
+
+        return gate.TestDeclaredRiskPolicyGate()._evaluate(
+            conn, gate._policy_config(**changes), candidate_id=candidate_id
+        )
+
+    def test_a_gate_persisted_policy_pass_is_recalled_with_the_policy_rows(self, conn):
+        updated, _, _ = self._gate_db(conn, "cand-pass")
+        assert updated.state == CandidateState.MONTE_CARLO_PASSED.value
+        view = recall_monte_carlo(conn, "cand-pass")
+        rows = {row.key: row for row in view.criteria}
+        assert view.policy_declared is True
+        assert rows["mc_c_policy_drawdown"].threshold == pytest.approx(2000.0)
+        assert rows["mc_c_policy_profit_p10"].threshold == pytest.approx(-1500.0)
+        assert rows["mc_c_real_vs_p90"].passed is None
+
+    def test_a_gate_persisted_policy_rejection_keeps_its_failing_rows(self, conn):
+        updated, _, _ = self._gate_db(
+            conn, "cand-reject", max_drawdown_pct=0.5, min_profit_p10_pct=50.0
+        )
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        rows = {row.key: row for row in recall_monte_carlo(conn, "cand-reject").criteria}
+        assert rows["mc_c_policy_drawdown"].passed is False
+        assert rows["mc_c_policy_profit_p10"].passed is False
+
+    @pytest.mark.parametrize(
+        "policy",
+        [None, {"version": 2}, "strict"],
+        ids=["explicit-null", "unknown-version", "not-an-object"],
+    )
+    def test_a_corrupt_pinned_policy_is_refused_not_read_as_legacy(self, conn, policy):
+        _seed_campaign(conn, campaign_id="camp-corrupt", candidate_id="cand-corrupt",
+                       monte_carlo={**_MONTE_CARLO_CONFIG, "risk_policy": policy})
+        _insert_monte_carlo(conn, real_drawdown=150.0, campaign_id="camp-corrupt",
+                            candidate_id="cand-corrupt")
+        with pytest.raises(RecallError, match="could not be read back|risk_policy"):
+            recall_monte_carlo(conn, "cand-corrupt")

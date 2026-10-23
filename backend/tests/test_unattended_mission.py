@@ -1849,3 +1849,31 @@ def test_synthetic_unattended_mission_bundle_acceptance_matrix(tmp_path, monkeyp
         assert bundle.strategy_request.reference_capital == stored["deposit"]["value"]
     finally:
         conn.close()
+
+
+def test_mission_payload_omits_only_an_absent_risk_policy(tmp_path) -> None:
+    """The frozen mission digest of a bundle without a policy must not change
+    because the request model gained the optional field; a declared policy is
+    part of the digest. Other null fields are kept exactly as before."""
+    from rtb.api.models import MonteCarloConfigRequest
+    from rtb.mission import _campaign_payload
+
+    _, bundle = _bundle(tmp_path)
+    legacy = _campaign_payload(bundle.campaign)["robustness_config"]["monte_carlo"]
+    assert "risk_policy" not in legacy
+    assert legacy == {
+        key: value
+        for key, value in bundle.campaign.robustness_config.monte_carlo.model_dump(
+            mode="json"
+        ).items()
+        if key != "risk_policy"
+    }
+    policy = {
+        "version": 1, "max_drawdown_pct": 12.5, "drawdown_percentile": 80,
+        "min_profit_p10_pct": 1.0, "ruin_enabled": False,
+        "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+    }
+    robustness = bundle.campaign.robustness_config.model_copy(update={
+        "monte_carlo": MonteCarloConfigRequest(risk_policy=policy)})
+    declared = replace(bundle.campaign, robustness_config=robustness)
+    assert _campaign_payload(declared)["robustness_config"]["monte_carlo"]["risk_policy"] == policy

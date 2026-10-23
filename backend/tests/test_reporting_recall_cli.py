@@ -467,3 +467,86 @@ class TestTheIdentityComesFromTheDatabase:
             readonly.close()
         assert view.identity.symbol is None
         assert view.identity.period is None
+
+
+class TestADeclaredRiskPolicyThroughThePublicCommand:
+    """`python -m rtb.reporting robustness --stage monte-carlo` on rows the
+    REAL gate persisted under a declared policy (T2a regression)."""
+
+    @staticmethod
+    def _gate_database(path: Path, candidate_id: str, **changes) -> str:
+        from tests import test_montecarlo_gate as gate
+
+        conn = db.connect(path)
+        updated, _, _ = gate.TestDeclaredRiskPolicyGate()._evaluate(
+            conn, gate._policy_config(**changes), candidate_id=candidate_id
+        )
+        conn.close()
+        return updated.state
+
+    @staticmethod
+    def _digest(path: Path) -> str:
+        import hashlib
+
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def _recall(self, path: Path, candidate_id: str, root: Path) -> int:
+        return _run(
+            "--db", str(path), "--candidate-id", candidate_id, "--stage", "monte-carlo",
+            "--reports-root", str(root),
+        )
+
+    @staticmethod
+    def _page_criteria(root: Path, candidate_id: str) -> dict[str, dict]:
+        import re
+
+        (page,) = (root / candidate_id).glob("monte-carlo-*.html")
+        match = re.search(
+            r'<script id="report-data" type="application/json">(.*?)</script>',
+            page.read_text(encoding="utf-8"), re.S,
+        )
+        assert match is not None
+        return {row["key"]: row for row in json.loads(match.group(1))["criteria"]}
+
+    def test_a_policy_pass_renders_its_policy_rows_and_exits_clean(self, tmp_path: Path):
+        path = tmp_path / "gate.db"
+        assert self._gate_database(path, "cand-pass") == "MONTE_CARLO_PASSED"
+        before = self._digest(path)
+        root = tmp_path / "reports"
+        assert self._recall(path, "cand-pass", root) == 0
+        rows = self._page_criteria(root, "cand-pass")
+        assert rows["mc_c_policy_drawdown"]["passed"] is True
+        assert rows["mc_c_policy_profit_p10"]["threshold"] == pytest.approx(-1500.0)
+        assert rows["mc_c_real_vs_p90"]["threshold"] is None
+        assert self._digest(path) == before
+
+    def test_a_policy_rejection_renders_the_failing_policy_rows(self, tmp_path: Path):
+        path = tmp_path / "gate.db"
+        state = self._gate_database(
+            path, "cand-reject", max_drawdown_pct=0.5, min_profit_p10_pct=50.0
+        )
+        assert state == "CANDIDATE_REJECTED"
+        before = self._digest(path)
+        root = tmp_path / "reports"
+        assert self._recall(path, "cand-reject", root) == 0
+        rows = self._page_criteria(root, "cand-reject")
+        assert rows["mc_c_policy_drawdown"]["passed"] is False
+        assert rows["mc_c_policy_profit_p10"]["passed"] is False
+        assert "mc_c_policy_ruin_frequency" not in rows
+        assert self._digest(path) == before
+
+    def test_a_corrupt_pinned_policy_is_refused_without_writing(self, tmp_path: Path, capsys):
+        from tests.recall_fixtures import _MONTE_CARLO_CONFIG, _insert_monte_carlo
+
+        path = tmp_path / "campaign.db"
+        conn = _campaign_database(
+            path, monte_carlo={**_MONTE_CARLO_CONFIG, "risk_policy": {"version": 2}}
+        )
+        _insert_monte_carlo(conn, real_drawdown=150.0)
+        conn.close()
+        before = self._digest(path)
+        root = tmp_path / "reports"
+        assert self._recall(path, "cand-recall", root) == 4
+        assert "could not be read back" in capsys.readouterr().err
+        assert not list(root.glob("*/monte-carlo-*.html"))
+        assert self._digest(path) == before

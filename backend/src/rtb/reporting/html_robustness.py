@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
-from rtb.reporting.copy_es import COPY
+from rtb.reporting.copy_es import COPY, MONTE_CARLO_POLICY_COPY
 from rtb.reporting.criteria import Criterion
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import RunIdentity
@@ -245,9 +245,21 @@ def _band(band: PercentileBand) -> dict[str, object]:
     }
 
 
+def _monte_carlo_copy(view: MonteCarloView) -> dict[str, object]:
+    """COPY itself for a legacy page; under a declared policy, COPY plus the
+    policy row labels, with the drawdown note replaced by the policy's own."""
+    if not view.policy_declared:
+        return COPY
+    return {
+        **COPY,
+        **MONTE_CARLO_POLICY_COPY,
+        "sec_mc_drawdown_note": MONTE_CARLO_POLICY_COPY["sec_mc_drawdown_note_policy"],
+    }
+
+
 def build_monte_carlo_payload(view: MonteCarloView, generated_at: datetime) -> dict[str, object]:
     return {
-        "copy": COPY,
+        "copy": _monte_carlo_copy(view),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "identity": _identity(view.identity),
         "criteria": _criteria(view.criteria),
@@ -277,7 +289,7 @@ def render_monte_carlo_page(view: MonteCarloView, *, generated_at: datetime) -> 
                               view.identity.candidate_id) if part
         )),
         sec_drawdown=escape_html(_label("sec_mc_drawdown")),
-        sec_drawdown_note=escape_html(_label("sec_mc_drawdown_note")),
+        sec_drawdown_note=escape_html(str(_monte_carlo_copy(view)["sec_mc_drawdown_note"])),
         sec_profit=escape_html(_label("sec_mc_profit")),
         sec_profit_note=escape_html(_label("sec_mc_profit_note")),
         sec_streak=escape_html(_label("sec_mc_streak")),

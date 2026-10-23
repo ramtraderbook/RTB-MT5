@@ -458,3 +458,40 @@ class TestThePages:
         for band in ("drawdown", "profit", "losing_streak"):
             assert payload[band]["points"]
             assert "observed_percentile_label" in payload[band]
+
+
+class TestDeclaredPolicyCopy:
+    """A declared policy page names its own rows and note; legacy is untouched."""
+
+    _POLICY_CONFIG = SimpleNamespace(
+        ruin_threshold_pct=60.0, risk_of_ruin_ceiling=None,
+        risk_policy=SimpleNamespace(
+            version=1, max_drawdown_pct=2.0, drawdown_percentile=90, min_profit_p10_pct=-1.0,
+            ruin_enabled=True, ruin_critical_loss_pct=40.0, ruin_max_frequency_pct=5.0,
+        ),
+    )
+
+    def test_legacy_payload_embeds_the_unchanged_copy(self):
+        from rtb.reporting.copy_es import COPY
+        from rtb.reporting.document import escape_html
+
+        view = monte_carlo_view(_mc(), MC_CONFIG, IDENTITY, real_max_drawdown=200.0)
+        assert build_monte_carlo_payload(view, CLOCK)["copy"] is COPY
+        page = render_monte_carlo_page(view, generated_at=CLOCK)
+        assert escape_html(str(COPY["sec_mc_drawdown_note"])) in page
+
+    def test_policy_rows_and_note_have_their_own_labels(self):
+        from rtb.reporting.copy_es import COPY, MONTE_CARLO_POLICY_COPY
+        from rtb.reporting.document import escape_html
+
+        view = monte_carlo_view(_mc(), self._POLICY_CONFIG, IDENTITY, real_max_drawdown=200.0)
+        copy = build_monte_carlo_payload(view, CLOCK)["copy"]
+        for row in view.criteria:
+            assert isinstance(copy.get(row.key), str), row.key
+        policy_note = MONTE_CARLO_POLICY_COPY["sec_mc_drawdown_note_policy"]
+        assert copy["sec_mc_drawdown_note"] == policy_note
+        assert copy["sec_mc_drawdown_note"] != COPY["sec_mc_drawdown_note"]
+        page = render_monte_carlo_page(view, generated_at=CLOCK)
+        assert "?mc_c_policy" not in page
+        assert escape_html(MONTE_CARLO_POLICY_COPY["sec_mc_drawdown_note_policy"]) in page
+        assert escape_html(str(COPY["sec_mc_drawdown_note"])) not in page

@@ -1297,11 +1297,27 @@ def _campaign_payload(request: CampaignCreationRequest) -> dict[str, object]:
         "symbol": request.symbol,
         "timeframe": request.timeframe,
         "robustness_config": (
-            robustness.model_dump(mode="json")
+            _robustness_payload(robustness.model_dump(mode="json"))
             if hasattr(robustness, "model_dump")
             else repr(robustness)
         ),
     }
+
+
+def _robustness_payload(document: dict[str, object]) -> dict[str, object]:
+    """Omit ONLY an absent Monte Carlo `risk_policy` from the frozen payload.
+
+    The field was added after missions were frozen, so a bundle without a
+    policy must hash exactly as before; every other null field is kept.
+    """
+    monte_carlo = document.get("monte_carlo")
+    if isinstance(monte_carlo, dict) and monte_carlo.get("risk_policy", ...) is None:
+        document = {
+            **document,
+            "monte_carlo": {key: value for key, value in monte_carlo.items()
+                            if key != "risk_policy"},
+        }
+    return document
 
 
 def _require_sha256(value: str, label: str) -> None:

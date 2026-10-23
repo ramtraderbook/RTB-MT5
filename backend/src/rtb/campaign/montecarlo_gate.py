@@ -203,6 +203,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 
 from rtb.campaign.errors import (
@@ -216,7 +217,7 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.robustness_config_store import canonical_monte_carlo_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
-from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.config import MonteCarloConfig, MonteCarloRiskPolicy
 from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
 from rtb.robustness.input import PnLSeries, extract_pnl_series
@@ -240,8 +241,11 @@ from rtb.walkforward.folds import parse_utc_date
 
 __all__ = [
     "MonteCarloCriterion",
+    "MonteCarloPolicyOutcome",
     "default_monte_carlo_criterion",
     "evaluate_monte_carlo_gate",
+    "evaluate_monte_carlo_policy",
+    "monte_carlo_criterion_from_config",
     "monte_carlo_criterion_with_ruin_ceiling",
 ]
 
@@ -271,6 +275,56 @@ def monte_carlo_criterion_with_ruin_ceiling(ruin_ceiling: float) -> MonteCarloCr
 
     def _criterion(result: MonteCarloResult, real_max_drawdown: float) -> bool:
         return real_max_drawdown <= result.dd_p90 and result.risk_of_ruin <= ruin_ceiling
+
+    return _criterion
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloPolicyOutcome:
+    """The verdict of a declared risk policy and the checks it failed."""
+
+    passed: bool
+    failed_checks: tuple[str, ...]
+
+
+def evaluate_monte_carlo_policy(
+    result: MonteCarloResult, policy: MonteCarloRiskPolicy
+) -> MonteCarloPolicyOutcome:
+    """Judge `result` against a declared policy (T2a).
+
+    Reads only simulated tails, never the observed drawdown, so more adverse
+    cost on the same draws can only deepen drawdowns, lower P10 and raise ruin
+    frequency: it can never turn a failure into a pass. Both percentages are
+    of `result.starting_balance`, the evidenced starting capital the series
+    was built from. Boundaries are inclusive; a NaN never passes.
+    """
+    capital = result.starting_balance
+    failed: list[str] = []
+    drawdown = getattr(result, f"dd_p{policy.drawdown_percentile}")
+    if not drawdown <= policy.max_drawdown_pct / 100.0 * capital:
+        failed.append("drawdown")
+    if not result.profit_p10 >= policy.min_profit_p10_pct / 100.0 * capital:
+        failed.append("profit_p10")
+    if policy.ruin_enabled and not (
+        result.risk_of_ruin <= float(policy.ruin_max_frequency_pct) / 100.0
+    ):
+        failed.append("ruin")
+    return MonteCarloPolicyOutcome(passed=not failed, failed_checks=tuple(failed))
+
+
+def monte_carlo_criterion_from_config(config: MonteCarloConfig) -> MonteCarloCriterion:
+    """The criterion a campaign's own pinned config declares.
+
+    No declared policy keeps `default_monte_carlo_criterion` unchanged, so
+    legacy pins keep their exact verdicts. A declared policy replaces it; the
+    observed-drawdown argument is then not part of the decision.
+    """
+    policy = config.risk_policy
+    if policy is None:
+        return default_monte_carlo_criterion
+
+    def _criterion(result: MonteCarloResult, real_max_drawdown: float) -> bool:
+        return evaluate_monte_carlo_policy(result, policy).passed
 
     return _criterion
 
@@ -528,13 +582,12 @@ def evaluate_monte_carlo_gate(
     config: MonteCarloConfig,
     usage: CampaignUsage,
     now_utc: str,
-    criterion: MonteCarloCriterion = default_monte_carlo_criterion,
+    criterion: MonteCarloCriterion | None = None,
     reason: str = "",
     backtest_id: int | None = None,
 ) -> Candidate:
     """Evaluate `candidate` (which MUST be `SENSITIVITY_PASSED`) against
-    `result`/`real_max_drawdown` using `criterion` (default:
-    `default_monte_carlo_criterion`), drive the resulting
+    `result`/`real_max_drawdown`, drive the resulting
     `MONTE_CARLO_PASSED`/`CANDIDATE_REJECTED` transition, and persist the
     evaluation. Returns the updated `Candidate` on success.
 
@@ -566,6 +619,13 @@ def evaluate_monte_carlo_gate(
     the campaign and this function lets `CampaignLimitExceededError`
     propagate; the candidate is left untouched at `SENSITIVITY_PASSED`.
 
+    The criterion is the campaign's own pinned config (T2a): a declared
+    `config.risk_policy` decides through `evaluate_monte_carlo_policy()` and
+    persists a `montecarlo:policy-v1:...` reason naming each failed check, and
+    a caller-supplied `criterion` is then refused before any work. With no
+    declared policy, `criterion` (default `default_monte_carlo_criterion`)
+    decides exactly as before.
+
     See the module docstring for the exact guard/write-sequence order
     and the retry-safety guarantee."""
     if candidate.campaign_id != campaign.id:
@@ -573,6 +633,12 @@ def evaluate_monte_carlo_gate(
             f"candidate {candidate.candidate_id!r} belongs to campaign row id "
             f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
             f"(row id {campaign.id!r}): Monte-Carlo gate evaluation refused"
+        )
+
+    if criterion is not None and config.risk_policy is not None:
+        raise ValueError(
+            "the campaign's declared risk policy is the Monte Carlo criterion; a caller "
+            "criterion would bypass it, so the gate refuses before any work"
         )
 
     if conn.in_transaction:
@@ -610,9 +676,19 @@ def evaluate_monte_carlo_gate(
         candidate, result, visualization, series, config
     )
 
-    passed = bool(criterion(result, real_max_drawdown))
+    policy = config.risk_policy
+    if policy is not None:
+        # The pinned policy IS the criterion: its verdict and the reason
+        # naming each failed check come from one evaluation.
+        outcome = evaluate_monte_carlo_policy(result, policy)
+        passed = outcome.passed
+        verdict = "passed" if passed else "rejected:" + ",".join(outcome.failed_checks)
+        effective_reason = reason or f"montecarlo:policy-v{policy.version}:{verdict}"
+    else:
+        selected = default_monte_carlo_criterion if criterion is None else criterion
+        passed = bool(selected(result, real_max_drawdown))
+        effective_reason = reason or ("montecarlo:passed" if passed else "montecarlo:rejected")
     target = CandidateState.MONTE_CARLO_PASSED if passed else CandidateState.CANDIDATE_REJECTED
-    effective_reason = reason or ("montecarlo:passed" if passed else "montecarlo:rejected")
 
     # STANDALONE step, OUTSIDE and BEFORE the atomic block below --
     # `enforce_campaign_limits()` owns its own top-level transaction

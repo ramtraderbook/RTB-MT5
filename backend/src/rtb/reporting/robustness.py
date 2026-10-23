@@ -672,6 +672,9 @@ class MonteCarloView:
     prob_end_negative: float
     ruin_threshold_pct: float
     criteria: tuple[Criterion, ...]
+    # True when the campaign pinned a declared risk policy: the policy rows
+    # decide and the observed-versus-p90 reading is context only.
+    policy_declared: bool = False
 
     @property
     def expectancy_crosses_zero(self) -> bool:
@@ -732,6 +735,13 @@ class MonteCarloView:
         """
         if self.drawdown.observed is None:
             return "absent"
+        if self.policy_declared:
+            # Context only under a declared policy: the same inclusive
+            # reading the legacy gate used, describing the run, not deciding it.
+            rung = next((value for label, value in self.drawdown.points if label == "p90"), None)
+            if rung is None:
+                return "absent"
+            return "within" if self.drawdown.observed <= rung else "beyond"
         passed = next(
             (item.passed for item in self.criteria if item.key == "mc_c_real_vs_p90"),
             None,
@@ -793,6 +803,13 @@ def monte_carlo_view(
     )
 
     ruin = _float(getattr(result, "risk_of_ruin", None)) or 0.0
+    policy = getattr(config, "risk_policy", None)
+    if policy is not None:
+        criteria = _policy_criteria(result, policy, real_max_drawdown, ruin)
+        return _monte_carlo_view(
+            result, config, identity, drawdown, profit, streak, ruin, criteria,
+            policy_declared=True,
+        )
     criteria = (
         # THE GATE'S OWN COMPARISON, and it is p90, not p95.
         # `default_monte_carlo_criterion` is `real_max_drawdown <=
@@ -844,7 +861,80 @@ def monte_carlo_view(
             digits=0,
         ),
     )
+    return _monte_carlo_view(result, config, identity, drawdown, profit, streak, ruin, criteria)
 
+
+def _policy_criteria(
+    result: object, policy: object, real_max_drawdown: float | None, ruin: float
+) -> tuple[Criterion, ...]:
+    """The rows a declared risk policy is judged on, restating
+    `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_policy` exactly:
+    budget and P10 floor as cash on the result's own starting capital, both
+    inclusive, and ruin frequency as a fraction. The observed-versus-p90 row
+    stays as context with no threshold, so it can no longer decide."""
+    capital = _float(getattr(result, "starting_balance", None))
+    percentile = policy.drawdown_percentile
+    rows = [
+        criterion(
+            "mc_c_policy_drawdown",
+            measured=_float(getattr(result, f"dd_p{percentile}", None)),
+            threshold=None if capital is None else policy.max_drawdown_pct / 100.0 * capital,
+            direction=AT_MOST,
+            unit="currency",
+        ),
+        criterion(
+            "mc_c_policy_profit_p10",
+            measured=_float(getattr(result, "profit_p10", None)),
+            threshold=None if capital is None else policy.min_profit_p10_pct / 100.0 * capital,
+            direction=AT_LEAST,
+            unit="currency",
+        ),
+    ]
+    if policy.ruin_enabled:
+        rows.append(criterion(
+            "mc_c_policy_ruin_frequency",
+            measured=ruin,
+            threshold=float(policy.ruin_max_frequency_pct) / 100.0,
+            direction=AT_MOST,
+            unit="fraction",
+            digits=4,
+        ))
+    else:
+        rows.append(criterion(
+            "mc_c_risk_of_ruin", measured=ruin, threshold=None, direction=AT_MOST,
+            unit="fraction", digits=4,
+        ))
+    rows += [
+        criterion(
+            "mc_c_real_vs_p90", measured=_float(real_max_drawdown), threshold=None,
+            direction=AT_MOST, unit="currency",
+        ),
+        criterion(
+            "mc_c_prob_negative",
+            measured=_float(getattr(result, "prob_end_negative", None)),
+            threshold=None, direction=AT_MOST, unit="fraction", digits=4,
+        ),
+        criterion(
+            "mc_c_simulations",
+            measured=float(getattr(result, "n_simulations", 0) or 0),
+            threshold=None, direction=AT_LEAST, unit="count", digits=0,
+        ),
+    ]
+    return tuple(rows)
+
+
+def _monte_carlo_view(
+    result: object,
+    config: object,
+    identity: RunIdentity,
+    drawdown: PercentileBand,
+    profit: PercentileBand,
+    streak: PercentileBand,
+    ruin: float,
+    criteria: tuple[Criterion, ...],
+    *,
+    policy_declared: bool = False,
+) -> MonteCarloView:
     return MonteCarloView(
         identity=identity,
         n_simulations=int(getattr(result, "n_simulations", 0) or 0),
@@ -861,6 +951,7 @@ def monte_carlo_view(
         prob_end_negative=_float(getattr(result, "prob_end_negative", None)) or 0.0,
         ruin_threshold_pct=_float(getattr(config, "ruin_threshold_pct", None)) or 0.0,
         criteria=criteria,
+        policy_declared=policy_declared,
     )
 
 

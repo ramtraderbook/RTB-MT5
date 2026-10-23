@@ -34,7 +34,12 @@ from dataclasses import dataclass
 
 from rtb.analytics.pairing import pair_deals
 from rtb.robustness.config import MonteCarloConfig
-from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
+from rtb.robustness.errors import (
+    DegradedInputError,
+    EmptyInputError,
+    InsufficientTradesError,
+    UnevidencedCapitalError,
+)
 from rtb.storage.repositories import Deal
 
 __all__ = ["PnLSeries", "derive_seed", "extract_pnl_series"]
@@ -125,10 +130,17 @@ def _resolve_starting_balance(deals: Sequence[Deal], config: MonteCarloConfig) -
     """The leading deal by `seq` -- if it is a `type='balance'` row,
     it IS the initial deposit, so its own `balance` column (or
     `profit`, when `balance` was not recorded) already equals the
-    starting balance. Otherwise fall back to `config.starting_balance`."""
+    starting balance. Otherwise fall back to `config.starting_balance`,
+    EXCEPT under a declared risk policy: its percentages are of the recorded
+    capital, so an inferred amount is refused rather than applied."""
     leading = min(deals, key=lambda deal: deal.seq)
     if leading.type == "balance":
         if leading.balance is not None:
             return float(leading.balance)
         return float(leading.profit)
+    if config.risk_policy is not None:
+        raise UnevidencedCapitalError(
+            "the deals record no leading balance (deposit) row, and a declared risk "
+            "policy is never measured against the configured starting_balance fallback"
+        )
     return config.starting_balance

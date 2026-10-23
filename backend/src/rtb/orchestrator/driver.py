@@ -229,6 +229,7 @@ from rtb.sensitivity.models import (
     sensitivity_stage,
 )
 from rtb.sensitivity.runner import run_sensitivity
+from rtb.serialization import monte_carlo_provenance_json
 from rtb.storage.attempt_memory import AttemptMemoryRepository
 from rtb.storage.campaigns import (
     Campaign,
@@ -3664,7 +3665,7 @@ def _load_persisted_monte_carlo_result(
         or visualization.to_json() != artifact.artifact_json
         or hashlib.sha256(artifact.artifact_json.encode()).hexdigest() != artifact.artifact_sha256
         or visualization.provenance.seed != config.seed
-        or visualization.provenance.config_json != canonical_config_json(config)
+        or visualization.provenance.config_json != monte_carlo_provenance_json(config)
         or visualization.provenance.input_sha256 != pnl_series_sha256(series)
     ):
         raise InputBindingError("persisted Monte Carlo evidence does not match its inputs")

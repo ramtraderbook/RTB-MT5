@@ -2,6 +2,60 @@
 
 Guidance for Claude Code sessions working in this repository.
 
+## Monte Carlo improvements (partial implementation)
+
+The single specification is [Monte Carlo robustness](odd/tasks/monte-carlo-robustness.md).
+The user confirmed drawdown and pessimistic minimum-profit budgets as percentages
+of frozen starting capital, with the profit's account-currency equivalent displayed.
+Ruin settings use separate percentages for critical loss and simulated breach
+frequency. Profit covers the full evaluated period, not an annualized return.
+Examples such as 25%, 0 USD and 1% are not approved RUN defaults. This records
+design status, not a change to the effective pipeline policy or existing evidence.
+The user approved bounded autonomous preparation for future RUNs: a complete
+approved profile proceeds automatically; an agent may resolve settings only
+within explicitly approved methods and bounds. Missing required evidence,
+undeclared risk limits, or out-of-authority choices pause preparation before
+candidate evaluation. Never silently fall back to the legacy gate or invent
+zero costs. Freeze the resolved configuration before evaluation, through the
+existing canonical lifecycle. Do not change historical verdicts or interrupt
+already-authorized in-flight work because of this future preparation policy.
+
+Instrument costs must identify the asset, broker/account context, source, date
+and units. Prefer authorized MT5 evidence and official broker sources; current
+quotes or advertised minima do not establish stress ranges. LLM research may
+propose values, but cannot choose unbounded acceptable risk or adjust settings
+after seeing candidate results. Apply only incremental adverse costs; do not
+double-charge spread, commissions or swap already embedded in baseline results.
+This is approved implementation scope, not a claim these runtime controls have
+already shipped, nor authorization for broker access or live execution.
+
+The static final-results report slice now displays persisted losing streaks,
+expectancy and simulated ruin frequency without recomputation. Currency is known
+only when documented for the same baseline backtest. This is implemented locally
+with offline and independent checks; mandatory preparation, cost stress,
+integrated/browser proof and deployment remain pending. See the specification's Log for
+verified results and environmental limitations.
+
+T2a (local, not deployed) adds an optional versioned `MonteCarloConfig.risk_policy`
+accepted by the pipeline profile and `--config` loaders and the HTTP/MCP campaign
+request, and frozen in the canonical Monte Carlo pin. When pinned it replaces the
+legacy criterion in the gate, persists a `montecarlo:policy-v1:...` reason, refuses
+inferred starting capital, and the generated Monte Carlo page labels its rows and
+note; `rtb.reporting robustness` recall rebuilds and validates the pinned policy.
+Without a policy, pins, mission digests, pages and verdicts are unchanged. Not yet
+done: requiring the policy on every new-campaign surface and in the form (T2b), and
+cost stress (T3). See `docs/BACKTESTING.md` section 11.1.
+
+T2a's API compatibility and persisted-recall blockers are corrected and independently
+verified (Log L18-L21). Policy pass/reject reports retain the frozen criteria and
+reason; malformed explicit policies fail closed. Read-only recall leaves database
+hashes unchanged, and absent-policy HTML/payload match the baseline. The parent
+reran 57 recall tests successfully. This closes the optional-policy slice only:
+T2b, T3 and whole-feature verification remain pending. Changes are isolated and
+recorded as local work units. The user approved work-unit commits on the isolated
+feature-branch chain; keep main untouched until the full feature is verified.
+Push, PR publication, merge and deployment remain separately authorized actions.
+
 ## Project purpose
 
 RTB-MT5 is a two-system architecture built on top of MetaTrader 5 (MT5)

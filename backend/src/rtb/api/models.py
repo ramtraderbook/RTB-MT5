@@ -46,6 +46,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -1560,6 +1561,26 @@ class SensitivityConfigRequest(BaseModel):
         return SensitivityConfig(**kwargs)
 
 
+class MonteCarloRiskPolicyRequest(BaseModel):
+    """Request shape for `rtb.robustness.config.MonteCarloRiskPolicy`.
+
+    Every value is REQUIRED, with no default: an operator declares the whole
+    policy or none of it. Ruin values are required keys too, and are null
+    exactly when `ruin_enabled` is false. Bounds and the version stay owned
+    by the engine dataclass, whose refusal the robustness validator turns
+    into a 422."""
+
+    model_config = _FORBID_EXTRA
+
+    version: StrictInt
+    max_drawdown_pct: _JsonNumber
+    drawdown_percentile: StrictInt
+    min_profit_p10_pct: _JsonNumber
+    ruin_enabled: StrictBool
+    ruin_critical_loss_pct: _JsonNumber | None
+    ruin_max_frequency_pct: _JsonNumber | None
+
+
 class MonteCarloConfigRequest(BaseModel):
     """Request shape for `rtb.robustness.config.MonteCarloConfig`.
 
@@ -1584,6 +1605,9 @@ class MonteCarloConfigRequest(BaseModel):
     min_trades: _JsonNumber | None = None
     seed: StrictInt | None = None
     risk_of_ruin_ceiling: _JsonNumber | None = None
+    # Optional declared policy (T2a). Absent stays absent: `exclude_unset`
+    # below never forwards it, so legacy configs canonicalize unchanged.
+    risk_policy: MonteCarloRiskPolicyRequest | None = None
 
     def to_config(self) -> MonteCarloConfig:
         kwargs = self.model_dump(exclude_unset=True)
