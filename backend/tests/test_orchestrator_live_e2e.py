@@ -225,7 +225,12 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
             sensitivity=SensitivityConfig(
                 perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
             ),
-            monte_carlo=MonteCarloConfig(n_simulations=1000),
+            # A fresh campaign must declare a risk policy (T2b); TEST-ONLY values.
+            monte_carlo=MonteCarloConfig(n_simulations=1000, risk_policy={
+                "version": 1, "max_drawdown_pct": 100.0, "drawdown_percentile": 95,
+                "min_profit_p10_pct": -99.0, "ruin_enabled": False,
+                "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+            }),
             optimization=OptimizationConfig(
                 axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
             ),

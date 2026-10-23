@@ -42,7 +42,7 @@ from rtb.robustness.errors import (
 )
 from rtb.storage.repositories import Deal
 
-__all__ = ["PnLSeries", "derive_seed", "extract_pnl_series"]
+__all__ = ["PnLSeries", "derive_seed", "extract_pnl_series", "opening_balance_for"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +77,9 @@ def _length_prefixed(component: str) -> bytes:
     return len(encoded).to_bytes(8, byteorder="big") + encoded
 
 
-def extract_pnl_series(deals: Sequence[Deal], config: MonteCarloConfig) -> PnLSeries:
+def extract_pnl_series(
+    deals: Sequence[Deal], config: MonteCarloConfig, *, opening_balance: float | None = None
+) -> PnLSeries:
     """Extract a `PnLSeries` from `deals`, fail-closed.
 
     Raises `EmptyInputError` if `deals` is empty, `DegradedInputError`
@@ -116,7 +118,7 @@ def extract_pnl_series(deals: Sequence[Deal], config: MonteCarloConfig) -> PnLSe
             "run Monte Carlo over a degraded trade sequence (fail-closed, FIX 3)"
         )
 
-    starting_balance = _resolve_starting_balance(deals, config)
+    starting_balance = _resolve_starting_balance(deals, config, opening_balance)
     if not math.isfinite(starting_balance) or starting_balance <= 0.0:
         raise DegradedInputError(
             f"resolved starting_balance {starting_balance!r} is not a finite positive "
@@ -126,7 +128,22 @@ def extract_pnl_series(deals: Sequence[Deal], config: MonteCarloConfig) -> PnLSe
     return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
 
 
-def _resolve_starting_balance(deals: Sequence[Deal], config: MonteCarloConfig) -> float:
+def opening_balance_for(conn: object, backtest_id: int) -> float | None:
+    """The backtest's recorded opening balance (`backtest_openings`), if any.
+
+    A real MT5 report keeps its leading deposit row OUT of the deals and
+    `ingest_report()` persists it as this pair instead, so this is the
+    evidenced starting capital a declared risk policy is measured against.
+    """
+    from rtb.storage.repositories import BacktestOpeningRepository
+
+    opening = BacktestOpeningRepository(conn).get(backtest_id)
+    return None if opening is None else opening.opening_balance
+
+
+def _resolve_starting_balance(
+    deals: Sequence[Deal], config: MonteCarloConfig, opening_balance: float | None = None
+) -> float:
     """The leading deal by `seq` -- if it is a `type='balance'` row,
     it IS the initial deposit, so its own `balance` column (or
     `profit`, when `balance` was not recorded) already equals the
@@ -135,12 +152,34 @@ def _resolve_starting_balance(deals: Sequence[Deal], config: MonteCarloConfig) -
     capital, so an inferred amount is refused rather than applied."""
     leading = min(deals, key=lambda deal: deal.seq)
     if leading.type == "balance":
-        if leading.balance is not None:
-            return float(leading.balance)
-        return float(leading.profit)
+        deposit = float(leading.balance) if leading.balance is not None else float(leading.profit)
+        # Two records of the same capital must agree; under a declared policy a
+        # disagreement is refused rather than resolved by picking one silently.
+        if (
+            config.risk_policy is not None
+            and opening_balance is not None
+            and not math.isclose(deposit, float(opening_balance), rel_tol=0.0, abs_tol=1e-9)
+        ):
+            raise UnevidencedCapitalError(
+                f"the leading deposit row ({deposit!r}) and the backtest's recorded opening "
+                f"balance ({opening_balance!r}) disagree; refusing to choose a capital"
+            )
+        return deposit
     if config.risk_policy is not None:
+        # Under a declared policy the recorded opening pair is the evidence;
+        # an absent or unusable one is refused, never replaced by the fallback.
+        if (
+            isinstance(opening_balance, int | float)
+            and not isinstance(opening_balance, bool)
+            and math.isfinite(opening_balance)
+            and opening_balance > 0.0
+        ):
+            return float(opening_balance)
         raise UnevidencedCapitalError(
-            "the deals record no leading balance (deposit) row, and a declared risk "
-            "policy is never measured against the configured starting_balance fallback"
+            "the deals record no leading balance (deposit) row and the backtest has no "
+            "usable recorded opening balance; a declared risk policy is never measured "
+            "against the configured starting_balance fallback"
         )
+    # Legacy (no declared policy): unchanged, the recorded opening is not consulted,
+    # so absent-policy series and their persisted evidence stay byte-identical.
     return config.starting_balance

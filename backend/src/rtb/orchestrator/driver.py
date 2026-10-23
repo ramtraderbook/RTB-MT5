@@ -208,10 +208,11 @@ from rtb.orchestrator.preflight import (
 )
 from rtb.orchestrator.producers import _report_from_payload
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
+from rtb.policy_admission import RiskPolicyAdmissionError, require_drivable_campaign
 from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
-from rtb.robustness.input import derive_seed, extract_pnl_series
+from rtb.robustness.input import derive_seed, extract_pnl_series, opening_balance_for
 from rtb.robustness.models import (
     MonteCarloResult,
     MonteCarloVisualizationV1,
@@ -3653,7 +3654,9 @@ def _load_persisted_monte_carlo_result(
             ),
         )
         deals = DealRepository(conn).list_for_backtest(baseline_id)
-        series = extract_pnl_series(deals, config)
+        series = extract_pnl_series(
+            deals, config, opening_balance=opening_balance_for(conn, baseline_id)
+        )
         baseline = BacktestRepository(conn).get(baseline_id)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError, DegradedInputError) as exc:
         raise InputBindingError("persisted Monte Carlo evidence is malformed") from exc
@@ -4473,7 +4476,9 @@ def _measure_monte_carlo(
         mc_config = dataclasses.replace(
             mc_config, seed=derive_seed(campaign.campaign_id, candidate.candidate_id)
         )
-    series = extract_pnl_series(deals, mc_config)
+    series = extract_pnl_series(
+        deals, mc_config, opening_balance=opening_balance_for(conn, baseline_id)
+    )
     result, visualization = run_monte_carlo_with_visualization(series, mc_config)
     baseline = BacktestRepository(conn).get(baseline_id)
     real_max_drawdown = baseline.max_drawdown
@@ -5362,6 +5367,18 @@ def run_candidate_pipeline(
         )
     except ValueError as exc:
         raise InputBindingError(str(exc)) from exc
+    # T2b: a campaign with no valid declared risk policy that never started is
+    # refused here, after the existing campaign-authority refusals and before
+    # its first pin, any event or any tester dispatch. A closed campaign keeps
+    # its own closed-campaign refusal, which precedes every dispatch.
+    if CampaignRepository(conn).get(campaign.campaign_id).state == CampaignState.ACTIVE.value:
+        try:
+            require_drivable_campaign(
+                conn, campaign_row_id=campaign.id, campaign_public_id=campaign.campaign_id,
+                unpinned_config=configs.monte_carlo,
+            )
+        except RiskPolicyAdmissionError as exc:
+            raise InputBindingError(str(exc)) from exc
 
     latest_divergence = divergence_decisions.latest_for_candidate(candidate.id)
     if latest_divergence is not None and latest_divergence.status == "rejected":

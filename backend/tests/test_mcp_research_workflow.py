@@ -125,3 +125,42 @@ def test_research_mcp_bound_campaign_refuses_missing_or_mismatched_mission_befor
         assert conn.execute(
             "SELECT count(*) FROM unattended_mission_budget_reservations"
         ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("declared", (True, False), ids=("declared-policy", "missing-policy"))
+def test_research_mcp_create_campaign_requires_a_declared_risk_policy(
+    tmp_path: Path, declared: bool,
+) -> None:
+    """T2b: the MCP creation tool shares the HTTP rule and writes nothing on refusal."""
+    import copy
+
+    from tests.test_api_operator_workflow import _campaign_body
+
+    _client, database, settings = _setup(tmp_path)
+    body = copy.deepcopy(_campaign_body("20260813-flow-mcp"))
+    if not declared:
+        body["robustness_config"]["monte_carlo"].pop("risk_policy")
+    conn = db.connect(database)
+    try:
+        before = conn.execute("SELECT count(*) FROM campaigns").fetchone()[0]
+        context = ResearchWorkflowContext(
+            conn=conn, now_fn=lambda: "2026-01-01T00:00:00Z",
+            registry=load_registry(Path(settings.registry_path)),
+            db_path=Path(settings.db_path), registry_path=Path(settings.registry_path),
+            pipeline_profile_root=Path(settings.pipeline_profile_root),
+            launch_fn=lambda *_args: None,
+        )
+        definition = next(
+            item for item in build_research_workflow_tool_definitions(context)
+            if item.tool.name == "create_campaign"
+        )
+        payload = json.loads(definition.handler(None, body)[0].text)
+        after = conn.execute("SELECT count(*) FROM campaigns").fetchone()[0]
+    finally:
+        conn.close()
+    assert payload["ok"] is declared
+    if declared:
+        assert after == before + 1
+    else:
+        assert "risk_policy" in json.dumps(payload)
+        assert after == before

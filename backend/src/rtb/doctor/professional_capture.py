@@ -15,6 +15,7 @@ from rtb.campaign_scope import required_evaluation_windows
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.owned_process import OwnedProcessLauncher
+from rtb.policy_admission import require_declared_risk_policy
 from rtb.real_tick_admission import (
     CoverageAvailabilityTable,
     require_complete_real_tick_coverage,
@@ -207,6 +208,8 @@ def capture_professional_campaign(
     launcher: OwnedProcessLauncher,
 ) -> ProfessionalCaptureResult:
     """Preserve combined capture by composing profile preparation and campaign binding."""
+    # T2b: refused before the terminal profile capture starts, so nothing is prepared.
+    require_declared_risk_policy(configs.monte_carlo, surface="professional capture")
     preparation = prepare_professional_profile(
         conn, terminal, request, profile_declarations, configs, launcher=launcher
     )

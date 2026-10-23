@@ -296,3 +296,91 @@ def test_more_adverse_cost_never_turns_fail_into_pass() -> None:
                                                     config.risk_policy).passed)
     assert verdicts[0] is True and verdicts[-1] is False
     assert all(earlier or not later for earlier, later in zip(verdicts, verdicts[1:], strict=False))
+
+
+class TestRecordedOpeningCapital:
+    """Real MT5 reports keep the deposit row OUT of deals and persist it as the
+    backtest's opening pair; a declared policy measures against that record."""
+
+    def test_a_declared_policy_uses_the_recorded_opening_balance(self) -> None:
+        series = extract_pnl_series(_deals(deposit=None), _config(), opening_balance=25000.0)
+        assert series.starting_balance == 25000.0
+
+    def test_an_agreeing_deposit_row_and_recorded_opening_are_accepted(self) -> None:
+        series = extract_pnl_series(_deals(deposit=25000.0), _config(), opening_balance=25000.0)
+        assert series.starting_balance == 25000.0
+
+    def test_a_deposit_row_conflicting_with_the_recorded_opening_is_refused(self) -> None:
+        with pytest.raises(UnevidencedCapitalError, match="disagree"):
+            extract_pnl_series(_deals(deposit=12000.0), _config(), opening_balance=25000.0)
+
+    @pytest.mark.parametrize("opening", (None, 0.0, -1.0, math.nan, math.inf))
+    def test_a_missing_or_unusable_opening_is_refused_under_a_policy(self, opening) -> None:
+        with pytest.raises(UnevidencedCapitalError):
+            extract_pnl_series(_deals(deposit=None), _config(), opening_balance=opening)
+
+    def test_absent_policy_ignores_the_opening_and_keeps_the_legacy_fallback(self) -> None:
+        series = extract_pnl_series(
+            _deals(deposit=None), MonteCarloConfig(), opening_balance=25000.0
+        )
+        assert series.starting_balance == 10000.0
+
+
+class TestNativeReportOpeningThroughIngestion:
+    """parse_report -> ingest_report -> extraction, on the committed real report:
+    the deposit row is absent from deals and present only as the opening pair."""
+
+    _REPORT = (
+        __import__("pathlib").Path(__file__).resolve().parent
+        / "fixtures" / "tester_reports" / "real_backtest_report.htm"
+    )
+
+    def _ingest(self, conn, report, strategy_id: str, magic: int) -> int:
+        from rtb.storage.ingest import StrategyBinding, ingest_report
+        from rtb.storage.repositories import StrategyRepository
+
+        symbol = report.deals[0].symbol
+        StrategyRepository(conn).register(
+            strategy_id=strategy_id, version=1, magic_number=magic, symbol=symbol,
+            timeframe="D1", created_at_utc="2020-01-01T00:00:00Z",
+        )
+        return ingest_report(
+            conn, report, StrategyBinding(strategy_id, 1, magic, symbol, "D1"),
+            ingested_at_utc="2020-01-01T00:00:00Z",
+        ).backtest_id
+
+    def test_policy_capital_is_the_same_backtests_recorded_opening(self, tmp_path) -> None:
+        import dataclasses as dc
+
+        from rtb.robustness.input import opening_balance_for
+        from rtb.storage import db
+        from rtb.storage.repositories import DealRepository
+        from rtb.tester.report import parse_report
+
+        report = parse_report(self._REPORT)
+        assert report.opening_balance is not None
+        assert all(deal.type != "balance" for deal in report.deals)
+        conn = db.connect(tmp_path / "native.db")
+        try:
+            with_opening = self._ingest(conn, report, "native-a", 901)
+            # A second backtest of the same deals with no recorded opening.
+            other = dc.replace(report, opening_balance=None, opening_balance_at=None)
+            without_opening = self._ingest(conn, other, "native-b", 902)
+            config = _config(min_trades=1)
+            deals = DealRepository(conn).list_for_backtest(with_opening)
+            series = extract_pnl_series(
+                deals, config, opening_balance=opening_balance_for(conn, with_opening)
+            )
+            assert series.starting_balance == report.opening_balance
+            # Never borrowed from another backtest: B's own (absent) record decides.
+            with pytest.raises(UnevidencedCapitalError):
+                extract_pnl_series(
+                    DealRepository(conn).list_for_backtest(without_opening), config,
+                    opening_balance=opening_balance_for(conn, without_opening),
+                )
+            # Legacy extraction of the same deals is unchanged by the opening.
+            legacy = extract_pnl_series(deals, MonteCarloConfig(min_trades=1),
+                                        opening_balance=opening_balance_for(conn, with_opening))
+            assert legacy.starting_balance == MonteCarloConfig().starting_balance
+        finally:
+            conn.close()

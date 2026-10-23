@@ -5,62 +5,62 @@ Guidance for Claude Code sessions working in this repository.
 ## Monte Carlo improvements (partial implementation)
 
 The single specification is [Monte Carlo robustness](odd/tasks/monte-carlo-robustness.md).
-The user confirmed drawdown and pessimistic minimum-profit budgets as percentages
-of frozen starting capital, with the profit's account-currency equivalent displayed.
-Ruin settings use separate percentages for critical loss and simulated breach
-frequency. Profit covers the full evaluated period, not an annualized return.
-Examples such as 25%, 0 USD and 1% are not approved RUN defaults. This records
-design status, not a change to the effective pipeline policy or existing evidence.
-The user approved bounded autonomous preparation for future RUNs: a complete
-approved profile proceeds automatically; an agent may resolve settings only
-within explicitly approved methods and bounds. Missing required evidence,
-undeclared risk limits, or out-of-authority choices pause preparation before
-candidate evaluation. Never silently fall back to the legacy gate or invent
-zero costs. Freeze the resolved configuration before evaluation, through the
-existing canonical lifecycle. Do not change historical verdicts or interrupt
-already-authorized in-flight work because of this future preparation policy.
+Implementation is isolated, local and not deployed. Keep the exact user-selected PI
+session 01a16948-e795-72f8-9758-ff085cf9d542 and structured Orca task ownership.
+Local feature-branch-chain work-unit commits are authorized; main, publication,
+merge, deployment, live campaigns and broker access remain separately authorized.
 
-Instrument costs must identify the asset, broker/account context, source, date
-and units. Prefer authorized MT5 evidence and official broker sources; current
-quotes or advertised minima do not establish stress ranges. LLM research may
-propose values, but cannot choose unbounded acceptable risk or adjust settings
-after seeing candidate results. Apply only incremental adverse costs; do not
-double-charge spread, commissions or swap already embedded in baseline results.
-This is approved implementation scope, not a claim these runtime controls have
-already shipped, nor authorization for broker access or live execution.
+### Risk and preparation contract
 
-The static final-results report slice now displays persisted losing streaks,
-expectancy and simulated ruin frequency without recomputation. Currency is known
-only when documented for the same baseline backtest. This is implemented locally
-with offline and independent checks; mandatory preparation, cost stress,
-integrated/browser proof and deployment remain pending. See the specification's Log for
-verified results and environmental limitations.
+Drawdown and minimum P10 profit use percentages of evidenced starting capital,
+with monetary equivalents where documented. Profit covers the evaluated period,
+not an annualized return. Ruin uses separate critical-loss and simulated-frequency
+percentages. Examples such as 25%, 0 USD and 1% are NOT approved RUN defaults.
+Resolve settings only within previously approved methods and bounds, validate
+and freeze through the canonical lifecycle before evaluation. Missing policy or
+required evidence pauses preparation; never invent tolerable risk or tune limits
+after seeing candidate results.
 
-T2a (local, not deployed) adds an optional versioned `MonteCarloConfig.risk_policy`
-accepted by the pipeline profile and `--config` loaders and the HTTP/MCP campaign
-request, and frozen in the canonical Monte Carlo pin. When pinned it replaces the
-legacy criterion in the gate, persists a `montecarlo:policy-v1:...` reason, refuses
-inferred starting capital, and the generated Monte Carlo page labels its rows and
-note; `rtb.reporting robustness` recall rebuilds and validates the pinned policy.
-Without a policy, pins, mission digests, pages and verdicts are unchanged. Not yet
-done: requiring the policy on every new-campaign surface and in the form (T2b), and
-cost stress (T3). See `docs/BACKTESTING.md` section 11.1.
+### Verified local behavior
 
-T2a's API compatibility and persisted-recall blockers are corrected and independently
-verified (Log L18-L21). Policy pass/reject reports retain the frozen criteria and
-reason; malformed explicit policies fail closed. Read-only recall leaves database
-hashes unchanged, and absent-policy HTML/payload match the baseline. The parent
-reran 57 recall tests successfully. This closes the optional-policy slice only:
-T2b, T3 and whole-feature verification remain pending. Changes are isolated and
-recorded as local work units. The user approved work-unit commits on the isolated
-feature-branch chain; keep main untouched until the full feature is verified.
-Push, PR publication, merge and deployment remain separately authorized actions.
-The user approved T2b's legacy boundary: old campaigns without explicit risk limits
-that never started must use a new campaign with declared limits. Keep old records
-and already-authorized in-flight campaigns unchanged. A frozen configuration alone
-does not prove execution began; map objective persisted evidence before enforcement.
-This admission change is not implemented yet. Never rewrite an old pin or create
-a live replacement campaign without separate operational authorization.
+- Versioned MonteCarloConfig.risk_policy is frozen in canonical pins and enforced
+  by the gate; reports/recall preserve its criteria and montecarlo:policy-v1:...
+  reasons. Malformed explicit policies refuse rather than reverting to legacy.
+- T2b backend creation (HTTP/MCP), never-authorized mission preparation and doctor
+  capture require a declared policy before writes. Drive admission and the driver
+  refuse undeclared, never-started campaigns before jobs, first pin or dispatch.
+  A pin alone is not execution: post-authoring transitions, drive/staged jobs or
+  mission bindings are the persisted execution/authorization evidence.
+- Old never-started campaigns need a new declared-policy campaign; preserve old
+  records and already-authorized work. No unpinned first-save exception exists.
+- rtb/policy_admission.py stays a root leaf: importing rtb.campaign here would
+  pull the forbidden tester dependency into API code.
+- Native reports persist opening capital separately in backtest_openings.
+  Fresh measurement, persisted reload and gate recomputation use the same
+  baseline backtest's evidence. Missing, invalid or conflicting capital refuses;
+  never fabricate deposit deals or use configured fallback capital under a policy.
+  Absent-policy historical extraction, hashes, mission replay and recall are preserved.
+- Static final-results displays stored losing streak, expectancy and simulated
+  ruin summaries without recomputation. Monetary units require exact-backtest
+  currency provenance; missing evidence is not zero.
+
+See Log L34-L35 for T2b/native-capital verification: PI closure 551 tests and
+consumer suites 674 tests; independent 203 tests plus two API-layering checks,
+with native parser -> ingest -> measurement -> gate -> reload -> recall probes.
+Parent reran the previously failing production path and the layering checks.
+These are scoped results, not whole-feature approval; live-marked tests were not run.
+
+### Remaining work and cost constraints
+
+The creation form/projection, T3 instrument-cost stress, further report context,
+browser/live integration and whole-stage performance remain pending.
+Costs must identify asset, broker/account context, source, observation date and
+units. Prefer authorized MT5 evidence and official broker sources; current quotes
+or advertised minima do not establish stress ranges. LLM research can propose
+evidence-backed settings, not invent authority. Apply only incremental adverse
+costs: baseline outcomes already contain recorded commission, swap and execution
+effects. No generic spread/swap defaults, double charging or claims of complete
+stress coverage when evidence is missing. See docs/BACKTESTING.md section 11.1.
 
 ## Project purpose
 

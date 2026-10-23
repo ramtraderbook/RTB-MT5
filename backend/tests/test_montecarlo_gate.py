@@ -2221,3 +2221,27 @@ class TestDeclaredRiskPolicyGate:
         logs = [log for log in TransitionLogRepository(conn).list_for_campaign(campaign.id)
                 if log.candidate_id == candidate.id]
         assert logs[0].reason == "montecarlo:rejected"
+
+
+class TestDeclaredPolicyRecordedOpeningCapital:
+    def test_policy_gate_accepts_the_recorded_opening_pair_as_capital(self, conn) -> None:
+        from rtb.storage.repositories import BacktestOpeningRepository
+
+        config = _policy_config()
+        campaign = _pin_policy_campaign(conn, "camp_cand_opening", config)
+        result = _make_result(config=config)
+        candidate, backtest_id = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_opening",
+            real_max_drawdown=result.dd_p90, deals=_mc_deals_for_series(),
+        )
+        BacktestOpeningRepository(conn).record(
+            backtest_id=backtest_id, opening_balance=10000.0,
+            opening_balance_at_utc="2020-05-01T00:00:00",
+        )
+        conn.commit()
+        updated = evaluate_monte_carlo_gate(
+            conn, campaign=campaign, candidate=candidate, result=result,
+            real_max_drawdown=result.dd_p90, series=_series(), config=config,
+            usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z", backtest_id=backtest_id,
+        )
+        assert updated.state == CandidateState.MONTE_CARLO_PASSED.value

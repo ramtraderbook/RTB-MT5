@@ -1859,6 +1859,14 @@ def test_mission_payload_omits_only_an_absent_risk_policy(tmp_path) -> None:
     from rtb.mission import _campaign_payload
 
     _, bundle = _bundle(tmp_path)
+    robustness = bundle.campaign.robustness_config
+    absent = MonteCarloConfigRequest.model_validate({
+        key: value for key, value in robustness.monte_carlo.model_dump(exclude_unset=True).items()
+        if key != "risk_policy"
+    })
+    bundle = replace(bundle, campaign=replace(bundle.campaign, robustness_config=(
+        robustness.model_copy(update={"monte_carlo": absent})
+    )))
     legacy = _campaign_payload(bundle.campaign)["robustness_config"]["monte_carlo"]
     assert "risk_policy" not in legacy
     assert legacy == {
@@ -1877,3 +1885,41 @@ def test_mission_payload_omits_only_an_absent_risk_policy(tmp_path) -> None:
         "monte_carlo": MonteCarloConfigRequest(risk_policy=policy)})
     declared = replace(bundle.campaign, robustness_config=robustness)
     assert _campaign_payload(declared)["robustness_config"]["monte_carlo"]["risk_policy"] == policy
+
+
+def test_an_authorized_legacy_mission_bundle_still_replays_after_t2b(tmp_path, monkeypatch) -> None:
+    """A bundle authorized before T2b (no declared policy) keeps its idempotent
+    replay: the new preview conflict applies only to digests never authorized."""
+    from rtb.api.models import MonteCarloConfigRequest
+
+    database, bundle = _bundle(tmp_path)
+    robustness = bundle.campaign.robustness_config
+    legacy_monte_carlo = MonteCarloConfigRequest.model_validate({
+        key: value for key, value in robustness.monte_carlo.model_dump(exclude_unset=True).items()
+        if key != "risk_policy"
+    })
+    legacy = replace(bundle, campaign=replace(
+        bundle.campaign,
+        robustness_config=robustness.model_copy(update={"monte_carlo": legacy_monte_carlo}),
+    ))
+    conn = db.connect(database)
+    coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    authorization = None
+    with monkeypatch.context() as patch:
+        # Reproduces the pre-T2b authorization of this exact legacy bundle.
+        patch.setattr("rtb.campaign_creation.require_declared_risk_policy",
+                      lambda *args, **kwargs: None, raising=False)
+        patch.setattr("rtb.mission._risk_policy_conflict", lambda *args, **kwargs: None,
+                      raising=False)
+        preview = coordinator.preview_bundle(legacy)
+        authorization = MissionAuthorization(
+            mission_digest=preview.digest, expires_at_utc="2099-01-01T00:00:00Z")
+        mission, campaign, request = coordinator.admit_bundle(legacy, preview, authorization)
+    replay_preview = coordinator.preview_bundle(legacy)
+    assert replay_preview.conflicts == ()
+    assert replay_preview.digest == preview.digest
+    replayed = coordinator.admit_bundle(legacy, replay_preview, authorization)
+    assert replayed[0].mission_id == mission.mission_id
+    assert replayed[1].id == campaign.id
+    assert conn.execute("SELECT count(*) FROM campaigns").fetchone()[0] == 1
+    conn.close()

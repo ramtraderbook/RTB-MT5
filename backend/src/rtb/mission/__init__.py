@@ -31,6 +31,7 @@ from rtb.operator_jobs.native_outcome import (
     classify_native_inconclusive,
     classify_native_operator_decision_required,
 )
+from rtb.policy_admission import RiskPolicyAdmissionError, require_declared_risk_policy
 from rtb.storage.db import transaction
 from rtb.storage.missions import MissionRepository
 from rtb.storage.schema import mission_write_authority
@@ -361,6 +362,12 @@ class MissionCoordinator:
         existing = [digest for digest in variants if self._repo.get_by_digest(digest) is not None]
         if len(existing) > 1:
             raise ValueError("ambiguous mission direction digests; refusing identity selection")
+        # T2b: only a digest never authorized is new work. An already-authorized
+        # immutable bundle keeps its idempotent replay, policy or not.
+        if not existing:
+            policy_conflict = _risk_policy_conflict(bundle)
+            if policy_conflict is not None:
+                conflicts.append(policy_conflict)
         return MissionPreview(
             MissionState.PREVIEWED if not conflicts else MissionState.NEEDS_DECISION,
             existing[0] if existing else canonical_digest,
@@ -1302,6 +1309,20 @@ def _campaign_payload(request: CampaignCreationRequest) -> dict[str, object]:
             else repr(robustness)
         ),
     }
+
+
+def _risk_policy_conflict(bundle: MissionBundle) -> MissionConflict | None:
+    """The new-campaign risk-policy rule as a preview conflict (zero writes)."""
+    try:
+        require_declared_risk_policy(
+            bundle.campaign.robustness_config.monte_carlo.to_config(),
+            surface="mission authorization",
+        )
+    except RiskPolicyAdmissionError as exc:
+        return MissionConflict("robustness_config.monte_carlo.risk_policy", str(exc))
+    except (TypeError, ValueError) as exc:
+        return MissionConflict("robustness_config.monte_carlo", str(exc))
+    return None
 
 
 def _robustness_payload(document: dict[str, object]) -> dict[str, object]:

@@ -21,6 +21,7 @@ from rtb.orchestrator.preflight import (
     verify_robustness_config_usable,
 )
 from rtb.pipeline_config import load_profile_document, profile_matches
+from rtb.policy_admission import RiskPolicyAdmissionError, require_drivable_campaign
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
@@ -167,6 +168,13 @@ def admit_candidate_drive(
         raise AdmissionInvalidRequestError(
             "campaign has no persisted execution fidelity policy; refusing unsafe legacy resume"
         ) from error
+    try:
+        require_drivable_campaign(
+            conn, campaign_row_id=campaign.id, campaign_public_id=campaign.campaign_id,
+            unpinned_config=loaded.monte_carlo,
+        )
+    except RiskPolicyAdmissionError as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
     if persisted_fidelity != loaded.execution_fidelity:
         raise AdmissionInvalidRequestError(
             "profile execution fidelity differs from immutable campaign policy"

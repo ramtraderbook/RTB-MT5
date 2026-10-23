@@ -481,7 +481,12 @@ def _make_report(
         max_drawdown=max_drawdown,
         max_drawdown_percent=max_drawdown / 10025.0 * 100.0,
     )
-    return BacktestReport(metrics=metrics, deals=tuple(deals))
+    # Native shape: the deposit is NOT a deal; the parser records it as the opening pair
+    # (TEST-ONLY capital matching the fixture's 10000.0 running balance).
+    return BacktestReport(
+        metrics=metrics, deals=tuple(deals),
+        opening_balance=10000.0, opening_balance_at=base_time - timedelta(hours=1),
+    )
 
 
 def test_report_fixture_deals_reproduce_declared_drawdown() -> None:
@@ -2561,7 +2566,15 @@ def _write_config_file(
         "sensitivity": {"perturbations": [{
             "name": parameter_name, "step": parameter_step, "n_steps": 2,
         }]},
-        "monte_carlo": {"n_simulations": 100, "seed": 12345},
+        "monte_carlo": {
+            "n_simulations": 100, "seed": 12345,
+            # TEST-ONLY declared risk policy (T2b); never a program default.
+            "risk_policy": {
+                "version": 1, "max_drawdown_pct": 100.0, "drawdown_percentile": 95,
+                "min_profit_p10_pct": -99.0, "ruin_enabled": False,
+                "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+            },
+        },
         "optimization": {"axes": [{
             "name": parameter_name, "step": parameter_step, "n_steps": 1,
         }], "promotion_shortlist_k": 2},

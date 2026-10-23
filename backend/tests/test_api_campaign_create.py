@@ -84,7 +84,15 @@ _ROBUSTNESS_CONFIG = {
             {"name": "slow_period", "step": 5, "n_steps": 2},
         ]
     },
-    "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+    "monte_carlo": {
+        "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
+        # TEST-ONLY declared risk policy (T2b): fixture values, never program defaults.
+        "risk_policy": {
+            "version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
+            "min_profit_p10_pct": -30.0, "ruin_enabled": False,
+            "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+        },
+    },
     "optimization": {
         "axes": [
             {"name": "fast_period", "step": 2, "n_steps": 3},
@@ -743,6 +751,9 @@ class TestCreateCampaignSuccess:
         robustness["sensitivity"]["perturbations"] = [{"name": "period", "step": 1.0}]
         robustness["optimization"]["axes"] = [{"name": "period", "step": 1.0}]
         robustness["true_walk_forward"] = _ROBUSTNESS_CONFIG["true_walk_forward"]
+        # The form does not offer the declared risk policy yet (dependent form unit);
+        # a new campaign requires one, so this test supplies the TEST-ONLY fixture policy.
+        robustness["monte_carlo"]["risk_policy"] = _ROBUSTNESS_CONFIG["monte_carlo"]["risk_policy"]
         body = _body(campaign_id="20260804-schema-roundtrip", robustness_config=robustness)
         response = client.post("/campaigns", json=body)
         assert response.status_code == 422
@@ -955,7 +966,10 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
             )
         )
         expected_monte_carlo = canonical_monte_carlo_json(
-            MonteCarloConfig(n_simulations=500, per_trade_cost=0, dropout_rate=0.1)
+            MonteCarloConfig(
+                n_simulations=500, per_trade_cost=0, dropout_rate=0.1,
+                risk_policy=_ROBUSTNESS_CONFIG["monte_carlo"]["risk_policy"],
+            )
         )
         expected_optimization = canonical_config_json(
             OptimizationConfig(

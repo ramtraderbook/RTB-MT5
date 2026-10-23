@@ -15,6 +15,7 @@ from rtb.fidelity import (
     parse_execution_fidelity,
 )
 from rtb.oos_metrics import OOSPromotionPolicy
+from rtb.policy_admission import RiskPolicyAdmissionError, require_declared_risk_policy
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -189,6 +190,13 @@ def create_profile_bound_campaign(
     now_fn: Callable[[], str | datetime] | None = None,
 ) -> Campaign:
     """Create campaign, robustness, selected profile, and fidelity in one repository transaction."""
+    # T2b: a NEW campaign declares its Monte Carlo risk policy; refused before any write.
+    try:
+        require_declared_risk_policy(
+            request.robustness_config.monte_carlo.to_config(), surface="campaign creation"
+        )
+    except RiskPolicyAdmissionError as exc:
+        raise CampaignCreationError(str(exc)) from exc
     spec = spec_with_instrument(request)
     validate_campaign_declaration(
         limits=request.limits,

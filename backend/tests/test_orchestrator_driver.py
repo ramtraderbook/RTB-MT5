@@ -6947,3 +6947,74 @@ def test_in_sample_checkpoint_leaves_terminal_states_out_of_scope(
         )
 
     assert fake.calls == []
+
+
+# ---------------------------------------------------------------------------
+# T2b: a campaign with no declared risk policy that never started is refused
+# ---------------------------------------------------------------------------
+
+# TEST-ONLY declared policy; never a program default.
+_TEST_RISK_POLICY = {
+    "version": 1, "max_drawdown_pct": 100.0, "drawdown_percentile": 95,
+    "min_profit_p10_pct": -99.0, "ruin_enabled": False,
+    "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+}
+
+
+def _fresh_generated(conn: sqlite3.Connection, campaign_id: str):
+    campaign = _make_campaign(conn, campaign_id=campaign_id)
+    strategy = _register_strategy(conn, strategy_id=f"strat-{campaign_id}",
+                                  magic=_stable_magic(campaign_id))
+    candidate = _make_candidate(conn, campaign=campaign, candidate_id=f"cand-{campaign_id}",
+                                strategy=strategy)
+    candidate = machine.transition(conn, campaign=campaign, candidate=candidate,
+                                   target_state=CandidateState.GENERATED,
+                                   now_utc="2020-01-03T00:00:00Z", usage=_SAFE_USAGE)
+    return campaign, candidate, strategy
+
+
+class TestDeclaredRiskPolicyDriveBoundary:
+    def test_an_unpinned_never_started_campaign_without_policy_is_refused(self, conn) -> None:
+        campaign, candidate, strategy = _fresh_generated(conn, "t2b-unpinned")
+        tester = FakeTester([_make_profitable_report()])
+        with pytest.raises(InputBindingError, match="risk policy"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps())
+        assert tester.calls == []
+        assert CampaignRobustnessConfigRepository(conn).get(campaign.id) is None
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == "GENERATED"
+
+    def test_a_pinned_never_started_legacy_campaign_is_refused_with_its_pin_unchanged(
+        self, conn
+    ) -> None:
+        campaign, candidate, strategy = _fresh_generated(conn, "t2b-pinned")
+        configs = _configs()
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(configs.walk_forward),
+            sensitivity_json=canonical_config_json(configs.sensitivity),
+            monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
+            optimization_json=canonical_config_json(configs.optimization),
+            recorded_at_utc="2020-01-03T00:00:00Z",
+        )
+        pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        tester = FakeTester([_make_profitable_report()])
+        with pytest.raises(InputBindingError, match="risk policy"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps(), configs=configs)
+        assert tester.calls == []
+        assert CampaignRobustnessConfigRepository(conn).get(campaign.id) == pin
+
+    def test_a_declared_policy_is_pinned_on_the_first_drive(self, conn) -> None:
+        campaign, candidate, strategy = _fresh_generated(conn, "t2b-declared")
+        configs = dataclasses.replace(_configs(), monte_carlo=MonteCarloConfig(
+            n_simulations=100, risk_policy=_TEST_RISK_POLICY))
+        tester = FakeTester([_make_profitable_report()])
+        try:
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps(), configs=configs)
+        except Exception as error:  # later stages are not this test's subject
+            assert "risk policy" not in str(error)
+        pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        assert pin is not None
+        assert json.loads(pin.monte_carlo_json)["risk_policy"] == _TEST_RISK_POLICY

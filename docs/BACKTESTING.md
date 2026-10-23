@@ -1378,9 +1378,12 @@ unchanged.
 - The policy reads only simulated tails, so with the same draws more adverse cost
   cannot turn a failure into a pass. A legacy `risk_of_ruin_ceiling` together with a
   policy is refused rather than ignored.
-- Capital comes from the recorded leading deposit row. Under a policy the legacy
-  `starting_balance` fallback is refused, so the stage stops instead of measuring
-  against an inferred amount.
+- Capital is evidenced, never inferred. A leading deposit row in the deals is used when
+  present; otherwise, under a policy, the same backtest's recorded opening balance
+  (`backtest_openings`, where ingestion stores the native report's deposit row) is
+  used by the measurement, the persisted-evidence reload and the gate. With neither,
+  the stage stops (`UnevidencedCapitalError`) instead of using the `starting_balance`
+  fallback. Without a policy the legacy extraction is unchanged.
 - The persisted reason is `montecarlo:policy-v1:passed` or
   `montecarlo:policy-v1:rejected:<checks>`, and a caller-supplied criterion is refused.
   Stored results and historical verdicts are never recomputed.
@@ -1396,8 +1399,18 @@ unchanged.
   stored pin, so a policy campaign's page shows the same policy rows and verdict the gate
   recorded. A malformed, explicitly null or unknown-version pinned policy is refused
   (exit 4) rather than read as legacy; a pin without a policy recalls exactly as before.
-- **Pending:** requiring a policy at every new-campaign surface and offering it in the
-  creation form (T2b); instrument cost stress (T3).
+- New work requires a declared policy (T2b, backend). Production campaign creation
+  (HTTP, MCP, mission admission) refuses a missing policy before any write, the mission
+  preview reports it as a conflict for never-authorized digests (an already-authorized
+  bundle still replays), and professional capture refuses before profile preparation.
+  Drive admission and the driver refuse a campaign whose pin declares no valid policy
+  and that never started, before any job, pin or dispatch. "Started" is persisted
+  evidence only: a candidate transition out of `GENERATED` or later, any drive or
+  staged job (queued included), or a mission authorization binding. A saved pin,
+  a candidate row or a date is never evidence. A malformed pinned policy is refused,
+  never downgraded. Old records and their pins are left unchanged.
+- **Pending:** offering the policy in the creation form (dependent form unit);
+  instrument cost stress (T3).
 
 ---
 

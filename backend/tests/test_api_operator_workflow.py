@@ -73,7 +73,15 @@ _LIMITS = {
 _PROFILE = {
     "walk_forward": {"n_folds": 4, "min_fold_days": 30},
     "sensitivity": {"perturbations": [{"name": "period", "step": 1, "n_steps": 2}]},
-    "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+    "monte_carlo": {
+        "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
+        # TEST-ONLY declared risk policy (T2b): fixture values, never program defaults.
+        "risk_policy": {
+            "version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
+            "min_profit_p10_pct": -30.0, "ruin_enabled": False,
+            "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+        },
+    },
     "optimization": {
             "axes": [{"name": "period", "step": 1, "n_steps": 3}],
             "promotion_shortlist_k": 2,
