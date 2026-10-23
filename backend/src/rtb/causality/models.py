@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from rtb.broker_clock import BrokerClock
+
 
 class CausalityVerdict(StrEnum):
     PASS = "PASS"
@@ -107,10 +109,32 @@ class StrategyCausalityMetadata:
     required_warmup_bars: int | None
     available_warmup_bars: int | None
     observations: tuple[CausalObservation, ...]
+    broker_clock: BrokerClock | None = None
+
+    def __post_init__(self) -> None:
+        if self.broker_clock is not None and not isinstance(self.broker_clock, BrokerClock):
+            raise ValueError("causal broker clock must be a validated BrokerClock")
 
     def canonical_json(self) -> str:
-        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"),
-                          allow_nan=False)
+        # Omitting an absent clock preserves every historical v2/v3 signed byte.
+        document = dataclasses.asdict(self)
+        document.pop("broker_clock")
+        if self.broker_clock is not None:
+            document["broker_clock"] = json.loads(self.broker_clock.canonical_json())
+        return json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    @classmethod
+    def from_document(cls, value: object) -> StrategyCausalityMetadata:
+        if not isinstance(value, dict):
+            raise ValueError("causal metadata must be an object")
+        required = {"required_warmup_bars", "available_warmup_bars", "observations"}
+        if not required <= set(value) or set(value) - required - {"broker_clock"}:
+            raise ValueError("causal metadata fields are invalid")
+        return cls(
+            value["required_warmup_bars"], value["available_warmup_bars"],
+            tuple(CausalObservation(**item) for item in value["observations"]),
+            BrokerClock.from_mapping(value["broker_clock"]) if "broker_clock" in value else None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,14 +167,16 @@ class AuthenticatedCausalityEnvelope:
     schema_version: int = 3
 
     def payload_json(self) -> str:
-        if self.schema_version not in {2, 3}:
+        if self.schema_version not in {2, 3, 4}:
             raise ValueError("unsupported causal evidence schema")
+        if self.schema_version < 4 and self.metadata.broker_clock is not None:
+            raise ValueError("legacy causal evidence cannot contain a broker clock")
         return json.dumps(
             {
                 "schema": f"rtb.causality-evidence/v{self.schema_version}",
                 "identity": dataclasses.asdict(self.identity),
                 "manifest": [dataclasses.asdict(item) for item in self.manifest],
-                "metadata": dataclasses.asdict(self.metadata),
+                "metadata": json.loads(self.metadata.canonical_json()),
                 "result": dataclasses.asdict(self.result),
             },
             sort_keys=True,
@@ -169,19 +195,13 @@ class AuthenticatedCausalityEnvelope:
         outer = json.loads(value)
         payload = outer["payload"]
         schema = payload.pop("schema")
-        if schema not in {"rtb.causality-evidence/v2", "rtb.causality-evidence/v3"}:
+        if schema not in {"rtb.causality-evidence/v2", "rtb.causality-evidence/v3",
+                          "rtb.causality-evidence/v4"}:
             raise ValueError("unsupported causal evidence schema")
         schema_version = int(schema.rsplit("v", 1)[1])
         identity = CausalRunIdentity(**payload["identity"])
         manifest = tuple(CausalDependency(**item) for item in payload["manifest"])
-        metadata_payload = payload["metadata"]
-        metadata = StrategyCausalityMetadata(
-            required_warmup_bars=metadata_payload["required_warmup_bars"],
-            available_warmup_bars=metadata_payload["available_warmup_bars"],
-            observations=tuple(
-                CausalObservation(**item) for item in metadata_payload["observations"]
-            ),
-        )
+        metadata = StrategyCausalityMetadata.from_document(payload["metadata"])
         result_payload = payload["result"]
         result = CausalityResult(
             CausalityVerdict(result_payload["verdict"]),

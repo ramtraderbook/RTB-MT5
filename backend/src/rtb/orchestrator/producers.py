@@ -247,6 +247,7 @@ def _causal_diagnostic_bundle(
             )
             for item in typed
         ),
+        broker_clock=clock if typed else None,
     )
     return json.dumps(
         {
@@ -254,7 +255,7 @@ def _causal_diagnostic_bundle(
             "metadata": json.loads(metadata.canonical_json()),
             "receipt_sha256": receipt.canonical_sha256(),
             "reservation_sha256": reservation.canonical_sha256(),
-            "schema": "rtb.attested-diagnostic/v2",
+            "schema": "rtb.attested-diagnostic/v3" if typed else "rtb.attested-diagnostic/v2",
         },
         sort_keys=True,
         separators=(",", ":"),

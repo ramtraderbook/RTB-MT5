@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
+from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import (
     CAUSAL_TIMEFRAME_SECONDS,
     require_valid_causal_manifest,
@@ -33,8 +34,29 @@ def _canonical_utc(text: str) -> datetime:
     return value
 
 
+def _calendar_aligned(opened: datetime, closed: datetime, seconds: int,
+                      clock: BrokerClock | None) -> bool:
+    if clock is None:
+        return (closed - opened == timedelta(seconds=seconds)
+                and int(opened.timestamp()) % seconds == 0)
+    # Bar geometry belongs to the authenticated broker calendar, while all
+    # availability/lookahead comparisons below remain actual UTC instants.
+    local_open = (opened + clock.utc_offset_at(opened)).replace(tzinfo=None)
+    local_close = (closed + clock.utc_offset_at(closed)).replace(tzinfo=None)
+    try:
+        if (broker_local_to_utc(local_open, clock) != opened
+                or broker_local_to_utc(local_close, clock) != closed):
+            return False
+    except ValueError:
+        return False  # ambiguous/nonexistent wall times never establish alignment
+    return (local_close - local_open == timedelta(seconds=seconds)
+            and local_open.microsecond == 0
+            and int(local_open.replace(tzinfo=UTC).timestamp()) % seconds == 0)
+
+
 def _validate_causality(
-    metadata: StrategyCausalityMetadata, *, observations_required: bool
+    metadata: StrategyCausalityMetadata, *, observations_required: bool,
+    broker_clock: BrokerClock | None = None,
 ) -> CausalityResult:
     issues: list[CausalityIssue] = []
     if observations_required and not metadata.observations:
@@ -105,8 +127,7 @@ def _validate_causality(
                 )
             )
         elif (
-            closed - opened != timedelta(seconds=seconds)
-            or int(opened.timestamp()) % seconds != 0
+            not _calendar_aligned(opened, closed, seconds, broker_clock)
             or available < closed
         ):
             issues.append(
@@ -136,7 +157,9 @@ def _validate_causality(
 
 
 def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
-    return _validate_causality(metadata, observations_required=True)
+    return _validate_causality(
+        metadata, observations_required=True, broker_clock=metadata.broker_clock,
+    )
 
 
 def validate_professional_causality(
@@ -145,14 +168,29 @@ def validate_professional_causality(
     identity: CausalRunIdentity | None,
     manifest: tuple[CausalDependency, ...],
     expected_identity: CausalRunIdentity | None = None,
-    semantics_version: int = 3,
+    semantics_version: int | None = None,
 ) -> CausalityResult:
     """Validate exact professional identity, coverage, order, and run window."""
-    if semantics_version not in {2, 3}:
+    if semantics_version is None:
+        semantics_version = 4 if metadata.broker_clock is not None else 3
+    if semantics_version not in {2, 3, 4}:
         raise ValueError("unsupported causal validation semantics")
 
-    base = _validate_causality(metadata, observations_required=bool(manifest))
+    base = _validate_causality(
+        metadata, observations_required=bool(manifest),
+        broker_clock=metadata.broker_clock if semantics_version == 4 else None,
+    )
     issues = list(base.issues)
+    if semantics_version == 4 and manifest and metadata.broker_clock is None:
+        issues.append(CausalityIssue(
+            "BROKER_CLOCK_METADATA_MISSING", "strategy", None,
+            "v4 alignment requires the authenticated broker calendar", False,
+        ))
+    if semantics_version < 4 and metadata.broker_clock is not None:
+        issues.append(CausalityIssue(
+            "BROKER_CLOCK_METADATA_UNEXPECTED", "strategy", None,
+            "legacy causal semantics cannot consume a broker calendar", False,
+        ))
     window_from: datetime | None = None
     window_to: datetime | None = None
     if expected_identity is None:

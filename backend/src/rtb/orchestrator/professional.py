@@ -14,7 +14,6 @@ from rtb.causality.models import (
     AuthenticatedCausalityEnvelope,
     CausalDependency,
     CausalityVerdict,
-    CausalObservation,
     CausalRunIdentity,
     StrategyCausalityMetadata,
 )
@@ -120,15 +119,23 @@ def _metadata_from_log(
         actual = (payload["attempt_id"], payload["reservation_sha256"],
                   payload["receipt_sha256"])
         metadata_payload = payload["metadata"]
-        metadata = StrategyCausalityMetadata(
-            metadata_payload["required_warmup_bars"],
-            metadata_payload["available_warmup_bars"],
-            tuple(CausalObservation(**item) for item in metadata_payload["observations"]),
-        )
+        metadata = StrategyCausalityMetadata.from_document(metadata_payload)
+        if payload.get("schema") == "rtb.attested-diagnostic/v3":
+            from rtb.tester.profile import TesterExecutionProfile
+
+            receipt.require_decisive()
+            profile = TesterExecutionProfile.from_json(receipt.requested_profile_json)
+            if (profile.canonical_sha256() != receipt.requested_profile_sha256
+                    or receipt.effective.timezone != profile.clock.reference()
+                    or metadata.broker_clock != profile.clock):
+                raise ValueError("diagnostic broker clock differs from authenticated profile")
+        elif metadata.broker_clock is not None:
+            raise ValueError("legacy diagnostic cannot introduce a broker clock")
     except (AttributeError, KeyError, TypeError, UnicodeError, ValueError) as exc:
         raise ValueError("diagnostic log is not a canonical attributed bundle") from exc
     if (canonical != text or payload.get("schema") not in {
-                "rtb.attested-diagnostic/v1", "rtb.attested-diagnostic/v2"
+                "rtb.attested-diagnostic/v1", "rtb.attested-diagnostic/v2",
+                "rtb.attested-diagnostic/v3"
             }
             or actual != expected or metadata.canonical_json() != json.dumps(
                 metadata_payload, sort_keys=True, separators=(",", ":"), allow_nan=False)):
@@ -205,11 +212,14 @@ class ProfessionalEvidenceCoordinator:
         self, *, identity: CausalRunIdentity, expected_identity: CausalRunIdentity,
         manifest: tuple[CausalDependency, ...], metadata: StrategyCausalityMetadata,
     ) -> AuthenticatedCausalityEnvelope:
+        version = 4 if metadata.broker_clock is not None else 3
         result = validate_professional_causality(
             metadata, identity=identity, manifest=manifest,
-            expected_identity=expected_identity,
+            expected_identity=expected_identity, semantics_version=version,
         )
-        unsigned = AuthenticatedCausalityEnvelope(identity, manifest, metadata, result)
+        unsigned = AuthenticatedCausalityEnvelope(
+            identity, manifest, metadata, result, schema_version=version,
+        )
         return dataclasses.replace(unsigned, signature=self.sign(unsigned))
 
     def sign(self, envelope: AuthenticatedCausalityEnvelope) -> str:

@@ -1004,7 +1004,8 @@ def test_diagnostic_bundle_uses_the_frozen_broker_clock_for_weekend_causality() 
         manifest=tuple(CausalDependency(*item) for item in manifest), expected_identity=identity,
     )
 
-    assert json.loads(payload)["schema"] == "rtb.attested-diagnostic/v2"
+    assert json.loads(payload)["schema"] == "rtb.attested-diagnostic/v3"
+    assert metadata.broker_clock == BrokerClock.from_reference(Receipt().effective.timezone)
     assert metadata.observations[0].source_close_utc == "2020-03-01T23:00:00Z"
     assert metadata.observations[0].decision_at_utc == "2020-03-01T23:00:00Z"
     assert result.verdict is CausalityVerdict.PASS
