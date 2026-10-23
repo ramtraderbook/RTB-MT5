@@ -6,10 +6,10 @@ Task branch: `ops/xauusd-h4-corrected-20261023`; execution uses published root c
 S1. "continua te autorizo"
 
 ## Tasks
-T1 [S1] DONE — Freeze the new isolated mission, unchanged approved strategy/source/defaults/economic criteria, finite execution caps and original expiry; preserve prior evidence and read coverage-only family memory. Route:inline operational preparation; commit:run artifacts, no program changes.
-T2 [S1] DONE — Initialize an empty isolated database and capture a native selectable profile with complete real-tick coverage, creating no campaign yet. Route:existing Doctor prepare-professional-profile CLI; commit:native profile evidence.
-T3 [S1] DONE — Use the existing shared unattended runner and native driver for new admission, authoring/verification, minting, M1 selection/robustness, M4 revalidation and final OOS only when gates admit it. Route:shared native workflow; commit:native execution evidence.
-T4 [S1] DONE — Read the terminal native verdict and available measurement reports; distinguish verification from performance and show an understandable phase table. Route:read-only native evidence; commit:final run record.
+T1 [S1] DONE — Freeze the new isolated mission, unchanged approved strategy/source/defaults/economic criteria, finite execution caps and original expiry; preserve prior evidence and read coverage-only family memory. Route:inline operational preparation; commit:ec8a1804e8a9bc71bd576ebc7d327e9b5c54528c (operational record; native artifacts excluded).
+T2 [S1] DONE — Initialize an empty isolated database and capture a native selectable profile with complete real-tick coverage, creating no campaign yet. Route:existing Doctor prepare-professional-profile CLI; commit:ec8a1804e8a9bc71bd576ebc7d327e9b5c54528c (operational record).
+T3 [S1] DONE — Use the existing shared unattended runner and native driver for new admission, authoring/verification, minting, M1 selection/robustness, M4 revalidation and final OOS only when gates admit it. Route:shared native workflow; commit:ec8a1804e8a9bc71bd576ebc7d327e9b5c54528c (operational record).
+T4 [S1] DONE — Read the terminal native verdict and available measurement reports; distinguish verification from performance and show an understandable phase table. Route:read-only native evidence; commit:ec8a1804e8a9bc71bd576ebc7d327e9b5c54528c (operational record).
 
 ## Log
 L1. User authorization, verbatim: "continua te autorizo"
@@ -35,3 +35,5 @@ L14. Read-only require_funnel_approval_authority and selected/final Professional
 L15. OOSnet+423.97USD,PF3.0,10trades/20deals,DD123.93USD/1.24percent; native professional policyv3 fails ONLY significance_crosses_breakeven. Observedhit50percent,95percent interval19.010248384771923..80.98975161522807 includes required breakeven24.9678219283226. Approximation adequate=true; this is not a new fixed-minimum30trades failure. Positive profit is not sufficient for professional promotion. No parameter tuning or repeat holdout look is authorized after this result. Final consumedbudgets52M1/1M4revalidation/1finalOOS/1drive; no retries, expiryextension or codechanges.
 
 L16. Final program reports for ISbaseM1, selectedrevalidationM4 and OOSM4 exist and match each own native identity-sidecar SHA256. Canonical ReportWriter web URLs each served HTTP200 with identical bytes; provenance=pipeline. Both file:// and HTTP links are retained in evidence/report-links.json and final-run-summary.json. Run-record.md records terminal business rejection separately from technical execution success. All tasks complete; no APPROVED_FOR_DEMO/export/install/trade is claimed. The final OOS is consumed and cannot be rerun or used to tune the strategy.
+
+L17. Completed operational record committed as ec8a1804e8a9bc71bd576ebc7d327e9b5c54528c on ops/xauusd-h4-corrected-20261023. This closing pointer update changes notes only. Published program root main remainsc796ef0d; no app source edits, DB/data commits, merge or push of operational notes was performed by this run.
