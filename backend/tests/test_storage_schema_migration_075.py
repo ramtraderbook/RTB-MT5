@@ -87,18 +87,23 @@ def test_080_upgrade_preserves_whole_seconds_and_admits_microseconds() -> None:
                     "2026-01-01T00:00:00Z",
                 ),
             )
-        before = conn.execute(
-            "SELECT rowid,* FROM unattended_mission_budget_reservations"
-        ).fetchone()
+        # Compare the entire original schema projection, not fields added by later migrations.
+        columns = ["rowid", *(row[1] for row in conn.execute(
+            "PRAGMA table_info(unattended_mission_budget_reservations)"
+        ))]
+        original_fields = ",".join(f'"{column}"' for column in columns)
+        preserved_row = f"SELECT {original_fields} FROM unattended_mission_budget_reservations"
+        before = conn.execute(preserved_row).fetchone()
         conn.commit()
 
         apply_migrations(conn)
 
         assert current_version(conn) == latest_version()
         assert verify_migration_attestation(conn).verdict == "verified"
+        assert conn.execute(preserved_row).fetchone() == before
         assert conn.execute(
-            "SELECT rowid,* FROM unattended_mission_budget_reservations"
-        ).fetchone() == before
+            "SELECT subject_layout_version FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
         with mission_write_authority(conn):
             conn.execute(
                 "INSERT INTO unattended_mission_budget_reservations("

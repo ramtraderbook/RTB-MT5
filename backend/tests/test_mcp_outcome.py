@@ -41,6 +41,7 @@ _FLOW_PAYLOAD_SOURCES = {
     "register_strategy_design": _SRC_ROOT / "flow" / "authoring.py",
     "list_project_files": _SRC_ROOT / "flow" / "authoring.py",
     "read_project_file": _SRC_ROOT / "flow" / "authoring.py",
+    "read_project_file_snapshot": _SRC_ROOT / "flow" / "authoring.py",
     "write_project_file": _SRC_ROOT / "flow" / "authoring.py",
     "check_prior_attempts": _SRC_ROOT / "flow" / "authoring.py",
     "verify_compile": _SRC_ROOT / "flow" / "verification.py",
@@ -173,14 +174,39 @@ def _collect_emitted_statuses(
                 found |= _literal_status(assigned)
                 if not isinstance(assigned, ast.Call) or not isinstance(assigned.func, ast.Name):
                     continue
-                delegated = flow_functions.get(assigned.func.id)
-                if delegated is not None:
-                    delegated_names.add(assigned.func.id)
-                    found |= _returned_statuses(delegated)
+                target = assignments.get(assigned.func.id, assigned.func)
+                targets = (
+                    (target.body, target.orelse) if isinstance(target, ast.IfExp) else (target,)
+                )
+                for branch in targets:
+                    if not isinstance(branch, ast.Name):
+                        continue
+                    delegated = flow_functions.get(branch.id)
+                    if delegated is not None:
+                        delegated_names.add(branch.id)
+                        found |= _returned_statuses(delegated)
     return found, delegated_names
 
 
 class TestAstPayloadCoverageScope:
+    def test_conditional_reader_alias_covers_both_result_sources(self) -> None:
+        tree = ast.parse("""
+def handler():
+    reader = read_project_file_snapshot if include_sha256 else read_project_file
+    result = reader()
+    return _text_result(result)
+""")
+        sources = ast.parse("""
+def read_project_file():
+    return {"status": "ok"}
+def read_project_file_snapshot():
+    return {"status": "error"}
+""")
+        functions = {node.name: node for node in sources.body}
+        found, delegated = _collect_emitted_statuses((tree,), functions)
+        assert delegated == set(functions)
+        assert found == {"ok", "error"}
+
     def test_nested_scopes_do_not_contribute_assignments_or_return_statuses(self) -> None:
         tree = ast.parse(
             """

@@ -414,10 +414,34 @@ def test_profile_worker_rejects_unbound_observation_before_dataset_or_persistenc
     assert conn.execute("SELECT state FROM terminal_profile_operations").fetchone() == ("blocked",)
 
 
-def test_profile_worker_without_result_exhausts_original_deadline() -> None:
+def test_profile_worker_without_result_exhausts_original_deadline(monkeypatch) -> None:
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    expired = False
+    callbacks = []
+
+    class Timer:
+        def __init__(self, interval, callback):
+            assert interval == 0.02
+            self.callback = callback
+        def start(self): callbacks.append(self.callback)
+        def cancel(self): pass
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = base + timedelta(seconds=1 if expired else 0)
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
     class ProfileWorker(Owned):
         def stdout_snapshot(self): return ""
+        def poll_tree(self):
+            nonlocal expired
+            if callbacks and not expired:
+                expired = True  # Fire the original deadline only after owned launch and timer arm.
+                callbacks[0]()
 
+    monkeypatch.setattr(profile_probe, "datetime", Clock)
+    monkeypatch.setattr(profile_probe.threading, "Timer", Timer)
     worker = ProfileWorker()
     conn = db.connect(":memory:")
     with pytest.raises(CaptureBlocked, match="budget_seconds=0.02"):

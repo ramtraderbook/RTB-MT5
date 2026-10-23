@@ -150,6 +150,7 @@ def test_driver_rejects_stale_foreign_type_and_unbound_config_before_dispatch(mo
 def test_preflight_derives_every_reachable_selected_anchor_without_dispatch(monkeypatch):
     import rtb.orchestrator.preflight as preflight
     from rtb.optimization.profile_config import AutomaticProfileConfig
+    from rtb.storage import db
     from rtb.walkforward.config import WalkForwardConfig
 
     config = configuration(1)
@@ -179,14 +180,16 @@ def test_preflight_derives_every_reachable_selected_anchor_without_dispatch(monk
         return original(base, current)
 
     monkeypatch.setattr(preflight, "generate_perturbation_grid", record)
-    preflight.verify_robustness_config_usable(object(), candidate=native, configs=configs)
+    with db.connect(":memory:") as conn:
+        preflight.verify_robustness_config_usable(conn, candidate=native, configs=configs)
     assert {base["p00"] for base in observed} == {80, 90, 100, 110, 120}
     from rtb.orchestrator.errors import UnusableRobustnessConfigError
     configs.sensitivity = replace(oat, eligible_parameters=(
         EligibleParameter("p00", "int", 100, 0, 110),
     ))
-    with pytest.raises(UnusableRobustnessConfigError, match="legal bounds"):
-        preflight.verify_robustness_config_usable(object(), candidate=native, configs=configs)
+    with db.connect(":memory:") as conn:
+        with pytest.raises(UnusableRobustnessConfigError, match="legal bounds"):
+            preflight.verify_robustness_config_usable(conn, candidate=native, configs=configs)
 
 
 def test_driver_freezes_native_anchor_metadata_and_authenticates_point_resume(monkeypatch):
