@@ -150,4 +150,13 @@ describe("FinalResultsPage", () => {
     expect(row).toContain("0.75");
     expect(row).toContain("42");
   });
+  it("keeps each mobile metric label identical to its desktop column header", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue()), { status: 200 }));
+    renderPage("/final-results");
+    const row = await screen.findByRole("row", { name: /Design/ });
+    const headers = screen.getAllByRole("columnheader").slice(1).map((cell) => cell.textContent);
+    const labels = [...row.querySelectorAll("td")].map((cell) => cell.getAttribute("data-label"));
+    expect(labels).toEqual(headers);
+  });
+
 });
