@@ -61,6 +61,12 @@ Enabled ruin still requires the separate remaining-balance floor to equal 100 mi
 critical loss; this existing coupling is explained in the form, not silently defaulted.
 T3 instrument-cost stress, further report context, browser/live integration and
 whole-stage performance remain pending.
+T3 mapping (Log L38) found missing profit-currency and calculation/swap-mode facts.
+Same currency alone does not validate every point-to-cash formula. Triple-swap day
+is not a rollover cutoff, and current rates/modes are not historical evidence.
+The proposed native-facts plus sourced RUN-declaration design is not implemented.
+Pending user choice: require validated cost stress for new RUNs, or allow an
+explicit untested-cost mode. Do not silently choose either or invent coverage.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes
 or advertised minima do not establish stress ranges. LLM research can propose

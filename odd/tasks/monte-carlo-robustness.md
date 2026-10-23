@@ -114,7 +114,7 @@ If required cost coverage is unavailable, pause future RUN preparation with a co
 | ID | Decision needed before the affected implementation | Owner / boundary |
 | --- | --- | --- |
 | D1 | Units and bounded preparation policy resolved (S3/S6). Actual operational thresholds and adverse drawdown level are supplied by an approved profile before a RUN, not hardcoded during implementation | User owns operative risk; examples are not defaults and cannot be tuned against candidate outcomes |
-| D2 | Official/authorized source hierarchy and pause-on-missing-required-evidence policy resolved. Supported conversions, per-instrument range calibration and swap coverage remain to be implemented and evidenced | Agent researches within approved methods/bounds; no generic cost defaults or unsupported coverage claims |
+| D2 | Source hierarchy resolved. L38 maps missing native facts and conversion/coverage constraints. Pending user choice: mandatory validated cost stress for new RUNs versus an explicit untested-cost mode; ranges remain per RUN | No generic defaults; native capture changes and supported scope need bounded implementation/tests |
 | D3 | Minimal added metric set, percentile table levels, and stagnation unit or explicit deferral | Keep existing requested streak/expectancy priority; avoid a large SQX clone |
 | D4 | Representative input sizes and acceptable whole-stage latency/memory increase | Measure baseline first; no claim of unchanged duration without observations |
 | D5 | Compatibility/versioning and mapping of immutable campaign configuration to RUN snapshots | Reuse existing lifecycle; preserve old records/verdicts and never resimulate old evidence on GET |
@@ -138,7 +138,7 @@ Screenshot observations: trades MC uses 1,000 simulations, Exact reorder and 10%
 
 ### Verification required for future implementation
 
-Use RED -> GREEN -> REFACTOR for deterministic behavior changes. Keep regression tests and explanatory docs with each behavior unit. No tests below have been run for this planning-only task.
+Use RED -> GREEN -> REFACTOR for deterministic behavior changes. Keep regression tests and explanatory docs with each behavior unit. This was the original planning checklist; completed implementation proof and remaining gaps are recorded in the Log.
 
 | Check | Required observation |
 | --- | --- |
@@ -169,7 +169,7 @@ Existing command forms to refine after D1-D6; do not provision dependencies or r
 - **T2a | S3/S4/S6 | Route: exact PI writer | Status: verified locally including native-capital correction L35 | Commit: 6011d1ac; correction in T2b unit** — Declared policy/gate/recall and native capital integration verified; preserve legacy serialization/resume.
 - **T2b | S6 | Route: exact PI writer after T2a | Status: backend verified; form covered by T2c | Commit: 79ef1db6 (backend)** — Require policy before new evaluation, including old never-started campaigns without limits; preserve authorized in-flight work/history. Backend proof L34-L35.
 - **T2c | S3/S6 | Route: exact PI writer, user-selected orchestration | Status: verified locally L37 | Commit: 62875503** ? Expose explicit risk policy in guided creation, backend metadata and payload round-trip; no operational defaults. Risk3, tests and independent verification required.
-- **T3 | S1-S2 | Route: exact PI coordinated writer after policy/surface approval | Status: not started | Commit: none** — Implement validated per-instrument incremental cost stress, frozen provenance, and accounting tests.
+- **T3 | S1-S2 | Route: exact PI coordinated writer after policy/surface approval | Status: read-only mapping complete L38; cost requirement decision pending | Commit: none** — Implement validated per-instrument incremental cost stress, frozen provenance, and accounting tests.
 - **T4 | S4 | Route: exact PI coordinated writer after policy/surface approval | Status: in progress; T4.1 implemented, remaining metrics/persistence work pending | Commit: none** — Complete bounded summaries, immutable evidence/versioning, and the actual static/generated reports with compatibility/UI tests.
 - **T4.1 | S4 | Route: exact PI writer, explicitly selected by user | Status: implemented; offline and independent checks passed; integrated proof pending | Commit: 41a9ebb7** — Persisted trade-risk summaries are visible in the static report, with strict currency provenance. Default gate, real-browser and performance checks remain outside this verified slice.
 - **T5 | S1-S5 | Route: parent checks; independent verification only for named high-risk changes | Status: in progress; T4.1 offline/independent checks passed, whole-feature proof pending | Commit: none** — Verify complete behavior, historical compatibility, holdout isolation and runtime; present remaining gaps before delivery.
@@ -202,7 +202,7 @@ Primero responde mi pregunta y luego crea el doc.
 
 ### L4 — Preparation evidence, 2026-10-22
 
-Answer preceded writes: design owns rules; each RUN freezes concrete settings. Created isolated monte-carlo-robustness-design at main/origin main f17e06c1, branch ramtraderbook/monte-carlo-robustness-design, under C:/Users/Administrator/orca/workspaces/RTB-MT5. Skipped setup; no PI/source/data/service/test/commit/publication action. Existing workspaces preserved. Single-file mirror odd/monte-carlo-robustness/tasks, observation12915, verified.
+Design owns rules; each RUN freezes values. Created isolated monte-carlo-robustness-design from f17e06c1; setup skipped, no source/live/publication actions. Mirror12915 verified; existing workspaces preserved.
 
 ### L5 — Planning verification, 2026-10-22
 
@@ -274,10 +274,10 @@ S2/S3/S6 and D1/D2 retain this authority; memory13051 saved it. Exact PI owns im
 
 ### L14 — Canonical compatibility map and T2a boundary, 2026-10-23
 
-PI read-only map succeeded and was retained. Parent confirmed missing deposits fall back to config.starting_balance (10000), not evidenced capital. Preserve absent-policy canonical JSON AND actual mission digests: global exclude_none changes unrelated fields. T2a implements S3 declared inclusive limits, P10 and separate ruin units; mandatory preparation remains T2b. Risk1/3 requires independent verification. RDD OFF; main interpreter works with isolated PYTHONPATH. No operational defaults selected.
+PI map: missing deposits fell back to config10000; not evidenced capital. Preserve absent-policy JSON AND mission digest; global exclude_none is unsafe. T2a optional policy, T2b mandatory preparation. Risk1/3; RDD OFF; main interpreter with worktree PYTHONPATH, no defaults.
 ### L15 — T2a implementation evidence (partial), 2026-10-23
 
-PI task_d89ef338ceb3 / ctx_cd2fd11339e2 added optional policy. RED collection then7gate/report failures; focused GREEN511. Legacy canonical config/engine/visualization/loader/schema/digest/views matched base. Extra consumers:1of346 failed API/dataclass parity (base passes); mission absent-policy exclusion and report labels/P90 note also needed correction. Scope question msg_4c1fa649eac0 was pending then, resolved L16-L18. Diff598+/17- plus298-line test; rollback backend slice and its docs. Scratch:%TEMP%/t2a-scratch,t2a-diff-IIyE. Risk1/3 proof follows L19-L21. Duplicate historical detail condensed L23; no user quotes removed.
+PI task_d89ef338ceb3/ctx_cd2fd11339e2: optional policy RED7, GREEN511; legacy serialization/engine/mission/views matched base. Extra consumers1/346 failed API parity; mission/report fixes required (L16-L18). Diff598+/17- plus298-line test; rollback backend slice/docs. Scratch:%TEMP%/t2a-scratch,t2a-diff-IIyE retained. Risk1/3; later proof L19-L21.
 
 ### L16 — Report authorization and reproduced API blocker, 2026-10-23
 
@@ -285,7 +285,7 @@ User approval (verbatim):
 
 autorizo: 1. approve-both — Autorizar ambos archivos para mantener coherencia entre cálculo e inform
 
-Reporting paths authorized. One reply to msg_4c1fa649eac0 returned dispatch_inactive after failed ctx_cd2fd11339e2; not delivered/retried. Closed question msg_c39d57692e45 processed, delivery_05f6d475d403 acknowledged, PI retained. Parent reproduced API parity:1failed/5passed,1.45s, correct worktree imports; risk_policy missing. Scratch:%TEMP%/mc-t2a-confirm-87bb9d359c7d48bcb61c1257d1bd7026, no cleanup. API model/test surfaces awaited approve-api-and-test versus record-as-gap, resolved L17. Mission fix must omit ONLY absent policy. Explicit retry required, not closed-question reply. RDD OFF; no deployment. Duplicate operational detail condensed L24; user quote preserved.
+Report paths approved. Reply to closed dispatch refused; PI retained, no retry claimed. Parent API parity RED:1failed/5passed/1.45s (missing risk_policy). Scratch:%TEMP%/mc-t2a-confirm-87bb9d359c7d48bcb61c1257d1bd7026 retained. L17 authorizes API fix and retry; mission omission must affect only absent policy.
 
 ### L17 — API correction authorized, 2026-10-23
 
@@ -293,7 +293,7 @@ User (verbatim):
 
 autorizado: 1. approve-api-and-test — Autorizar ambos archivos y corregir la incompatibilidad. Recomendado.
 
-Both API paths are now authorized in addition to the earlier report paths. Retry the failed T2a task on the same exact PI session, fixing the API drift, real mission digest compatibility, and report copy in one bounded batch. Parent already reproduced RED (L16). No additional numeric risk choice, deployment or commit is authorized. Independent checks remain required. L8 duplicate historical operational detail was condensed for a complete bounded memory mirror; original user quotes remain unchanged.
+Both API paths approved. Retry exact PI for API/mission/report fixes; RED L16 and independent verification required. No operational risk/deployment/commit authority added.
 ### L18 ? T2a correction retry evidence, 2026-10-23
 
 PI task_d89ef338ceb3/ctx_62c63b16ec50: strict optional API policy, absent-only mission omission, separate policy report copy. RED4fail/174pass; GREEN118API/report,606focused,268consumers; ruff/diff clean. Real mission preview/payload, legacy HTML, canonical/engine/loader/schema outputs matched base. L15 API regression fixed; recall fixed later L20-L21. Scratch: %TEMP%/t2a-scratch,t2a-diff-IIyE,t2a-r2-diff-hFsY. Risk1/3.
@@ -321,13 +321,11 @@ Approves feature-branch-chain local work-unit commits, keeping main unchanged un
 
 ### L23 — Coherent core-policy delivery and remaining admission boundary, 2026-10-23
 
-PI readiness map succeeded and was retained. T2a's codec, gate, API/mission compatibility and report/recall are one behavior: splitting would ignore or misreport declared policy. Tests/docs stay together despite the advisory400-line heuristic; no PR size exception inferred. Rollback removes only optional policy. Unchanged bytes retain L18-L21 proof; RDD OFF.
-
-T2b mapped creation, mission preview and pre-capture/drive seams; legacy admission awaited L25. T3 still needs sourced swap units/mode, conversion and calibrated ranges. Planning commit04d55af1; display commit41a9ebb7. No live operations/publication.
+Verified T2a codec/gate/API/mission/report/recall form one coherent unit despite the advisory400-line heuristic; no PR exception. Rollback removes optional policy. Proof L18-L21 unchanged; RDD OFF. T2b admission awaited L25; T3 conversion/ranges pending. Planning04d55af1, display41a9ebb7; no live/publication work.
 
 ### L24 — Local delivery checkpoint, 2026-10-23
 
-T2a commit6011d1ac2323f998ce10999b73943681c12db2c3:26files1352+/30-, proof L18-L21 unchanged. Parent verified campaign_creation.py:185-235 and driver.py:5490-5524: creation freezes config; drive verifies the pin. Pin is not execution evidence. Proposed recreating never-started no-policy campaigns, preserving history/authorized work; approved L25. T3/browser/performance remain pending; no thresholds/live work/publication.
+T2a commit6011d1ac2323f998ce10999b73943681c12db2c3:26files1352+/30-, proof L18-L21. Parent confirmed creation freezes config and drive verifies pin; pin alone is not execution. L25 approves legacy handling. T3/browser/performance pending.
 
 ### L25 — Approve legacy admission; delegation unavailable, 2026-10-23
 
@@ -349,7 +347,7 @@ Live identity confirmed. worker-start refused recognition; documented manual dis
 
 ### L27 — Bound T2b backend admission, 2026-10-23
 
-PI mapped S3/S6; parent checked admission.py:128-182 and mission authorization/schema. AUTHORIZED mission binding counts as already-authorized work even before first drive; pin alone does not. Shared SELECT-only evidence: post-authoring evaluation transitions, drive/staged jobs including queued, mission bindings. No migration/date cutoff/pin rewrite. Gate new creation, mission preview, doctor before capture, admission before job insert, direct driver before writes/dispatch. Reuse canonical validation, preserve legacy replay/recall. Form separate. Risk1/3; RED/GREEN and independent proof required.
+Mapped S3/S6 admission before writes: creation, mission, doctor, jobs and direct driver. SELECT-only authorization evidence: post-authoring transitions, drive/staged jobs (including queued), mission bindings; pin alone insufficient. Parent checked admission.py:128-182 and mission/schema. No migration/date cutoff/pin rewrite. Canonical validation/replay preserved; form separate. Risk1/3, RED/GREEN and independent proof required.
 
 ### L28 — Driver fixture boundary pending, 2026-10-23
 
@@ -399,9 +397,17 @@ Parent:previously failing production test1pass/exit0/4.25s; layering2pass/exit0/
 
 ### L36 ? Backend commit and form mapping, 2026-10-23
 
-Commit79ef1db6e6a5caf6e8e049261f3c8cc5bbc7196c:21files,1029+/121-. PI task0dc9afe5f9da/ctx490afb7e2b17 removed only the new-test EOF blank; parent checked before commit. Map: raw JSON accepts policy, guided descriptors excluded it and nullable serialization omitted required nulls. Parent confirmed version1 is format metadata, not risk. T2c scope: schema/form/types/tests/docs, blank risk inputs and explicit ruin choice; no defaults/costs/dependencies/live work.
+Commit79ef1db6e6a5caf6e8e049261f3c8cc5bbc7196c:21files1029+/121-. PI task0dc9afe5f9da/ctx490afb7e2b17 removed only redundant test EOF blank; parent checked. T2c map: raw JSON accepted policy, guided metadata omitted it and required nulls. Format version1 is metadata, not risk. Blank inputs/explicit ruin, no defaults.
 
 ### L37 ? Guided-policy implementation and verification, 2026-10-23
 
 PI task_c8c029039813/ctx_6127440feaa8: nested descriptors/fixed version/DD choices, blank inputs, explicit ruin, raw-overwrite notice. RED backend3/frontend5; GREEN backend189, frontend52, full frontend1237/7skip; tsc/oxlint/ruff/diff clean.
 Independent mc_t41_verify:52frontend/153backend plus actual-metadata DOM->API probe passed; complete enabled/disabled policies201, incomplete/invalid422 with unchanged DB hashes. Nonpolicy descriptors, optional/collection payloads and raw JSON match79ef1db6. Parent52pass/exit0/30.92s. Scratch:%TEMP%/t2c-98uD,t2c-independent-z7vc9wj9,t2c-independent-location.txt,mc-t2c-parent-078b38ec7649473fabe8a87b12449155 retained. No blockers. Advisory: enabled ruin needs outer remaining floor=100-critical loss; baseline and candidate agree, fieldset explains it. No live/browser/timing proof. Rollback: metadata/form/types/tests and associated docs only. Risk3; RDD OFF; no native approval claimed.
+
+### L38 — Cost-evidence readiness and pending requirement, 2026-10-23
+
+Exact PI read-only task_db4d740fd899/ctx_a90040a5c520 plus clarification task_f9a267dfe8ab/ctx_8b7054acf339 completed at a3a2a4ca; retained/ACKed, no reclaimable workers or source edits. Parent confirmed profile_probe.py:579-595 omits profit currency and calculation/swap modes. Paired trades retain volume, timing and swap cash; engine currently collapses attributes to PnL.
+
+Proposed hybrid: capture available native facts during future authorized profile preparation; freeze sourced per-RUN stress ranges/assumptions separately. No live capture or operational values chosen. Linear point-to-cash spread conversion needs a supported calculation mode and evidenced currency conversion. Reopening swap can be embedded in prices. A triple-swap weekday is not a rollover hour; different-date checks alone miss same-date cutoffs. Current rates/modes are not historical evidence. Do not claim full coverage from those shortcuts or charge baseline costs twice. Primary references: [symbol properties](https://www.mql5.com/en/docs/constants/environment_state/marketinfoconstants), [current-market profit calculation](https://www.mql5.com/en/docs/trading/ordercalcprofit).
+
+Pending product choice: require validated cost stress for every new RUN (pause on incomplete/unsupported evidence), or permit an explicit untested-cost mode. Recommendation: mandatory for new RUNs; history unchanged. T3 implementation, broader reports, browser and timing remain pending. Older nonverbatim operational repetition condensed; user quotes preserved.
