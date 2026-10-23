@@ -1016,7 +1016,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="card-verdict">${badge(item.verdict)}</div>
       <div class="card-middle"><div><span class="metric-label">Beneficio neto · OOS final</span><p class="metric">${money(metrics.total_net_profit, runCurrency(item))}</p></div>
         <div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
-      <dl class="card-stats"><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, runCurrency(item))}</small></dd></div><div><dt>Operaciones según MT5</dt><dd>${number(metrics.total_trades)}</dd></div></dl>
+      <dl class="card-stats"><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, runCurrency(item))}</small></dd></div><div><dt>Operaciones abiertas</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div></dl>
       <div class="card-bottom"><span>OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>
       ${rawDisclosure("Identidad de la evaluación", { strategy_id: item.strategy_id, candidate_id: item.candidate_id, source: item.source })}
     </article>`;
@@ -1073,7 +1073,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     ["net_profit", "Beneficio neto"],
     ["profit_factor", "Factor de beneficio"],
     ["max_drawdown_percent", "DD del evento de DD monetario máximo"],
-    ["completed_trade_count", "Ciclos completos"],
+    ["opened_operation_count", "Operaciones abiertas"],
     ["max_stagnation_days", "Estancamiento"],
     ["expected_payoff", "Resultado medio"],
     ["win_rate_percent", "Acierto por deal de cierre"],
@@ -1147,27 +1147,32 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const supportingMetric = (metric) => ({
     ...metric, field: metric.identifier, population: metric.count_basis,
   });
-  const operationMetric = (run, phase) => {
-    const metric = admittedGroups(run, phase).flatMap((group) => group.metrics || [])
-      .find((item) => item.identifier === "completed_trade_count" && item.basis === "completed_round_trip" && item.source === "rtb_derived");
-    if (metric) return supportingMetric(metric);
-    const reported = isHistorical(run) && run?.authentication?.status === "recorded_only"
-      ? admittedSummary(run, phase)?.values?.find((item) => item.field === "trade_count"
-        && item.status === "available" && item.unit === "count"
-        && item.population === "closing_deal_rows" && item.count_basis === "closing_deal_rows"
-        && Number.isSafeInteger(item.value) && item.value >= 0)
-      : null;
-    return reported ? { ...reported, reportedClosingDeals: true } : {
-      field: "completed_trade_count", status: "unavailable", value: null,
-      reason: "El informe no documenta ciclos completos de apertura a cierre.",
-    };
+  const undocumentedOpening = () => ({
+    field: "opened_operation_count", status: "unavailable", value: null, unit: "count",
+    reason: "No documentado: falta evidencia de aperturas de esta ejecución.",
+  });
+  const publishedOpening = (count, role, candidateId, runIdentity = null) => {
+    if (count?.status !== "available" || count.count_basis !== "opening_position_lifecycles"
+      || count.role !== role || !Number.isSafeInteger(count.value) || count.value < 0
+      || typeof count.candidate_id !== "string" || !count.candidate_id
+      || (candidateId && count.candidate_id !== candidateId)
+      || typeof count.run_identity !== "string" || !count.run_identity
+      || (runIdentity && count.run_identity !== runIdentity)) return undocumentedOpening();
+    return { ...count, field: "opened_operation_count", unit: "count" };
   };
+  const operationMetric = (run, phase) => {
+    const historical = isHistorical(run);
+    const role = historical ? (run.kind === "historical_reported_is" ? "initial_is" : "final_oos")
+      : snapshotExpectedRole(phase);
+    if (!historical && !snapshotAdmission(phase, run).accepted) return undocumentedOpening();
+    return publishedOpening(run?.opened_operations, role,
+      run?.snapshot?.identity?.candidate_id || run?.identity?.candidate_id || run?.candidate_id,
+      historical ? null : run?.snapshot?.identity?.run_identity);
+  };
+  const openingDisplay = (item) => item.status === "available" ? number(item.value) : "No documentado";
 
   function phaseTradeCount(run, phase) {
-    const count = operationMetric(run, phase);
-    if (count.status === "available" && !count.reportedClosingDeals) return `Ciclos completos: <strong>${number(count.value)}</strong>`;
-    if (count.reportedClosingDeals) return `Deals de cierre informados: <strong>${number(count.value)}</strong>`;
-    return `Operaciones según MT5: <strong>${number(run.metrics?.total_trades)}</strong>`;
+    return `Operaciones abiertas: <strong>${openingDisplay(operationMetric(run, phase))}</strong>`;
   }
 
   function primarySummaryCards(run, title, phase) {
@@ -1175,17 +1180,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     if (!summary?.available) return "";
     const values = new Map((summary.values || []).map((item) => [item.field, item]));
     const cards = PRIMARY_SUMMARY_FIELDS.map(([field, label]) => {
-      const item = field === "completed_trade_count" ? operationMetric(run, phase) : values.get(field);
+      const item = field === "opened_operation_count" ? operationMetric(run, phase) : values.get(field);
       if (!item) return "";
-      const qualifier = field === "return_to_max_drawdown" && item.status === "available"
-        ? "Beneficio neto / DD monetario máximo del balance; no anualizado."
-        : item.reportedClosingDeals
-          ? "Conteo del informe: cierres contabilizados."
-          : field === "completed_trade_count" && item.status !== "available"
-            ? "No documentado: los deals de cierre no prueban ciclos completos."
-            : summaryQualifier(item);
-      const display = field === "completed_trade_count" && item.status !== "available" ? "No documentado" : summaryDisplay(item);
-      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(item.reportedClosingDeals ? "trade_count" : field)}"><dt>${escape(item.reportedClosingDeals ? "Deals de cierre informados" : label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small></dd></div>`;
+      const qualifier = field === "opened_operation_count"
+        ? (item.status === "available" ? "Una por apertura de posición; los cierres parciales no suman." : item.reason)
+        : field === "return_to_max_drawdown" && item.status === "available"
+          ? "Beneficio neto / DD monetario máximo del balance; no anualizado."
+          : summaryQualifier(item);
+      const display = field === "opened_operation_count" ? openingDisplay(item) : summaryDisplay(item);
+      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small></dd></div>`;
     }).filter(Boolean).join("");
     return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h3>Resumen principal · ${escape(title)}</h3></div><dl class="summary-cards">${cards}</dl></section>` : "";
   }
@@ -1252,12 +1255,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const curves = runs.filter(([, run]) => hasCurve(run));
     const separate = curves.length === 2 && (!comparableCurveUnits(curves[0][1], curves[1][1]) ||
       curves.every(([, run]) => Number.isFinite(run.capital?.initial)) && curves[0][1].capital.initial !== curves[1][1].capital.initial);
-    return `<section id="resultado" class="result-view"><p class="selected-context">Cada ejecución conserva su propio capital, fechas y drawdown. No existe una estadística global de cuenta ni una cuenta continua. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.</p><div class="comparison-cards">${runs.map(([title, run]) => run?.available ? `<section class="comparison-card"><div><strong>${escape(title)}</strong><span>${escape(windowText(runWindow(run)))}</span></div>${definitionList([["Neto", historicalAmount(run, run.metrics?.total_net_profit)], ["DD máximo", historicalAmount(run, run.metrics?.max_drawdown)], ["Operaciones según MT5", number(run.metrics?.total_trades)], [capitalLabel(run, true), historicalAmount(run, run.capital?.initial)]], "comparison-metrics")}</section>` : `<section class="comparison-card"><strong>${escape(title)}</strong><p class="unavailable">Sin ejecución vinculada disponible.</p></section>`).join("")}</div><section class="panel chart-panel"><div class="panel-heading"><div><h2>${curves.length === 2 ? "Balance IS y OOS" : curves.length === 1 ? "Una curva documentada" : "Sin curvas vinculadas"}</h2><p>${curves.length === 2 ? (separate ? "Capitales, divisas o relojes no comparables: cada panel conserva su escala monetaria y su ventana." : "Curvas separadas sobre el mismo calendario; no forman una cuenta continua.") : curves.length === 1 ? "Solo se muestra la serie disponible; no se reconstruye la fase ausente." : "Se conservan las métricas disponibles; no se fabrica una curva combinada."}</p></div></div>${curves.length ? `<div class="chart-legend">${curves.map(([title, run]) => `<span><i class="legend-line ${run === payload.final_oos ? "oos" : ""}"></i>${escape(title)} · ${escape(amountUnit(run))}</span>`).join("")}</div>` : ""}<div class="combined-chart-host">${separate ? curves.map(([title],i) => `<section class="independent-chart"><h3>${escape(title)}</h3><div class="combined-run-chart-host" data-run-index="${i}"></div></section>`).join("") : ""}${!curves.length ? '<p class="unavailable">No hay muestras vinculadas; no se fabrica una curva combinada.</p>' : ""}</div>${curves.length === 2 && !separate ? '<p class="chart-note">Las líneas base indican la referencia de cada prueba, no una transferencia de capital ni un salto de una cuenta. El marcador vertical identifica el inicio del OOS.</p>' : ""}</section>${comparisonSectionHtml(payload, { left: runs[0][0], right: runs[1][0] })}</section>`;
+    return `<section id="resultado" class="result-view"><p class="selected-context">Cada ejecución conserva su propio capital, fechas y drawdown. No existe una estadística global de cuenta ni una cuenta continua. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.</p><div class="comparison-cards">${runs.map(([title, run], index) => run?.available ? `<section class="comparison-card"><div><strong>${escape(title)}</strong><span>${escape(windowText(runWindow(run)))}</span></div>${definitionList([["Neto", historicalAmount(run, run.metrics?.total_net_profit)], ["DD máximo", historicalAmount(run, run.metrics?.max_drawdown)], ["Operaciones abiertas", openingDisplay(operationMetric(run, index === 0 ? "selected-is" : "final-oos"))], [capitalLabel(run, true), historicalAmount(run, run.capital?.initial)]], "comparison-metrics")}</section>` : `<section class="comparison-card"><strong>${escape(title)}</strong><p class="unavailable">Sin ejecución vinculada disponible.</p></section>`).join("")}</div><section class="panel chart-panel"><div class="panel-heading"><div><h2>${curves.length === 2 ? "Balance IS y OOS" : curves.length === 1 ? "Una curva documentada" : "Sin curvas vinculadas"}</h2><p>${curves.length === 2 ? (separate ? "Capitales, divisas o relojes no comparables: cada panel conserva su escala monetaria y su ventana." : "Curvas separadas sobre el mismo calendario; no forman una cuenta continua.") : curves.length === 1 ? "Solo se muestra la serie disponible; no se reconstruye la fase ausente." : "Se conservan las métricas disponibles; no se fabrica una curva combinada."}</p></div></div>${curves.length ? `<div class="chart-legend">${curves.map(([title, run]) => `<span><i class="legend-line ${run === payload.final_oos ? "oos" : ""}"></i>${escape(title)} · ${escape(amountUnit(run))}</span>`).join("")}</div>` : ""}<div class="combined-chart-host">${separate ? curves.map(([title],i) => `<section class="independent-chart"><h3>${escape(title)}</h3><div class="combined-run-chart-host" data-run-index="${i}"></div></section>`).join("") : ""}${!curves.length ? '<p class="unavailable">No hay muestras vinculadas; no se fabrica una curva combinada.</p>' : ""}</div>${curves.length === 2 && !separate ? '<p class="chart-note">Las líneas base indican la referencia de cada prueba, no una transferencia de capital ni un salto de una cuenta. El marcador vertical identifica el inicio del OOS.</p>' : ""}</section>${comparisonSectionHtml(payload, { left: runs[0][0], right: runs[1][0] })}</section>`;
   }
 
-  function recordedSummary(summary) {
+  function recordedSummary(summary, run) {
     const metrics = summary?.metrics || {};
-    return `<section class="panel recorded-summary"><p class="kicker">Resumen final registrado</p><h2>Resultado económico persistido</h2><p>Estos datos provienen de la evaluación final completa. No son evidencia de ejecución autenticada ni sustituyen una curva.</p>${definitionList([["Veredicto", summary?.verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"], ["Finalización", summary?.completion === "complete" ? "Completa" : summary?.completion], ["Integridad", summary?.evidence_integrity === "verified" ? "Verificada" : summary?.evidence_integrity], ["Fecha registrada", humanDate(summary?.recorded_at_utc)], ["Beneficio neto", money(metrics.total_net_profit)], ["Beneficio / DD monetario máx.", number(metrics.return_to_max_drawdown, " ×")], ["DD monetario máximo", money(metrics.max_drawdown)], ["DD del evento de DD monetario máximo (%)", number(metrics.max_drawdown_percent, " %")], ["Factor de beneficio", number(metrics.profit_factor)], ["Operaciones según MT5", number(metrics.total_trades)]], "technical-list")}</section>`;
+    return `<section class="panel recorded-summary"><p class="kicker">Resumen final registrado</p><h2>Resultado económico persistido</h2><p>Estos datos provienen de la evaluación final completa. No son evidencia de ejecución autenticada ni sustituyen una curva.</p>${definitionList([["Veredicto", summary?.verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"], ["Finalización", summary?.completion === "complete" ? "Completa" : summary?.completion], ["Integridad", summary?.evidence_integrity === "verified" ? "Verificada" : summary?.evidence_integrity], ["Fecha registrada", humanDate(summary?.recorded_at_utc)], ["Beneficio neto", money(metrics.total_net_profit)], ["Beneficio / DD monetario máx.", number(metrics.return_to_max_drawdown, " ×")], ["DD monetario máximo", money(metrics.max_drawdown)], ["DD del evento de DD monetario máximo (%)", number(metrics.max_drawdown_percent, " %")], ["Factor de beneficio", number(metrics.profit_factor)], ["Operaciones abiertas", openingDisplay(operationMetric(run, "final-oos"))]], "technical-list")}</section>`;
   }
 
   function phaseCard(phase, title, run) {
@@ -1334,7 +1337,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="selector" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [])}
-      <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
+      <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: host.dataset.phase === "final-oos" ? "oos" : "is" })); });
     const show = (view) => {

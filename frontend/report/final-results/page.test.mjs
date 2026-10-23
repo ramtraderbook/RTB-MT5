@@ -158,7 +158,7 @@ describe("final-results routes and chart inspection", () => {
       expect(notice.textContent).toContain("Resultados del archivo nativo verificado");
       expect(notice.querySelector("details").open).toBe(false);
       expect(notice.querySelector("details").textContent).toContain("no_authenticated_attempt_binding_for_this_role");
-      expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("No documentado");
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count']").textContent).toContain("No documentado");
     });
   });
   it.each(["approved", "rejected"])("renders all evidenced archive fields without duplicate native counts for %s", async (verdict) => {
@@ -233,11 +233,11 @@ describe("final-results routes and chart inspection", () => {
       expect(historicalNotice.querySelector("a").getAttribute("href")).toBe("#historical-oos-panel");
       expect(document.querySelector("#historical-oos-panel").getAttribute("tabindex")).toBe("-1");
       expect(document.querySelectorAll("#historical-oos-panel .summary-card").length).toBeGreaterThan(0);
-      const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
-      expect(historicalOperations.querySelector("dt").textContent).toBe("Deals de cierre informados");
-      expect(historicalOperations.dataset.summaryField).toBe("trade_count");
-      expect(historicalOperations.querySelector("dd span").textContent).toBe("75");
-      expect(historicalOperations.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
+      expect(historicalOperations.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(historicalOperations.dataset.summaryField).toBe("opened_operation_count");
+      expect(historicalOperations.querySelector("dd span").textContent).toBe("No documentado");
+      expect(historicalOperations.querySelector("dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
       expect(document.querySelector("#historical-oos-panel [data-summary-table-field='trade_count']").textContent).toContain("75");
       expect(document.querySelector("#historical-oos-panel [data-summary-field='return_to_max_drawdown']").textContent).toContain("4,25 ×");
       expect([...document.querySelectorAll("#historical-oos-panel .summary-table-group")].map((group) => group.querySelector("h3").textContent)).toEqual(["Rentabilidad", "Riesgo", "Operaciones y duración"]);
@@ -255,9 +255,9 @@ describe("final-results routes and chart inspection", () => {
       expect(focusTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview").textContent).toContain("3.046,61");
-      expect(document.querySelector("#runview [data-summary-field='trade_count'] dt").textContent).toBe("Deals de cierre informados");
-      expect(document.querySelector("#runview [data-summary-field='trade_count'] dd span").textContent).toBe("165");
-      expect(document.querySelector("#runview [data-summary-field='trade_count'] dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dt").textContent).toBe("Operaciones abiertas");
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd span").textContent).toBe("No documentado");
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
       expect(payload.historical_reported_is.balance.samples).toHaveLength(166);
       expect(document.querySelector("#runview .historical-run-card")).toBeNull();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
@@ -399,7 +399,7 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
-  it("keeps two archived partial closing deals as rows, not two completed cycles", async () => {
+  it("does not infer openings from archived partial closing rows", async () => {
     const payload = structuredClone(capturedApiDto());
     const historical = payload.historical_reported_oos;
     const closingRows = historical.documented_metrics.summary.values.find((item) => item.field === "trade_count");
@@ -408,9 +408,9 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#historical-oos-panel .primary-summary")).not.toBeNull());
-      const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
-      expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
-      expect(card.querySelector("dd span").textContent).toBe("2");
+      const card = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
+      expect(card.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(card.querySelector("dd span").textContent).toBe("No documentado");
       expect(document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']")).toBeNull();
       expect(document.querySelector("#historical-oos-panel .phase-trades")).toBeNull();
     });
@@ -448,10 +448,10 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
-      const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
-      expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
-      expect(card.querySelector("dd span").textContent).toBe("75");
-      expect(card.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      const card = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
+      expect(card.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(card.querySelector("dd span").textContent).toBe("No documentado");
+      expect(card.querySelector("dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
       const historicalPanel = document.querySelector("#historical-oos-panel");
       const primarySummary = historicalPanel.querySelector(".primary-summary");
       const primaryCurve = historicalPanel.querySelector(".historical-run-chart-host");
@@ -477,7 +477,7 @@ describe("final-results routes and chart inspection", () => {
       // belongs to the separate mock -- which the page states in its own visible terms, since
       // the simulated run's currency is the mock token and never a real one.
       expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
-      expect(document.querySelector("#historical-oos-panel [data-summary-field='trade_count'] dd span").textContent).toBe("75");
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count'] dd span").textContent).toBe("No documentado");
       const registeredContext = document.querySelector("#resultado > .selected-context");
       expect(registeredContext.textContent).toContain("MOCKCUR");
       expect(registeredContext.textContent).not.toContain("XAUUSD");
@@ -559,6 +559,59 @@ describe("final-results routes and chart inspection", () => {
   /* The page must announce its own waits: the live region is the only thing that
    * tells a reader a slow request is in flight, and every branch has to settle it
    * again. These drive the real page module against the real shell. */
+
+
+describe("evidenced position-opening headlines", () => {
+  const count = (value, role, candidate_id) => ({ status: "available", value, role, candidate_id,
+    run_identity: "synthetic-opening-run", count_basis: "opening_position_lifecycles" });
+
+  it.each([3, null])("shows catalogue openings %s without relabelling 75 MT5 trades", async (value) => {
+    const catalogue = { ...EMPTY_CATALOGUE, total: 1, counters: { total: 1, approved: 0, rejected: 1 },
+      items: [{ candidate_id: "synthetic", strategy_id: "Synthetic opening test", symbol: "XAUUSD", timeframe: "H4",
+        verdict: "rejected", metrics: { total_trades: 75 },
+        opened_operations: value === null ? undefined : count(value, "final_oos", "synthetic") }] };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(catalogue)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelector(".card-stats")).not.toBeNull());
+      const row = [...document.querySelectorAll(".card-stats > div")].find((el) => el.querySelector("dt").textContent === "Operaciones abiertas");
+      expect(row).not.toBeUndefined();
+      expect(row.querySelector("dd").textContent).toBe(value === null ? "No documentado" : "3");
+    });
+  });
+
+  it("keeps native and historical opening counts separate in summaries, phases and comparison", async () => {
+    const payload = structuredClone(capturedApiDto());
+    for (const [key, role, value, id] of [["exploratory_is", "initial_is", 109, 1],
+      ["selected_model4_is", "selected_is", 127, 2], ["final_oos", "final_oos", 10, 3]]) {
+      const run = mockRecordedRun(role, id, 100);
+      run.snapshot = roleFixture(role, 100);
+      run.snapshot.identity.candidate_id = payload.candidate_id;
+      run.opened_operations = { ...count(value, role, payload.candidate_id), run_identity: run.snapshot.identity.run_identity };
+      run.snapshot.groups.find((group) => group.key === "trades").metrics.find((metric) => metric.identifier === "completed_trade_count").value = value;
+      payload[key] = run;
+    }
+    payload.selected_is = payload.selected_model4_is;
+    payload.historical_reported_oos.opened_operations = count(3, "final_oos", payload.candidate_id);
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      expect(document.querySelector("#runview .result-view > .primary-summary [data-summary-field='opened_operation_count'] dd span").textContent).toBe("10");
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count'] dd span").textContent).toBe("3");
+      for (const [phase, value] of [["exploratory-is", "109"], ["selected-is", "127"], ["final-oos", "10"]]) {
+        expect(document.querySelector(`[data-phase='${phase}'] .phase-trades`).textContent).toBe(`Operaciones abiertas: ${value}`);
+      }
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd span").textContent).toBe("127");
+      document.querySelector("[data-view='combined']").click();
+      const values = [...document.querySelectorAll(".comparison-card .comparison-metrics > div")]
+        .filter((row) => row.querySelector("dt").textContent === "Operaciones abiertas")
+        .map((row) => row.querySelector("dd").textContent);
+      expect(values).toEqual(["127", "10"]);
+      expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
+    });
+  });
+});
+
   const EMPTY_CATALOGUE = { items: [], total: 0, groups: [], counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [] };
   // A detail payload built on the REAL source contract `sourceLabel()` reads
   // (presentation.mjs:21-26): the object carries the id `page.js:953-954` passes to it,
@@ -604,8 +657,11 @@ describe("final-results routes and chart inspection", () => {
     () => {
       const run = { available: true, label: "OOS final", metrics: { total_net_profit: 100, max_drawdown: 90, max_drawdown_percent: 9, total_trades: 2, final_balance: 1100 }, capital: { initial: 1000 },
         balance: { available: true, samples: [{ time_utc: "2024-01-01T10:00:00", balance: 1000, drawdown: 0 }, { time_utc: "2024-01-02T10:00:00", balance: 1100, drawdown: -90 }] }, snapshot: roleFixture("final_oos", 100) };
+      run.opened_operations = { status: "available", value: 1, role: "final_oos",
+        candidate_id: run.snapshot.identity.candidate_id, run_identity: run.snapshot.identity.run_identity,
+        count_basis: "opening_position_lifecycles" };
       run.snapshot.context = { ...run.snapshot.context, currency: { status: "available", value: "GBP" }, observed_clock: { status: "available", value: "broker_server_naive_unknown_offset" } };
-      run.snapshot.groups[1].metrics[0].value = 1; // One completed lifecycle despite two closing rows.
+      run.snapshot.groups[1].metrics.find((item) => item.identifier === "completed_trade_count").value = 1; // One completed lifecycle despite two closing rows.
       run.snapshot.summary = withSummaryField(run.snapshot.summary, "max_drawdown_percent", { value: 9, basis: "balance_maximal_money_event" });
       run.snapshot.groups[0].metrics.push({ ...run.snapshot.groups[0].metrics[0], identifier: "balance_drawdown_relative_percent", unit: "percent", currency: null, value: 14, basis: "balance_relative_peak_event" });
       const detail = { ...routeDetailPayload(OPERATIONAL_SOURCE), final_oos: run, recorded_summary: { metrics: { ...run.metrics } }, identity: { symbol: "GBPJPY", timeframe: "H1", strategy_id: "s1" } };
@@ -624,7 +680,7 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".phase-card")).not.toBeNull());
       const phase = document.querySelector('.phase-card[data-phase="final-oos"]');
-      expect(phase.querySelector(".phase-trades").textContent).toContain("Ciclos completos: 1");
+      expect(phase.querySelector(".phase-trades").textContent).toContain("Operaciones abiertas: 1");
       expect(phase.querySelector(".phase-trades").textContent).not.toContain("2");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dt').textContent).toContain("DD monetario máximo");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9 %");
@@ -642,6 +698,9 @@ describe("final-results routes and chart inspection", () => {
     () => {
       const run = { available: true, label: "OOS final", metrics: { total_net_profit: 25, total_trades: 2 }, capital: { initial: 100 },
         balance: { available: true, samples: [{ time_utc: "2024-01-01T23:00:00", balance: 100, drawdown: 0 }, { time_utc: "2024-01-02T01:00:00", balance: 125, drawdown: -2 }] }, snapshot: roleFixture("final_oos", 25) };
+      run.opened_operations = { status: "available", value: 65, role: "final_oos",
+        candidate_id: run.snapshot.identity.candidate_id, run_identity: run.snapshot.identity.run_identity,
+        count_basis: "opening_position_lifecycles" };
       run.snapshot.context = { ...run.snapshot.context, currency: { status: "unavailable", value: null }, observed_clock: { status: "unavailable", value: null } };
       run.snapshot.summary.values.filter((item) => item.unit === "account_currency").forEach((item) => { item.currency = null; });
       run.snapshot.groups.flatMap((group) => group.metrics).filter((item) => item.unit === "account_currency").forEach((item) => { item.currency = null; });
@@ -659,7 +718,7 @@ describe("final-results routes and chart inspection", () => {
       expect(output).not.toMatch(/\bUTC\b|USD/);
       expect(document.querySelector("#runview .chart-note").textContent).not.toContain("fechas UTC");
       expect(document.querySelector("#runview").textContent).not.toContain("USD");
-      expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Ciclos completos: 65");
+      expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Operaciones abiertas: 65");
     },
   ));
 
@@ -1127,6 +1186,11 @@ describe("final-results visual DOM contracts", () => {
       balance: { available: true, samples }, attempt: { attempt_id: "attempt-1" }, curve_attempt_binding_available: true,
     };
     const detail = { candidate_id: "candidate-1", campaign_id: "campaign-1", verdict: "approved", identity: { strategy_id: "Estrategia declarada", symbol: "EURUSD", timeframe: "H1" }, recorded_reason: "Motivo persistido de la evaluación.", recorded_summary: { recorded_at_utc: "2025-07-01T00:00:00Z" }, final_oos: { ...run, snapshot: roleFixture("final_oos", 4333.5) }, selected_model4_is: { ...run, label: "IS revalidado M4", metrics: { ...run.metrics, total_trades: 190 }, snapshot: roleFixture("selected_is", 4222.5) }, exploratory_is: { ...run, label: "IS exploratorio M1", metrics: { ...run.metrics, total_trades: 189 }, snapshot: roleFixture("initial_is", 4111.5) }, design: { design_id: "design-1", status: "VERIFIED", source: "Persisted logic", source_provenance: "persisted_strategy_design" }, campaign_window: { train_start_utc: "2022-01-01T00:00:00Z", train_end_utc: "2024-12-31T00:00:00Z", oos_start_utc: "2025-01-01T00:00:00Z", oos_end_utc: "2025-06-30T00:00:00Z" }, journey: [{ key: "optimization", label: "Optimización", kind: "optimization", available: true, passes: [{ pass_number: 1, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }, { fast: 10 }, { fast: 12 }, { fast: 14 }, { fast: 16 }, { fast: 18 }, { fast: 20 }] }, grid_metrics_json: { available: true, value: [{ net: 100 }] }, scores_json: { available: true, value: [0.7] }, objective_name: "net", best_index: 0, best_params_json: { available: true, value: { fast: 10 } }, best_score: 0.7, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }] }, { key: "sensitivity", label: "Sensibilidad", available: true, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }] }, grid_metrics_json: { available: true, value: [{ net: 80 }] }, robust_point_fraction: 0.8, baseline_net_profit: 100, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "classic_walk_forward", label: "Walk-forward clásico", available: true, fold_windows_json: { available: true, value: [{ train: "2024", test: "2025" }] }, fold_metrics_json: { available: true, value: [{ net: 75 }] }, profitable_fold_fraction: 0.75, max_fold_profit_share: 0.4, provenance_authentication: { status: "recorded_only" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "monte_carlo", label: "Monte Carlo", available: true, result_json: { available: true, value: { distributions: { drawdown: [1, 2] }, criteria: { p90: 2 } } }, real_max_drawdown: 20, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "professional_attempts", label: "Intentos autenticados", available: true, attempts: [{ attempt_id: "attempt-1", stage: "winner-revalidation", ordinal: 1, shortlist_position: 1, retry_ordinal: 1, dispatched_at_utc: "2025-06-19T00:00:00Z", committed_at_utc: "2025-06-20T00:00:00Z", verdict: "PASS", state: "COMMITTED", receipt_authentication: { status: "authenticated" } }] }], limitations: ["Balance samples are realized balance, not floating equity.", "report files are not database-bound evidence in this projection"] };
+    for (const run of [detail.exploratory_is, detail.selected_model4_is, detail.final_oos]) {
+      run.opened_operations = { status: "available", value: 65, count_basis: "opening_position_lifecycles",
+        role: run.snapshot.identity.role, candidate_id: run.snapshot.identity.candidate_id,
+        run_identity: run.snapshot.identity.run_identity };
+    }
     const pilotDetail = { ...detail, source: { id: "pilot", label: "Piloto" }, identity: { ...detail.identity, strategy_id: "Estrategia piloto" } };
     const rejectedCatalogueItem = {
       candidate_id: "20260804-xauusd-h4-macd-rsi-c001", strategy_id: "MACD RSI", symbol: "XAUUSD", timeframe: "H4", verdict: "rejected", completed_at_utc: "2026-08-04T00:00:00Z",
@@ -1214,9 +1278,9 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelectorAll(".phase-card [data-open-view]")).toHaveLength(2);
     const phaseCards = [...document.querySelectorAll(".phase-card")];
     expect(phaseCards.map((card) => card.querySelector(".phase-trades").textContent)).toEqual([
-      "Ciclos completos: 65",
-      "Ciclos completos: 65",
-      "Ciclos completos: 65",
+      "Operaciones abiertas: 65",
+      "Operaciones abiertas: 65",
+      "Operaciones abiertas: 65",
     ]);
     expect(phaseCards.map((card) => card.dataset.phase)).toEqual(["exploratory-is", "selected-is", "final-oos"]);
     const roleSentinel = { "exploratory-is": 4111.5, "selected-is": 4222.5, "final-oos": 4333.5 };
@@ -1309,8 +1373,8 @@ describe("final-results visual DOM contracts", () => {
     const headlineMetrics = document.querySelectorAll("#runview .primary-summary .summary-card");
     expect(headlineMetrics).toHaveLength(8);
     expect(document.querySelectorAll(".initial-run-results .primary-summary .summary-card")).toHaveLength(8);
-    expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "completed_trade_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
-    expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("65");
+    expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "opened_operation_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
+    expect(document.querySelector("#runview [data-summary-field='opened_operation_count']").textContent).toContain("65");
     expect(document.querySelector("#runview [data-summary-field='return_to_max_drawdown']").textContent).toContain("×");
     expect(document.querySelector("#runview [data-summary-table-field='trade_count']")).not.toBeNull();
     expect(document.querySelector("#runview [data-summary-table-field='final_balance']")).not.toBeNull();
@@ -1385,7 +1449,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector("[data-summary-field='net_profit']").classList.contains("tone-negative")).toBe(true);
     expect(document.querySelector("[data-summary-field='expected_payoff']").classList.contains("tone-neutral")).toBe(true);
     expect(document.querySelector("[data-summary-field='profit_factor']").classList.contains("tone-neutral")).toBe(true);
-    expect(document.querySelector("[data-summary-field='completed_trade_count']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-field='opened_operation_count']").classList.contains("tone-neutral")).toBe(true);
     expect(document.querySelector("[data-summary-field='return_to_max_drawdown']").classList.contains("tone-neutral")).toBe(true);
     expect(document.querySelector("[data-summary-table-field='trade_count']").classList.contains("tone-neutral")).toBe(true);
     expect(document.querySelector("[data-summary-table-field='final_balance']").classList.contains("tone-neutral")).toBe(true);
@@ -1715,6 +1779,7 @@ function snapshotPayload(overrides = {}) {
           { registry: "rich", identifier: "profit_factor", meaning: "Factor de beneficio", unit: "ratio", source: "rtb_derived", basis: "nonnegative_ratio", formula_version: "performance-summary-v1", curve_basis: "balance", count_basis: "closing_deal_rows", window_basis: "full_report_window", value: null, status: "unavailable", reason: "undefined_for_this_sample", currency: null, sample_size: null, sample_basis: "not_applicable", quality_flags: [] },
         ] },
         { key: "trades", label: "Operaciones y muestras", metrics: [
+          { registry: "native", identifier: "incomplete_trade_count", meaning: "Aperturas sin cierre completo", unit: "count", source: "rtb_derived", basis: "incomplete_opening_lifecycle", formula_version: "pairer-volume-lifecycle-v1", curve_basis: "not_applicable", count_basis: "incomplete_opening_lifecycle", window_basis: "full_report_window", value: 0, status: "available", reason: "unambiguous_ordered_volume_closure", currency: null, sample_size: 130, sample_basis: "source_deal_rows", quality_flags: [] },
           { registry: "native", identifier: "completed_trade_count", meaning: "Ciclos completos", unit: "count", source: "rtb_derived", basis: "completed_round_trip", formula_version: "pairer-volume-lifecycle-v1", curve_basis: "not_applicable", count_basis: "completed_round_trip", window_basis: "full_report_window", value: 65, status: "available", reason: "unambiguous_ordered_volume_closure", currency: null, sample_size: 130, sample_basis: "source_deal_rows", quality_flags: [] },
         ] },
         { key: "integrity", label: "Atribución y exposición", metrics: [
@@ -1752,7 +1817,7 @@ describe("retained extension detail renderer", () => {
     host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
     expect(host.querySelector(".snapshot-block").dataset.snapshotAvailable).toBe("true");
     expect(host.querySelector(".snapshot-technical").textContent).toContain("backtest-rich-v1");
-    expect(host.querySelectorAll(".snapshot-metric")).toHaveLength(4);
+    expect(host.querySelectorAll(".snapshot-metric")).toHaveLength(snapshotPayload().snapshot.groups.flatMap((group) => group.metrics).length);
     const economy = host.querySelector("[data-group='economy']");
     expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("1234,5 USD");
     expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("signed_economics");

@@ -30,6 +30,7 @@ from rtb.storage.final_results_artifacts import (
     archived_run_detail,
     archived_selected_report,
     historical_report,
+    opened_operation_count,
     run_scalar_detail,
 )
 from rtb.storage.final_results_evidence import (
@@ -996,6 +997,11 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         selected=selected,
         final=final,
     )
+    for run, role in ((exploratory_is, RunRole.INITIAL_IS),
+                      (selected, RunRole.SELECTED_IS), (final, RunRole.FINAL_OOS)):
+        run["opened_operations"] = opened_operation_count(
+            run.get("snapshot"), candidate_id=item.candidate_id, role=role.value,
+        )
     campaign = conn.execute(
         "SELECT train_start_utc,train_end_utc,oos_start_utc,oos_end_utc,spec_json "
         "FROM campaigns WHERE campaign_id=?",
@@ -1090,6 +1096,7 @@ def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str,
                 "completed_at_utc": item.final_oos_recorded_at_utc,
                 "metrics": _recorded_summary(item)["metrics"],
                 "mini_series": final.get("balance"),
+                "opened_operations": final["opened_operations"],
                 "detail_url": f"/final-results-report/{item.candidate_id}",
             }
         )
@@ -1538,6 +1545,7 @@ def _source_card(
         "completed_at_utc": item.final_oos_recorded_at_utc,
         "metrics": _recorded_summary(item)["metrics"],
         "mini_series": detail["final_oos"].get("balance"),
+        "opened_operations": detail["final_oos"]["opened_operations"],
         "source": {
             "id": source.source_id,
             "label": source.label,
