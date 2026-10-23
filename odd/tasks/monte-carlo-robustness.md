@@ -165,9 +165,10 @@ Existing command forms to refine after D1-D6; do not provision dependencies or r
 
 - **T0 | S5 | Route: inline, one passive document | Status: complete; structural readback passed | Commit: 04d55af1** — Create isolated worktree and this single design/logbook; initial authorization did not include implementation or PI dispatch.
 - **T1 | S1-S6 | Route: coordinator + exact PI read-only readiness | Status: in progress; L13 resolves preparation authority, implementation seams being reconciled | Commit: none** — Map the newly approved preparation boundary and exact edit surfaces without guessing operational profile values.
-- **T2 | S3/S6 | Route: exact PI coordinated writer after surface validation | Status: in progress; core and backend admission verified; form pending | Commit: none** — Implement bounded preparation and coherent acceptance with effective declared limits, regression tests and report parity.
+- **T2 | S3/S6 | Route: exact PI coordinated writer after surface validation | Status: in progress; risk admission and guided creation verified locally | Commit: none** — Implement bounded preparation and coherent acceptance with effective declared limits, regression tests and report parity.
 - **T2a | S3/S4/S6 | Route: exact PI writer | Status: verified locally including native-capital correction L35 | Commit: 6011d1ac; correction in T2b unit** — Declared policy/gate/recall and native capital integration verified; preserve legacy serialization/resume.
-- **T2b | S6 | Route: exact PI writer after T2a | Status: backend verified; creation form pending | Commit: pending T2b work unit** — Require policy before new evaluation, including old never-started campaigns without limits; preserve authorized in-flight work/history. Backend proof L34-L35.
+- **T2b | S6 | Route: exact PI writer after T2a | Status: backend verified; form covered by T2c | Commit: 79ef1db6 (backend)** — Require policy before new evaluation, including old never-started campaigns without limits; preserve authorized in-flight work/history. Backend proof L34-L35.
+- **T2c | S3/S6 | Route: exact PI writer, user-selected orchestration | Status: verified locally L37 | Commit: pending T2c work unit** ? Expose explicit risk policy in guided creation, backend metadata and payload round-trip; no operational defaults. Risk3, tests and independent verification required.
 - **T3 | S1-S2 | Route: exact PI coordinated writer after policy/surface approval | Status: not started | Commit: none** — Implement validated per-instrument incremental cost stress, frozen provenance, and accounting tests.
 - **T4 | S4 | Route: exact PI coordinated writer after policy/surface approval | Status: in progress; T4.1 implemented, remaining metrics/persistence work pending | Commit: none** — Complete bounded summaries, immutable evidence/versioning, and the actual static/generated reports with compatibility/UI tests.
 - **T4.1 | S4 | Route: exact PI writer, explicitly selected by user | Status: implemented; offline and independent checks passed; integrated proof pending | Commit: 41a9ebb7** — Persisted trade-risk summaries are visible in the static report, with strict currency provenance. Default gate, real-browser and performance checks remain outside this verified slice.
@@ -214,13 +215,13 @@ vamos con: 2. Coordino la sesión exacta de PI que me indiques, con trabajo aisl
 Tu eres el orquestador, coordina todo con la sesion de PI: 01a16948-e795-72f8-9758-ff085cf9d542.
 Es decir aplica todas las mejoras o cambios del que convesamos sobre el modulo de montecarlo
 
-### L7 — Recovery and implementation preparation, 2026-10-23
+### L7 ? Recovery, 2026-10-23
 
-Original design workspace/branch were absent; cause unknown. Recovered full design from Engram12915; L4-L5 retain original base/authorization. Created isolated monte-carlo-robustness-implementation worktree from7361ec96, setup skipped. Exact user-selected PI identity confirmed despite stale runtime label. RDD clone-local OFF; unrelated main files/sessions untouched. No operational thresholds or costs selected. Original source-map line numbers require current-base verification. Duplicate recovery detail condensed L24.
+Recovered missing design workspace from memory12915; created isolated implementation worktree from7361ec96, setup skipped. Exact PI confirmed; RDD OFF; main untouched. Cause of missing workspace unknown. No operational defaults.
 
-### L8 — Current-base readiness and implementation blockers, 2026-10-23
+### L8 ? Readiness, 2026-10-23
 
-Read-only T1 succeeded. Parent verified gate:254-273/driver:4475-4504: added costs could ease the legacy observed-DD<=P90 gate, and the driver ignored the optional ruin ceiling. Canonical hashes, missing swap-mode/tick-value/profit-currency evidence, and undisplayed streak/expectancy/ruin were identified. Forecast ~1150 authored lines; sequence UI, declared policy, incremental costs, reports. Policy authority resolved L13; delivery L22. An output-only retransmission failed before sending chunks; no retry or code/data mutation. The original successful summary and source spot-check remain valid.
+T1 map/parent gate:254-273,driver:4475-4504: added costs could ease legacy observed-DD<=P90 gate; ruin ceiling ignored. Missing cost-conversion provenance and undisplayed metrics confirmed. Forecast1150lines; authority L13, delivery L22. Failed output-only retransmission caused no source/data change.
 
 ### L9 — Unit preferences and documentation request, 2026-10-23 (verbatim)
 
@@ -297,19 +298,18 @@ Both API paths are now authorized in addition to the earlier report paths. Retry
 
 PI task_d89ef338ceb3/ctx_62c63b16ec50: strict optional API policy, absent-only mission omission, separate policy report copy. RED4fail/174pass; GREEN118API/report,606focused,268consumers; ruff/diff clean. Real mission preview/payload, legacy HTML, canonical/engine/loader/schema outputs matched base. L15 API regression fixed; recall fixed later L20-L21. Scratch: %TEMP%/t2a-scratch,t2a-diff-IIyE,t2a-r2-diff-hFsY. Risk1/3.
 
-### L19 ? Independent T2a verification and bounded recall correction, 2026-10-23
+### L19 ? T2a verification and recall blocker, 2026-10-23
 
-Parent118pass/exit0/54.05s; independent606pass/exit0/178.94s. Mission digests and legacy HTML identical; policy HTTP201/malformed422, override refusal, capital/ruin/adverse-cost probes passed with unchanged DB hashes. Scratch:%TEMP%/rtb-t2a-verify-859qgkjd,mc-t2a-parent-green-f7fb5f2db1f24f5ea93435327aabb6d5.
-Blocker: recall dropped frozen policy: PASS exit4, rejection could exit0 with legacy criteria. Parent reproduced exit4/no DB mutation. One exact-PI correction authorized by S3/S4: reporting/recall.py, test_reporting_recall.py,test_reporting_recall_cli.py,test_monte_carlo_policy.py and existing docs. Require corrupt-policy refusal and legacy equality; same verifier rechecks only blockers. No new scope or live operations.
+Parent118pass/exit0/54.05s; independent606pass/exit0/178.94s. API201/422, unchanged DB, mission/legacy byte parity and policy probes passed. Scratch:%TEMP%/rtb-t2a-verify-859qgkjd,mc-t2a-parent-green-f7fb5f2db1f24f5ea93435327aabb6d5.
+Recall dropped policy: PASS exit4, rejection wrong criteria. Parent reproduced. Exact PI bounded correction authorized by S3/S4 in recall.py and its tests/docs; same verifier rechecks blockers only.
 
-### L20 — Policy-aware recall correction, 2026-10-23
+### L20 ? Recall correction, 2026-10-23
 
-PI `task_0b1ba7ee7636` / `ctx_fc12f39fd02a`, local and uncommitted. `recall.py` now rebuilds a pinned `risk_policy` through `MonteCarloConfig` and checks it re-canonicalizes to the stored pin; a corrupt policy refuses instead of falling back to legacy. RED (old `recall.py`): 8 failed, then the probe CLI exited 4 for the policy pass. GREEN: recall + recall CLI 57 passed; required suite 238 passed, exit 0. Public CLI: pass 0, reject 0 (policy rows), corrupt 4; DB hashes unchanged. Legacy recall HTML hash identical across base and candidate. T2b and T3 pending. Scratch: `%TEMP%\t2a-recall-Qo4b`.
+PI task_0b1ba7ee7636/ctx_fc12f39fd02a: recall reconstructs/validates canonical policy; corrupt policy refuses. RED8fail; GREEN57recall/238required,exit0. CLI pass/reject0,corrupt4; DB unchanged, legacy HTML identical. Scratch:%TEMP%/t2a-recall-Qo4b.
 
-### L21 ? Recall blocker independently closed, 2026-10-23
+### L21 ? Recall recheck, 2026-10-23
 
-Parent57pass/exit0/50.72s. Same verifier reused failing DBs with fresh snapshot: policy PASS/reject exit0 with correct thresholds/reasons; null/unknown-version/nonobject exit4/no page. DB hashes unchanged; legacy HTML/payload byte-identical. Prior606 proof retained. Scratch:%TEMP%/rtb-t2a-recheck-dc2s4oxm/recheck-proof.json,mc-recall-parent-9b626e051b8d4c7eb6f8f1cba6807df9; no cleanup.
-PI retained, delivery_c6ab59ef4dcc acknowledged, none reclaimable. T2a then verified; native integration reopened L32. T2b/T3/browser/timing pending. Native assessment unassessable/high, RDD OFF; risk1/3. Tracked1163+/29- plus policy tests/doc; chain choice resolved L22. No publication.
+Parent57pass/exit0/50.72s. Independent failing DB recheck: correct policy pass/reject0; null/unknown/nonobject4/no page; DB and legacy output hashes unchanged. Prior606 proof retained. Scratch:%TEMP%/rtb-t2a-recheck-dc2s4oxm/recheck-proof.json,mc-recall-parent-9b626e051b8d4c7eb6f8f1cba6807df9. No cleanup. PI retained; no reclaimable workers. Risk1/3, RDD OFF; assessment unassessable/high. Native gap reopened L32. Delivery choice L22.
 
 ### L22 — Authorize isolated work-unit commits, 2026-10-23
 
@@ -396,3 +396,12 @@ RED:admission4,driver2,MCP1,capital9,conflict1. GREEN:closure551/exit0,consumers
 
 mc_t2a_verify:203pass/3live-deselected/exit0/75.75s; actual API-layering checks in test_permissions.py:2pass/112deselected/2.76s. No blockers. Native parser->ingest->fresh MC->gate->reload->recall parity, missing/invalid/conflicting evidence and same-backtest binding passed. Rejected preparation leaves DB hashes/dispatch unchanged; authorized legacy mission replay, codec and recall match711a62a4.
 Parent:previously failing production test1pass/exit0/4.25s; layering2pass/exit0/1.98s. Scratch:%TEMP%/rtb-t2b-verify-6fggifmo (snapshots/admission/native/parity-refusal/malformed-pin proof JSON),mc-t2b-parent-5bd31645c29845f9bce4bb0c65f70d5a,mc-t2b-layering-584cf0c731d542c6b08ca01b2bce3fd4; retained. PI retained; none reclaimable. Risk1/3; RDD OFF, assessment unassessable/high (inventory), no review approval. Form/T3/browser/live/timing remain pending. Rollback: this admission/capital source, fixtures/tests and associated docs; no migration/data rollback. One coherent unit keeps strict admission and the native evidence needed by admitted pipelines together.
+
+### L36 ? Backend commit and form mapping, 2026-10-23
+
+Commit79ef1db6e6a5caf6e8e049261f3c8cc5bbc7196c:21files,1029+/121-. PI task0dc9afe5f9da/ctx490afb7e2b17 removed only the new-test EOF blank; parent checked before commit. Map: raw JSON accepts policy, guided descriptors excluded it and nullable serialization omitted required nulls. Parent confirmed version1 is format metadata, not risk. T2c scope: schema/form/types/tests/docs, blank risk inputs and explicit ruin choice; no defaults/costs/dependencies/live work.
+
+### L37 ? Guided-policy implementation and verification, 2026-10-23
+
+PI task_c8c029039813/ctx_6127440feaa8: nested descriptors/fixed version/DD choices, blank inputs, explicit ruin, raw-overwrite notice. RED backend3/frontend5; GREEN backend189, frontend52, full frontend1237/7skip; tsc/oxlint/ruff/diff clean.
+Independent mc_t41_verify:52frontend/153backend plus actual-metadata DOM->API probe passed; complete enabled/disabled policies201, incomplete/invalid422 with unchanged DB hashes. Nonpolicy descriptors, optional/collection payloads and raw JSON match79ef1db6. Parent52pass/exit0/30.92s. Scratch:%TEMP%/t2c-98uD,t2c-independent-z7vc9wj9,t2c-independent-location.txt,mc-t2c-parent-078b38ec7649473fabe8a87b12449155 retained. No blockers. Advisory: enabled ruin needs outer remaining floor=100-critical loss; baseline and candidate agree, fieldset explains it. No live/browser/timing proof. Rollback: metadata/form/types/tests and associated docs only. Risk3; RDD OFF; no native approval claimed.

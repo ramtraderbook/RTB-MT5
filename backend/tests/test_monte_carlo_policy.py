@@ -174,9 +174,30 @@ class TestLegacySerializationIsByteIdentical:
         assert text != canonical_monte_carlo_json(_config(risk_policy=_policy(
             max_drawdown_pct=12.0)))
 
-    def test_the_campaign_form_schema_does_not_offer_the_policy_yet(self) -> None:
-        paths = [item["path"] for item in campaign_creation_schema()["fields"]]
-        assert not any("risk_policy" in path for path in paths)
+    def test_the_campaign_form_schema_offers_the_nested_policy_without_defaults(self) -> None:
+        fields = {item["path"]: item for item in campaign_creation_schema()["fields"]}
+        prefix = "robustness_config.monte_carlo.risk_policy"
+        # The nested object is described field by field; the opaque scalar is not.
+        assert prefix not in fields
+        assert "robustness_config.monte_carlo.seed" not in fields
+        policy = {path[len(prefix) + 1:]: item for path, item in fields.items()
+                  if path.startswith(prefix + ".")}
+        assert set(policy) == set(_POLICY)
+        assert all(item["required"] is True for item in policy.values())
+        # No operational value is offered: only the format version is fixed metadata.
+        assert all("default" not in item and "default_literal" not in item
+                   for item in policy.values())
+        assert policy["version"]["fixed"] == 1
+        assert [name for name, item in policy.items() if "fixed" in item] == ["version"]
+        assert policy["drawdown_percentile"]["choices"] == [50, 80, 90, 95]
+        assert [name for name, item in policy.items() if "choices" in item] == [
+            "drawdown_percentile"]
+        assert policy["ruin_enabled"]["kind"] == "boolean"
+        assert {name for name, item in policy.items() if item["nullable"]} == {
+            "ruin_critical_loss_pct", "ruin_max_frequency_pct"}
+        assert {policy[name]["kind"] for name in (
+            "max_drawdown_pct", "min_profit_p10_pct", "ruin_critical_loss_pct",
+            "ruin_max_frequency_pct")} == {"number"}
 
 
 class TestPublicLoaders:

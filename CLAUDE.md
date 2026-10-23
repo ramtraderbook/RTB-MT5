@@ -52,8 +52,15 @@ These are scoped results, not whole-feature approval; live-marked tests were not
 
 ### Remaining work and cost constraints
 
-The creation form/projection, T3 instrument-cost stress, further report context,
-browser/live integration and whole-stage performance remain pending.
+T2c (local, independently verified; Log L37) exposes the declared policy in the guided
+creation form: backend descriptors with a fixed format version and the supported drawdown
+levels, empty risk inputs, an unanswered/yes/no ruin choice (no sends explicit nulls);
+raw JSON still works and a guided edit visibly replaces it.
+Independent actual-metadata DOM -> API checks passed; parent reran 52 frontend tests.
+Enabled ruin still requires the separate remaining-balance floor to equal 100 minus
+critical loss; this existing coupling is explained in the form, not silently defaulted.
+T3 instrument-cost stress, further report context, browser/live integration and
+whole-stage performance remain pending.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes
 or advertised minima do not establish stress ranges. LLM research can propose

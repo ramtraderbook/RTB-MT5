@@ -9,6 +9,20 @@ type Props = {
 
 type CollectionRows = Record<string, Array<Record<string, string>>>;
 const SCALAR_ITEM = "$value";
+const POLICY = "robustness_config.monte_carlo.risk_policy";
+const POLICY_RUIN = `${POLICY}.ruin_enabled`;
+const POLICY_LABELS: Record<string, string> = {
+  max_drawdown_pct: "Maximum drawdown (% of initial capital)",
+  drawdown_percentile: "Drawdown level (simulated percentile)",
+  min_profit_p10_pct: "Minimum P10 net profit (% of initial capital)",
+  ruin_enabled: "Ruin limit",
+  ruin_critical_loss_pct: "Critical loss (% of initial capital)",
+  ruin_max_frequency_pct: "Maximum ruin frequency (% of simulations)",
+};
+
+function isPolicyField(field: CampaignCreationField): boolean {
+  return field.path.startsWith(`${POLICY}.`);
+}
 const NUMBER_LITERAL = "$number";
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
@@ -82,6 +96,11 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
           }
           return item;
         });
+      } else if (field.fixed !== undefined) {
+        value = field.fixed;
+      } else if (isPolicyField(field) && field.nullable && next[POLICY_RUIN] === "false") {
+        // A declared "no ruin limit" sends both ruin values as explicit nulls.
+        value = null;
       } else {
         const raw = next[field.path];
         if (raw === undefined || raw === "") continue;
@@ -137,9 +156,54 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
     publish(next, collections, fields);
   };
 
+  const policyFields = fields.filter(isPolicyField);
+  const ruinOff = values[POLICY_RUIN] === "false";
+  const policyLabel = (field: CampaignCreationField) =>
+    POLICY_LABELS[field.path.slice(POLICY.length + 1)] ?? field.path;
+
   return <section>
     <h3>Guided immutable configuration</h3>
-    {fields.filter((field) => !field.path.includes("[]")).map((field) => {
+    {policyFields.length > 0 && <fieldset>
+      <legend>Monte Carlo risk policy (required)</legend>
+      <p>No value is pre-selected: declare every limit for this campaign. Drawdown, P10 and
+        critical-loss amounts are a percentage of the initial capital recorded for the run.</p>
+      <p>The P10 net profit covers the whole evaluated period, not annualized.</p>
+      <p>With a ruin limit, ruin_threshold_pct is the remaining-balance floor: set it to
+        100 minus the critical loss, or creation is refused.</p>
+      {policyFields.map((field) => {
+        if (field.fixed !== undefined) {
+          return <p key={field.path}>Policy format version: {String(field.fixed)}</p>;
+        }
+        if (field.path === POLICY_RUIN) {
+          const choice = values[field.path] === "true" ? "yes" :
+            values[field.path] === "false" ? "no" : "";
+          return <label key={field.path}>{policyLabel(field)} (required)
+            <select value={choice} onChange={(event) => updateScalar(field,
+              event.target.value === "yes" ? "true" : event.target.value === "no" ? "false" : "")}>
+              <option value="">Choose…</option>
+              <option value="yes">yes</option>
+              <option value="no">no</option>
+            </select>
+          </label>;
+        }
+        if (field.choices) {
+          return <label key={field.path}>{policyLabel(field)} (required)
+            <select value={values[field.path] ?? ""}
+              onChange={(event) => updateScalar(field, event.target.value)}>
+              <option value="">Choose…</option>
+              {field.choices.map((choice) =>
+                <option key={choice} value={String(choice)}>P{choice}</option>)}
+            </select>
+          </label>;
+        }
+        const disabled = field.nullable && ruinOff;
+        return <label key={field.path}>{policyLabel(field)} (required)
+          <input type="number" value={disabled ? "" : values[field.path] ?? ""} disabled={disabled}
+            onChange={(event) => updateScalar(field, event.target.value)} />
+        </label>;
+      })}
+    </fieldset>}
+    {fields.filter((field) => !field.path.includes("[]") && !isPolicyField(field)).map((field) => {
       if (field.collection) {
         const children = childrenFor(field, fields);
         const rows = collections[field.path] ?? [];

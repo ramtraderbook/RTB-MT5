@@ -381,6 +381,36 @@ class TestCreateCampaignSuccess:
         assert fields["robustness_config.walk_forward.n_folds"]["default"] == 5
         assert "robustness_config.monte_carlo.seed" not in fields
 
+    @pytest.mark.parametrize("ruin", (True, False), ids=("ruin-enabled", "ruin-disabled"))
+    def test_a_policy_built_from_the_schema_descriptors_round_trips(
+        self, client: TestClient, db_path: Path, ruin: bool
+    ) -> None:
+        """What the guided form sends: the fixed version from the descriptor plus
+        operator values (TEST-ONLY here), with explicit nulls when ruin is off."""
+        fields = {item["path"]: item for item in client.get(
+            "/campaigns/creation-schema").json()["fields"]}
+        prefix = "robustness_config.monte_carlo.risk_policy."
+        policy = {
+            "version": fields[prefix + "version"]["fixed"],
+            "max_drawdown_pct": 20.0, "min_profit_p10_pct": -5.0,
+            "drawdown_percentile": fields[prefix + "drawdown_percentile"]["choices"][-1],
+            "ruin_enabled": ruin,
+            "ruin_critical_loss_pct": 50.0 if ruin else None,
+            "ruin_max_frequency_pct": 2.5 if ruin else None,
+        }
+        robustness = json.loads(json.dumps(_ROBUSTNESS_CONFIG))
+        robustness["monte_carlo"] = {**robustness["monte_carlo"], "risk_policy": policy}
+        if ruin:  # the remaining-balance floor that matches a 50 % critical loss
+            robustness["monte_carlo"]["ruin_threshold_pct"] = 50.0
+        response = client.post("/campaigns", json=_body(
+            campaign_id=f"20260814-guided-{'on' if ruin else 'off'}",
+            robustness_config=robustness))
+        assert response.status_code == 201, response.text
+        with db.connect(db_path) as conn:
+            pinned = conn.execute(
+                "SELECT monte_carlo_json FROM campaign_robustness_configs").fetchone()[0]
+        assert json.loads(pinned)["risk_policy"] == policy
+
     def test_production_creation_binds_execution_profile_atomically(
         self, client: TestClient, db_path: Path
     ) -> None:

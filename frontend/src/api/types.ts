@@ -997,6 +997,10 @@ export interface CampaignCreationField {
   write_once: boolean;
   default?: unknown;
   default_literal?: string;
+  /** A value the client sends unchanged and the operator never types (format metadata). */
+  fixed?: unknown;
+  /** The only values the backend accepts for this field. */
+  choices?: number[];
 }
 
 export interface CampaignCreationSchema {

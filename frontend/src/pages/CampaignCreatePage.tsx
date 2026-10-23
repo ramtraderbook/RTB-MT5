@@ -383,6 +383,8 @@ export function CampaignCreatePage() {
               The shape is the orchestrator's own `--config` file minus its
               `smoke` and `oos_criterion` sections, which are per-drive inputs
               this endpoint would throw away. */}
+          <p>Editing any guided control above replaces this robustness JSON with the guided
+            configuration, including its risk policy. Make raw edits last.</p>
           <label>
             Robustness config (JSON)
             <textarea

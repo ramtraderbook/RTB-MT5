@@ -516,3 +516,49 @@ describe("CampaignCreatePage", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
+
+describe("CampaignCreatePage advanced raw robustness JSON", () => {
+  // TEST-ONLY operator values for a declared risk policy.
+  const RAW_POLICY_JSON = JSON.stringify({
+    ...JSON.parse(ROBUSTNESS_JSON),
+    monte_carlo: { n_simulations: 500, risk_policy: {
+      version: 1, max_drawdown_pct: 20, drawdown_percentile: 95, min_profit_p10_pct: -5,
+      ruin_enabled: false, ruin_critical_loss_pct: null, ruin_max_frequency_pct: null,
+    } },
+  });
+
+  it("still submits a hand-written risk policy verbatim", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await pasteInto(user, "Robustness config (JSON)", RAW_POLICY_JSON);
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(submittedBody().robustness_config).toEqual(JSON.parse(RAW_POLICY_JSON));
+  });
+
+  it("states at the raw editor that a guided edit replaces it, and does so", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [
+        { path: "robustness_config.walk_forward.n_folds", kind: "integer", required: false,
+          nullable: false, collection: false, write_once: true, default: 5 },
+      ] } },
+      "/execution-profiles": { status: 200, body: [] },
+      "/execution-profiles/compatibility": { status: 200, body: [] },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    const guided = await screen.findByLabelText("robustness_config.walk_forward.n_folds");
+    expect(screen.getByText(/editing any guided control above replaces this robustness JSON/i))
+      .toBeInTheDocument();
+    await pasteInto(user, "Robustness config (JSON)", RAW_POLICY_JSON);
+
+    await user.type(guided, "1");
+
+    // Existing behavior, pinned: the guided configuration is the editor of record.
+    expect(JSON.parse((screen.getByLabelText("Robustness config (JSON)") as HTMLTextAreaElement)
+      .value)).toEqual({ walk_forward: { n_folds: 51 } });
+  });
+});

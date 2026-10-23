@@ -83,3 +83,111 @@ describe("CampaignGuidedConfig", () => {
     expect(robustness.optimization.axes).toEqual([{ name: "lookback", step: 2 }]);
   });
 });
+
+// Backend-shaped risk-policy descriptors (campaign_schema.py): no defaults, the
+// format version as fixed metadata and the supported drawdown levels as choices.
+const POLICY = "robustness_config.monte_carlo.risk_policy";
+const policySchema = {
+  schema_version: 1,
+  fields: [
+    ...schema.fields,
+    { path: `${POLICY}.version`, kind: "integer", required: true, nullable: false,
+      collection: false, write_once: true, fixed: 1 },
+    { path: `${POLICY}.max_drawdown_pct`, kind: "number", required: true, nullable: false,
+      collection: false, write_once: true },
+    { path: `${POLICY}.drawdown_percentile`, kind: "integer", required: true, nullable: false,
+      collection: false, write_once: true, choices: [50, 80, 90, 95] },
+    { path: `${POLICY}.min_profit_p10_pct`, kind: "number", required: true, nullable: false,
+      collection: false, write_once: true },
+    { path: `${POLICY}.ruin_enabled`, kind: "boolean", required: true, nullable: false,
+      collection: false, write_once: true },
+    { path: `${POLICY}.ruin_critical_loss_pct`, kind: "number", required: true, nullable: true,
+      collection: false, write_once: true },
+    { path: `${POLICY}.ruin_max_frequency_pct`, kind: "number", required: true, nullable: true,
+      collection: false, write_once: true },
+  ],
+};
+
+function latestPolicy(onRobustness: ReturnType<typeof vi.fn>): Record<string, unknown> {
+  const robustness = JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string);
+  return robustness.monte_carlo.risk_policy;
+}
+
+describe("CampaignGuidedConfig declared risk policy", () => {
+  it("starts with no risk value chosen and sends only the fixed format version", async () => {
+    mockFetch(200, policySchema);
+    const onRobustness = vi.fn();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+
+    const group = await screen.findByRole("group", { name: "Monte Carlo risk policy (required)" });
+    expect(within(group).getByText(/percentage of the initial capital/i)).toBeInTheDocument();
+    expect(within(group).getByText(/whole evaluated period, not annualized/i)).toBeInTheDocument();
+    expect(within(group).getByText("Policy format version: 1")).toBeInTheDocument();
+    expect(within(group).queryByLabelText(/version/)).toBeNull();
+    expect(within(group).getByLabelText(/Maximum drawdown/)).toHaveValue(null);
+    expect(within(group).getByLabelText(/Minimum P10 net profit/)).toHaveValue(null);
+    const level = within(group).getByLabelText(/Drawdown level/);
+    expect(level).toHaveValue("");
+    expect([...(level as HTMLSelectElement).options].map((option) => option.value))
+      .toEqual(["", "50", "80", "90", "95"]);
+    expect(within(group).getByLabelText(/Ruin limit/)).toHaveValue("");
+    expect(latestPolicy(onRobustness)).toEqual({ version: 1 });
+  });
+
+  it("sends explicit nulls for both ruin values when ruin is declared off", async () => {
+    mockFetch(200, policySchema);
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await screen.findByRole("group", { name: "Monte Carlo risk policy (required)" });
+
+    // TEST-ONLY operator values.
+    await user.type(within(group).getByLabelText(/Maximum drawdown/), "20");
+    await user.type(within(group).getByLabelText(/Minimum P10 net profit/), "-5");
+    await user.selectOptions(within(group).getByLabelText(/Drawdown level/), "95");
+    await user.selectOptions(within(group).getByLabelText(/Ruin limit/), "no");
+
+    expect(within(group).getByLabelText(/Critical loss/)).toBeDisabled();
+    expect(within(group).getByLabelText(/Maximum ruin frequency/)).toBeDisabled();
+    expect(latestPolicy(onRobustness)).toEqual({
+      version: 1, max_drawdown_pct: 20, min_profit_p10_pct: -5, drawdown_percentile: 95,
+      ruin_enabled: false, ruin_critical_loss_pct: null, ruin_max_frequency_pct: null,
+    });
+  });
+
+  it("requires both ruin values from the operator when ruin is declared on", async () => {
+    mockFetch(200, policySchema);
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await screen.findByRole("group", { name: "Monte Carlo risk policy (required)" });
+
+    await user.selectOptions(within(group).getByLabelText(/Ruin limit/), "yes");
+    expect(latestPolicy(onRobustness)).toEqual({ version: 1, ruin_enabled: true });
+    // TEST-ONLY operator values.
+    await user.type(within(group).getByLabelText(/Critical loss/), "40");
+    await user.type(within(group).getByLabelText(/Maximum ruin frequency/), "5");
+    expect(latestPolicy(onRobustness)).toEqual({
+      version: 1, ruin_enabled: true, ruin_critical_loss_pct: 40, ruin_max_frequency_pct: 5,
+    });
+  });
+
+  it("keeps a completed policy when an unrelated guided field changes", async () => {
+    mockFetch(200, policySchema);
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await screen.findByRole("group", { name: "Monte Carlo risk policy (required)" });
+    await user.type(within(group).getByLabelText(/Maximum drawdown/), "20");
+    await user.selectOptions(within(group).getByLabelText(/Ruin limit/), "no");
+    const before = latestPolicy(onRobustness);
+
+    await user.clear(screen.getByLabelText("robustness_config.walk_forward.n_folds"));
+    await user.type(screen.getByLabelText("robustness_config.walk_forward.n_folds"), "6");
+
+    expect(latestPolicy(onRobustness)).toEqual(before);
+    const robustness = JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string);
+    expect(robustness.walk_forward.n_folds).toBe(6);
+    expect(robustness.monte_carlo).not.toHaveProperty("risk_of_ruin_ceiling");
+  });
+});

@@ -1409,8 +1409,12 @@ unchanged.
   staged job (queued included), or a mission authorization binding. A saved pin,
   a candidate row or a date is never evidence. A malformed pinned policy is refused,
   never downgraded. Old records and their pins are left unchanged.
-- **Pending:** offering the policy in the creation form (dependent form unit);
-  instrument cost stress (T3).
+- The guided creation form offers the policy (T2c). Every risk value starts empty, the
+  drawdown level is a choice among the persisted levels and the ruin limit is an
+  unanswered/yes/no choice; "no" sends both ruin values as explicit nulls. The format
+  version is fixed metadata from the backend, never typed. The advanced raw JSON editor
+  still accepts a hand-written policy; any guided edit replaces it, as the page states.
+- **Pending:** instrument cost stress (T3).
 
 ---
 

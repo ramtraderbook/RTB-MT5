@@ -7,7 +7,12 @@ from dataclasses import MISSING, fields
 from typing import Any, get_args, get_origin, get_type_hints
 
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.config import (
+    MONTE_CARLO_RISK_POLICY_VERSION,
+    POLICY_DRAWDOWN_PERCENTILES,
+    MonteCarloConfig,
+    MonteCarloRiskPolicy,
+)
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS
 from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardConfig
@@ -66,6 +71,26 @@ def _dataclass_fields(
     return result
 
 
+def _risk_policy_fields() -> list[dict[str, object]]:
+    """Descriptors for `MonteCarloConfig.risk_policy`, every field required.
+
+    No operational value is offered. Two additive metadata keys come from the
+    domain constants, never from a chosen risk level: `fixed` is the only
+    supported policy format version (a client sends it, the operator does not
+    type it), and `choices` lists the persisted adverse drawdown levels.
+    """
+    fields = _dataclass_fields(
+        MonteCarloRiskPolicy, "robustness_config.monte_carlo.risk_policy", required_all=True
+    )
+    for descriptor in fields:
+        name = str(descriptor["path"]).rsplit(".", 1)[-1]
+        if name == "version":
+            descriptor["fixed"] = MONTE_CARLO_RISK_POLICY_VERSION
+        elif name == "drawdown_percentile":
+            descriptor["choices"] = list(POLICY_DRAWDOWN_PERCENTILES)
+    return fields
+
+
 def campaign_creation_schema() -> dict[str, object]:
     """Return form metadata derived from the domain dataclasses on every call."""
     integer_limits = {
@@ -95,14 +120,15 @@ def campaign_creation_schema() -> dict[str, object]:
         required_all=True,
     )
     # Seed is accepted by the engine object but deliberately not part of a campaign pin.
-    # The declared risk policy is a nested, versioned object that the HTTP request
-    # model does not accept yet (T2b), so the form must not offer it as a scalar.
+    # The declared risk policy is a nested object: its opaque scalar entry is
+    # replaced by one descriptor per policy field (`_risk_policy_fields()`).
     descriptors = [
         item
         for item in descriptors
         if item["path"]
         not in {"robustness_config.monte_carlo.seed", "robustness_config.monte_carlo.risk_policy"}
     ]
+    descriptors += _risk_policy_fields()
     descriptors += _dataclass_fields(
         ParameterPerturbation, "robustness_config.sensitivity.perturbations[]"
     )
