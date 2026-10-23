@@ -1323,6 +1323,16 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<section class="historical-metrics" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><details class="technical-catalog"><summary>Definición y procedencia · catálogo completo</summary><header class="snapshot-head"><h3>${escapeText(title || run.label || "Resultado histórico documentado")}</h3><p class="snapshot-reason">Valores copiados del informe histórico; identidad de bytes, no autenticación de ejecución. Los costes no documentados permanecen no disponibles.</p></header><h4 class="snapshot-subhead">Resumen técnico de 19 campos</h4>${summarySectionHtml({ summary: documented.summary }, true, run?.capital?.source === "first_recorded_curve_sample")}<h4 class="snapshot-subhead">Grupos documentados</h4><div class="snapshot-groups">${groups}</div>${documentedRecordsHtml(documented.records)}</details></section>`;
   }
 
+  // Monte Carlo resamples one frozen baseline backtest. Its amounts are named with a
+  // currency only when a displayed run IS that backtest; another run of the same candidate
+  // is not evidence for it, so the default is an explicit unknown.
+  function monteCarloCurrency(payload, isRun) {
+    const backtestId = (payload.journey || []).find((row) => row?.key === "monte_carlo")?.backtest_id;
+    if (!Number.isInteger(backtestId)) return null;
+    const match = [payload.exploratory_is, isRun, payload.final_oos].find((run) => run?.backtest_id === backtestId);
+    return match ? runCurrency(match) : null;
+  }
+
   function renderDetail(payload) {
     const detail = byId("detail");
     const isRun = selectedRun(payload);
@@ -1336,7 +1346,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
       <div class="selector" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
-      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [])}
+      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: host.dataset.phase === "final-oos" ? "oos" : "is" })); });

@@ -1245,6 +1245,15 @@ equity series. Therefore:
   identified stage, and its paths are balance by closed trade, not intratrade equity.
   The generated Monte Carlo **report page** remains aggregate-only: it shows percentile
   ladders, and it does not interpolate a cone from them.
+- The final-results journey's Monte Carlo entry also shows the summaries already stored in
+  its result: losing streaks in trades (P50, P90 and the worst observed simulation, not a
+  guaranteed maximum), the expectancy interval as money per trade (P2.5, P50, P97.5), and the
+  simulated ruin frequency as a share of simulations. The stored result keeps neither the
+  ruin threshold nor a frequency ceiling, so the page claims neither; these figures describe
+  the evidence and are not newly enforced controls. Its amounts name a currency only when a
+  displayed run is the Monte Carlo baseline backtest itself (same `backtest_id`); otherwise
+  the currency stays "divisa no documentada". Older results without a field show
+  "No disponible", and a recorded zero stays zero.
 - The native drawdown pair is displayed as the pair the report published: for the
   "maximal" family the money amount is the headline and its percentage accompanies it;
   for the "relative" family the percentage is the headline and its money amount

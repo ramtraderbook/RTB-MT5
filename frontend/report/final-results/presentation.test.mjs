@@ -333,3 +333,68 @@ describe("display-only plot geometry and UTC evidence", () => {
     expect(samples[1].time_utc).toBe(raw);
   });
 });
+
+describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
+  const stored = { n_simulations: 1000, profit_p10: -15, profit_p50: 23, profit_p90: 50, dd_p50: 10, dd_p80: 20, dd_p90: 30, dd_p95: 42,
+    losing_streak_p50: 4, losing_streak_p90: 7, losing_streak_max: 11, expectancy_ci_low: -1.25, expectancy_ci_mid: 2.5, expectancy_ci_high: 6.75,
+    risk_of_ruin: 0.012, prob_end_negative: 0.2 };
+  const mcRow = (value, extra = {}) => ({ key: "monte_carlo", available: true, real_max_drawdown: 12, passed: false, result_json: { available: true, value }, ...extra });
+  const summary = (html) => host(html).querySelector(".mc-trade-summary");
+  const fact = (node, label) => [...node.querySelectorAll("dt")].find((dt) => dt.textContent === label)?.nextElementSibling?.textContent;
+
+  it("shows the stored losing streaks in trades, with the maximum as the worst observed simulation", () => {
+    const node = summary(journeyPresentation([mcRow(stored)]));
+    expect(node).not.toBeNull();
+    expect(fact(node, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("11");
+    expect(fact(node, "Racha de pérdidas P50 · operaciones")).toBe("4");
+    expect(fact(node, "Racha de pérdidas P90 · operaciones")).toBe("7");
+    expect(node.textContent).toContain("Peor racha observada en las simulaciones registradas; no es un máximo garantizado.");
+  });
+
+  it("shows the stored expectancy interval as money per trade and keeps an unknown currency explicit", () => {
+    const node = summary(journeyPresentation([mcRow(stored)]));
+    expect(node.textContent).toContain("Esperanza matemática por operación · divisa no documentada");
+    expect(fact(node, "Esperanza por operación P2,5")).toBe("-1,25");
+    expect(fact(node, "Esperanza por operación P50")).toBe("2,5");
+    expect(fact(node, "Esperanza por operación P97,5")).toBe("6,75");
+    expect(node.textContent).not.toMatch(/\bUSD\b|\bEUR\b|\bGBP\b/);
+  });
+
+  it("names the currency only when the caller supplies the Monte Carlo baseline's own currency", () => {
+    const node = summary(journeyPresentation([mcRow(stored)], { monteCarloCurrency: "EUR" }));
+    expect(node.textContent).toContain("Esperanza matemática por operación · EUR");
+    expect(fact(node, "Esperanza por operación P50")).toBe("2,5 EUR");
+  });
+
+  it("reports simulated ruin frequency as descriptive evidence without claiming a threshold or ceiling", () => {
+    const node = summary(journeyPresentation([mcRow(stored)]));
+    expect(fact(node, "Frecuencia de ruina simulada")).toBe("1,2 %");
+    expect(node.textContent).toContain("Este registro no conserva el umbral de ruina ni un límite de frecuencia; es un resultado descriptivo, no un control aplicado.");
+  });
+
+  it("distinguishes recorded zeros from missing legacy values", () => {
+    const zeros = summary(journeyPresentation([mcRow({ ...stored, losing_streak_max: 0, losing_streak_p50: 0, expectancy_ci_mid: 0, risk_of_ruin: 0 })]));
+    expect(fact(zeros, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("0");
+    expect(fact(zeros, "Esperanza por operación P50")).toBe("0");
+    expect(fact(zeros, "Frecuencia de ruina simulada")).toBe("0 %");
+    const legacy = summary(journeyPresentation([mcRow({ n_simulations: 1000, profit_p50: 10, dd_p95: 5, losing_streak_max: Number.NaN })]));
+    for (const label of ["Racha máxima de pérdidas consecutivas · operaciones", "Racha de pérdidas P90 · operaciones", "Esperanza por operación P2,5", "Frecuencia de ruina simulada"]) {
+      expect(fact(legacy, label)).toBe("No disponible");
+    }
+  });
+
+  it("keeps the saved verdict, observed drawdown and persisted quantile plots unchanged", () => {
+    const node = host(journeyPresentation([mcRow(stored)], { monteCarloCurrency: "EUR" }));
+    const headline = node.querySelector(".journey-visual > div:first-child .compact-facts");
+    expect(fact(headline, "Resultado")).toBe("Criterio no superado");
+    expect(fact(headline, "DD observado")).toBe("12 EUR");
+    expect([...node.querySelectorAll(".quantile-plot")].map((svg) => svg.dataset.measure)).toEqual(["balance", "drawdown"]);
+  });
+
+  it("keeps single-argument calls and every other stage byte-identical", () => {
+    const others = [{ key: "sensitivity", available: true, baseline_net_profit: 25, grid_metrics_json: { value: [{ index: 0, net_profit: 25 }] } },
+      { key: "classic_walk_forward", available: true, fold_metrics_json: { value: [{ index: 0, net: 7 }] }, profitable_fold_fraction: 1 }];
+    expect(journeyPresentation(others, { monteCarloCurrency: "EUR" })).toBe(journeyPresentation(others));
+    expect(journeyPresentation([mcRow(stored)], {})).toBe(journeyPresentation([mcRow(stored)]));
+  });
+});
