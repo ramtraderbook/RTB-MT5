@@ -55,8 +55,12 @@ T2b, T3 and whole-feature verification remain pending. Changes are isolated and
 recorded as local work units. The user approved work-unit commits on the isolated
 feature-branch chain; keep main untouched until the full feature is verified.
 Push, PR publication, merge and deployment remain separately authorized actions.
-Before T2b, confirm treatment of old pinned campaigns that never started; a frozen
-configuration alone does not prove execution began. Never rewrite their old pin.
+The user approved T2b's legacy boundary: old campaigns without explicit risk limits
+that never started must use a new campaign with declared limits. Keep old records
+and already-authorized in-flight campaigns unchanged. A frozen configuration alone
+does not prove execution began; map objective persisted evidence before enforcement.
+This admission change is not implemented yet. Never rewrite an old pin or create
+a live replacement campaign without separate operational authorization.
 
 ## Project purpose
 
