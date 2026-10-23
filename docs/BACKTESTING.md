@@ -937,9 +937,29 @@ symbol and timeframe, with counters for total evaluations, approved and rejected
 a per-source coverage line that states which declared sources were available and which
 were not, with the cause. Cards are grouped by instrument. A card shows the final
 out-of-sample net profit, the return/max-drawdown ratio, drawdown percent and money,
-the trade count, the recorded verdict badge and the realized-balance mini curve, and
+the evidenced position-opening count, the recorded verdict badge and the realized-balance mini curve, and
 links to the candidate's report. Only evaluations with a recorded final economic
 verdict appear — an incomplete campaign does not add a result.
+
+**Reading «Operaciones abiertas».** Catalogue cards, principal IS/OOS summaries,
+phase cards, and combined-view headlines count one operation per position opening
+within that execution's window. Partial exits add no operations; an evidenced
+opening still counts when it has not fully closed at the window's end. This is not
+an inventory of positions currently open.
+
+The read-only projection adds `opened_operations` from **completed_trade_count +
+incomplete_trade_count in the same admitted snapshot**. Both counts must retain
+available lifecycle status, supported versions, their original basis, and full-window
+coverage. A historical report additionally needs its byte/identity sidecar and
+matching candidate, role, stage, run/attempt and reported window. That binding remains
+recorded-only evidence, not execution authentication.
+
+Missing, ambiguous or mismatched opening evidence displays **«No documentado»**,
+not zero, closing rows, MT5 `total_trades`, entry rows, or a sibling run's count.
+Original closing/deal counts remain available as explicitly labelled technical
+statistics. Stored data, historical artifacts, economic gates and statistical sample
+populations do not change: a positive opening count does not establish approval or
+explain a rejection by itself.
 
 **Step 2 — the candidate report.** The detail view has a breadcrumb back to the
 catalogue, a section navigation bar, a notice carrying the recorded verdict and reason

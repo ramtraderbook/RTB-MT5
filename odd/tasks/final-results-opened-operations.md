@@ -14,9 +14,9 @@ S1.
 S2. "si"
 
 ## Tasks
-T1 [S1,S2] DONE — Preserve and expose valid, same-run lifecycle evidence through historical and catalogue projections; derive openings only from admitted completed plus incomplete lifecycles. Route:inline; commit:pending.
+T1 [S1,S2] DONE — Preserve and expose valid, same-run lifecycle evidence through historical and catalogue projections; derive openings only from admitted completed plus incomplete lifecycles. Route:inline; commit:5014d051e44a3ef3ca8809f145cf275da95bfc18.
 T2 [S1,S2] DONE — Use one consistent opened-operation presentation for catalogue cards, IS/OOS principal summaries, phase counts and combined views; no closing/native count substitution. Route:inline; commit:pending.
-T3 [S1,S2] DONE — Verify current and historical/missing/partial cases through focused tests and public interfaces; document semantics and existing unchanged gate boundaries. Route:inline verification; commit:pending.
+T3 [S1,S2] DONE — Verify current and historical/missing/partial cases through focused tests and public interfaces; document semantics and existing unchanged gate boundaries. Route:inline verification; commit:5014d051e44a3ef3ca8809f145cf275da95bfc18.
 
 T4 [S1,S2] BLOCKED (operator must close the API instance occupying8010; PID464576 is not recognized by the sanctioned launcher) — Activate the reviewed feature branch in the canonical checkout without merge/push, preserve the existing registry edit, restart only the sanctioned own API and verify the live8010 surface. Route:inline; commit:pending.
 
