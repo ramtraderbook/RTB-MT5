@@ -65,8 +65,11 @@ T3 mapping (Log L38) found missing profit-currency and calculation/swap-mode fac
 Same currency alone does not validate every point-to-cash formula. Triple-swap day
 is not a rollover cutoff, and current rates/modes are not historical evidence.
 The proposed native-facts plus sourced RUN-declaration design is not implemented.
-Pending user choice: require validated cost stress for new RUNs, or allow an
-explicit untested-cost mode. Do not silently choose either or invent coverage.
+User approved mandatory validated cost stress for new RUNs (Log L39). Missing
+required data pauses preparation until it is obtained and validated, then work
+can continue before evaluation. No untested-cost bypass or statistical rejection
+for missing data. This behavior remains to be implemented; T3a first adds native
+cost-contract facts while preserving legacy profiles. History stays unchanged.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes
 or advertised minima do not establish stress ranges. LLM research can propose
