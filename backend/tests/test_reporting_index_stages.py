@@ -37,6 +37,8 @@ _PAGE = (
     Path(__file__).resolve().parents[2] / "frontend" / "report" / "index" / "page.js"
 )
 
+_REPO = Path(__file__).resolve().parents[2]
+
 _LITERAL = re.compile(r"var PIPELINE_STAGES = \[(.*?)\];", re.DOTALL)
 
 
@@ -105,3 +107,54 @@ def test_the_recorded_name_classifies_the_decisive_revalidation_as_pipeline() ->
     assert (
         classify_report("winner-revalidation-legacy", None) == PROVENANCE_EXPLORATORY
     )
+
+
+# --------------------------------------------------------------------------
+# T4.4: the retained cost record is labelled from the same Spanish copy
+# --------------------------------------------------------------------------
+
+_COST_LABEL_KEYS = (
+    "mc_cost_source", "mc_cost_observed", "mc_cost_valid", "mc_cost_currency",
+    "mc_cost_spread", "mc_cost_swap", "mc_cost_cutoff", "mc_cost_multipliers",
+    "mc_cost_trades", "mc_cost_charged", "mc_cost_nights", "mc_cost_lot_nights",
+    "mc_cost_calc_mode", "mc_cost_profit_currency", "mc_cost_profile",
+    "mc_cost_limitations", "mc_cost_unit_points", "mc_cost_unit_swap",
+    "mc_cost_weekdays", "mc_cost_clock", "mc_cost_version", "mc_cost_model",
+    "mc_cost_unlabelled", "mc_cost_profile_currency", "mc_cost_symbol",
+    "mc_cost_symbol_suffix", "mc_cost_point", "mc_cost_contract_size",
+    "mc_cost_clock_reference",
+)
+
+
+def test_the_index_embeds_the_cost_labels_its_renderer_reads() -> None:
+    import json
+    from datetime import datetime
+
+    from rtb.reporting.copy_es import MONTE_CARLO_COST_COPY
+    from rtb.reporting.index_page import render_index_page
+
+    page = render_index_page((), generated_at=datetime(2026, 1, 1), root_label="reports")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      page, re.S)
+    assert match is not None
+    copy = json.loads(match.group(1))["copy"]
+    for key in _COST_LABEL_KEYS:
+        assert copy[key] == MONTE_CARLO_COST_COPY[key]
+    script = (_REPO / "frontend" / "report" / "index" / "page.js").read_text(encoding="utf-8")
+    for key in _COST_LABEL_KEYS:
+        assert key in script, key
+
+
+def test_the_final_results_journey_uses_the_same_cost_wording() -> None:
+    from rtb.reporting.copy_es import MONTE_CARLO_COST_COPY
+
+    module = (_REPO / "frontend" / "report" / "final-results" / "presentation.mjs").read_text(
+        encoding="utf-8")
+    for key in _COST_LABEL_KEYS:
+        text = MONTE_CARLO_COST_COPY[key]
+        if "{currency}" in text:
+            text = text.split("{currency}")[1].strip()
+        assert text in module, key
+    for key, text in MONTE_CARLO_COST_COPY.items():
+        if key.startswith("mc_cost_lim_"):
+            assert text in module, key

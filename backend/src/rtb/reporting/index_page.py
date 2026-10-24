@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
-from rtb.reporting.copy_es import COPY, MONTE_CARLO_DISTRIBUTION_COPY
+from rtb.reporting.copy_es import COPY, MONTE_CARLO_COST_COPY, MONTE_CARLO_DISTRIBUTION_COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reports_root import (
     METRIC_FIELDS,
@@ -186,7 +186,7 @@ def render_index_page(
     assets = load_page_assets(_PAGE)
     payload = embed_json(
         {
-            "copy": {**COPY, **MONTE_CARLO_DISTRIBUTION_COPY},
+            "copy": {**COPY, **MONTE_CARLO_DISTRIBUTION_COPY, **MONTE_CARLO_COST_COPY},
             "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
             "root": root_label,
             "api_path": api_path,

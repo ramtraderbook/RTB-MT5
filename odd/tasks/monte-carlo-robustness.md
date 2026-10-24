@@ -136,8 +136,8 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1/T4.2 verified; guided costs/readability follow T4.3 | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
-| T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified writer/independent; L64 | pending commit |
-| T4.4 Readable retained costs | S4 | Exact PI, user-selected | Pending labels/units only; no payload change | pending |
+| T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified; parent40pass/36.48s; L64 | a6b77324 |
+| T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | pending commit |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 | T6 Integration/delivery | S5/S7 | Parent | Authorized L62; remote channel and clean integration pending | pending |
 
@@ -200,7 +200,7 @@ Como quiero manejar las unidades:
 ### 3. Límite de ruina. acepto. porcentaje
 ```
 
-Updated S3 and D1 with confirmed drawdown/ruin units and the unresolved profitability unit. Added a short planning-status pointer in `CLAUDE.md` as requested, without a second design document. P10 works in either monetary or normalized percentage units; it is not a reason to infer one from the user's alternatives. Ask one focused confirmation before finalizing that field. Examples are not operative values.
+S3/D1 and CLAUDE pointer updated. Profit units still required confirmation then; L10 resolves them. Examples never became defaults.
 
 Documentation-only at that point: structural checks passed; no runtime changes or functional tests applied.
 
@@ -211,7 +211,7 @@ acepto, continua
 no olvides actualizar claude.md
 ```
 
-Accepted minimum P10 profit as percent of frozen capital with cash equivalent; no numeric default chosen. CLAUDE.md updated. T4.1 first exposes persisted metrics without new simulations/gate/schema changes; exact PI owns implementation, parent owns scope/git. Preserve other stages, old verdicts, Spanish UI and English artifacts; RED/GREEN required. Work local/uncommitted pending ask-on-risk chain choice; no publication. L11/L12 retain proof.
+Accepted P10 as capital-% plus cash equivalent, not numeric defaults. CLAUDE updated. T4.1 exposes existing metrics only; exact PI implements, parent owns git, RED/GREEN required. L11/L12 proof; L22 delivery choice.
 
 ### L11 ? T4.1 implementation evidence, 2026-10-23
 
@@ -250,7 +250,7 @@ User approval (verbatim):
 
 autorizo: 1. approve-both — Autorizar ambos archivos para mantener coherencia entre cálculo e inform
 
-Report paths approved. Reply to closed dispatch refused; PI retained, no retry claimed. Parent API parity RED:1failed/5passed/1.45s (missing risk_policy). Scratch:%TEMP%/mc-t2a-confirm-87bb9d359c7d48bcb61c1257d1bd7026 retained. L17 authorizes API fix and retry; mission omission must affect only absent policy.
+Report paths approved; closed-dispatch reply refused. API RED1fail/5pass/1.45s (risk_policy); scratch retained. L17 authorizes correction; mission omission only for absent policy.
 
 ### L17 — API correction authorized, 2026-10-23
 
@@ -286,7 +286,7 @@ Approves feature-branch-chain local work-unit commits, keeping main unchanged un
 
 ### L23 — Coherent core-policy delivery and remaining admission boundary, 2026-10-23
 
-Verified T2a codec/gate/API/mission/report/recall form one coherent unit despite the advisory400-line heuristic; no PR exception. Rollback removes optional policy. Proof L18-L21 unchanged; RDD OFF. T2b admission awaited L25; T3 conversion/ranges pending. Planning04d55af1, display41a9ebb7; no live/publication work.
+T2a coherent optional-policy unit; rollback removes it. L18-L21 proof, RDDOFF, no PR exception. Planning04d55af1/display41a9ebb7. T2b/T3 followed.
 
 ### L24 — Local delivery checkpoint, 2026-10-23
 
@@ -513,4 +513,8 @@ T4.3: domain-derived cost descriptors, blank required fields, seven ordered week
 
 ### L64 - Verify guided cost entry, 2026-10-24
 
-PI task_76997691b759/ctx_b22ba97ba1a8 settled/retained. RED backend3/frontend6 failures; GREEN backend326/frontend1251+7 existing skips, focused40; tsc/oxlint/ruff clean. Independent326/40 passed; actual metadata -> Chromium controls -> API: complete201/canonical pin, invalid422/unchanged logical DB; baseline compatible. No blockers. Both pages already overflow at390px (7323px document width); no clean mobile-layout claim. Evidence memory13172, external t43-independent-ladshn3f retained; owned servers stopped. Rollback only additive guided cost entry; Risk3, RDDOFF. T4.4 maps readable Spanish labels/units with unchanged payloads; tests plus both report routes, no new simulation.
+PI task_76997691b759/ctx_b22ba97ba1a8 settled/retained. RED backend3/frontend6 failures; GREEN backend326/frontend1251+7 existing skips, focused40; tsc/oxlint/ruff clean. Independent326/40 passed; actual metadata -> Chromium controls -> API: complete201/canonical pin, invalid422/unchanged logical DB; baseline compatible. No blockers. Both pages already overflow at390px (7323px document width); no clean mobile-layout claim. Parent40passed/36.48s; commit a6b77324 (454+/17-). Evidence memory13172, external t43-independent-ladshn3f retained; owned servers stopped. Rollback only additive guided cost entry; Risk3, RDDOFF. T4.4 maps readable Spanish labels/units with unchanged payloads; tests plus both report routes, no new simulation.
+
+### L65 - Verify readable retained costs, 2026-10-24
+
+T4.4 exact PI settled/retained. RED2 backend/5 frontend failures; GREEN39 backend/87 frontend; related195, full1256+7 existing skips. Parent87/2.65s. Both browser routes1280/390: labels/units/escaping, no errors/overflow. Differential API/index rows/sidecars identical; copy adds39 keys only. Evidence t44-browser-juBE/evidence-lPPq retained. Rollback display/copy/tests only; Risk:none (existing copy keys/helpers unchanged). RDDOFF. T5: add actual whole-drive reporting/persistence/OOS-order proof and baseline timing using isolated fixtures; no live MT5.

@@ -571,19 +571,115 @@
     if (!declaration) {
       F.html("p", "note", details).textContent = F.label("mc_dist_cost_none");
     } else {
-      mcPairs(details, Object.keys(declaration).sort().map(function (key) {
-        var value = declaration[key];
-        return [key, Array.isArray(value) ? value.join(" / ") : String(value)];
-      }).concat(cost.coverage ? Object.keys(cost.coverage).sort().map(function (key) {
-        return [key, String(cost.coverage[key])];
-      }) : []));
+      mcPairs(details, mcCostRows(cost));
       if (Array.isArray(cost.limitations) && cost.limitations.length) {
+        F.html("h4", null, details).textContent = F.label("mc_cost_limitations");
         var limits = F.html("ul", null, details);
         cost.limitations.forEach(function (code) {
-          F.html("li", null, limits).textContent = String(code);
+          F.html("li", null, limits).textContent = mcKnown("mc_cost_lim_" + code, String(code));
         });
       }
     }
+  }
+
+  /* T4.4. The retained cost record as LABELLED evidence, in the same order and
+   * wording as the Monte Carlo page (`copy_es.MONTE_CARLO_COST_COPY`). Values
+   * are shown as stored, never recomputed or defaulted; any field or code this
+   * page has no label for is still shown, named as unlabelled, so nothing the
+   * record holds is hidden. */
+  function mcKnown(key, fallback) {
+    var text = F.label(key);
+    return text.charAt(0) === "?" ? fallback : text;
+  }
+
+  function mcNumber(value) {
+    return typeof value === "number" && isFinite(value)
+      ? value.toLocaleString("es-ES", { maximumFractionDigits: 10 })
+      : (value === null || value === undefined ? F.label("mc_dist_unavailable") : String(value));
+  }
+
+  function mcCostRows(record) {
+    var sections = {
+      declaration: record.declaration || {},
+      coverage: record.coverage || {},
+      instrument: record.instrument || {}
+    };
+    var used = { declaration: {}, coverage: {}, instrument: {} };
+    var rows = [];
+    function has(section, key) {
+      return Object.prototype.hasOwnProperty.call(sections[section], key);
+    }
+    function value(section, key) {
+      used[section][key] = true;
+      return sections[section][key];
+    }
+    function add(labelKey, section, keys, text) {
+      if (!keys.some(function (key) { return has(section, key); })) return;
+      var values = keys.map(function (key) { return value(section, key); });
+      rows.push([F.label(labelKey), text(values)]);
+    }
+    var d = "declaration";
+    var currency = sections.declaration.account_currency || sections.instrument.account_currency ||
+      F.label("mc_dist_currency_unknown");
+    add("mc_cost_source", d, ["source"], function (v) { return String(v[0]); });
+    add("mc_cost_observed", d, ["observed_at_utc"], function (v) { return String(v[0]); });
+    add("mc_cost_valid", d, ["valid_from", "valid_to"], function (v) {
+      return mcNumber(v[0]) + " .. " + mcNumber(v[1]);
+    });
+    add("mc_cost_currency", d, ["account_currency"], function (v) { return String(v[0]); });
+    add("mc_cost_spread", d, ["spread_extra_points_min", "spread_extra_points_max"], function (v) {
+      return mcNumber(v[0]) + " – " + mcNumber(v[1]) + " " + F.label("mc_cost_unit_points");
+    });
+    add("mc_cost_swap", d, ["swap_extra_per_lot_night_min", "swap_extra_per_lot_night_max"],
+      function (v) {
+        return mcNumber(v[0]) + " – " + mcNumber(v[1]) + " " +
+          F.label("mc_cost_unit_swap").replace("{currency}", currency);
+      });
+    add("mc_cost_cutoff", d, ["rollover_cutoff"], function (v) { return String(v[0]); });
+    add("mc_cost_clock", d, ["clock_basis"], function (v) { return String(v[0]); });
+    add("mc_cost_multipliers", d, ["cutoff_weekday_multipliers"], function (v) {
+      var days = F.label("mc_cost_weekdays").split(",");
+      var weights = v[0];
+      if (!Array.isArray(weights) || weights.length !== days.length) {
+        return Array.isArray(weights) ? weights.join(" / ") : String(weights);
+      }
+      return weights.map(function (weight, index) {
+        return days[index] + " ×" + mcNumber(weight);
+      }).join(" · ");
+    });
+    add("mc_cost_version", d, ["version"], function (v) { return mcNumber(v[0]); });
+    add("mc_cost_trades", "coverage", ["covered_trades", "trades"], function (v) {
+      return mcNumber(v[0]) + " / " + mcNumber(v[1]);
+    });
+    [["mc_cost_charged", "charged_trades"], ["mc_cost_nights", "total_charge_nights"],
+      ["mc_cost_lot_nights", "total_lot_charge_nights"]].forEach(function (pair) {
+      add(pair[0], "coverage", [pair[1]], function (v) { return mcNumber(v[0]); });
+    });
+    [["mc_cost_calc_mode", "trade_calc_mode"], ["mc_cost_profit_currency", "currency_profit"],
+      ["mc_cost_profile", "profile_sha256"], ["mc_cost_profile_currency", "account_currency"],
+      ["mc_cost_symbol", "symbol"], ["mc_cost_symbol_suffix", "symbol_suffix"],
+      ["mc_cost_point", "point"], ["mc_cost_contract_size", "contract_size"],
+      ["mc_cost_clock_reference", "clock_reference"]].forEach(function (pair) {
+      add(pair[0], "instrument", [pair[1]], function (v) { return mcNumber(v[0]); });
+    });
+    if (record.model !== undefined) rows.push([F.label("mc_cost_model"), String(record.model)]);
+    ["declaration", "coverage", "instrument"].forEach(function (section) {
+      Object.keys(sections[section]).sort().forEach(function (key) {
+        if (used[section][key]) return;
+        var raw = sections[section][key];
+        rows.push([F.label("mc_cost_unlabelled") + " · " +
+          (section === "declaration" ? key : section + "." + key),
+          Array.isArray(raw) ? raw.join(" / ") : (typeof raw === "object" && raw !== null
+            ? JSON.stringify(raw) : mcNumber(raw))]);
+      });
+    });
+    Object.keys(record).sort().forEach(function (key) {
+      if (["model", "declaration", "coverage", "instrument", "limitations"].indexOf(key) >= 0) {
+        return;
+      }
+      rows.push([F.label("mc_cost_unlabelled") + " · " + key, JSON.stringify(record[key])]);
+    });
+    return rows;
   }
 
   function renderMonteCarloDistributions(section, reports) {

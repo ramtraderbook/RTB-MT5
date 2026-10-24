@@ -211,13 +211,86 @@ function monteCarloPolicy(row) {
   if (policy.status === "not_declared" || !policy.value) return '<p class="muted">Sin política de riesgo declarada: rige el criterio heredado.</p>';
   return facts(MC_POLICY_LABELS.map(([key, label]) => [label, key === "ruin_enabled" ? (policy.value[key] === true ? "sí" : "no") : n(policy.value[key])]));
 }
+// T4.4. The retained cost record as labelled evidence, with the same wording as the
+// Monte Carlo page and the report index (`copy_es.MONTE_CARLO_COST_COPY`; a backend
+// test keeps the texts identical). Values are shown as stored and never recomputed;
+// a field or limitation code without a label is still shown, named as unlabelled.
+const MC_COST_LABELS = {
+  source: "Fuente", observed: "Observado (UTC)", valid: "Vigencia (fechas del servidor)",
+  currency: "Moneda de la cuenta", spread: "Puntos de spread adicionales por operación (mín.–máx.)",
+  swap: "Swap adicional por lote y noche de cargo (mín.–máx.)", cutoff: "Corte de rollover (hora del servidor)",
+  clock: "Base horaria del corte", multipliers: "Multiplicadores por día del corte (lunes a domingo)",
+  version: "Versión del formato de costos", trades: "Operaciones cubiertas",
+  charged: "Operaciones con noches de cargo", nights: "Noches de cargo ponderadas",
+  lot_nights: "Lotes × noches de cargo", calc_mode: "Modo de cálculo del símbolo (observación actual)",
+  profit_currency: "Moneda de beneficio (observación actual)", profile: "Perfil de ejecución vinculado",
+  profile_currency: "Moneda de la cuenta (perfil vinculado)", symbol: "Símbolo (perfil vinculado)",
+  symbol_suffix: "Sufijo del símbolo (perfil vinculado)", point: "Punto del símbolo (perfil vinculado)",
+  contract_size: "Tamaño de contrato (perfil vinculado)", clock_reference: "Reloj del bróker (perfil vinculado)",
+  model: "Modelo de costo", limitations: "Límites del modelo", unlabelled: "Dato registrado sin etiqueta",
+};
+const MC_COST_UNIT_POINTS = "puntos por operación";
+const MC_COST_UNIT_SWAP = "por lote y noche de cargo";
+const MC_COST_WEEKDAYS = "lunes,martes,miércoles,jueves,viernes,sábado,domingo".split(",");
+const MC_COST_LIMITATIONS = {
+  historical_swap_kept_in_net_pnl: "El swap histórico queda dentro del resultado neto original.",
+  additional_adverse_cost_only: "Solo se resta costo adicional: nunca mejora ni acredita una operación.",
+  spread_charged_once_per_trade: "El spread adicional se cobra una vez por operación.",
+  cutoff_in_broker_server_time: "El corte se evalúa en la hora del servidor del bróker.",
+  broker_holidays_and_exceptions_not_modelled: "No se modelan feriados ni excepciones del bróker más allá del calendario declarado.",
+  current_instrument_facts_not_historical: "Los datos del símbolo son observaciones actuales: convierten unidades, no prueban el historial.",
+  not_a_historical_reconstruction: "No es una reconstrucción del historial de spread ni de swap.",
+  no_additional_tester_runs: "No ejecuta pruebas adicionales en el tester.",
+};
+const mcCostNumber = (value) => typeof value === "number" && Number.isFinite(value)
+  ? value.toLocaleString("es-ES", { maximumFractionDigits: 10 })
+  : value == null ? "No disponible" : String(value);
+function mcCostRows(record) {
+  const sections = { declaration: record.declaration || {}, coverage: record.coverage || {}, instrument: record.instrument || {} };
+  const used = { declaration: new Set(), coverage: new Set(), instrument: new Set() };
+  const rows = [];
+  const add = (label, section, keys, text) => {
+    if (!keys.some((key) => Object.hasOwn(sections[section], key))) return;
+    keys.forEach((key) => used[section].add(key));
+    rows.push([MC_COST_LABELS[label], text(keys.map((key) => sections[section][key]))]);
+  };
+  const currency = sections.declaration.account_currency || sections.instrument.account_currency || "divisa no documentada";
+  add("source", "declaration", ["source"], ([v]) => String(v));
+  add("observed", "declaration", ["observed_at_utc"], ([v]) => String(v));
+  add("valid", "declaration", ["valid_from", "valid_to"], ([a, b]) => `${mcCostNumber(a)} .. ${mcCostNumber(b)}`);
+  add("currency", "declaration", ["account_currency"], ([v]) => String(v));
+  add("spread", "declaration", ["spread_extra_points_min", "spread_extra_points_max"], ([a, b]) => `${mcCostNumber(a)} – ${mcCostNumber(b)} ${MC_COST_UNIT_POINTS}`);
+  add("swap", "declaration", ["swap_extra_per_lot_night_min", "swap_extra_per_lot_night_max"], ([a, b]) => `${mcCostNumber(a)} – ${mcCostNumber(b)} ${currency} ${MC_COST_UNIT_SWAP}`);
+  add("cutoff", "declaration", ["rollover_cutoff"], ([v]) => String(v));
+  add("clock", "declaration", ["clock_basis"], ([v]) => String(v));
+  add("multipliers", "declaration", ["cutoff_weekday_multipliers"], ([weights]) => Array.isArray(weights) && weights.length === MC_COST_WEEKDAYS.length
+    ? weights.map((weight, index) => `${MC_COST_WEEKDAYS[index]} ×${mcCostNumber(weight)}`).join(" · ")
+    : Array.isArray(weights) ? weights.join(" / ") : String(weights));
+  add("version", "declaration", ["version"], ([v]) => mcCostNumber(v));
+  add("trades", "coverage", ["covered_trades", "trades"], ([a, b]) => `${mcCostNumber(a)} / ${mcCostNumber(b)}`);
+  for (const [label, key] of [["charged", "charged_trades"], ["nights", "total_charge_nights"], ["lot_nights", "total_lot_charge_nights"]]) add(label, "coverage", [key], ([v]) => mcCostNumber(v));
+  for (const [label, key] of [["calc_mode", "trade_calc_mode"], ["profit_currency", "currency_profit"], ["profile", "profile_sha256"], ["profile_currency", "account_currency"], ["symbol", "symbol"], ["symbol_suffix", "symbol_suffix"], ["point", "point"], ["contract_size", "contract_size"], ["clock_reference", "clock_reference"]]) add(label, "instrument", [key], ([v]) => mcCostNumber(v));
+  if (record.model !== undefined) rows.push([MC_COST_LABELS.model, String(record.model)]);
+  for (const section of ["declaration", "coverage", "instrument"]) {
+    for (const key of Object.keys(sections[section]).sort()) {
+      if (used[section].has(key)) continue;
+      const raw = sections[section][key];
+      rows.push([`${MC_COST_LABELS.unlabelled} · ${section === "declaration" ? key : `${section}.${key}`}`, Array.isArray(raw) ? raw.join(" / ") : raw !== null && typeof raw === "object" ? JSON.stringify(raw) : mcCostNumber(raw)]);
+    }
+  }
+  for (const key of Object.keys(record).sort()) {
+    if (!["model", "declaration", "coverage", "instrument", "limitations"].includes(key)) rows.push([`${MC_COST_LABELS.unlabelled} · ${key}`, JSON.stringify(record[key])]);
+  }
+  return rows;
+}
 function monteCarloCostContext(data) {
   const cost = data.cost_stress;
   const declaration = cost?.declaration;
   if (!declaration) return '<p class="muted">Sin estrés de costos declarado.</p>';
-  const pairs = Object.keys(declaration).sort().map((key) => [key, Array.isArray(declaration[key]) ? declaration[key].join(" / ") : declaration[key]]);
-  const coverage = Object.keys(cost.coverage || {}).sort().map((key) => [key, cost.coverage[key]]);
-  return `${facts([...pairs, ...coverage])}${Array.isArray(cost.limitations) && cost.limitations.length ? `<ul class="muted">${cost.limitations.map((code) => `<li>${e(code)}</li>`).join("")}</ul>` : ""}`;
+  const limits = Array.isArray(cost.limitations) && cost.limitations.length
+    ? `<h5>${e(MC_COST_LABELS.limitations)}</h5><ul class="muted">${cost.limitations.map((code) => `<li>${e(Object.hasOwn(MC_COST_LIMITATIONS, code) ? MC_COST_LIMITATIONS[code] : code)}</li>`).join("")}</ul>`
+    : "";
+  return `<div class="mc-cost-context">${facts(mcCostRows(cost))}${limits}</div>`;
 }
 function monteCarloDistribution(row, data, currency) {
   const projected = row.distribution;

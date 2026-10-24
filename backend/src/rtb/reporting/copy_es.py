@@ -1614,6 +1614,21 @@ MONTE_CARLO_COST_COPY: dict[str, str] = {
         "No es una reconstrucción del historial de spread ni de swap."
     ),
     "mc_cost_lim_no_additional_tester_runs": "No ejecuta pruebas adicionales en el tester.",
+    # T4.4: units and labels the report index and the final-results journey use
+    # to read the same retained record; the stored payload is unchanged.
+    "mc_cost_unit_points": "puntos por operación",
+    "mc_cost_unit_swap": "{currency} por lote y noche de cargo",
+    "mc_cost_weekdays": "lunes,martes,miércoles,jueves,viernes,sábado,domingo",
+    "mc_cost_clock": "Base horaria del corte",
+    "mc_cost_version": "Versión del formato de costos",
+    "mc_cost_model": "Modelo de costo",
+    "mc_cost_profile_currency": "Moneda de la cuenta (perfil vinculado)",
+    "mc_cost_symbol": "Símbolo (perfil vinculado)",
+    "mc_cost_symbol_suffix": "Sufijo del símbolo (perfil vinculado)",
+    "mc_cost_point": "Punto del símbolo (perfil vinculado)",
+    "mc_cost_contract_size": "Tamaño de contrato (perfil vinculado)",
+    "mc_cost_clock_reference": "Reloj del bróker (perfil vinculado)",
+    "mc_cost_unlabelled": "Dato registrado sin etiqueta",
 }
 
 

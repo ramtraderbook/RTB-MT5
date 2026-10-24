@@ -448,3 +448,54 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     expect(bad.querySelector("table")).toBeNull();
   });
 });
+
+describe("T4.4 the retained cost record in the journey is readable", () => {
+  const LEVELS = [50, 60, 70, 80, 90, 92, 95, 97, 98, 99];
+  const metric = { name: "net_profit", unit: "account_currency", tail: "lower", original: 1,
+    original_unavailable_reason: null, quantiles: LEVELS.map((level) => 100 - level),
+    worst_observed: -1, evaluated: 4, defined: 4, unavailable: 0, unavailable_reasons: {} };
+  const record = {
+    model: "additional_adverse_cost_v1",
+    declaration: { version: 1, account_currency: "USD", spread_extra_points_min: 1,
+      spread_extra_points_max: 3, swap_extra_per_lot_night_min: 0.1,
+      swap_extra_per_lot_night_max: 0.4, clock_basis: "broker_server", rollover_cutoff: "00:00",
+      cutoff_weekday_multipliers: [1, 1, 1, 3, 1, 0, 0], valid_from: "2015-01-01",
+      valid_to: "2030-12-31", source: "<b>hostil</b>", observed_at_utc: "2015-01-01T00:00:00Z",
+      future_field: "kept" },
+    instrument: { account_currency: "USD", currency_profit: "USD", trade_calc_mode: 0,
+      profile_sha256: "f".repeat(64) },
+    coverage: { trades: 180, covered_trades: 180, charged_trades: 60, total_charge_nights: 75,
+      total_lot_charge_nights: 7.5 },
+    limitations: ["not_a_historical_reconstruction", "future_limit_code"],
+  };
+  const row = { key: "monte_carlo", available: true, real_max_drawdown: 12, passed: true,
+    result_json: { available: true, value: { n_simulations: 4, prob_end_negative: 0.25, cost_stress: record } },
+    distribution: { status: "recorded", value: { version: 1, levels: LEVELS,
+      capital: { amount: 1000, basis: "initial_capital" }, metrics: [metric] } },
+    risk_policy: { status: "not_declared", value: null } };
+  const facts = () => {
+    const node = host(journeyPresentation([row])).querySelector(".mc-cost-context");
+    const pairs = Object.fromEntries([...node.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    return { node, pairs };
+  };
+
+  it("labels declared values with units and the weekday order", () => {
+    const { pairs } = facts();
+    expect(pairs["Puntos de spread adicionales por operación (mín.–máx.)"]).toBe("1 – 3 puntos por operación");
+    expect(pairs["Swap adicional por lote y noche de cargo (mín.–máx.)"]).toBe("0,1 – 0,4 USD por lote y noche de cargo");
+    expect(pairs["Multiplicadores por día del corte (lunes a domingo)"]).toBe(
+      "lunes ×1 · martes ×1 · miércoles ×1 · jueves ×3 · viernes ×1 · sábado ×0 · domingo ×0");
+    expect(pairs["Operaciones cubiertas"]).toBe("180 / 180");
+    expect(Object.keys(pairs)).not.toContain("spread_extra_points_min");
+  });
+
+  it("explains known limitations, keeps unknown codes/fields and escapes the source", () => {
+    const { node, pairs } = facts();
+    const items = [...node.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toContain("No es una reconstrucción del historial de spread ni de swap.");
+    expect(items).toContain("future_limit_code");
+    expect(pairs["Dato registrado sin etiqueta · future_field"]).toBe("kept");
+    expect(node.querySelector("b")).toBeNull();
+    expect(pairs.Fuente).toBe("<b>hostil</b>");
+  });
+});

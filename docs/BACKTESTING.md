@@ -1483,6 +1483,12 @@ unchanged.
   separate `.monte-carlo.json` sidecar that never feeds the backtest scalar columns,
   identical in the embedded snapshot and `GET /reports`), and in the final-results
   Monte Carlo section, with the frozen risk policy and the retained cost record.
+  T4.4 (locally verified, deployment pending): in the index and final-results the
+  retained cost record uses the same Spanish labels as the Monte Carlo page, with units
+  (extra spread points per trade, swap in the account currency per lot and charge-night),
+  the cutoff multipliers named Monday to Sunday in order, and the known limitation codes
+  explained. A field or code without a label is still shown, marked as unlabelled; the
+  stored record and the `.monte-carlo.json` sidecar are unchanged.
   Currency is named only from the run's own evidence.
 - Verification: independent metric arithmetic, persistence/recall and historical-byte
   compatibility checks passed. The explicit-null correction passed its bounded recheck

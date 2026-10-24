@@ -983,3 +983,99 @@ describe("the Monte Carlo distribution in the catalogue", () => {
     expect(document.querySelector("details.mc-distribution")).toBeNull();
   });
 });
+
+/* T4.4: the retained cost record reads as labelled evidence, not raw keys. */
+const COST_COPY = {
+  mc_cost_source: "Fuente",
+  mc_cost_observed: "Observado (UTC)",
+  mc_cost_valid: "Vigencia (fechas del servidor)",
+  mc_cost_currency: "Moneda de la cuenta",
+  mc_cost_spread: "Puntos de spread adicionales por operación (mín.–máx.)",
+  mc_cost_swap: "Swap adicional por lote y noche de cargo (mín.–máx.)",
+  mc_cost_cutoff: "Corte de rollover (hora del servidor)",
+  mc_cost_multipliers: "Multiplicadores por día del corte (lunes a domingo)",
+  mc_cost_trades: "Operaciones cubiertas",
+  mc_cost_charged: "Operaciones con noches de cargo",
+  mc_cost_nights: "Noches de cargo ponderadas",
+  mc_cost_lot_nights: "Lotes × noches de cargo",
+  mc_cost_calc_mode: "Modo de cálculo del símbolo (observación actual)",
+  mc_cost_profit_currency: "Moneda de beneficio (observación actual)",
+  mc_cost_profile: "Perfil de ejecución vinculado",
+  mc_cost_limitations: "Límites del modelo",
+  mc_cost_lim_not_a_historical_reconstruction: "No es una reconstrucción del historial de spread ni de swap.",
+  mc_cost_unit_points: "puntos por operación",
+  mc_cost_unit_swap: "{currency} por lote y noche de cargo",
+  mc_cost_weekdays: "lunes,martes,miércoles,jueves,viernes,sábado,domingo",
+  mc_cost_clock: "Base horaria del corte",
+  mc_cost_version: "Versión del formato de costos",
+  mc_cost_model: "Modelo de costo",
+  mc_cost_unlabelled: "Dato registrado sin etiqueta",
+};
+
+function costRecord(overrides = {}) {
+  return {
+    model: "additional_adverse_cost_v1",
+    declaration: {
+      version: 1, account_currency: "USD", spread_extra_points_min: 1,
+      spread_extra_points_max: 3, swap_extra_per_lot_night_min: 0.1,
+      swap_extra_per_lot_night_max: 0.4, clock_basis: "broker_server", rollover_cutoff: "00:00",
+      cutoff_weekday_multipliers: [1, 1, 1, 3, 1, 0, 0], valid_from: "2015-01-01",
+      valid_to: "2030-12-31", source: "<img src=x onerror=alert(1)>",
+      observed_at_utc: "2015-01-01T00:00:00Z",
+    },
+    instrument: { account_currency: "USD", currency_profit: "USD", trade_calc_mode: 0,
+      profile_sha256: "f".repeat(64) },
+    coverage: { trades: 180, covered_trades: 180, charged_trades: 60,
+      total_charge_nights: 75, total_lot_charge_nights: 7.5 },
+    limitations: ["not_a_historical_reconstruction", "future_limit_code"],
+    ...overrides,
+  };
+}
+
+function costFacts(record) {
+  document.body.innerHTML = SKELETON;
+  document.getElementById("report-data").textContent = JSON.stringify({
+    copy: { ...COPY, ...MC_COPY, ...COST_COPY }, generated_at: "2026-08-04 07:51:02",
+    root: "reports", api_path: "../reports",
+    reports: [mcReport({ monte_carlo: monteCarlo({ cost_stress: record }) })],
+  });
+  globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
+  new Function(PAGE_JS)();
+  const details = document.querySelector("details.mc-distribution");
+  const facts = {};
+  details.querySelectorAll("dt").forEach((dt) => { facts[dt.textContent] = dt.nextElementSibling.textContent; });
+  return { details, facts };
+}
+
+describe("the retained cost record in the catalogue is readable", () => {
+  it("labels every declared value with its unit and the weekday order", () => {
+    const { facts } = costFacts(costRecord());
+    expect(facts["Puntos de spread adicionales por operación (mín.–máx.)"]).toBe("1 – 3 puntos por operación");
+    expect(facts["Swap adicional por lote y noche de cargo (mín.–máx.)"]).toBe("0,1 – 0,4 USD por lote y noche de cargo");
+    expect(facts["Multiplicadores por día del corte (lunes a domingo)"]).toBe(
+      "lunes ×1 · martes ×1 · miércoles ×1 · jueves ×3 · viernes ×1 · sábado ×0 · domingo ×0");
+    expect(facts["Vigencia (fechas del servidor)"]).toBe("2015-01-01 .. 2030-12-31");
+    expect(facts["Operaciones cubiertas"]).toBe("180 / 180");
+    expect(facts["Perfil de ejecución vinculado"]).toBe("f".repeat(64));
+    expect(facts["Base horaria del corte"]).toBe("broker_server");
+    for (const raw of ["spread_extra_points_min", "cutoff_weekday_multipliers", "covered_trades"]) {
+      expect(Object.keys(facts)).not.toContain(raw);
+    }
+  });
+
+  it("explains known limitations and keeps unknown codes and fields as evidence", () => {
+    const { details, facts } = costFacts(costRecord({
+      declaration: { ...costRecord().declaration, future_field: "kept" },
+    }));
+    const items = [...details.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toContain("No es una reconstrucción del historial de spread ni de swap.");
+    expect(items).toContain("future_limit_code");
+    expect(facts["Dato registrado sin etiqueta · future_field"]).toBe("kept");
+  });
+
+  it("keeps a hostile source as text", () => {
+    const { details, facts } = costFacts(costRecord());
+    expect(details.querySelector("img")).toBeNull();
+    expect(facts.Fuente).toBe("<img src=x onerror=alert(1)>");
+  });
+});

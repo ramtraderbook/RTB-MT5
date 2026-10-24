@@ -119,6 +119,9 @@ validator; absent stays omitted (old bytes, hashes, reload unchanged), malformed
 including an explicitly stored null -- is refused. The Monte Carlo page, the report index (separate `.monte-carlo.json`
 sidecar, never the backtest scalar columns) and the final-results journey show it
 with the frozen risk policy and retained costs; older results read "not recorded".
+T4.4 (locally verified, deployment pending) labels that retained cost record in the
+index and final-results with the Monte Carlo page's Spanish copy (units, Monday..Sunday
+multipliers, explained limitation codes); unknown fields/codes stay visible as unlabelled.
 Independent arithmetic, persistence, legacy-compatibility and report checks passed;
 the null-recall correction passed a bounded recheck and 69 parent-rerun tests.
 Isolated Chromium checks covered both report entrypoints at desktop/mobile widths.
