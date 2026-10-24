@@ -762,16 +762,22 @@ describe("evidenced position-opening headlines", () => {
 
   // The Monte Carlo baseline names its currency only through a run that is the SAME
   // backtest; a different run of the same candidate is not evidence for it.
-  const monteCarloCurrencyDetail = (mcBacktestId) => {
+  const monteCarloCurrencyDetail = (mcBacktestId, retained) => {
     const detail = correctionDetail(
       { ...correctionRun("selected_is", "EUR", "UTC", "2024-01-01T00:30:00Z"), backtest_id: 42 },
       { ...correctionRun("final_oos", "GBP", "UTC", "2024-01-01T00:30:00Z"), backtest_id: 77 });
-    detail.journey[1] = { ...detail.journey[1], backtest_id: mcBacktestId,
-      result_json: { available: true, value: { profit_p50: 10, dd_p95: 5, losing_streak_max: 6, expectancy_ci_mid: 1.5, risk_of_ruin: 0 } } };
+    const value = { profit_p50: 10, dd_p95: 5, losing_streak_max: 6, expectancy_ci_mid: 1.5, risk_of_ruin: 0 };
+    if (retained !== undefined) value.cost_stress = { instrument: { account_currency: retained } };
+    detail.journey[1] = { ...detail.journey[1], backtest_id: mcBacktestId, result_json: { available: true, value } };
     return detail;
   };
-  it.each([[42, "EUR"], [99, null]])("Monte Carlo summary currency comes only from the run sharing backtest %s", (mcBacktestId, expected) => withShell(
-    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(monteCarloCurrencyDetail(mcBacktestId)), { headers: { "Content-Type": "application/json" } }))),
+  // T8: the result's own retained account currency (backend `_evidenced_currency`) names the
+  // units when the baseline is not displayed; two disagreeing records stay unknown.
+  it.each([
+    [42, undefined, "EUR"], [99, undefined, null], [99, "USD", "USD"], [42, "EUR", "EUR"],
+    [42, "USD", null], [99, "  ", null], [99, 7, null],
+  ])("Monte Carlo summary currency for backtest %s with retained %s is %s", (mcBacktestId, retained, expected) => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(monteCarloCurrencyDetail(mcBacktestId, retained)), { headers: { "Content-Type": "application/json" } }))),
     async (document, window) => {
       window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
       window.dispatchEvent(new window.PopStateEvent("popstate"));
@@ -779,7 +785,7 @@ describe("evidenced position-opening headlines", () => {
       const summary = document.querySelector(".journey .mc-trade-summary");
       expect(summary.textContent).toContain(`Esperanza matemática por operación · ${expected || "divisa no documentada"}`);
       expect(summary.textContent).not.toMatch(/\bGBP\b/);
-      if (!expected) expect(summary.textContent).not.toMatch(/\bEUR\b/);
+      for (const other of ["EUR", "USD"].filter((code) => code !== expected)) expect(summary.textContent).not.toMatch(new RegExp(`\\b${other}\\b`));
       // The sensitivity stage stays unqualified: only Monte Carlo receives the matched currency.
       expect(document.querySelector(".journey .journey-entry .bars, .journey .evidence-bars")?.getAttribute("aria-label") || "").not.toMatch(/\bEUR\b/);
     },

@@ -473,8 +473,11 @@
     return unit.indexOf("percent") === 0 ? text + " %" : text;
   }
 
-  function mcHead(metric, currency) {
-    var label = F.label("mc_dist_m_" + metric.name);
+  // A percentage of the calculation capital names a legacy row's capital a reference.
+  function mcHead(metric, currency, reference) {
+    var key = "mc_dist_m_" + metric.name;
+    var label = F.label(reference && metric.unit === "percent_of_initial_capital"
+      ? key + "_reference" : key);
     if (metric.unit.indexOf("account_currency") === 0) {
       label += " (" + (currency || F.label("mc_dist_currency_unknown")) + ")";
     }
@@ -518,12 +521,17 @@
     }
     details.open = true;
     var distribution = recorded.distribution;
-    ["mc_dist_note", "mc_dist_basis_note", "mc_dist_original_note"].forEach(function (key) {
+    // T8: only a declared policy guarantees the evidenced opening capital; a legacy
+    // row (no frozen policy) names the amount it used as a reference.
+    var reference = !recorded.risk_policy;
+    var basisKey = reference ? "mc_dist_basis_note_reference" : "mc_dist_basis_note";
+    var capitalKey = reference ? "mc_dist_capital_reference" : "mc_dist_capital";
+    ["mc_dist_note", basisKey, "mc_dist_original_note"].forEach(function (key) {
       F.html("p", "note", details).textContent = F.label(key);
     });
     var columns = [{ label: F.label("mc_dist_level"), left: true }].concat(
       distribution.metrics.map(function (metric) {
-        return { label: mcHead(metric, recorded.currency) };
+        return { label: mcHead(metric, recorded.currency, reference) };
       })
     );
     var rows = [[F.label("mc_dist_row_original"), function (m) { return mcCell(m.original, m.unit); }]];
@@ -544,7 +552,7 @@
     F.html("h4", null, details).textContent = F.label("mc_dist_context");
     mcPairs(details, [
       [F.label("mc_dist_simulations"), String(recorded.n_simulations)],
-      [F.label("mc_dist_capital"),
+      [F.label(capitalKey),
         F.nf(distribution.capital.amount, 2) + " " +
         (recorded.currency || F.label("mc_dist_currency_unknown"))],
       [F.label("mc_dist_ruin"), F.nf(100 * recorded.risk_of_ruin, 2) + " %"],

@@ -39,6 +39,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CandidateRepository,
     ExecutionProfileRepository,
+    MonteCarloResultRepository,
 )
 from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.missions import MissionRepository
@@ -397,6 +398,101 @@ def test_storage_safe_profile_projection_and_dossier_do_not_import_tester_in_fre
         env=environment,
     )
     assert result.returncode == 0, result.stderr
+
+
+_LEGACY_MC_RULE = ("Enforced: observed maximum drawdown ≤ simulated dd_p90", 25.0,
+                   "account currency")
+_RUIN_POLICY = {
+    "version": 1, "max_drawdown_pct": 20.0, "drawdown_percentile": 95,
+    "min_profit_p10_pct": -10.0, "ruin_enabled": True,
+    "ruin_critical_loss_pct": 40.0, "ruin_max_frequency_pct": 1.0,
+}
+
+
+def _monte_carlo_thresholds(conn, campaign_id: str):
+    """Stage a candidate at SENSITIVITY_PASSED, store one MC result and read the
+    route's dossier Monte Carlo stage."""
+    from rtb.api.routes.campaigns import _candidate_dossier
+    from tests.test_montecarlo_gate import _make_candidate_at_sensitivity_passed
+
+    campaign = CampaignRepository(conn).get(campaign_id)
+    candidate, _backtest_id = _make_candidate_at_sensitivity_passed(
+        conn, campaign.id, candidate_id="cand-mc-rule", real_max_drawdown=18.0
+    )
+    MonteCarloResultRepository(conn).insert(
+        candidate_id=candidate.id, passed=True, real_max_drawdown=18.0,
+        result_json='{"dd_p90":25.0,"dd_p95":30.0,"risk_of_ruin":0.01}',
+        recorded_at_utc="2026-08-13T00:00:00Z",
+    )
+    stages = {stage.key: stage for stage in _candidate_dossier(conn, candidate, campaign).timeline}
+    stage = stages["monte_carlo"]
+    metrics = {metric.provenance: metric.value for metric in stage.metrics}
+    assert metrics["monte_carlo_results.result_json.dd_p90"] == 25.0
+    others = {key: [(t.label, t.value) for t in stages[key].thresholds]
+              for key in ("optimization", "walk_forward", "sensitivity")}
+    return [(t.label, t.value, t.unit) for t in stage.thresholds], others
+
+
+def test_dossier_describes_the_declared_policy_the_campaign_pinned(tmp_path: Path) -> None:
+    """T8: a declared policy decides, so the dossier shows its limits and never the
+    legacy observed-DD/P90 claim; the other stages keep their thresholds."""
+    client, database, _settings = _setup(tmp_path)
+    conn = db.connect(database)
+    try:
+        thresholds, others = _monte_carlo_thresholds(conn, "20260813-flow-one")
+    finally:
+        conn.close()
+    assert thresholds == [
+        ("Enforced: simulated dd_p90 ≤ declared drawdown budget", 35.0,
+         "% of initial capital"),
+        ("Enforced: simulated P10 net profit ≥ declared minimum", -30.0,
+         "% of initial capital"),
+    ]
+    assert others["walk_forward"] and others["sensitivity"]
+    response = client.get("/candidates/cand-mc-rule/dossier")
+    assert response.status_code == 200
+    stage = {item["key"]: item for item in response.json()["timeline"]}["monte_carlo"]
+    assert [(t["label"], t["value"], t["unit"]) for t in stage["thresholds"]] == thresholds
+
+
+@pytest.mark.parametrize(("monte_carlo_json", "expected"), [
+    ('{"n_simulations":1000,"seed":null}', [_LEGACY_MC_RULE]),
+    (json.dumps({"n_simulations": 1000, "risk_policy": _RUIN_POLICY}), [
+        ("Enforced: simulated dd_p95 ≤ declared drawdown budget", 20.0, "% of initial capital"),
+        ("Enforced: simulated P10 net profit ≥ declared minimum", -10.0,
+         "% of initial capital"),
+        ("Enforced: simulated ruin frequency (loss of 40% of initial capital) ≤ declared "
+         "maximum", 1.0, "% of simulations"),
+    ]),
+    ('{"n_simulations":1000,"risk_policy":"corrupt"}', []),
+    ('{"n_simulations":1000,"risk_policy":{"version":1,"max_drawdown_pct":"35"}}', []),
+    (None, []),
+])
+def test_dossier_states_only_the_monte_carlo_rule_its_pin_evidences(
+    monte_carlo_json: str | None, expected: list[tuple[str, float, str]],
+) -> None:
+    """T8: the legacy claim survives only for a genuine legacy pin; an absent or
+    unreadable policy fabricates no enforced rule. The stored metric stays visible."""
+    from rtb.storage.campaigns import CampaignRobustnessConfigInput
+
+    conn = db.connect(":memory:")
+    try:
+        config = None if monte_carlo_json is None else CampaignRobustnessConfigInput(
+            walk_forward_json='{"n_folds":5}', sensitivity_json='{"perturbations":[]}',
+            monte_carlo_json=monte_carlo_json, optimization_json='{"axes":[]}',
+        )
+        campaign = CampaignRepository(conn).create(
+            campaign_id="camp-mc-rule", spec_json="{}", limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z", train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z",
+            validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2026-08-13T00:00:00Z", robustness_config=config,
+        )
+        thresholds, _others = _monte_carlo_thresholds(conn, campaign.campaign_id)
+    finally:
+        conn.close()
+    assert thresholds == expected
 
 
 def test_readiness_reports_foreign_process_and_server_composes_command(

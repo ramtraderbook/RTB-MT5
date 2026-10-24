@@ -502,7 +502,9 @@ class TestDeclaredPolicyCopy:
 # --------------------------------------------------------------------------
 
 
-def _distribution_view(*, recorded: bool = True, source: str = "plain source"):
+def _distribution_view(
+    *, recorded: bool = True, source: str = "plain source", declared: bool = True
+):
     import dataclasses
 
     from rtb.robustness.config import MonteCarloConfig
@@ -515,7 +517,7 @@ def _distribution_view(*, recorded: bool = True, source: str = "plain source"):
         "version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
         "min_profit_p10_pct": -30.0, "ruin_enabled": False,
         "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
-    })
+    } if declared else None)
     result = run_monte_carlo(series, config)
     record = {
         "model": "additional_adverse_cost_v1",
@@ -571,6 +573,30 @@ class TestDistributionSection:
         page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
         assert "Beneficio neto (divisa no documentada)" in page
         assert "(USD)" not in page
+
+    def test_the_calculation_capital_is_named_by_its_provenance(self) -> None:
+        """T8: only a declared policy guarantees the evidenced opening capital
+        (`robustness/input.py`); a legacy page names the amount it used as a
+        reference. The stored distribution and the payload are unchanged."""
+        from rtb.reporting.copy_es import MONTE_CARLO_DISTRIBUTION_COPY as COPY
+        from rtb.reporting.html_robustness import build_monte_carlo_payload, render_monte_carlo_page
+
+        declared = render_monte_carlo_page(_distribution_view(), generated_at=datetime(2020, 1, 1))
+        assert "<dt>Capital inicial registrado</dt><dd>1.000,00 USD</dd>" in declared
+        assert "Beneficio neto (% capital inicial)" in declared
+        assert "capital de referencia" not in declared
+        legacy_view = _distribution_view(declared=False)
+        legacy = render_monte_carlo_page(legacy_view, generated_at=datetime(2020, 1, 1))
+        assert (f"<dt>{COPY['mc_dist_capital_reference']}</dt><dd>1.000,00 USD</dd>"
+                in legacy)
+        assert COPY["mc_dist_basis_note_reference"] in legacy
+        assert "Beneficio neto (% capital de referencia)" in legacy
+        assert "Drawdown máximo (% capital de referencia)" in legacy
+        assert "Capital inicial registrado" not in legacy
+        assert "sobre el capital inicial registrado" not in legacy
+        payload = build_monte_carlo_payload(legacy_view, datetime(2020, 1, 1))
+        assert payload["distribution"] == legacy_view.distribution
+        assert payload["distribution"]["capital"] == {"amount": 1000.0, "basis": "initial_capital"}
 
     def test_hostile_identity_text_is_escaped(self) -> None:
         import dataclasses

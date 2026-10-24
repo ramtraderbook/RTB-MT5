@@ -133,6 +133,15 @@ with the frozen risk policy and retained costs; older results read "not recorded
 T4.4 (verified, merged; active locally) labels that retained cost record in the
 index and final-results with the Monte Carlo page's Spanish copy (units, Monday..Sunday
 multipliers, explained limitation codes); unknown fields/codes stay visible as unlabelled.
+T8 (independently verified locally; integration and activation pending) corrects audit-identified
+presentation only: final-results states whether the frozen policy applied, disabled or
+lacks a ruin limit (unknown when no valid record; a partial or mistyped declaration is not
+valid evidence, although the storage projection labels it declared); Monte Carlo amounts use the result's
+retained `instrument.account_currency` (a conflict or absence stays unknown); a legacy
+result's capital is "capital de referencia", never "registrado"; and the dossier lists
+the pinned policy's limits, keeping the observed-DD/P90 rule only for a genuine legacy
+pin (no pin, unreadable policy or legacy fallback: no enforced MC threshold). Stored
+values, percentages, verdicts and engine output are unchanged.
 T5 (independently verified with isolated inputs) proves the real driver stage end to end:
 `test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution` drives a minted
 candidate through `_drive` with reporting on, asserts `_measure_monte_carlo` ran before

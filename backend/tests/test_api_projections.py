@@ -1076,6 +1076,39 @@ def test_gate_projection_preserves_decision_operands_without_inert_mc_threshold(
     ]
 
 
+@pytest.mark.parametrize("legacy_rule", [True, False])
+def test_monte_carlo_legacy_rule_claim_is_only_projected_for_the_legacy_rule(
+    legacy_rule: bool,
+) -> None:
+    """T8: the route says which rule decided; without the legacy rule the projection
+    never adds the observed-DD/P90 claim, and caller thresholds pass unchanged."""
+    candidate = Candidate(1, 1, "cand", "MONTE_CARLO_PASSED", "{}", None, 1, 2, 1, 1.0, "t0")
+    supplied = [ThresholdProjection(label="caller supplied", value=35.0, unit="percent")]
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=(),
+        optimization=(),
+        oos=None,
+        walk_forward=None,
+        sensitivity=None,
+        monte_carlo=MonteCarloResultRecord(
+            1, 1, 1, True, 18.0, '{"dd_p90":25.0,"risk_of_ruin":0.01}', "t4"
+        ),
+        thresholds_by_stage={"monte_carlo": list(supplied)},
+        monte_carlo_legacy_rule=legacy_rule,
+    )
+    stage = {item.key: item for item in dossier.timeline}["monte_carlo"]
+    legacy = [("Enforced: observed maximum drawdown ≤ simulated dd_p90", 25.0)]
+    assert [(item.label, item.value) for item in stage.thresholds] == (
+        [("caller supplied", 35.0)] + (legacy if legacy_rule else [])
+    )
+    assert {metric.provenance: metric.value for metric in stage.metrics}[
+        "monte_carlo_results.result_json.dd_p90"
+    ] == 25.0
+
+
 def test_design_timeline_uses_exact_phases_and_does_not_infer_prior_passes() -> None:
     failed = StrategyDesignRecord(
         1, "d1", 1, "{}", "GENERATION_FAILED", None, None, "compile", "t0", "t1", None

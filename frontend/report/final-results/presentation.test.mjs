@@ -366,10 +366,29 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     expect(fact(node, "Esperanza por operación P50")).toBe("2,5 EUR");
   });
 
-  it("reports simulated ruin frequency as descriptive evidence without claiming a threshold or ceiling", () => {
-    const node = summary(journeyPresentation([mcRow(stored)]));
-    expect(fact(node, "Frecuencia de ruina simulada")).toBe("1,2 %");
-    expect(node.textContent).toContain("Este registro no conserva el umbral de ruina ni un límite de frecuencia; es un resultado descriptivo, no un control aplicado.");
+  // T8: the ruin note states what the frozen policy actually did with this frequency.
+  const enabled = { version: 1, max_drawdown_pct: 35, drawdown_percentile: 90, min_profit_p10_pct: -30,
+    ruin_enabled: true, ruin_critical_loss_pct: 40, ruin_max_frequency_pct: 1 };
+  const ruinNote = (riskPolicy) => summary(journeyPresentation([mcRow(stored, riskPolicy === undefined ? {} : { risk_policy: riskPolicy })])).querySelector("[data-ruin-control]");
+  it.each([
+    ["applied", { status: "declared", value: enabled },
+      "Control aplicado por la política de riesgo congelada: cuenta como ruina una pérdida del 40 % del capital inicial, y una frecuencia superior al 1 % de las simulaciones rechaza el candidato."],
+    ["descriptive", { status: "declared", value: { ...enabled, ruin_enabled: false, ruin_critical_loss_pct: null, ruin_max_frequency_pct: null } },
+      "La política de riesgo congelada no declaró un límite de ruina: la frecuencia es un resultado descriptivo, no un control aplicado."],
+    ["legacy", { status: "not_declared", value: null },
+      "Sin política de riesgo declarada: el criterio heredado no aplica un límite de ruina, así que la frecuencia es un resultado descriptivo, no un control aplicado."],
+    ["unknown", { status: "not_recorded", value: null },
+      "No hay un registro válido de la política de riesgo: no se puede saber si la frecuencia de ruina fue un control aplicado."],
+    ["unknown", { status: "malformed", value: null },
+      "No hay un registro válido de la política de riesgo: no se puede saber si la frecuencia de ruina fue un control aplicado."],
+    ["unknown", undefined,
+      "No hay un registro válido de la política de riesgo: no se puede saber si la frecuencia de ruina fue un control aplicado."],
+  ])("states the ruin frequency as %s for its recorded policy", (control, riskPolicy, text) => {
+    const node = ruinNote(riskPolicy);
+    expect(node.dataset.ruinControl).toBe(control);
+    expect(node.textContent).toBe(`Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${text}`);
+    expect(node.parentElement.textContent).not.toContain("Este registro no conserva el umbral de ruina");
+    expect(fact(node.parentElement, "Frecuencia de ruina simulada")).toBe("1,2 %");
   });
 
   it("distinguishes recorded zeros from missing legacy values", () => {
@@ -438,6 +457,69 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     expect(node.querySelector("b")).toBeNull();
     expect(node.textContent).toContain("<b>hostil</b>");
     expect(node.textContent).toContain("divisa no documentada");
+  });
+
+  // T8: only a declared policy guarantees the evidenced opening capital (robustness/input.py);
+  // a legacy or unrecorded policy may have used the configured reference amount.
+  it.each([
+    ["recorded", { status: "declared", value: policy }, "Beneficio neto (% capital inicial)",
+      "Porcentajes de beneficio y drawdown sobre el capital inicial registrado (1000 EUR), no sobre el pico."],
+    ["reference", { status: "not_declared", value: null }, "Beneficio neto (% capital de referencia)",
+      "Porcentajes de beneficio y drawdown sobre el capital de referencia del criterio heredado (1000 EUR): el depósito inicial de las operaciones o el capital configurado, sin verificar como capital inicial registrado; no sobre el pico."],
+    ["unverified", { status: "malformed", value: null }, "Beneficio neto (% capital de referencia)",
+      "Porcentajes de beneficio y drawdown sobre el capital de referencia (1000 EUR); sin una política de riesgo registrada no se puede verificar su procedencia; no sobre el pico."],
+  ])("labels the calculation capital as %s", (basis, riskPolicy, head, note) => {
+    const node = section(journeyPresentation([row({ ...recorded, risk_policy: riskPolicy })], { monteCarloCurrency: "EUR" }));
+    const basisNote = node.querySelector("[data-capital-basis]");
+    expect(basisNote.dataset.capitalBasis).toBe(basis);
+    expect(basisNote.textContent).toContain(note);
+    expect([...node.querySelectorAll("thead th")].map((th) => th.textContent)[1]).toBe(head);
+    if (basis !== "recorded") expect(node.textContent).not.toContain("capital inicial registrado (");
+    expect([...node.querySelectorAll("tbody tr")][1].children[1].textContent).toBe("50 %");
+  });
+
+  // T8 correction: the storage projection calls ANY retained dictionary "declared". Only
+  // a structurally complete declaration is evidence of the policy that decided; a partial,
+  // mistyped or unknown-status record is unreadable, never a recorded capital, a disabled
+  // ruin limit or applied thresholds.
+  const enabledPolicy = { ...policy, ruin_enabled: true, ruin_critical_loss_pct: 40, ruin_max_frequency_pct: 1 };
+  const verdictFor = (riskPolicy) => {
+    const node = host(journeyPresentation([row({ ...recorded, risk_policy: riskPolicy })], { monteCarloCurrency: "EUR" }));
+    const mc = node.querySelector(".mc-distribution");
+    return { node, ruin: node.querySelector("[data-ruin-control]").dataset.ruinControl,
+      basis: mc.querySelector("[data-capital-basis]").dataset.capitalBasis,
+      cells: [...mc.querySelectorAll("tbody td")].map((td) => td.textContent),
+      verdict: [...node.querySelectorAll("dt")].find((dt) => dt.textContent === "Resultado")?.nextElementSibling.textContent };
+  };
+  it.each([
+    ["a partial dictionary", { status: "declared", value: { version: 1, max_drawdown_pct: "35" } }],
+    ["an array", { status: "declared", value: [35, 90] }],
+    ["a null declaration", { status: "declared", value: null }],
+    ["an enabled limit without its maximum", { status: "declared", value: { ...enabledPolicy, ruin_max_frequency_pct: null } }],
+    ["a textual ruin flag", { status: "declared", value: { ...policy, ruin_enabled: "false" } }],
+    ["an unknown version", { status: "declared", value: { ...policy, version: 2 } }],
+    ["an unknown status", { status: "pinned", value: policy }],
+  ])("treats %s as unreadable policy evidence", (_name, riskPolicy) => {
+    const unreadable = verdictFor(riskPolicy);
+    const complete = verdictFor({ status: "declared", value: policy });
+    expect(unreadable.ruin).toBe("unknown");
+    expect(unreadable.basis).toBe("unverified");
+    const policyBlock = unreadable.node.querySelector(".mc-distribution").textContent;
+    expect(policyBlock).toContain("La política de riesgo registrada no cumple su formato.");
+    expect(policyBlock).not.toContain("Límite de ruina");
+    expect(policyBlock).not.toContain("rige el criterio heredado");
+    expect(unreadable.cells).toEqual(complete.cells);
+    expect(unreadable.verdict).toBe(complete.verdict);
+  });
+
+  it.each([
+    ["applied", "recorded", { status: "declared", value: enabledPolicy }],
+    ["descriptive", "recorded", { status: "declared", value: policy }],
+    ["legacy", "reference", { status: "not_declared", value: null }],
+    ["unknown", "unverified", { status: "not_recorded", value: null }],
+  ])("keeps a %s ruin note for complete or genuinely absent evidence", (ruin, basis, riskPolicy) => {
+    const shown = verdictFor(riskPolicy);
+    expect([shown.ruin, shown.basis]).toEqual([ruin, basis]);
   });
 
   it("keeps an older result not recorded and a corrupted one malformed", () => {

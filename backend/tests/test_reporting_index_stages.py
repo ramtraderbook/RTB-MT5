@@ -145,6 +145,37 @@ def test_the_index_embeds_the_cost_labels_its_renderer_reads() -> None:
         assert key in script, key
 
 
+_CAPITAL_LABEL_KEYS = (
+    "mc_dist_capital", "mc_dist_capital_reference", "mc_dist_basis_note",
+    "mc_dist_basis_note_reference", "mc_dist_m_net_profit_pct_reference",
+    "mc_dist_m_max_drawdown_pct_reference",
+)
+
+
+def test_the_index_embeds_the_capital_provenance_labels_its_renderer_reads() -> None:
+    """T8: the catalogue names a legacy calculation capital from the same copy."""
+    import json
+    from datetime import datetime
+
+    from rtb.reporting.copy_es import MONTE_CARLO_DISTRIBUTION_COPY
+    from rtb.reporting.index_page import render_index_page
+
+    page = render_index_page((), generated_at=datetime(2026, 1, 1), root_label="reports")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      page, re.S)
+    assert match is not None
+    copy = json.loads(match.group(1))["copy"]
+    script = (_REPO / "frontend" / "report" / "index" / "page.js").read_text(encoding="utf-8")
+    for key in _CAPITAL_LABEL_KEYS:
+        assert copy[key] == MONTE_CARLO_DISTRIBUTION_COPY[key]
+    for key in ("mc_dist_capital_reference", "mc_dist_basis_note_reference"):
+        assert key in script, key
+    module = (_REPO / "frontend" / "report" / "final-results" / "presentation.mjs").read_text(
+        encoding="utf-8")
+    for key in ("mc_dist_m_net_profit_pct_reference", "mc_dist_m_max_drawdown_pct_reference"):
+        assert MONTE_CARLO_DISTRIBUTION_COPY[key] in module, key
+
+
 def test_the_final_results_journey_uses_the_same_cost_wording() -> None:
     from rtb.reporting.copy_es import MONTE_CARLO_COST_COPY
 

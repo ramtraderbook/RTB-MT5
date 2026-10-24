@@ -155,7 +155,6 @@ function legacyEvidence(candidate: CandidateDetailResponse): Partial<Record<stri
 
 function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResponse {
   const evidence = legacyEvidence(candidate);
-  const legacyDdP90 = candidate.monte_carlo_result?.result.dd_p90;
   let stopped = false;
   const timeline: StageProjection[] = LEGACY_STAGES.map((key) => {
     const persisted = evidence[key];
@@ -182,9 +181,9 @@ function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResp
     occurred_at_utc: persisted?.occurredAt ?? null,
     source: "legacy_candidate_detail",
     metrics: persisted?.metrics ?? [],
-    thresholds: key === "monte_carlo" && typeof legacyDdP90 === "number"
-      ? [{ label: "Enforced: observed maximum drawdown ≤ simulated dd_p90", value: legacyDdP90, unit: "account currency" }]
-      : [],
+    // The legacy endpoint carries no pinned Monte Carlo rule, so no stage claims an
+    // enforced threshold here; the stored dd_p90 stays visible among the metrics.
+    thresholds: [],
     });
   });
   const optimization = candidate.optimization_result;

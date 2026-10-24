@@ -1,4 +1,4 @@
-import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, strategyPresentation } from "./presentation.mjs";
+import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
 import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
@@ -1323,14 +1323,18 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<section class="historical-metrics" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><details class="technical-catalog"><summary>Definición y procedencia · catálogo completo</summary><header class="snapshot-head"><h3>${escapeText(title || run.label || "Resultado histórico documentado")}</h3><p class="snapshot-reason">Valores copiados del informe histórico; identidad de bytes, no autenticación de ejecución. Los costes no documentados permanecen no disponibles.</p></header><h4 class="snapshot-subhead">Resumen técnico de 19 campos</h4>${summarySectionHtml({ summary: documented.summary }, true, run?.capital?.source === "first_recorded_curve_sample")}<h4 class="snapshot-subhead">Grupos documentados</h4><div class="snapshot-groups">${groups}</div>${documentedRecordsHtml(documented.records)}</details></section>`;
   }
 
-  // Monte Carlo resamples one frozen baseline backtest. Its amounts are named with a
-  // currency only when a displayed run IS that backtest; another run of the same candidate
-  // is not evidence for it, so the default is an explicit unknown.
+  // Monte Carlo resamples one frozen baseline backtest. Its amounts are named with the
+  // account currency the result itself retained (T8) or with a displayed run that IS that
+  // backtest; another run of the same candidate is not evidence for it. Two records that
+  // disagree are never resolved by picking one, so the default is an explicit unknown.
   function monteCarloCurrency(payload, isRun) {
-    const backtestId = (payload.journey || []).find((row) => row?.key === "monte_carlo")?.backtest_id;
-    if (!Number.isInteger(backtestId)) return null;
-    const match = [payload.exploratory_is, isRun, payload.final_oos].find((run) => run?.backtest_id === backtestId);
-    return match ? runCurrency(match) : null;
+    const row = (payload.journey || []).find((item) => item?.key === "monte_carlo");
+    const retained = row ? evidencedAccountCurrency(row.result_json) : null;
+    const backtestId = row?.backtest_id;
+    const match = Number.isInteger(backtestId) ? [payload.exploratory_is, isRun, payload.final_oos].find((run) => run?.backtest_id === backtestId) : null;
+    const displayed = match ? runCurrency(match) : null;
+    if (retained && displayed && retained !== displayed) return null;
+    return retained || displayed || null;
   }
 
   function renderDetail(payload) {

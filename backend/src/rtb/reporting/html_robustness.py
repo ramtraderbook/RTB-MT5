@@ -346,9 +346,12 @@ def _distribution_cell(value: object, unit: str) -> str:
     return text
 
 
-def _metric_head(item: dict[str, object], currency: str | None) -> str:
+def _metric_head(item: dict[str, object], currency: str | None, *, reference: bool) -> str:
     copy = MONTE_CARLO_DISTRIBUTION_COPY
-    label = copy[f"mc_dist_m_{item['name']}"]
+    key = f"mc_dist_m_{item['name']}"
+    if reference and item["unit"] == "percent_of_initial_capital":
+        key += "_reference"
+    label = copy[key]
     if str(item["unit"]).startswith("account_currency"):
         label += f" ({currency or copy['mc_dist_currency_unknown']})"
     return label
@@ -366,12 +369,17 @@ def _coverage_cell(item: dict[str, object]) -> str:
     return text
 
 
-def _distribution_table(distribution: dict[str, object], currency: str | None) -> list[str]:
+def _distribution_table(
+    distribution: dict[str, object], currency: str | None, *, reference: bool
+) -> list[str]:
     copy = MONTE_CARLO_DISTRIBUTION_COPY
     metrics = distribution["metrics"]
     assert isinstance(metrics, list)
-    heads = "".join(f"<th scope=\"col\">{escape_html(_metric_head(item, currency))}</th>"
-                    for item in metrics)
+    heads = "".join(
+        f"<th scope=\"col\">{escape_html(_metric_head(item, currency, reference=reference))}"
+        "</th>"
+        for item in metrics
+    )
     rows: list[tuple[str, list[str]]] = [
         (copy["mc_dist_row_original"], [
             _distribution_cell(item["original"], str(item["unit"])) for item in metrics
@@ -444,18 +452,22 @@ def _distribution_section(view: MonteCarloView) -> str:
     capital = distribution["capital"]
     amount = capital["amount"] if isinstance(capital, dict) else None
     currency = view.currency or copy["mc_dist_currency_unknown"]
+    # Only a declared policy refuses every capital but the recorded opening deposit
+    # (`robustness/input.py`); a legacy result may have used the configured reference.
+    reference = view.risk_policy is None
+    suffix = "_reference" if reference else ""
     context = (
         (copy["mc_dist_simulations"], str(view.n_simulations)),
-        (copy["mc_dist_capital"], f"{_es_number(amount, 2)} {currency}"),
+        (copy["mc_dist_capital" + suffix], f"{_es_number(amount, 2)} {currency}"),
         (copy["mc_dist_ruin"], f"{_es_number(100.0 * view.risk_of_ruin, 2)} %"),
         (copy["mc_dist_prob_negative"], f"{_es_number(100.0 * view.prob_end_negative, 2)} %"),
     )
     lines += [
         f'      <p class="note">{escape_html(copy["mc_dist_note"])}</p>',
-        f'      <p class="note">{escape_html(copy["mc_dist_basis_note"])}</p>',
+        f'      <p class="note">{escape_html(copy["mc_dist_basis_note" + suffix])}</p>',
         f'      <p class="note">{escape_html(copy["mc_dist_original_note"])}</p>',
         "    </header>",
-        *_distribution_table(distribution, view.currency),
+        *_distribution_table(distribution, view.currency, reference=reference),
         f"    <h3>{escape_html(copy['mc_dist_context'])}</h3>",
         "    <dl>" + "".join(
             f"<dt>{escape_html(label)}</dt><dd>{escape_html(value)}</dd>"

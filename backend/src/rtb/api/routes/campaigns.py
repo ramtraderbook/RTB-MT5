@@ -935,6 +935,57 @@ def _candidate_role_snapshots(
     )
 
 
+def _monte_carlo_rule(pinned: object) -> list[ThresholdProjection] | None:
+    """The Monte Carlo rule the campaign's own pin evidences (T8).
+
+    `None` only for a genuine legacy pin (an object without `risk_policy`), which
+    keeps the legacy DD/P90 description. A declared policy yields its own limits.
+    No pin, or a policy whose limits cannot be read, yields `[]`: missing rule
+    evidence never becomes a claimed enforced rule. Validation stays with
+    admission and the gate; this only describes the stored declaration.
+    """
+    if not isinstance(pinned, dict):
+        return []
+    if "risk_policy" not in pinned:
+        return None
+    policy = pinned["risk_policy"]
+
+    def number(key: str) -> float | None:
+        value = policy.get(key) if isinstance(policy, dict) else None
+        return float(value) if isinstance(value, int | float) and not isinstance(
+            value, bool
+        ) else None
+
+    budget, percentile, minimum = (
+        number("max_drawdown_pct"), number("drawdown_percentile"), number("min_profit_p10_pct")
+    )
+    if budget is None or percentile is None or minimum is None:
+        return []
+    capital = "% of initial capital"
+    rules = [
+        ThresholdProjection(
+            label=f"Enforced: simulated dd_p{percentile:g} ≤ declared drawdown budget",
+            value=budget, unit=capital,
+        ),
+        ThresholdProjection(
+            label="Enforced: simulated P10 net profit ≥ declared minimum",
+            value=minimum, unit=capital,
+        ),
+    ]
+    if policy.get("ruin_enabled") is True:
+        critical, frequency = number("ruin_critical_loss_pct"), number("ruin_max_frequency_pct")
+        if critical is None or frequency is None:
+            return []
+        rules.append(ThresholdProjection(
+            label=(
+                f"Enforced: simulated ruin frequency (loss of {critical:g}% of initial "
+                "capital) ≤ declared maximum"
+            ),
+            value=frequency, unit="% of simulations",
+        ))
+    return rules
+
+
 def _candidate_dossier(
     conn: sqlite3.Connection, candidate: Candidate, campaign: Campaign
 ) -> CandidateDossierResponse:
@@ -974,6 +1025,9 @@ def _candidate_dossier(
                 for key, label, unit in fields
                 if configs[stage].get(key) is not None
             ]
+    monte_carlo_rule = _monte_carlo_rule(configs["monte_carlo"] if bound is not None else None)
+    if monte_carlo_rule:
+        thresholds["monte_carlo"] = monte_carlo_rule
     in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
     return candidate_dossier(
         candidate=candidate,
@@ -989,6 +1043,7 @@ def _candidate_dossier(
         sensitivity=SensitivityResultRepository(conn).get(candidate.id),
         monte_carlo=MonteCarloResultRepository(conn).get(candidate.id),
         thresholds_by_stage=thresholds,
+        monte_carlo_legacy_rule=monte_carlo_rule is None,
         professional=ProfessionalApprovalEvidenceRepository(conn).get(candidate.id),
         professional_evidence=_professional_evidence_projection(
             conn, campaign=campaign, candidate=candidate, oos=oos

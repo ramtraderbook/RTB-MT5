@@ -870,6 +870,10 @@ const MC_COPY = {
   mc_dist_context: "Contexto",
   mc_dist_simulations: "Simulaciones",
   mc_dist_capital: "Capital inicial registrado",
+  mc_dist_capital_reference: "Capital de referencia (criterio heredado)",
+  mc_dist_basis_note_reference: "nota de base de referencia",
+  mc_dist_m_net_profit_pct: "Beneficio neto (% capital inicial)",
+  mc_dist_m_net_profit_pct_reference: "Beneficio neto (% capital de referencia)",
   mc_dist_ruin: "Frecuencia de ruina simulada",
   mc_dist_prob_negative: "Terminan en negativo",
   mc_dist_policy: "Política de riesgo congelada",
@@ -976,6 +980,26 @@ describe("the Monte Carlo distribution in the catalogue", () => {
     expect(document.querySelector("details.mc-distribution [role=alert]").textContent)
       .toContain("no cumple su formato");
     expect(document.querySelectorAll("details.mc-distribution table")).toHaveLength(0);
+  });
+
+  // T8: only a declared policy guarantees the evidenced opening capital; a legacy row
+  // (no frozen policy) names the amount it used as a reference, never as recorded.
+  it.each([
+    ["declared", {}, "Capital inicial registrado", "nota de base", "Beneficio neto (% capital inicial)"],
+    ["legacy", { risk_policy: null }, "Capital de referencia (criterio heredado)",
+      "nota de base de referencia", "Beneficio neto (% capital de referencia)"],
+  ])("labels the %s calculation capital honestly", (_kind, overrides, label, note, head) => {
+    const recorded = monteCarlo(overrides);
+    recorded.distribution.metrics.push(mcMetric("net_profit_pct", "percent_of_initial_capital", "lower"));
+    renderWithCopy([mcReport({ monte_carlo: recorded })]);
+    const details = document.querySelector("details.mc-distribution");
+    const pairs = Object.fromEntries(Array.from(details.querySelectorAll("dt"))
+      .map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    expect(pairs[label]).toBe("1.000,00 USD");
+    expect(Object.keys(pairs).filter((key) => key.startsWith("Capital"))).toEqual([label]);
+    expect(Array.from(details.querySelectorAll("p.note")).map((p) => p.textContent)).toContain(note);
+    expect(Array.from(details.querySelectorAll("thead th")).map((th) => th.textContent)[3]).toBe(head);
+    expect(Array.from(details.querySelectorAll("tbody tr"))[1].children[3].textContent).toBe("50,00 %");
   });
 
   it("adds nothing to a block without a Monte Carlo run", () => {

@@ -1669,6 +1669,17 @@ MONTE_CARLO_DISTRIBUTION_COPY: dict[str, str] = {
         "planos); no son días. Los cuantiles usan solo las simulaciones donde la métrica "
         "está definida; las demás se cuentan aparte con su motivo."
     ),
+    # T8: a legacy result (no declared risk policy) may have used the configured
+    # reference amount (`robustness/input.py`), so it is never called recorded capital.
+    "mc_dist_basis_note_reference": (
+        "Los porcentajes de beneficio y drawdown son sobre el capital de referencia del "
+        "criterio heredado: el depósito inicial de las operaciones o el capital configurado, "
+        "sin verificar como capital inicial registrado; no sobre el pico. El estancamiento "
+        "cuenta posiciones de operación de la secuencia simulada sin un nuevo máximo de "
+        "balance (incluye operaciones omitidas como pasos planos); no son días. Los "
+        "cuantiles usan solo las simulaciones donde la métrica está definida; las demás se "
+        "cuentan aparte con su motivo."
+    ),
     "mc_dist_original_note": (
         "«Secuencia original»: las mismas definiciones sobre las operaciones del backtest en "
         "su orden real, sin estrés de costos ni omisiones."
@@ -1690,6 +1701,8 @@ MONTE_CARLO_DISTRIBUTION_COPY: dict[str, str] = {
     "mc_dist_m_net_profit_pct": "Beneficio neto (% capital inicial)",
     "mc_dist_m_max_drawdown": "Drawdown máximo",
     "mc_dist_m_max_drawdown_pct": "Drawdown máximo (% capital inicial)",
+    "mc_dist_m_net_profit_pct_reference": "Beneficio neto (% capital de referencia)",
+    "mc_dist_m_max_drawdown_pct_reference": "Drawdown máximo (% capital de referencia)",
     "mc_dist_m_profit_factor": "Factor de beneficio",
     "mc_dist_m_win_rate_pct": "Aciertos (% operaciones conservadas)",
     "mc_dist_m_return_to_drawdown": "Retorno / drawdown",
@@ -1703,6 +1716,7 @@ MONTE_CARLO_DISTRIBUTION_COPY: dict[str, str] = {
     "mc_dist_context": "Contexto congelado de esta simulación",
     "mc_dist_simulations": "Simulaciones",
     "mc_dist_capital": "Capital inicial registrado",
+    "mc_dist_capital_reference": "Capital de referencia (criterio heredado)",
     "mc_dist_ruin": "Frecuencia de ruina simulada",
     "mc_dist_prob_negative": "Simulaciones que terminan en negativo",
     "mc_dist_policy": "Política de riesgo congelada",

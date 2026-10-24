@@ -1039,6 +1039,14 @@ uses "IS inicial M1", "IS revalidado", "OOS final"; the standalone page's card h
 name the phase and its model, for example "IS exploratorio M1", "IS revalidado M4",
 "OOS final M4". The heading is a phase name; the measured model is the context fact.
 
+Its Monte Carlo stage describes the rule the campaign's own pin evidences. A declared risk
+policy lists its limits (`Enforced: simulated dd_p<percentile> ≤ declared drawdown budget`,
+`Enforced: simulated P10 net profit ≥ declared minimum`, and the ruin frequency limit when
+enabled, in % of initial capital or of simulations). Only a genuine legacy pin keeps
+"Enforced: observed maximum drawdown ≤ simulated dd_p90". No pin, an unreadable policy, or
+the legacy-endpoint fallback shows no enforced Monte Carlo threshold; the stored dd_p90
+stays visible as a metric.
+
 ---
 
 ## 8. The descriptive selected-IS versus final-OOS comparison
@@ -1248,12 +1256,24 @@ equity series. Therefore:
 - The final-results journey's Monte Carlo entry also shows the summaries already stored in
   its result: losing streaks in trades (P50, P90 and the worst observed simulation, not a
   guaranteed maximum), the expectancy interval as money per trade (P2.5, P50, P97.5), and the
-  simulated ruin frequency as a share of simulations. The stored result keeps neither the
-  ruin threshold nor a frequency ceiling, so the page claims neither; these figures describe
-  the evidence and are not newly enforced controls. Its amounts name a currency only when a
-  displayed run is the Monte Carlo baseline backtest itself (same `backtest_id`); otherwise
-  the currency stays "divisa no documentada". Older results without a field show
-  "No disponible", and a recorded zero stays zero.
+  simulated ruin frequency as a share of simulations. The ruin note states what the
+  campaign's frozen policy did with that frequency: an applied limit (with its critical loss
+  and maximum frequency) when the declared policy enabled ruin, a descriptive figure when a
+  declared policy has no ruin limit or the legacy criterion decided, and "unknown" when no
+  valid policy record exists. Only a structurally complete version-1 declaration counts
+  (numeric limits, a boolean ruin flag, and both ruin limits when enabled): a partial,
+  mistyped or unknown-status record is shown as unreadable, never as a policy that decided. Its amounts use the account currency the result retained with
+  its cost record (`instrument.account_currency`, read like the backend's evidenced
+  currency), or a displayed run that is the Monte Carlo baseline backtest itself (same
+  `backtest_id`); two disagreeing records, or none, leave "divisa no documentada". Older
+  results without a field show "No disponible", and a recorded zero stays zero.
+- Capital wording follows provenance, never the stored values: only a declared risk
+  policy guarantees the evidenced opening deposit (`robustness/input.py` refuses anything
+  else), so only then is it "capital inicial registrado". A legacy result (no declared
+  policy) may have used the configured reference amount, so the Monte Carlo page, the index
+  and final-results call it "capital de referencia" and head its percentage columns
+  "% capital de referencia"; final-results also marks a missing or malformed policy record
+  as unverifiable. The stored `distribution.capital` and every percentage are unchanged.
 - The native drawdown pair is displayed as the pair the report published: for the
   "maximal" family the money amount is the headline and its percentage accompanies it;
   for the "relative" family the percentage is the headline and its money amount
@@ -1532,6 +1552,12 @@ unchanged.
   service was untouched. No new RUN, historical recalculation or broker access.
   Legacy results without retained distributions correctly show "Distribución no
   registrada", not invented values. See the task document L68 for evidence.
+- **Audit follow-up (T8, independently verified locally; integration and activation pending):**
+  ruin wording, retained account currency, capital provenance and the dossier rule now
+  describe what was actually applied, with no engine, stored-value, schema or verdict
+  change. Differential probes against 66883dac on identical synthetic inputs changed only
+  those labels; engine `result_json`, report payloads/sidecar source and logical database
+  hashes stayed identical. See the task document T8 log entry for commands and results.
 - **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 

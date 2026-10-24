@@ -492,7 +492,10 @@ def candidate_dossier(
     screening_opt_in: bool = False,
     funnel_calibration: object | None = None,
     role_snapshots: RoleSnapshotsProjection | None = None,
+    monte_carlo_legacy_rule: bool = True,
 ) -> CandidateDossierResponse:
+    """`monte_carlo_legacy_rule` says whether the legacy observed-DD/P90 criterion
+    decided Monte Carlo; the caller supplies a declared policy's limits as thresholds."""
     thresholds_by_stage = thresholds_by_stage or {}
     evidence: dict[str, tuple[bool, str, str, list[MetricProjection]]] = {}
     if in_sample is not None:
@@ -631,7 +634,7 @@ def candidate_dossier(
 
         result = json.loads(monte_carlo.result_json)
         dd_p90 = result.get("dd_p90") if isinstance(result, dict) else None
-        if isinstance(dd_p90, (int, float)):
+        if monte_carlo_legacy_rule and isinstance(dd_p90, (int, float)):
             thresholds_by_stage.setdefault("monte_carlo", []).append(
                 ThresholdProjection(
                     label="Enforced: observed maximum drawdown ≤ simulated dd_p90",

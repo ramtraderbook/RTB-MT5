@@ -84,7 +84,10 @@ describe("dossier contracts", () => {
         "legacy.sensitivity_result.evaluation_to_utc",
       ]));
       expect(stages.monte_carlo.metrics.map((metric) => metric.provenance)).toContain("legacy.monte_carlo_result.result.confidence.lower");
-      expect(stages.monte_carlo.thresholds).toEqual([{ label: "Enforced: observed maximum drawdown ≤ simulated dd_p90", value: 25, unit: "account currency" }]);
+      // T8: the legacy endpoint carries no pinned rule, so the fallback keeps dd_p90 as a
+      // recorded metric only and never claims which criterion was enforced.
+      expect(stages.monte_carlo.thresholds).toEqual([]);
+      expect(stages.monte_carlo.metrics.find((metric) => metric.provenance === "legacy.monte_carlo_result.result.dd_p90")?.value).toBe(25);
       expect(result.data.optimization_attempts[0].top_observed_parameters[0].value).toBe(20);
     }
   });
