@@ -191,3 +191,134 @@ describe("CampaignGuidedConfig declared risk policy", () => {
     expect(robustness.monte_carlo).not.toHaveProperty("risk_of_ruin_ceiling");
   });
 });
+
+// Backend-shaped cost-stress descriptors (campaign_schema.py, T4.3): every
+// operational value blank and required; only the protocol version and the one
+// supported clock basis are fixed metadata; the calendar is seven positions.
+const COST = "robustness_config.monte_carlo.cost_stress";
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+const costField = (name: string, kind: string, extra: Record<string, unknown> = {}) => ({
+  path: `${COST}.${name}`, kind, required: true, nullable: false, collection: false,
+  write_once: true, ...extra,
+});
+const costSchema = {
+  schema_version: 1,
+  fields: [
+    ...schema.fields,
+    costField("version", "integer", { fixed: 1 }),
+    costField("account_currency", "string"),
+    costField("spread_extra_points_min", "number"),
+    costField("spread_extra_points_max", "number"),
+    costField("swap_extra_per_lot_night_min", "number"),
+    costField("swap_extra_per_lot_night_max", "number"),
+    costField("clock_basis", "string", { fixed: "broker_server" }),
+    costField("rollover_cutoff", "string"),
+    costField("cutoff_weekday_multipliers", "collection",
+      { collection: true, item_kind: "integer", positions: WEEKDAYS }),
+    costField("valid_from", "string"),
+    costField("valid_to", "string"),
+    costField("source", "string"),
+    costField("observed_at_utc", "string"),
+  ],
+};
+
+// TEST-ONLY sourced values for one synthetic declaration; never defaults.
+const TEST_COST = {
+  account_currency: "USD", spread_extra_points_min: "1", spread_extra_points_max: "3",
+  swap_extra_per_lot_night_min: "0.1", swap_extra_per_lot_night_max: "0.4",
+  rollover_cutoff: "00:00", valid_from: "2015-01-01", valid_to: "2030-12-31",
+  source: "test fixture: synthetic broker cost sheet", observed_at_utc: "2015-01-01T00:00:00Z",
+};
+const TEST_CALENDAR = ["1", "1", "1", "3", "1", "0", "0"];
+
+function latestRobustness(onRobustness: ReturnType<typeof vi.fn>): Record<string, any> {
+  return JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string);
+}
+
+async function costGroup() {
+  return screen.findByRole("group", { name: "Monte Carlo cost stress (required)" });
+}
+
+describe("CampaignGuidedConfig declared cost stress", () => {
+  it("starts blank and publishes no cost declaration until a value is entered", async () => {
+    mockFetch(200, costSchema);
+    const onRobustness = vi.fn();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await costGroup();
+
+    expect(within(group).getByText("Cost stress format version: 1")).toBeInTheDocument();
+    expect(within(group).getByText("Clock basis: broker_server")).toBeInTheDocument();
+    for (const name of Object.keys(TEST_COST)) {
+      expect(within(group).getByTestId(`cost-${name}`)).toHaveValue(
+        name.includes("points") || name.includes("night") ? null : "");
+    }
+    const days = WEEKDAYS.map((day) =>
+      within(group).getByLabelText(new RegExp(`^${day[0].toUpperCase()}${day.slice(1)}`)));
+    expect(days).toHaveLength(7);
+    days.forEach((input) => expect(input).toHaveValue(null));
+    // Nothing entered: no protocol-only shell masquerades as a declaration.
+    expect(latestRobustness(onRobustness).monte_carlo).not.toHaveProperty("cost_stress");
+  });
+
+  it("publishes the canonical declaration with the calendar in weekday order", async () => {
+    mockFetch(200, costSchema);
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await costGroup();
+
+    for (const [name, value] of Object.entries(TEST_COST)) {
+      await user.type(within(group).getByTestId(`cost-${name}`), value);
+    }
+    for (const [index, day] of WEEKDAYS.entries()) {
+      await user.type(within(group).getByTestId(`cost-weekday-${day}`), TEST_CALENDAR[index]);
+    }
+
+    expect(latestRobustness(onRobustness).monte_carlo.cost_stress).toEqual({
+      version: 1, account_currency: "USD", spread_extra_points_min: 1,
+      spread_extra_points_max: 3, swap_extra_per_lot_night_min: 0.1,
+      swap_extra_per_lot_night_max: 0.4, clock_basis: "broker_server",
+      rollover_cutoff: "00:00", cutoff_weekday_multipliers: [1, 1, 1, 3, 1, 0, 0],
+      valid_from: "2015-01-01", valid_to: "2030-12-31",
+      source: "test fixture: synthetic broker cost sheet",
+      observed_at_utc: "2015-01-01T00:00:00Z",
+    });
+  });
+
+  it("omits a partial calendar instead of shifting or zero-filling it", async () => {
+    mockFetch(200, costSchema);
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    const group = await costGroup();
+
+    await user.type(within(group).getByTestId("cost-account_currency"), "USD");
+    for (const [index, day] of WEEKDAYS.entries()) {
+      if (day === "wednesday") continue;
+      await user.type(within(group).getByTestId(`cost-weekday-${day}`), TEST_CALENDAR[index]);
+    }
+
+    const cost = latestRobustness(onRobustness).monte_carlo.cost_stress;
+    expect(cost).toEqual({ version: 1, account_currency: "USD", clock_basis: "broker_server" });
+    expect(cost).not.toHaveProperty("cutoff_weekday_multipliers");
+    expect(cost).not.toHaveProperty("spread_extra_points_min");
+  });
+
+  it("keeps the non-cost fields and the risk policy exactly as before", async () => {
+    mockFetch(200, { schema_version: 1, fields: [...policySchema.fields,
+      ...costSchema.fields.slice(schema.fields.length)] });
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    await costGroup();
+    const policy = screen.getByRole("group", { name: "Monte Carlo risk policy (required)" });
+    await user.type(within(policy).getByLabelText(/Maximum drawdown/), "20");
+
+    const robustness = latestRobustness(onRobustness);
+    expect(robustness.monte_carlo.risk_policy).toEqual({ version: 1, max_drawdown_pct: 20 });
+    expect(robustness.monte_carlo.methods).toEqual(["cost", "reorder", "bootstrap", "dropout"]);
+    expect(robustness.walk_forward.n_folds).toBe(5);
+    expect(robustness.monte_carlo).not.toHaveProperty("cost_stress");
+    expect(screen.queryByLabelText(new RegExp(`${COST}`))).toBeNull();
+  });
+});

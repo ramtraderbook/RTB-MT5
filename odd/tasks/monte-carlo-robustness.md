@@ -136,7 +136,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1/T4.2 verified; guided costs/readability follow T4.3 | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
-| T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Implement existing contract controls; L63 | pending |
+| T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified writer/independent; L64 | pending commit |
 | T4.4 Readable retained costs | S4 | Exact PI, user-selected | Pending labels/units only; no payload change | pending |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 | T6 Integration/delivery | S5/S7 | Parent | Authorized L62; remote channel and clean integration pending | pending |
@@ -202,7 +202,7 @@ Como quiero manejar las unidades:
 
 Updated S3 and D1 with confirmed drawdown/ruin units and the unresolved profitability unit. Added a short planning-status pointer in `CLAUDE.md` as requested, without a second design document. P10 works in either monetary or normalized percentage units; it is not a reason to infer one from the user's alternatives. Ask one focused confirmation before finalizing that field. Examples are not operative values.
 
-This documentation-only task does not change code, campaign settings, historical evidence, or the effective gate. T1 remains partial; T2-T5 are still unstarted. Structural checks: read back the edited sections, verify the CLAUDE link, preserve the Specs/Tasks/Log order, and check the tracked diff for whitespace. Functional RED/GREEN, browser checks, and benchmarks are not applicable to this clarification.
+Documentation-only at that point: structural checks passed; no runtime changes or functional tests applied.
 
 ### L10 — Profit-unit acceptance and continuation, 2026-10-23 (verbatim)
 
@@ -509,4 +509,8 @@ Continue exact PI from48ac55a1. Read-only map task_b8754db472c6/ctx_d449c4c970a8
 
 ### L63 - Complete the guided cost contract, 2026-10-24
 
-Map settled/retained; parent confirmed campaign_schema.py128-135 excludes cost_stress and guided publish replaces raw JSON. T4.3 adds domain-derived cost descriptors and a blank-required fieldset with seven named weekdays; existing advanced override semantics remain explicit. Scope: schema, guided component/create page/types, related tests and CLAUDE/BACKTESTING. Exact PI writes; parent owns log/git. Risk3 (shared metadata/serialization), forecast400-700 lines advisory; RED/GREEN and actual-metadata DOM->API checks, then final independent verification. No new engine behavior/defaults/live runs. T4.4 labels and T5 full-drive fixtures follow separately. Evidence memory13167.
+T4.3: domain-derived cost descriptors, blank required fields, seven ordered weekdays; preserve raw-JSON override. Exact PI owns schema/form/types/tests/CLAUDE/BACKTESTING; parent owns log/git. Risk3 shared serialization; forecast400-700 lines advisory. Source map memory13167. T4.4 labels/T5 whole-drive follow.
+
+### L64 - Verify guided cost entry, 2026-10-24
+
+PI task_76997691b759/ctx_b22ba97ba1a8 settled/retained. RED backend3/frontend6 failures; GREEN backend326/frontend1251+7 existing skips, focused40; tsc/oxlint/ruff clean. Independent326/40 passed; actual metadata -> Chromium controls -> API: complete201/canonical pin, invalid422/unchanged logical DB; baseline compatible. No blockers. Both pages already overflow at390px (7323px document width); no clean mobile-layout claim. Evidence memory13172, external t43-independent-ladshn3f retained; owned servers stopped. Rollback only additive guided cost entry; Risk3, RDDOFF. T4.4 maps readable Spanish labels/units with unchanged payloads; tests plus both report routes, no new simulation.

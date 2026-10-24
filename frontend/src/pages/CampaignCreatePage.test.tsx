@@ -562,3 +562,84 @@ describe("CampaignCreatePage advanced raw robustness JSON", () => {
       .value)).toEqual({ walk_forward: { n_folds: 51 } });
   });
 });
+
+describe("CampaignCreatePage guided cost stress", () => {
+  const COST = "robustness_config.monte_carlo.cost_stress";
+  const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const field = (name: string, kind: string, extra: Record<string, unknown> = {}) => ({
+    path: `${COST}.${name}`, kind, required: true, nullable: false, collection: false,
+    write_once: true, ...extra,
+  });
+  const fields = [
+    field("version", "integer", { fixed: 1 }),
+    field("account_currency", "string"),
+    field("spread_extra_points_min", "number"),
+    field("spread_extra_points_max", "number"),
+    field("swap_extra_per_lot_night_min", "number"),
+    field("swap_extra_per_lot_night_max", "number"),
+    field("clock_basis", "string", { fixed: "broker_server" }),
+    field("rollover_cutoff", "string"),
+    field("cutoff_weekday_multipliers", "collection",
+      { collection: true, item_kind: "integer", positions: WEEKDAYS }),
+    field("valid_from", "string"),
+    field("valid_to", "string"),
+    field("source", "string"),
+    field("observed_at_utc", "string"),
+  ];
+
+  it("states that a guided edit also replaces a raw cost declaration", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields } },
+      "/execution-profiles": { status: 200, body: [] },
+      "/execution-profiles/compatibility": { status: 200, body: [] },
+    });
+    renderPage();
+    await screen.findByRole("group", { name: "Monte Carlo cost stress (required)" });
+    expect(screen.getByText(/including its risk policy and cost stress/i)).toBeInTheDocument();
+  });
+
+  it("submits the guided declaration as the canonical cost_stress", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields } },
+      "/execution-profiles": { status: 200, body: [{
+        id: 7, schema_version: 2, model: 4, profile_sha256: "a".repeat(64),
+        recorded_at_utc: "2026-08-16T00:00:00Z", readiness: "READY", blockers: [],
+        fields: {},
+      }] },
+      "/execution-profiles/compatibility": { status: 200, body: [{
+        profile_id: 7, compatible: true, blockers: [],
+      }] },
+      "/campaigns": { status: 201, body: campaignResponse() },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    // TEST-ONLY sourced values; the guided edit replaces the raw JSON (existing rule).
+    const values: Record<string, string> = {
+      account_currency: "USD", spread_extra_points_min: "1", spread_extra_points_max: "3",
+      swap_extra_per_lot_night_min: "0.1", swap_extra_per_lot_night_max: "0.4",
+      rollover_cutoff: "00:00", valid_from: "2015-01-01", valid_to: "2030-12-31",
+      source: "test fixture: synthetic broker cost sheet",
+      observed_at_utc: "2015-01-01T00:00:00Z",
+    };
+    for (const [name, value] of Object.entries(values)) {
+      await user.type(screen.getByTestId(`cost-${name}`), value);
+    }
+    for (const [index, day] of WEEKDAYS.entries()) {
+      await user.type(screen.getByTestId(`cost-weekday-${day}`), ["1", "1", "1", "3", "1", "0", "0"][index]);
+    }
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    const robustness = submittedBody().robustness_config as Record<string, any>;
+    expect(robustness.monte_carlo.cost_stress).toEqual({
+      version: 1, account_currency: "USD", spread_extra_points_min: 1,
+      spread_extra_points_max: 3, swap_extra_per_lot_night_min: 0.1,
+      swap_extra_per_lot_night_max: 0.4, clock_basis: "broker_server",
+      rollover_cutoff: "00:00", cutoff_weekday_multipliers: [1, 1, 1, 3, 1, 0, 0],
+      valid_from: "2015-01-01", valid_to: "2030-12-31",
+      source: "test fixture: synthetic broker cost sheet",
+      observed_at_utc: "2015-01-01T00:00:00Z",
+    });
+  });
+});

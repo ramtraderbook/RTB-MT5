@@ -1490,8 +1490,16 @@ unchanged.
   1280/390 widths with new and legacy results; no deployment to the active service.
   Synthetic 1,000-simulation runs at 500/2,000 trades measured about 18% more engine
   time, 19% more traced memory and 8% more gate-path time, without extra tester calls.
-- **Pending:** the guided cost form (T4); declarations currently require raw JSON.
-  A representative whole-pipeline timing budget is still unconfirmed. The synthetic
+- Guided cost entry (T4.3, locally verified, deployment pending): the campaign
+  creation form now offers the `cost_stress` declaration field by field, from the same
+  domain dataclass the backend validates. Only the format version (1) and the clock basis
+  (`broker_server`) are fixed; every range, the account currency, the cutoff, the validity
+  dates, the source, the observation time and the seven weekday multipliers (Monday ..
+  Sunday, an explicit 0 meaning no charge) start blank and are required. Nothing is sent
+  until a value is entered, a calendar with any blank weekday is left out instead of being
+  shifted or zero-filled, and an incomplete declaration is refused by the backend before
+  any write. The raw robustness JSON stays an advanced override; a guided edit replaces it.
+- **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 
 ---

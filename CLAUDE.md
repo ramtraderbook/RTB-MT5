@@ -100,8 +100,13 @@ preparation; it never rejects a candidate. Started or authorized execution
 a never-started risk-only pin is refused unchanged. A present risk_policy is always
 validated, even when cost_stress is absent: a malformed one is refused, not read as legacy.
 The final closure passed 1,531 tests with four live-only exclusions; the independent
-targeted recheck and parent admission rerun passed. The guided cost form (T4) remains
-pending: currently cost declarations require raw JSON. No
+targeted recheck and parent admission rerun passed. T4.3 (locally verified, deployment pending) adds the guided cost form: the creation schema describes every
+`cost_stress` value from the domain dataclass (only the format version and the
+`broker_server` clock basis are fixed metadata; ranges, currency, cutoff, validity dates,
+source, observation time and the seven Monday..Sunday multipliers start blank and are
+required). An untouched fieldset sends no declaration, a partial calendar is omitted
+rather than shifted or zero-filled, and the backend still refuses anything incomplete.
+Raw JSON remains an advanced override that a guided edit replaces. No
 whole-feature browser or representative whole-stage timing claim is made.
 T4.2 (locally verified; not deployed) retains an optional versioned
 `MonteCarloResult.distribution` computed from the SAME simulations (no new draws,

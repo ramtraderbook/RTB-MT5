@@ -13,6 +13,11 @@ from rtb.robustness.config import (
     MonteCarloConfig,
     MonteCarloRiskPolicy,
 )
+from rtb.robustness.costs import (
+    CLOCK_BASIS_BROKER_SERVER,
+    MONTE_CARLO_COST_STRESS_VERSION,
+    MonteCarloCostStress,
+)
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS
 from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardConfig
@@ -91,6 +96,37 @@ def _risk_policy_fields() -> list[dict[str, object]]:
     return fields
 
 
+_CUTOFF_WEEKDAYS = (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+)
+"""The positions of `MonteCarloCostStress.cutoff_weekday_multipliers`: the
+domain indexes them by `date.weekday()` (Monday 0 .. Sunday 6) and requires
+exactly seven. Named so a form never shifts a weekday when one is blank."""
+
+
+def _cost_stress_fields() -> list[dict[str, object]]:
+    """Descriptors for `MonteCarloConfig.cost_stress`, every field required.
+
+    Derived from the domain dataclass. Only protocol metadata is fixed: the
+    format version and the single supported clock basis (`broker_server`).
+    Ranges, currency, calendar, cutoff, validity dates, source and observation
+    time are per-RUN sourced values with no default; the calendar is seven
+    named positions whose order is part of the contract.
+    """
+    fields = _dataclass_fields(
+        MonteCarloCostStress, "robustness_config.monte_carlo.cost_stress", required_all=True
+    )
+    for descriptor in fields:
+        name = str(descriptor["path"]).rsplit(".", 1)[-1]
+        if name == "version":
+            descriptor["fixed"] = MONTE_CARLO_COST_STRESS_VERSION
+        elif name == "clock_basis":
+            descriptor["fixed"] = CLOCK_BASIS_BROKER_SERVER
+        elif name == "cutoff_weekday_multipliers":
+            descriptor["positions"] = list(_CUTOFF_WEEKDAYS)
+    return fields
+
+
 def campaign_creation_schema() -> dict[str, object]:
     """Return form metadata derived from the domain dataclasses on every call."""
     integer_limits = {
@@ -129,12 +165,13 @@ def campaign_creation_schema() -> dict[str, object]:
         not in {
             "robustness_config.monte_carlo.seed",
             "robustness_config.monte_carlo.risk_policy",
-            # T3b: the cost-stress declaration is accepted by the API, but its
-            # guided form controls are separate tracked work (T3c/T4).
+            # Nested declarations: the opaque scalar is replaced below by one
+            # descriptor per declared value (`_cost_stress_fields()`, T4.3).
             "robustness_config.monte_carlo.cost_stress",
         }
     ]
     descriptors += _risk_policy_fields()
+    descriptors += _cost_stress_fields()
     descriptors += _dataclass_fields(
         ParameterPerturbation, "robustness_config.sensitivity.perturbations[]"
     )

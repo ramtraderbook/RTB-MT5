@@ -1552,3 +1552,49 @@ class TestDeclaredRiskPolicyRequest:
             MonteCarloConfigRequest(
                 risk_policy={name: value for name, value in self._POLICY.items() if name != key}
             )
+
+
+class TestGuidedCostDeclaration:
+    """T4.3: a declaration assembled only from the published descriptors is the
+    existing canonical `cost_stress`; a protocol-only shell is still refused."""
+
+    _PREFIX = "robustness_config.monte_carlo.cost_stress."
+
+    def _descriptors(self, client: TestClient) -> dict[str, dict]:
+        fields = client.get("/campaigns/creation-schema").json()["fields"]
+        return {item["path"][len(self._PREFIX):]: item for item in fields
+                if item["path"].startswith(self._PREFIX)}
+
+    def test_a_declaration_built_from_the_descriptors_is_pinned_canonically(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        descriptors = self._descriptors(client)
+        assert set(descriptors) == set(TEST_COST_STRESS)
+        declared = {
+            name: item["fixed"] if "fixed" in item else TEST_COST_STRESS[name]
+            for name, item in descriptors.items()
+        }
+        robustness = json.loads(json.dumps(_ROBUSTNESS_CONFIG))
+        robustness["monte_carlo"]["cost_stress"] = declared
+        body = _body(campaign_id="20260804-guided-cost", robustness_config=robustness)
+        response = client.post("/campaigns", json=body)
+        assert response.status_code == 201, response.text
+        with db.connect(db_path) as conn:
+            campaign = CampaignRepository(conn).get("20260804-guided-cost")
+            pinned = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        assert json.loads(pinned.monte_carlo_json)["cost_stress"] == TEST_COST_STRESS
+
+    def test_a_protocol_only_shell_is_refused_before_any_write(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        descriptors = self._descriptors(client)
+        shell = {name: item["fixed"] for name, item in descriptors.items() if "fixed" in item}
+        assert shell == {"version": 1, "clock_basis": "broker_server"}
+        robustness = json.loads(json.dumps(_ROBUSTNESS_CONFIG))
+        robustness["monte_carlo"]["cost_stress"] = shell
+        body = _body(campaign_id="20260804-guided-shell", robustness_config=robustness)
+        with db.connect(db_path) as conn:
+            before = chr(10).join(conn.iterdump())
+        assert client.post("/campaigns", json=body).status_code == 422
+        with db.connect(db_path) as conn:
+            assert chr(10).join(conn.iterdump()) == before

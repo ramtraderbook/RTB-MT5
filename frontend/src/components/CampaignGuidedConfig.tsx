@@ -23,6 +23,43 @@ const POLICY_LABELS: Record<string, string> = {
 function isPolicyField(field: CampaignCreationField): boolean {
   return field.path.startsWith(`${POLICY}.`);
 }
+
+// T4.3: the sourced cost-stress declaration, described field by field by the
+// backend. Every operational value starts blank; nothing here supplies one.
+const COST = "robustness_config.monte_carlo.cost_stress";
+const COST_LABELS: Record<string, string> = {
+  account_currency: "Account currency (code)",
+  spread_extra_points_min: "Extra spread, minimum (points per trade)",
+  spread_extra_points_max: "Extra spread, maximum (points per trade)",
+  swap_extra_per_lot_night_min:
+    "Extra swap, minimum (account currency per lot and charge-night)",
+  swap_extra_per_lot_night_max:
+    "Extra swap, maximum (account currency per lot and charge-night)",
+  rollover_cutoff: "Rollover cutoff (HH:MM, broker server time)",
+  valid_from: "Valid from (YYYY-MM-DD, broker server date)",
+  valid_to: "Valid to (YYYY-MM-DD, broker server date)",
+  source: "Source of these costs",
+  observed_at_utc: "Observed at (YYYY-MM-DDTHH:MM:SSZ, UTC)",
+};
+
+function isCostField(field: CampaignCreationField): boolean {
+  return field.path.startsWith(`${COST}.`);
+}
+
+function isBlank(raw: string | undefined): boolean {
+  return raw === undefined || raw === "";
+}
+
+/** Whether the operator entered ANY cost value. Fixed protocol metadata alone
+ * is not a declaration, so an untouched fieldset publishes no `cost_stress`. */
+function costEntered(
+  next: Record<string, string>, rows: CollectionRows, descriptors: CampaignCreationField[],
+): boolean {
+  return descriptors.some((field) => isCostField(field) && field.fixed === undefined && (
+    field.collection ?
+      (rows[field.path] ?? []).some((row) => !isBlank(row[SCALAR_ITEM])) :
+      !isBlank(next[field.path])));
+}
 const NUMBER_LITERAL = "$number";
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
@@ -76,9 +113,21 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
   ) => {
     const limits: Record<string, unknown> = {};
     const robustness: Record<string, unknown> = {};
+    const declaredCost = costEntered(next, rows, descriptors);
     for (const field of descriptors.filter((item) => !item.path.includes("[]"))) {
       let value: unknown;
-      if (field.collection) {
+      if (isCostField(field) && !declaredCost) continue;
+      if (field.positions) {
+        // Fixed, named positions: published only when EVERY position is
+        // entered, so a blank weekday is never dropped (shifting the rest)
+        // nor read as zero; the backend then names the missing key.
+        const cells = rows[field.path] ?? [];
+        if (cells.length !== field.positions.length ||
+          cells.some((cell) => isBlank(cell[SCALAR_ITEM]))) continue;
+        value = cells.map((cell) => scalarValue(cell[SCALAR_ITEM], {
+          ...field, kind: field.item_kind ?? "string", collection: false,
+        }));
+      } else if (field.collection) {
         const children = childrenFor(field, descriptors);
         value = (rows[field.path] ?? []).map((row) => {
           if (children.length === 0) return scalarValue(row[SCALAR_ITEM] ?? "", {
@@ -130,8 +179,10 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
     const initialCollections = Object.fromEntries(
       result.data.fields
         .filter((field) => field.collection && !field.path.includes("[]"))
-        .map((field) => [field.path, Array.isArray(field.default) ?
-          field.default.map((item) => ({ [SCALAR_ITEM]: String(item) })) : []]),
+        .map((field) => [field.path, field.positions ?
+          field.positions.map(() => ({ [SCALAR_ITEM]: "" })) :
+          Array.isArray(field.default) ?
+            field.default.map((item) => ({ [SCALAR_ITEM]: String(item) })) : []]),
     );
     setFields(result.data.fields);
     setValues(initial);
@@ -157,6 +208,16 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
   };
 
   const policyFields = fields.filter(isPolicyField);
+  const costFields = fields.filter(isCostField);
+  const costLabel = (field: CampaignCreationField) =>
+    COST_LABELS[field.path.slice(COST.length + 1)] ?? field.path;
+  const updatePosition = (field: CampaignCreationField, index: number, raw: string) => {
+    const cells = (collections[field.path] ?? []).map((cell, position) =>
+      position === index ? { [SCALAR_ITEM]: raw } : cell);
+    const nextCollections = { ...collections, [field.path]: cells };
+    setCollections(nextCollections);
+    publish(values, nextCollections, fields);
+  };
   const ruinOff = values[POLICY_RUIN] === "false";
   const policyLabel = (field: CampaignCreationField) =>
     POLICY_LABELS[field.path.slice(POLICY.length + 1)] ?? field.path;
@@ -203,7 +264,45 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
         </label>;
       })}
     </fieldset>}
-    {fields.filter((field) => !field.path.includes("[]") && !isPolicyField(field)).map((field) => {
+    {costFields.length > 0 && <fieldset>
+      <legend>Monte Carlo cost stress (required)</legend>
+      <p>Declare the sourced additional adverse costs for this instrument and broker. No value
+        is pre-filled: ranges, currency, calendar, cutoff, validity dates and source are your
+        evidence for this run. An explicit 0 is a declared value, never a blank.</p>
+      <p>The historical swap stays in each trade's result; this adds an extra charge per lot
+        and charge-night, counted when the declared cutoff is crossed.</p>
+      {costFields.map((field) => {
+        const name = field.path.slice(COST.length + 1);
+        if (field.fixed !== undefined) {
+          return <p key={field.path}>
+            {name === "version" ? "Cost stress format version" : "Clock basis"}:{" "}
+            {String(field.fixed)}
+          </p>;
+        }
+        if (field.positions) {
+          const cells = collections[field.path] ?? [];
+          return <fieldset key={field.path}>
+            <legend>Charge-night multiplier by weekday of the cutoff (required, 0 = no
+              charge)</legend>
+            {field.positions.map((position, index) => {
+              const day = `${position[0].toUpperCase()}${position.slice(1)}`;
+              return <label key={position}>{day} multiplier (required)
+                <input type="number" step="1" data-testid={`cost-weekday-${position}`}
+                  value={cells[index]?.[SCALAR_ITEM] ?? ""}
+                  onChange={(event) => updatePosition(field, index, event.target.value)} />
+              </label>;
+            })}
+          </fieldset>;
+        }
+        return <label key={field.path}>{costLabel(field)} (required)
+          <input type={field.kind === "integer" || field.kind === "number" ? "number" : "text"}
+            data-testid={`cost-${name}`} value={values[field.path] ?? ""}
+            onChange={(event) => updateScalar(field, event.target.value)} />
+        </label>;
+      })}
+    </fieldset>}
+    {fields.filter((field) => !field.path.includes("[]") && !isPolicyField(field) &&
+      !isCostField(field)).map((field) => {
       if (field.collection) {
         const children = childrenFor(field, fields);
         const rows = collections[field.path] ?? [];

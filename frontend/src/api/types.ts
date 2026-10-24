@@ -1001,6 +1001,8 @@ export interface CampaignCreationField {
   fixed?: unknown;
   /** The only values the backend accepts for this field. */
   choices?: number[];
+  /** Named, ordered positions of a fixed-length collection (e.g. Monday..Sunday). */
+  positions?: string[];
 }
 
 export interface CampaignCreationSchema {

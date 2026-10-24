@@ -211,11 +211,35 @@ class TestCanonicalIdentity:
         rebuilt = MonteCarloConfig(**{**pinned, "methods": tuple(pinned["methods"])})
         assert canonical_monte_carlo_json(rebuilt) == canonical_monte_carlo_json(_config())
 
-    def test_the_form_schema_does_not_offer_the_declaration_yet(self) -> None:
+    def test_the_form_schema_offers_every_declared_value_blank_and_required(self) -> None:
+        """T4.3: the guided form describes the declaration field by field from
+        the domain dataclass; only the protocol version and the one supported
+        clock basis are fixed metadata, and nothing operational is offered."""
         from rtb.campaign_schema import campaign_creation_schema
 
-        paths = {item["path"] for item in campaign_creation_schema()["fields"]}
-        assert not any("cost_stress" in path for path in paths)
+        prefix = "robustness_config.monte_carlo.cost_stress"
+        fields = {item["path"]: item for item in campaign_creation_schema()["fields"]}
+        assert prefix not in fields
+        cost = {path[len(prefix) + 1:]: item for path, item in fields.items()
+                if path.startswith(prefix + ".")}
+        assert set(cost) == {item.name for item in dataclasses.fields(MonteCarloCostStress)}
+        assert all(item["required"] is True and item["nullable"] is False
+                   for item in cost.values())
+        assert all("default" not in item and "default_literal" not in item
+                   for item in cost.values())
+        assert {name: item["fixed"] for name, item in cost.items() if "fixed" in item} == {
+            "version": 1, "clock_basis": "broker_server"}
+        calendar = cost["cutoff_weekday_multipliers"]
+        assert (calendar["kind"], calendar["collection"], calendar["item_kind"]) == (
+            "collection", True, "integer")
+        assert calendar["positions"] == ["monday", "tuesday", "wednesday", "thursday",
+                                         "friday", "saturday", "sunday"]
+        assert {cost[name]["kind"] for name in (
+            "spread_extra_points_min", "spread_extra_points_max",
+            "swap_extra_per_lot_night_min", "swap_extra_per_lot_night_max")} == {"number"}
+        assert {cost[name]["kind"] for name in (
+            "account_currency", "rollover_cutoff", "valid_from", "valid_to", "source",
+            "observed_at_utc")} == {"string"}
 
 
 # --------------------------------------------------------------------------
