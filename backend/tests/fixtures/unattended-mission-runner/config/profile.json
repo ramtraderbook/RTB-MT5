@@ -3,7 +3,11 @@
   "sensitivity": {
     "perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}]
   },
-  "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+  "monte_carlo": {
+    "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
+    "risk_policy": {"version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90, "min_profit_p10_pct": -30.0, "ruin_enabled": false, "ruin_critical_loss_pct": null, "ruin_max_frequency_pct": null},
+    "cost_stress": {"version": 1, "account_currency": "USD", "spread_extra_points_min": 1.0, "spread_extra_points_max": 3.0, "swap_extra_per_lot_night_min": 0.1, "swap_extra_per_lot_night_max": 0.4, "clock_basis": "broker_server", "rollover_cutoff": "00:00", "cutoff_weekday_multipliers": [1, 1, 1, 3, 1, 0, 0], "valid_from": "2015-01-01", "valid_to": "2030-12-31", "source": "test fixture: synthetic broker cost sheet", "observed_at_utc": "2015-01-01T00:00:00Z"}
+  },
   "optimization": {
     "axes": [{"name": "FastPeriod", "step": 1, "n_steps": 1}],
     "promotion_shortlist_k": 2

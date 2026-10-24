@@ -53,6 +53,7 @@ from rtb.tester.tickdata import (
     canonical_evaluation_manifest_json,
     parse_evaluation_dataset_manifest,
 )
+from tests.cost_stress_fixtures import TEST_COST_STRESS, TEST_NATIVE_COST_FACTS
 from tests.test_api_campaign_create import _professional_profile_values
 from tests.test_orchestrator_driver import _setup_persisted_m1_robustness_for_screening
 from tests.test_professional_evidence import (
@@ -81,6 +82,8 @@ _PROFILE = {
             "min_profit_p10_pct": -30.0, "ruin_enabled": False,
             "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
         },
+        # TEST-ONLY declared cost stress (T3c), shared fixture data.
+        "cost_stress": TEST_COST_STRESS,
     },
     "optimization": {
             "axes": [{"name": "period", "step": 1, "n_steps": 3}],
@@ -171,7 +174,10 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
 
 
 def _seed_ready_execution_profile(database: Path, *, coverage: str = "complete",
-                                  symbol: str = "EURUSD") -> int:
+                                  symbol: str = "EURUSD",
+                                  native_cost_facts: dict[str, object] | None = (
+                                      TEST_NATIVE_COST_FACTS
+                                  )) -> int:
     declared = {
         "model",
         "deposit",
@@ -184,6 +190,8 @@ def _seed_ready_execution_profile(database: Path, *, coverage: str = "complete",
     captured_at = "2026-08-16T00:00:00Z"
     body = _campaign_body("20260813-flow-one", symbol=symbol)
     values = _professional_profile_values(body=body, robustness_config=_PROFILE)
+    # Observed TEST-ONLY native facts (T3c); `None` seeds a facts-less profile.
+    values.update(native_cost_facts or {})
     values["symbol"] = symbol
     if coverage != "legacy":
         manifest = parse_evaluation_dataset_manifest(str(values["dataset_snapshot_json"]))

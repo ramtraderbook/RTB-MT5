@@ -29,6 +29,7 @@ from rtb.tester.tickdata import (
     canonical_evaluation_manifest_json,
     parse_evaluation_dataset_manifest,
 )
+from tests.cost_stress_fixtures import TEST_NATIVE_COST_FACTS
 from tests.test_api_campaign_create import (
     _LIMITS,
     _ROBUSTNESS_CONFIG,
@@ -39,7 +40,7 @@ from tests.test_api_campaign_create import (
 def _seed_product_profile(
     conn, *, complete: bool = True, v3: bool = True, symbol: str = "EURUSD"
 ) -> int:
-    values = _professional_profile_values()
+    values = _professional_profile_values(native_cost_facts=TEST_NATIVE_COST_FACTS)
     values["symbol"] = symbol
     manifest = parse_evaluation_dataset_manifest(str(values["dataset_snapshot_json"]))
     if v3:

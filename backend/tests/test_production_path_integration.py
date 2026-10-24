@@ -198,6 +198,7 @@ from rtb.tester.tickdata import (
 )
 from rtb.walkforward.professional import build_forward_windows
 from tests.conftest import read_kernel_version
+from tests.cost_stress_fixtures import TEST_COST_STRESS, TEST_NATIVE_COST_FACTS
 from tests.test_backtest_snapshot import write_native_report
 from tests.test_professional_evidence import _profile
 
@@ -802,6 +803,8 @@ def _capture_professional_campaign(
         "symbol_suffix symbol_digits point contract_size volume_min volume_max volume_step "
         "stops_level_points freeze_level_points spread_points swap_long swap_short".split()
     }
+    # TEST-ONLY observed native cost facts (T3a/T3c) for the synthetic terminal.
+    observed.update(TEST_NATIVE_COST_FACTS)
     configs = load_pipeline_config_file(config_path)
     real_available = professional_capture.require_profile_capture_available
     real_capture = professional_capture.capture_profile
@@ -2574,6 +2577,8 @@ def _write_config_file(
                 "min_profit_p10_pct": -99.0, "ruin_enabled": False,
                 "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
             },
+            # TEST-ONLY declared cost stress (T3c), shared fixture data.
+            "cost_stress": TEST_COST_STRESS,
         },
         "optimization": {"axes": [{
             "name": parameter_name, "step": parameter_step, "n_steps": 1,

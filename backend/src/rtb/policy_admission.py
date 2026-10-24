@@ -1,7 +1,14 @@
-"""Declared Monte Carlo risk-policy admission for new work (T2b).
+"""Declared Monte Carlo risk-policy and cost-stress admission for new work.
 
-New production campaigns must pin an explicit `MonteCarloConfig.risk_policy`.
-An existing campaign whose pin declares no policy may still be driven only
+New production campaigns must pin an explicit `MonteCarloConfig.risk_policy`
+(T2b) AND a sourced `MonteCarloConfig.cost_stress` (T3c), and the selected or
+bound execution profile must carry the facts that stress needs, in the same
+account currency, over a validity period covering the Monte Carlo window.
+A missing declaration or fact pauses PREPARATION: it is refused before any
+write and is never a candidate's statistical verdict. Obtain and validate the
+evidence, then create the campaign.
+
+An existing campaign whose pin lacks either declaration may still be driven only
 when persisted evidence shows its evaluation already started or its execution
 was already authorized; otherwise it must be replaced by a new campaign with
 explicit limits. Nothing here writes: every check is SELECT-only and runs
@@ -31,36 +38,130 @@ import sqlite3
 from typing import Any
 
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.costs import (
+    CostCoverageError,
+    cost_facts_from_profile,
+    monte_carlo_window_utc,
+    require_cost_preparation,
+)
 from rtb.serialization import canonical_json_matches, canonical_monte_carlo_json
 
 __all__ = [
     "RiskPolicyAdmissionError",
     "campaign_execution_started",
     "pinned_monte_carlo_config",
+    "require_cost_compatible_campaign",
+    "require_cost_compatible_profile",
     "require_declared_risk_policy",
     "require_drivable_campaign",
 ]
 
 
 class RiskPolicyAdmissionError(ValueError):
-    """New work was refused because no valid declared risk policy applies."""
+    """New work was refused: a declared risk policy or cost stress does not apply."""
+
+
+_DECLARATIONS = (("risk policy", "risk_policy"), ("cost_stress", "cost_stress"))
+
+
+def _declares_both(config: object) -> bool:
+    return (
+        isinstance(config, MonteCarloConfig)
+        and config.risk_policy is not None
+        and config.cost_stress is not None
+    )
 
 
 def require_declared_risk_policy(config: MonteCarloConfig, *, surface: str) -> None:
-    """Refuse a NEW campaign whose Monte Carlo config declares no policy."""
+    """Refuse a NEW campaign whose Monte Carlo config lacks a declaration.
+
+    Declaration completeness only (it needs no profile): the risk policy (T2b)
+    and the sourced cost stress (T3c). Profile compatibility is checked
+    separately, once a profile is selected (`require_cost_compatible_profile`).
+    """
     if config.risk_policy is None:
         raise RiskPolicyAdmissionError(
             f"{surface}: a new campaign must declare monte_carlo.risk_policy with explicit "
             "risk limits; no default policy is applied"
         )
+    if config.cost_stress is None:
+        raise RiskPolicyAdmissionError(
+            f"{surface}: a new campaign must declare a sourced monte_carlo.cost_stress; "
+            "preparation is paused until the cost evidence is obtained and validated, and "
+            "no default cost is applied"
+        )
+
+
+def require_cost_compatible_profile(
+    conn: sqlite3.Connection,
+    *,
+    profile_id: int,
+    config: MonteCarloConfig,
+    train_start_utc: str,
+    train_end_utc: str,
+    oos_start_utc: str,
+    surface: str,
+) -> None:
+    """SELECT-only: the selected profile supports the declared cost stress.
+
+    Reads the immutable stored profile (never captures or replaces it), then
+    requires its supported native facts and account currency and a validity
+    period covering the Monte Carlo window's broker-server dates.
+    """
+    from rtb.storage.campaigns import ExecutionProfileRepository
+
+    if config.cost_stress is None:
+        raise RiskPolicyAdmissionError(f"{surface}: monte_carlo.cost_stress is not declared")
+    try:
+        projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+        facts = cost_facts_from_profile(
+            projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256
+        )
+        require_cost_preparation(
+            config.cost_stress,
+            facts,
+            monte_carlo_window_utc(train_start_utc, train_end_utc, oos_start_utc),
+        )
+    except (CostCoverageError, KeyError, ValueError) as error:
+        raise RiskPolicyAdmissionError(
+            f"{surface}: the declared monte_carlo.cost_stress cannot be prepared for "
+            f"execution profile {profile_id!r}: {error}; preparation is paused until the "
+            "evidence is obtained and validated"
+        ) from error
+
+
+def require_cost_compatible_campaign(
+    conn: sqlite3.Connection, *, campaign_row_id: int, config: MonteCarloConfig, surface: str
+) -> None:
+    """SELECT-only: the campaign's BOUND profile supports the declared stress."""
+    from rtb.storage.campaigns import CampaignRepository, ExecutionProfileRepository
+
+    binding = ExecutionProfileRepository(conn).project_for_campaign(campaign_row_id)
+    if binding.profile_id is None:
+        raise RiskPolicyAdmissionError(
+            f"{surface}: the campaign has no bound execution profile, so its declared "
+            "monte_carlo.cost_stress has no captured instrument facts"
+        )
+    campaign = CampaignRepository(conn).get_by_row_id(campaign_row_id)
+    require_cost_compatible_profile(
+        conn,
+        profile_id=binding.profile_id,
+        config=config,
+        train_start_utc=campaign.train_start_utc,
+        train_end_utc=campaign.train_end_utc,
+        oos_start_utc=campaign.oos_start_utc,
+        surface=surface,
+    )
 
 
 def pinned_monte_carlo_config(conn: sqlite3.Connection, campaign_row_id: int) -> object:
     """The campaign's pinned Monte Carlo identity, decoded strictly.
 
     Returns `None` when the campaign has no pin row, the decoded
-    `MonteCarloConfig` when the pin declares a policy, and `False` when the
-    pin exists and declares none (the legacy absent-policy shape).
+    `MonteCarloConfig` when the pin declares both a policy and a cost stress,
+    and `False` when the pin exists and omits either key (a legacy shape).
+    Every declaration that IS present is validated first: a null, malformed
+    or non-canonical one is refused, never read as legacy.
     """
     from rtb.storage.campaigns import CampaignRobustnessConfigRepository
 
@@ -73,7 +174,11 @@ def pinned_monte_carlo_config(conn: sqlite3.Connection, campaign_row_id: int) ->
         raise RiskPolicyAdmissionError("the pinned monte_carlo config is not JSON") from error
     if not isinstance(pinned, dict):
         raise RiskPolicyAdmissionError("the pinned monte_carlo config is not an object")
-    if "risk_policy" not in pinned:
+    # A declaration that is PRESENT is validated strictly even when the other is
+    # absent: only an omitted key can make the pin a legacy shape, never a
+    # malformed or null one (T3c must not downgrade T2b's corruption refusal).
+    present = [key for _, key in _DECLARATIONS if key in pinned]
+    if not present:
         return False
     fields = dict(pinned)
     if not isinstance(fields.get("methods"), list):
@@ -83,17 +188,18 @@ def pinned_monte_carlo_config(conn: sqlite3.Connection, campaign_row_id: int) ->
         config = MonteCarloConfig(**fields)
     except Exception as error:  # engine refusals are typed, but any is a refusal here
         raise RiskPolicyAdmissionError(
-            f"the pinned monte_carlo risk_policy is not a valid declared policy: {error}"
+            "the pinned monte_carlo risk_policy or cost_stress is not a valid declaration: "
+            f"{error}"
         ) from error
     stored = json.dumps(pinned, sort_keys=True, separators=(",", ":"))
-    if config.risk_policy is None or not canonical_json_matches(
+    if any(getattr(config, key) is None for key in present) or not canonical_json_matches(
         canonical_monte_carlo_json(config), stored
     ):
         raise RiskPolicyAdmissionError(
-            "the pinned monte_carlo risk_policy does not re-canonicalize to its own pin; "
-            "it is never downgraded to the legacy criterion"
+            "the pinned monte_carlo risk_policy or cost_stress does not re-canonicalize to "
+            "its own pin; it is never downgraded to the legacy criterion"
         )
-    return config
+    return config if len(present) == len(_DECLARATIONS) else False
 
 
 def campaign_execution_started(
@@ -126,22 +232,44 @@ def require_drivable_campaign(
     campaign_public_id: str,
     unpinned_config: MonteCarloConfig | None = None,
 ) -> None:
-    """Refuse driving a campaign without a valid declared policy that never started.
+    """Refuse driving a never-started campaign without usable declarations.
 
     `unpinned_config` is the config a caller is about to pin when the campaign
-    has no pin yet; pass `None` to judge an unpinned campaign as policy-less.
+    has no pin yet; pass `None` to judge an unpinned campaign as undeclared.
+    A never-started campaign needs a declared risk policy and cost stress, and
+    its bound profile must support that stress. Started or already-authorized
+    execution (`campaign_execution_started`) keeps its prior behavior.
     """
     pinned = pinned_monte_carlo_config(conn, campaign_row_id)
-    if isinstance(pinned, MonteCarloConfig):
-        return
-    if pinned is None and unpinned_config is not None and unpinned_config.risk_policy is not None:
-        return
     if campaign_execution_started(
         conn, campaign_row_id=campaign_row_id, campaign_public_id=campaign_public_id
     ):
         return
+    config = pinned if isinstance(pinned, MonteCarloConfig) else None
+    if pinned is None and _declares_both(unpinned_config):
+        config = unpinned_config
+    if config is not None:
+        require_cost_compatible_campaign(
+            conn, campaign_row_id=campaign_row_id, config=config,
+            surface=f"campaign {campaign_public_id!r}",
+        )
+        return
+    if pinned is False:
+        missing = _missing_pinned_keys(conn, campaign_row_id)
+    else:
+        missing = [label for label, key in _DECLARATIONS
+                   if getattr(unpinned_config, key, None) is None]
     raise RiskPolicyAdmissionError(
-        f"campaign {campaign_public_id!r} declares no Monte Carlo risk policy and never "
-        "started evaluation; create a new campaign with explicit risk limits (the existing "
-        "campaign and its pin are left unchanged)"
+        f"campaign {campaign_public_id!r} declares no Monte Carlo "
+        f"{' and no '.join(missing)} and never started evaluation; create a new campaign "
+        "with explicit risk limits and sourced cost stress (the existing campaign and its "
+        "pin are left unchanged)"
     )
+
+
+def _missing_pinned_keys(conn: sqlite3.Connection, campaign_row_id: int) -> list[str]:
+    from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+    record = CampaignRobustnessConfigRepository(conn).get(campaign_row_id)
+    pinned = json.loads(record.monte_carlo_json) if record is not None else {}
+    return [label for label, key in _DECLARATIONS if key not in pinned]

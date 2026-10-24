@@ -15,7 +15,7 @@ from rtb.campaign_scope import required_evaluation_windows
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.owned_process import OwnedProcessLauncher
-from rtb.policy_admission import require_declared_risk_policy
+from rtb.policy_admission import require_cost_compatible_profile, require_declared_risk_policy
 from rtb.real_tick_admission import (
     CoverageAvailabilityTable,
     require_complete_real_tick_coverage,
@@ -208,10 +208,22 @@ def capture_professional_campaign(
     launcher: OwnedProcessLauncher,
 ) -> ProfessionalCaptureResult:
     """Preserve combined capture by composing profile preparation and campaign binding."""
-    # T2b: refused before the terminal profile capture starts, so nothing is prepared.
+    # T2b/T3c: declaration completeness is refused before the terminal profile
+    # capture starts, so nothing is prepared.
     require_declared_risk_policy(configs.monte_carlo, surface="professional capture")
     preparation = prepare_professional_profile(
         conn, terminal, request, profile_declarations, configs, launcher=launcher
+    )
+    # T3c: the prepared profile must support the declared cost stress before any
+    # campaign write. A refusal keeps the prepared profile usable for later runs.
+    require_cost_compatible_profile(
+        conn,
+        profile_id=preparation.profile_id,
+        config=configs.monte_carlo,
+        train_start_utc=request.train_start_utc,
+        train_end_utc=request.train_end_utc,
+        oos_start_utc=request.oos_start_utc,
+        surface="professional capture",
     )
     windows = _evaluation_windows(request, configs)
     config = CampaignRobustnessConfigInput(

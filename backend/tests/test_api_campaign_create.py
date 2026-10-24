@@ -62,6 +62,7 @@ from rtb.tester.tickdata import (
 )
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
+from tests.cost_stress_fixtures import TEST_COST_STRESS, TEST_NATIVE_COST_FACTS
 
 _LIMITS = {
     "max_candidates": 10,
@@ -92,6 +93,8 @@ _ROBUSTNESS_CONFIG = {
             "min_profit_p10_pct": -30.0, "ruin_enabled": False,
             "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
         },
+        # TEST-ONLY declared cost stress (T3c), shared fixture data.
+        "cost_stress": TEST_COST_STRESS,
     },
     "optimization": {
         "axes": [
@@ -196,8 +199,12 @@ def _professional_profile_values(
     *,
     body: dict[str, object] = _BODY,
     robustness_config: dict[str, object] = _ROBUSTNESS_CONFIG,
+    native_cost_facts: dict[str, object] | None = None,
 ) -> dict[str, object]:
     values = dict(_EXECUTION_PROFILE)
+    # Opt-in observed native facts (T3c): only new-campaign fixtures that
+    # need cost evidence pass them; every other caller keeps the old profile.
+    values.update(native_cost_facts or {})
     campaign = Campaign(
         0,
         str(body["campaign_id"]),
@@ -318,7 +325,7 @@ def db_path(tmp_path: Path) -> Path:
             "dataset_sha256",
         }
         captured_at = "2026-08-16T00:00:00Z"
-        profile_values = _professional_profile_values()
+        profile_values = _professional_profile_values(native_cost_facts=TEST_NATIVE_COST_FACTS)
         payload = {
             name: {
                 "value": value,
@@ -786,6 +793,8 @@ class TestCreateCampaignSuccess:
         # The form does not offer the declared risk policy yet (dependent form unit);
         # a new campaign requires one, so this test supplies the TEST-ONLY fixture policy.
         robustness["monte_carlo"]["risk_policy"] = _ROBUSTNESS_CONFIG["monte_carlo"]["risk_policy"]
+        # Nor the cost stress (T4); T3c requires one, so the TEST-ONLY fixture supplies it.
+        robustness["monte_carlo"]["cost_stress"] = TEST_COST_STRESS
         body = _body(campaign_id="20260804-schema-roundtrip", robustness_config=robustness)
         response = client.post("/campaigns", json=body)
         assert response.status_code == 422
@@ -1001,6 +1010,7 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
             MonteCarloConfig(
                 n_simulations=500, per_trade_cost=0, dropout_rate=0.1,
                 risk_policy=_ROBUSTNESS_CONFIG["monte_carlo"]["risk_policy"],
+                cost_stress=TEST_COST_STRESS,
             )
         )
         expected_optimization = canonical_config_json(

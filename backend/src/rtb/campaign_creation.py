@@ -15,7 +15,11 @@ from rtb.fidelity import (
     parse_execution_fidelity,
 )
 from rtb.oos_metrics import OOSPromotionPolicy
-from rtb.policy_admission import RiskPolicyAdmissionError, require_declared_risk_policy
+from rtb.policy_admission import (
+    RiskPolicyAdmissionError,
+    require_cost_compatible_profile,
+    require_declared_risk_policy,
+)
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -172,6 +176,43 @@ def selectable_execution_profiles(
     )
 
 
+def _require_cost_compatible_selection(
+    conn: sqlite3.Connection,
+    request: CampaignCreationRequest,
+    spec: dict[str, object],
+    windows: tuple[tuple[str, str], ...],
+) -> None:
+    """T3c, SELECT-only: the selected profile supports the declared cost stress.
+
+    An unselectable profile is left to the repository's own selection refusal
+    inside `create()`, so the existing refusal and its precedence are unchanged.
+    """
+    profiles = ExecutionProfileRepository(conn)
+    symbol = spec.get("symbol")
+    period = spec.get("timeframe")
+    try:
+        profiles.get_selectable(
+            request.execution_profile_id,
+            symbol=None if symbol is None else str(symbol),
+            period=None if period is None else str(period),
+            windows=windows,
+        )
+    except ExecutionProfileSelectionError:
+        return
+    try:
+        require_cost_compatible_profile(
+            conn,
+            profile_id=request.execution_profile_id,
+            config=request.robustness_config.monte_carlo.to_config(),
+            train_start_utc=request.train_start_utc,
+            train_end_utc=request.train_end_utc,
+            oos_start_utc=request.oos_start_utc,
+            surface="campaign creation",
+        )
+    except RiskPolicyAdmissionError as exc:
+        raise CampaignCreationError(str(exc)) from exc
+
+
 def _is_selectable(
     profiles: ExecutionProfileRepository, profile_id: int, symbol: str, period: str,
     windows: tuple[tuple[str, str], ...],
@@ -190,7 +231,8 @@ def create_profile_bound_campaign(
     now_fn: Callable[[], str | datetime] | None = None,
 ) -> Campaign:
     """Create campaign, robustness, selected profile, and fidelity in one repository transaction."""
-    # T2b: a NEW campaign declares its Monte Carlo risk policy; refused before any write.
+    # T2b/T3c: a NEW campaign declares its Monte Carlo risk policy and cost stress;
+    # refused before any write.
     try:
         require_declared_risk_policy(
             request.robustness_config.monte_carlo.to_config(), surface="campaign creation"
@@ -215,6 +257,7 @@ def create_profile_bound_campaign(
         walk_forward=request.robustness_config.walk_forward.to_config(),
         true_walk_forward=request.robustness_config.true_walk_forward.to_config(),
     )
+    _require_cost_compatible_selection(conn, request, spec, windows)
     return CampaignRepository(conn).create(
         campaign_id=request.campaign_id,
         spec_json=json.dumps(spec, sort_keys=True),

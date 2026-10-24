@@ -636,7 +636,16 @@ class TestRequestAndMission:
 
         _, bundle = _bundle(tmp_path)
         robustness = bundle.campaign.robustness_config
-        legacy = _campaign_payload(bundle.campaign)["robustness_config"]["monte_carlo"]
+        # The shared bundle now declares a test cost stress (T3c); build the absent
+        # shape explicitly from the same request fields.
+        absent = MonteCarloConfigRequest.model_validate({
+            key: value
+            for key, value in robustness.monte_carlo.model_dump(exclude_unset=True).items()
+            if key != "cost_stress"
+        })
+        legacy = _campaign_payload(replace(bundle.campaign, robustness_config=(
+            robustness.model_copy(update={"monte_carlo": absent}))))[
+            "robustness_config"]["monte_carlo"]
         assert "cost_stress" not in legacy
         declared = replace(bundle.campaign, robustness_config=robustness.model_copy(
             update={"monte_carlo": MonteCarloConfigRequest(cost_stress=_STRESS)}))
@@ -687,3 +696,41 @@ class TestBackendReport:
         assert "cost_stress" not in build_monte_carlo_payload(view, datetime(2020, 1, 1))
         assert "Estrés de costos" not in render_monte_carlo_page(
             view, generated_at=datetime(2020, 1, 1))
+
+
+class TestPreparationCoverage:
+    """T3c: the UTC Monte Carlo window is mapped to broker-server dates, not relabelled."""
+
+    def _window(self):
+        from rtb.robustness.costs import monte_carlo_window_utc
+
+        return monte_carlo_window_utc(
+            "2020-01-01T00:00:00Z", "2020-06-01T00:00:00Z", "2020-03-01T00:00:00Z")
+
+    def test_the_window_matches_the_gate_baseline_dates(self) -> None:
+        start, end = self._window()
+        assert (start.isoformat(), end.isoformat()) == (
+            "2020-01-01T00:00:00+00:00", "2020-03-01T00:00:00+00:00")
+
+    def test_a_positive_offset_clock_needs_the_following_server_date(self) -> None:
+        from rtb.robustness.costs import require_cost_preparation
+
+        stress = _config(cost_stress=_stress(valid_to="2020-02-29")).cost_stress
+        require_cost_preparation(stress, _facts(), self._window())  # UTC clock: covered
+        with pytest.raises(CostCoverageError, match="2020-03-01"):
+            require_cost_preparation(stress, _facts(timezone="Asia/Tokyo"), self._window())
+
+    def test_a_negative_offset_clock_needs_the_preceding_server_date(self) -> None:
+        from rtb.robustness.costs import require_cost_preparation
+
+        stress = _config(cost_stress=_stress(valid_from="2020-01-01")).cost_stress
+        with pytest.raises(CostCoverageError, match="2019-12-31"):
+            require_cost_preparation(
+                stress, _facts(timezone="America/New_York"), self._window())
+
+    def test_the_declared_account_currency_is_checked_before_coverage(self) -> None:
+        from rtb.robustness.costs import require_cost_preparation
+
+        stress = _config(cost_stress=_stress(account_currency="EUR")).cost_stress
+        with pytest.raises(CostCoverageError, match="currency"):
+            require_cost_preparation(stress, _facts(), self._window())

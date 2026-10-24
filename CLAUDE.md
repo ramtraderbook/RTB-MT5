@@ -62,17 +62,16 @@ critical loss; this existing coupling is explained in the form, not silently def
 T3a (verified offline; Log L43) adds optional observed native facts
 (calc mode, profit currency, swap mode, triple-swap weekday) to profile capture; absent
 facts keep old identities. Decisive receipts now accept exactly these validated facts.
-T3 instrument-cost stress, further report context, browser/live integration and
-whole-stage performance remain pending.
+Further report context (T4), browser/live integration and whole-stage performance
+remain pending.
 T3 mapping (Log L38) found missing profit-currency and calculation/swap-mode facts.
 Same currency alone does not validate every point-to-cash formula. Triple-swap day
 is not a rollover cutoff, and current rates/modes are not historical evidence.
-The proposed native-facts plus sourced RUN-declaration design is not implemented.
 User approved mandatory validated cost stress for new RUNs (Log L39). Missing
 required data pauses preparation until it is obtained and validated, then work
 can continue before evaluation. No untested-cost bypass or statistical rejection
-for missing data. This behavior remains to be implemented; T3a first adds native
-cost-contract facts while preserving legacy profiles. History stays unchanged.
+for missing data; T3a added the native facts, T3b the stress and T3c the
+mandatory admission below. History stays unchanged.
 Independent checks passed: 371 profile/receipt tests, forged-provenance refusal and
 legacy identity/replay comparisons; parent reran 90 receipt tests. This is not
 end-to-end cost readiness or historical cost calibration.
@@ -86,9 +85,21 @@ cutoff crossing (`entry < cutoff <= exit`), checked against the bound BrokerCloc
 Missing/unsupported data refuses as `CostCoverageError`, never a strategy FAIL. Costs
 are drawn in the `cost` step (required before reorder/bootstrap) from a separate
 seeded stream, so for the same draws stress only lowers trades. Gate, reload, recall
-and the backend page retain the stored record without recomputation. T3c (mandatory
-admission before writes) and T4 (guided form/static enrichment) remain pending; an
-absent declaration is still accepted until T3c. Current swap mode
+and the backend page retain the stored record without recomputation.
+T3c (local closure passed, pending independent verification) makes it mandatory for new work through
+`rtb.policy_admission`: creation (HTTP/MCP), never-authorized mission preview, doctor
+capture, drive admission and the driver's first pin require both risk_policy and
+cost_stress before writes. Then, SELECT-only, the selected or bound immutable profile
+must carry supported facts in the declared account currency, and the validity dates
+must cover the Monte Carlo window (UTC dates from train start to min(train end,
+OOS start - 1 day)) mapped to broker-server dates by the profile's BrokerClock.
+Doctor checks the declaration before capture and the prepared profile before any
+campaign write; profile-only preparation needs no RUN declaration. A refusal pauses
+preparation; it never rejects a candidate. Started or authorized execution
+(`campaign_execution_started`) and authorized mission replay keep prior behavior;
+a never-started risk-only pin is refused unchanged. A present risk_policy is always
+validated, even when cost_stress is absent: a malformed one is refused, not read as legacy. T4 (guided cost form, static
+report context) remains pending. Current swap mode
 and date crossings cannot establish historical zero or complete rollover coverage.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes

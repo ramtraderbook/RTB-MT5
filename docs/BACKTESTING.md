@@ -1442,8 +1442,23 @@ unchanged.
     enters the input hash; the stored result keeps declaration, instrument facts,
     coverage and limitations, shown on the backend page and in recall without
     recomputation. It is a bounded approximation, not a historical reconstruction.
-- **Pending:** mandatory cost preparation before writes (T3c) and the guided form and
-  static report enrichment (T4). Until T3c an absent declaration is still accepted.
+- Mandatory cost preparation (T3c, local closure passed, pending independent verification): new
+  campaign creation (HTTP and MCP), a never-authorized mission preview, doctor
+  capture, drive admission and the driver's first pin refuse, before any write, a
+  config without both `risk_policy` and `cost_stress`. With a selected or bound
+  profile, a SELECT-only check then requires its supported facts, the declared
+  account currency, and validity dates covering the Monte Carlo window: the UTC dates
+  from train start to `min(train end, OOS start - 1 day)`, mapped to broker-server
+  dates with the profile's BrokerClock offset (never relabelled). Doctor checks the
+  declaration before capture and the prepared profile before any campaign write, so
+  profile-only preparation stays usable. A refusal pauses preparation and never
+  rejects a candidate. Started or authorized campaigns and authorized mission replay
+  keep their behavior; a never-started pin lacking either declaration is refused with
+  its rows unchanged. A declaration that is present is always validated first, so a
+  malformed `risk_policy` is refused even when `cost_stress` is absent and the campaign
+  already started; only an omitted key reads as legacy (correction pending independent
+  recheck). Trade exits are still checked when exposure is bound.
+- **Pending:** the guided cost form and static report enrichment (T4).
 
 ---
 

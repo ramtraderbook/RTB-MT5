@@ -9,15 +9,13 @@ Verification: structural readback for this document; future implementation uses 
 > "buscamos mejora solo si aplica sin sobreoptimizar ni alargar los tiempos de duracion de pipeline."
 > "no somos un programa experto en montecarlo como para perfeccionar de sobre manera..."
 
-Keep one bounded Monte Carlo profile operating on existing closed-trade outcomes. Retain 1,000 simulations as the current starting point, not a claim of statistical sufficiency. Do not add a loop of MT5 retests, randomized OHLC/tick reconstruction, additional infrastructure, or new dependencies merely to imitate SQX.
-Acceptance: zero additional MT5 backtests for the proposed trade-based improvements; measure existing versus proposed engine and whole-stage runtime on identical inputs. The numeric time/memory budget remains D4, not an invented promise.
+Use existing closed trades and initially 1,000 simulations (not a sufficiency claim). No MT5 retest loop, OHLC/tick reconstruction, new infrastructure or dependencies to imitate SQX. Acceptance: zero added backtests; compare engine and whole-stage time/memory on identical inputs. Numeric budget remains D4.
 
 ### S2 — Use instrument-specific costs, never generic spread/swap defaults
 > "en el tema de spread y swap, ya sabes que depende de cada activo, asi que no esta bien colocar valores por defecto..."
 > "sugiero variaciones en el spread o swap establecidos para el activos que esta RUN en el pipeline..."
 
-Resolve costs from valid evidence for the run's instrument, broker/execution profile, account currency, and relevant trade exposure. A genuinely recorded zero is valid; missing evidence is not zero. Authorized MT5 evidence and official broker sources take priority; an LLM may research and propose costs, retaining source, observation date and units. A current quote or advertised minimum is not evidence of a historical stress range. Missing evidence or estimates outside an approved method pause preparation for a decision rather than becoming invented defaults.
-Only incremental adverse costs may be subtracted: original net outcomes already include recorded commissions and swap, and execution spread must not be charged twice.
+Use evidenced instrument/broker/profile/currency/exposure costs; recorded zero is valid, missing is not zero. Prioritize authorized MT5 and official broker evidence. LLM proposals retain source/date/units; current quotes or advertised minima do not establish historical ranges. Missing evidence or out-of-authority estimates pause preparation. Subtract only incremental adverse costs: never duplicate original commission, swap or spread.
 Acceptance: tested unit/volume/currency conversion; adverse handling of both positive and negative swap; source and calibration recorded; missing/unsupported inputs visibly reported without silently claiming complete stress coverage.
 Cost stress approximates economic deterioration, not a full execution retest. L39 makes it mandatory for new RUNs: pause preparation until required data and ranges are complete and validated, then continue before evaluation; never bypass, statistically reject, or rewrite history because data is missing.
 
@@ -26,9 +24,8 @@ Approved model (L46): retain original recorded swap in net PnL and subtract only
 ### S3 — Make approval useful without claiming guarantees
 > "quiero estar seguros que este modulo de montecarlo este funcionando bien y sea lo mas adeacuado para garantizar que una estrategia aguanta a las variaciones del mercado y no simplemente fue sobre optimizacion o suerte!!!"
 
-The intended outcome is stronger evidence and rejection of fragile candidates, not a guarantee about future markets. Approved acceptance combines a declared adverse simulated drawdown budget, minimum P10 profit as a percentage of initial capital, and an optional enforced ruin-frequency ceiling with its separate critical-loss threshold. All enabled criteria must pass. The chosen adverse drawdown level and operational numeric limits must be explicit in the approved profile; do not silently select them from examples. A failed candidate is rejected, whereas missing required configuration pauses preparation and is not a statistical rejection.
-For the same inputs, random draws, and frozen policy, adding adverse cash costs must not turn rejection into approval. A configured optional ruin ceiling must either be enforced end-to-end or explicitly rejected as unsupported; it must never be silently ignored.
-Acceptance: decision, persisted reason, and report agree. Preserve pre-final-OOS input isolation, canonical input/config binding, deterministic reruns, and resume from existing evidence. No threshold tuning against final OOS or candidate outcomes. Exact policy is D1.
+Improve evidence, not guarantee future performance. All enabled criteria must pass: declared adverse DD budget, minimum P10 profit/initial capital, optional enforced ruin-frequency ceiling and separate critical-loss threshold. Approve explicit adverse DD level and numeric limits; examples are not defaults. Candidate failure rejects; missing configuration pauses preparation. With identical inputs/draws/policy, added adverse cash costs cannot turn rejection into approval. Enforce optional ruin end-to-end or explicitly refuse unsupported configuration.
+Acceptance: decision/stored reason/report agree; preserve pre-final-OOS isolation, canonical bindings, deterministic reruns/resume. Never tune thresholds to final OOS or candidate outcomes. Operational values remain D1.
 
 #### User-confirmed units (2026-10-23)
 
@@ -43,7 +40,7 @@ Acceptance: decision, persisted reason, and report agree. Preserve pre-final-OOS
 | Critical loss for ruin | Percentage of frozen starting capital | Distinguish percentage lost from the remaining-balance floor. Existing `ruin_threshold_pct` stores the latter: a 40% loss corresponds to a 60% balance floor. |
 | Maximum ruin frequency | Percentage of simulations reaching the critical balance floor | Separate from the loss threshold. A displayed 1% corresponds to an internal probability of 0.01, not 1.0. |
 
-The user values marked `Ej:` are examples, not fixed RUN settings or defaults. Record and validate explicit operational values before candidate evaluation; do not tune them to make a candidate pass. L13 resolves undeclared-policy behavior for future RUN preparation: use approved authority or pause before evaluation. D1 remains open only for the operational profile values, not permission to invent defaults. Keep current monetary quantiles and historical verdicts unchanged.
+`Ej:` values are examples only. Freeze validated operational values before evaluation; never tune to pass. L13: use approved authority or pause. D1 covers per-RUN values, not default invention. Preserve monetary quantiles and historical verdicts.
 
 ### S4 — Improve the actual report surfaces and retain comparable evidence
 > "intervenimos al modulo de backstesting y analisis de sensibilidad para guardar y mostrar los resultados en las interfaces (http://127.0.0.1:8010/reports/index.html y http://127.0.0.1:8010/reports/final-results.html?   ) para en el futuro poder comparar los resultados de todos estos analisis con los resultados de operativa real y demo y poder decidir si descartar o continuar con las EA"
@@ -87,39 +84,28 @@ The user explicitly approved these additions to the original T2a writer scope:
 
 These cover truthful policy report labels/notes and strict API/config field parity. `backend/src/rtb/mission/__init__.py` was already allowed; exclude only absent new policy data to preserve historical mission digests. Correct all known T2a blockers together, then run the assigned tests plus API/report/mission regression checks. Preserve legacy outputs. This authorizes no live campaign, deployment or additional files.
 
-### Design: policy versus per-RUN settings
+### Design and boundaries
 
-Design fixes metric meaning, missing-data behavior, source/conversion rules and reproducibility. Each RUN supplies approved risk limits, capital/sizing, instrument/broker profile, sourced cost ranges/units, methods, count and seed before evaluation. Reusable validated profiles may populate these; no universal costs or multipliers.
-Freeze through the existing campaign-owned canonical lifecycle, not mutable overrides. Changed policy/profile creates distinguishable future evidence, never a revised historical verdict. Preserve final holdout independence; do not tune to pass candidates. Missing required coverage pauses preparation, not statistical rejection or a silent bypass (L13/L39). D1/D2 concern concrete values/method; D5 compatibility.
+Design fixes metric definitions, evidence/conversion rules and reproducibility. Before evaluation each RUN freezes approved risk limits, evidenced capital/sizing, instrument/broker profile, sourced cost ranges/units, methods/count/seed through the existing canonical lifecycle. Reusable validated profiles are allowed; universal costs, mutable overrides, tuning against outcomes and rewriting history are not. Missing mandatory coverage pauses preparation, never rejects a candidate (L13/L39).
 
-### Proposed implementation boundaries
+Keep outcome/volume/side/exposure aligned; subtract only incremental adverse costs with evidenced conversions. Config/driver/storage/report decisions must agree. Bounded summaries retain undefined values honestly; record EA/parameters, symbol/window/input, capital/sizing, source/ranges, seed/methods/versions and verdict/coverage/reasons. Preserve final holdout independence, initial simulation plus integrity recomputation and frozen ownership. Demo/live monitoring is outside scope; later comparisons require matching horizons/sizing/units/coverage, and cash-PnL simulation does not recalculate compounding.
 
-- Acceptance: declared limits agree across config, driver, storage and reports; legacy DD comparison alone is insufficient.
-- Costs: preserve paired outcome/volume/side/exposure associations during sampling; only incremental adverse cash costs, evidenced conversions and no double charge.
-- Outputs: bounded summaries from existing simulations; undefined ratios/nonpositive balances/omissions remain explicit, not reassuring zeros.
-- History: retain EA/parameters, symbol, window/input, capital/sizing, sources/ranges, seed/methods, versions, verdict/coverage/reasons; immutable evidence and compatibility tests.
-- Demo/live monitoring is outside scope. Future comparison needs matching horizons, sizing, units and coverage; cash-PnL simulations do not recalculate compounding.
-- Keep initial simulation plus integrity recomputation; changing frozen ownership is outside scope.
+### Pending decisions - no operational values selected
 
-### Pending decisions — no numeric values chosen
-
-| ID | Decision needed before the affected implementation | Owner / boundary |
-| --- | --- | --- |
-| D1 | Units and bounded preparation policy resolved (S3/S6). Actual operational thresholds and adverse drawdown level are supplied by an approved profile before a RUN, not hardcoded during implementation | User owns operative risk; examples are not defaults and cannot be tuned against candidate outcomes |
-| D2 | L39: validated cost stress is mandatory for new RUNs; pause until required instrument evidence/ranges are obtained and validated. Supported conversions and coverage still need implementation/tests | Sources and per-RUN values must be evidenced; no defaults or untested-cost bypass |
-| D3 | Minimal added metric set, percentile table levels, and stagnation unit or explicit deferral | Keep existing requested streak/expectancy priority; avoid a large SQX clone |
-| D4 | Representative input sizes and acceptable whole-stage latency/memory increase | Measure baseline first; no claim of unchanged duration without observations |
-| D5 | Compatibility/versioning and mapping of immutable campaign configuration to RUN snapshots | Reuse existing lifecycle; preserve old records/verdicts and never resimulate old evidence on GET |
-| D6 | Resolved 2026-10-23: implementation authorized; exact PI session `01a16948-e795-72f8-9758-ff085cf9d542` | Confirmed via live terminal readback; do not substitute another session |
+| ID | Status / boundary |
+| --- | --- |
+| D1 | Units/preparation resolved (S3/S6); user-approved per-RUN thresholds and adverse DD level still required. Examples are not defaults or tuning targets. |
+| D2 | Mandatory sourced costs (L39); actual instrument ranges/evidence required per RUN. Supported implementation/proof follows T3a-T3c, not a bypass. |
+| D3 | Minimal added metrics, percentile levels and stagnation unit/deferral; prioritize requested streak/expectancy, not an SQX clone. |
+| D4 | Representative sizes and whole-stage time/memory budget; measure before claiming unchanged duration. |
+| D5 | Reuse immutable configuration/version lifecycle; preserve historical verdicts and no GET resimulation. |
+| D6 | Implementation authorized2026-10-23 through exact PI01a16948-e795-72f8-9758-ff085cf9d542; no substitute. |
 
 ### Evidence and source map
 
-Historical base f17e06c1: gate's observed-DD<=P90 rule and ignored ruin ceiling motivated S3. Current proof is in the Log; old line numbers are not current behavior.
-- [Gate](../../backend/src/rtb/campaign/montecarlo_gate.py), [driver](../../backend/src/rtb/orchestrator/driver.py), [report](../../backend/src/rtb/reporting/robustness.py): decision/input/report parity.
-- [Input](../../backend/src/rtb/robustness/input.py), [engine](../../backend/src/rtb/robustness/engine.py), [receipt](../../backend/src/rtb/tester/receipt.py): trade attributes and incomplete cost provenance.
-- [Static renderer](../../frontend/report/final-results/presentation.mjs), [stored projection](../../backend/src/rtb/storage/final_results_report.py): persisted display without simulation.
-- [SQX methods](https://strategyquant.com/doc/monte-carlo-tests/) distinguish trade manipulation from retests; [selection research](https://scholarworks.wmich.edu/math_pubs/40/) motivates separate overfitting checks.
-Screenshots show 1000 simulations, Exact reorder/10% skip, separate OHLC retests/slippage4-7/spread30-55. Units/full-sample/stagnation/truncated settings are not established; do not transplant values or monetary-profit/percentage-DD comparisons.
+Historical f17e06c1 gate compared observed DD with P90 and ignored ruin ceilings; current proof is in the Log. Core paths: campaign/montecarlo_gate.py, orchestrator/driver.py, robustness/{input,engine,costs}.py, reporting/{robustness,recall}.py and tester/receipt.py under backend/src/rtb. Actual static UI: frontend/report/final-results/presentation.mjs, backend/src/rtb/storage/final_results_report.py.
+
+[SQX methods](https://strategyquant.com/doc/monte-carlo-tests/) distinguish trade manipulation from retests; [selection research](https://scholarworks.wmich.edu/math_pubs/40/) motivates separate overfitting checks. Screenshots'1000/Exact/10%skip and retest spread30-55/slippage4-7 are not portable defaults: units, full-sample and truncated settings remain unverified. Do not compare money profit directly with percentage DD.
 
 ### Verification
 
@@ -133,14 +119,14 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | --- | --- | --- | --- | --- |
 | T0 Isolated design | S5 | Inline passive doc | Complete, structural readback | 04d55af1 |
 | T1 Readiness map | S1-S6 | Exact PI read-only + parent | Core maps complete; subsequent unit surfaces reconciled before dispatch | — |
-| T2 Policy/preparation | S3/S6 | Exact PI writer | Risk admission/form verified; cost preparation pending | See T2a-T2c |
+| T2 Policy/preparation | S3/S6 | Exact PI writer | Risk admission/form and cost preparation verified; guided cost entry pending | See T2a-T2c/T3c |
 | T2a Declared gate/recall | S3/S4/S6 | Exact PI writer | Verified including native-capital correction L35; legacy preserved | 6011d1ac + T2b |
 | T2b Admission/native capital | S6 | Exact PI writer after T2a | Verified L34-L35; new/never-started policy required, authorized history preserved | 79ef1db6 |
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
 | T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
 | T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | cfed723c |
-| T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Mapped L48; implement pre-write declaration/profile validation; preserve history | pending |
+| T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | pending commit |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
@@ -434,6 +420,30 @@ Synthetic writer500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125
 
 ### L48 - Bound mandatory cost admission, 2026-10-24
 
-T3b committed cfed723caeca1fd312cd078e298ebea1c562f781 (21 files,1583+/51-). Exact PI read-only task_83cf70c20a31/ctx_64fe4ca5dda5 settled, retained and acknowledged. Parent confirmed campaign_scope.py:36-41 UTC MC interval and exact fixture paths. No new business decision.
-T3c reuses policy_admission SELECT-only declarations/history: require risk AND costs before new/never-started creation, mission, doctor capture, job dispatch or first driver pin. Then validate the selected immutable profile's supported facts/currency and broker-clock period coverage before campaign writes; profile-only preparation remains usable. A saved pin alone never authorizes legacy execution; genuine authorized history/replay remains unchanged. Bind-time uncovered exits still refuse coverage, not reject a strategy.
-Exact PI owns narrow source/tests/CLAUDE.md/BACKTESTING.md; parent owns this document/git. Shared cost_stress_fixtures.py is TEST ONLY, never an operational default. True behavioral RED precedes implementation, then affected public-entrypoint/legacy differential and required T3b closure, independent Risk1/3 verifier and parent rerun. Forecast600-1000 authored lines under approved feature-branch-chain; no forced split, new runtime service, live RUN or install. T4/static context/full-runtime checks remain pending.
+T3b committed cfed723c (21files1583+/51-). Read-only PI task_83cf70c20a31/ctx_64fe4ca5dda5 settled/retained/ACKed; parent checked UTC scope and fixture paths. T3c reuses SELECT-only declarations/history before writes/capture/dispatch, then selected-profile facts/currency/broker-period validation. Profile-only preparation and authorized history remain usable; pins alone never authorize execution. Bind-time coverage still guards actual trade exits.
+PI task_7105aafffd1d/ctx_91cfeefcb74e dispatched at30464952 with exact source/tests/docs surfaces; parent owns taskdoc/git. TEST_COST_STRESS is test-only. Behavioral RED, affected closure/differential, Risk1/3 verifier and parent rerun required. Forecast600-1000lines advisory, approved feature-branch-chain. T4/full-runtime proof pending.
+
+### L49 - Hold test-fixture scope decision, 2026-10-24
+
+T3c partial: behavioral RED14failed17passed31collected, pristine source; first closure20failed1503passed4deselected/476.20s. Static runner profile lacked risk/cost declarations; PI reported2baseline failures. Ask msg_7502b7a2132d requested only that JSON; no approval or outside edit yet. Parent checked missing fields/failing logs; local placeholder cancellation was NOT consent. Decision resolved L50; full evidence memory13130.
+
+### L50 - Authorize runner test-profile alignment, 2026-10-24
+
+User (verbatim):
+
+acepto
+
+1
+
+Approve only backend/tests/fixtures/unattended-mission-runner/config/profile.json: existing TEST _PROFILE risk_policy and TEST_COST_STRESS literals, no operational defaults. Reply msg_54db97e84c24 accepted once for msg_7502b7a2132d; delivery_b917a25bc340 ACKed. Same PI task resumed; parent owns doc/git.
+
+### L51 - Independent T3c finding and bounded correction, 2026-10-24
+
+PI task_7105aafffd1d/ctx_91cfeefcb74e settled/retained/ACKed:1523pass4live-excluded, then28admissionpass. Parent28pass/26.70s. Independent mc_t2a_verify:1523pass4live-excluded/502.26s, WAL-aware public refusal/history/clock proofs pass; one blocker: malformed explicit risk_policy with absent cost_stress becomes legacy False before validation, then authorized history returns. HTTP still422/no writes/launch; helper/diagnostic regressed against30464952.
+One bounded correction through exact PI: validate explicit policy before missing-cost legacy classification, add realistic regression and preserve valid legacy behavior; independent recheck ONLY this blocker. Scratch rtb-t3c-verify-7i4jz3uj has guard_regression.py and full evidence. Risk1/3,RDDOFF; assessment unassessable/high, not approval. No T3c completion claim. Earlier prohibited scratch deletion was cancelled;1523setup errors were infrastructure, not test outcomes; preserve all scratch.
+
+### L52 - Close T3c correction and verification, 2026-10-24
+
+PI task_7a84d71a6b14/ctx_a24a92b6cf90 succeeded, retained before ACK: present declarations validate before legacy classification. Behavioral RED6failed2passed; GREEN36admission; closure1531passed4live-excluded/500.71s/exit0; ruff/diff clean. Existing Starlette warning retained.
+Independent blocker-only recheck PASS: unchanged guard baseline/candidate exit0; malformed started HTTP422/corruption detail/no launch/logical DB unchanged. Valid risk-only started/mission-authorized202 and historical GET match baseline; never-started422/no mutation. Focused36passed/34.10s. Parent36passed/34.08s/exit0. Prior L51 full independent proof stands; no new sweep. Scratch rtb-t3c-recheck-r_l2w4lb and mc-t3c-corrected-parent-2ea3d0bfed44446d96e6a2a7f64f276f retained.
+Rollback unit: generalized admission/profile-cost/window checks with their fixtures/tests and docs; no migration. Risk1/3 shared admission/history; RDDOFF, no native approval. Over400 lines remains one coherent unit because shared admission consumers need aligned fixtures; approved feature-branch-chain, no publication. T4 guided costs/static context and whole-stage/browser proof remain pending; no operational values chosen.

@@ -31,7 +31,11 @@ from rtb.operator_jobs.native_outcome import (
     classify_native_inconclusive,
     classify_native_operator_decision_required,
 )
-from rtb.policy_admission import RiskPolicyAdmissionError, require_declared_risk_policy
+from rtb.policy_admission import (
+    RiskPolicyAdmissionError,
+    require_cost_compatible_profile,
+    require_declared_risk_policy,
+)
 from rtb.storage.db import transaction
 from rtb.storage.missions import MissionRepository
 from rtb.storage.schema import mission_write_authority
@@ -365,7 +369,9 @@ class MissionCoordinator:
         # T2b: only a digest never authorized is new work. An already-authorized
         # immutable bundle keeps its idempotent replay, policy or not.
         if not existing:
-            policy_conflict = _risk_policy_conflict(bundle)
+            policy_conflict = _risk_policy_conflict(
+                bundle, self._conn if profile is not None else None
+            )
             if policy_conflict is not None:
                 conflicts.append(policy_conflict)
         return MissionPreview(
@@ -1311,17 +1317,41 @@ def _campaign_payload(request: CampaignCreationRequest) -> dict[str, object]:
     }
 
 
-def _risk_policy_conflict(bundle: MissionBundle) -> MissionConflict | None:
-    """The new-campaign risk-policy rule as a preview conflict (zero writes)."""
+def _risk_policy_conflict(
+    bundle: MissionBundle, conn: sqlite3.Connection | None = None
+) -> MissionConflict | None:
+    """The new-campaign declaration rules as a preview conflict (zero writes).
+
+    T2b risk policy, then T3c cost stress: its declaration and, SELECT-only,
+    the selected profile's support for it before any mission or campaign write.
+    """
     try:
-        require_declared_risk_policy(
-            bundle.campaign.robustness_config.monte_carlo.to_config(),
+        config = bundle.campaign.robustness_config.monte_carlo.to_config()
+        require_declared_risk_policy(config, surface="mission authorization")
+    except RiskPolicyAdmissionError as exc:
+        field = (
+            "robustness_config.monte_carlo.risk_policy"
+            if "risk_policy" in str(exc)
+            else "robustness_config.monte_carlo.cost_stress"
+        )
+        return MissionConflict(field, str(exc))
+    except (TypeError, ValueError) as exc:
+        return MissionConflict("robustness_config.monte_carlo", str(exc))
+    if conn is None:
+        return None
+    campaign = bundle.campaign
+    try:
+        require_cost_compatible_profile(
+            conn,
+            profile_id=campaign.execution_profile_id,
+            config=config,
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
             surface="mission authorization",
         )
     except RiskPolicyAdmissionError as exc:
-        return MissionConflict("robustness_config.monte_carlo.risk_policy", str(exc))
-    except (TypeError, ValueError) as exc:
-        return MissionConflict("robustness_config.monte_carlo", str(exc))
+        return MissionConflict("robustness_config.monte_carlo.cost_stress", str(exc))
     return None
 
 

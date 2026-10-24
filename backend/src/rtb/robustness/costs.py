@@ -32,7 +32,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.robustness.errors import DegradedInputError, RobustnessError
@@ -48,7 +48,9 @@ __all__ = [
     "MonteCarloCostStress",
     "bind_cost_exposure",
     "cost_facts_from_profile",
+    "monte_carlo_window_utc",
     "parse_cost_stress",
+    "require_cost_preparation",
 ]
 
 MONTE_CARLO_COST_STRESS_VERSION = 1
@@ -349,15 +351,70 @@ def _charge_nights(
     return total
 
 
-def bind_cost_exposure(
-    trades: Sequence[object], stress: MonteCarloCostStress, facts: CostFacts
-) -> CostExposure:
-    """Bind one declared stress to the paired trades, fail-closed on coverage."""
+def _require_account_currency(stress: MonteCarloCostStress, facts: CostFacts) -> None:
     if stress.account_currency != facts.account_currency:
         raise CostCoverageError(
             f"the declared account currency {stress.account_currency!r} differs from the "
             f"bound profile's account currency {facts.account_currency!r}"
         )
+
+
+def monte_carlo_window_utc(
+    train_start_utc: str, train_end_utc: str, oos_start_utc: str
+) -> tuple[datetime, datetime]:
+    """The UTC instants Monte Carlo evidence is measured over: `[from, to)`.
+
+    The same day range `rtb.campaign.montecarlo_gate` binds the sensitivity
+    baseline to -- from the training start date through
+    `min(train_end, oos_start - 1 day)` -- as UTC midnights, the end exclusive.
+    """
+    from rtb.walkforward.folds import parse_utc_date
+
+    first = parse_utc_date(train_start_utc)
+    last = min(parse_utc_date(train_end_utc), parse_utc_date(oos_start_utc) - timedelta(days=1))
+    start = datetime.combine(first, time(), tzinfo=UTC)
+    return start, datetime.combine(last + timedelta(days=1), time(), tzinfo=UTC)
+
+
+def _broker_server_date(instant: datetime, clock: BrokerClock) -> date:
+    return (instant + clock.utc_offset_at(instant)).replace(tzinfo=None).date()
+
+
+def require_cost_preparation(
+    stress: MonteCarloCostStress, facts: CostFacts, window_utc: tuple[datetime, datetime]
+) -> None:
+    """Preparation check before any evaluation: currency and period coverage.
+
+    `window_utc` is a UTC `[from, to)` interval (see `monte_carlo_window_utc`).
+    Its first and last instants are mapped to broker-server dates through the
+    bound clock's own offset at each instant -- never relabelled -- and the
+    declared validity dates must contain both. Trade times are still checked
+    individually when exposure is bound, since an exit can fall after it.
+    """
+    _require_account_currency(stress, facts)
+    start, end = window_utc
+    if start.tzinfo is None or end.tzinfo is None or not start < end:
+        raise CostCoverageError("the Monte Carlo evaluation window is not a UTC interval")
+    try:
+        clock = BrokerClock.from_reference(facts.clock_reference)
+        first = _broker_server_date(start, clock)
+        last = _broker_server_date(end - timedelta(microseconds=1), clock)
+    except ValueError as exc:
+        raise CostCoverageError(f"the bound broker clock is not usable: {exc}") from exc
+    valid_from = date.fromisoformat(stress.valid_from)
+    valid_to = date.fromisoformat(stress.valid_to)
+    if first < valid_from or last > valid_to:
+        raise CostCoverageError(
+            f"the declared valid period {stress.valid_from} .. {stress.valid_to} does not "
+            f"cover the Monte Carlo window's broker-server dates {first} .. {last}"
+        )
+
+
+def bind_cost_exposure(
+    trades: Sequence[object], stress: MonteCarloCostStress, facts: CostFacts
+) -> CostExposure:
+    """Bind one declared stress to the paired trades, fail-closed on coverage."""
+    _require_account_currency(stress, facts)
     clock = BrokerClock.from_reference(facts.clock_reference)
     first = date.fromisoformat(stress.valid_from)
     last = date.fromisoformat(stress.valid_to)

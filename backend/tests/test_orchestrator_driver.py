@@ -7006,9 +7006,16 @@ class TestDeclaredRiskPolicyDriveBoundary:
         assert CampaignRobustnessConfigRepository(conn).get(campaign.id) == pin
 
     def test_a_declared_policy_is_pinned_on_the_first_drive(self, conn) -> None:
+        # T3c: a first drive now also needs a declared cost stress and a bound
+        # profile with its facts; the risk-policy pin this test owns is unchanged.
+        from tests.cost_stress_fixtures import TEST_COST_STRESS
+
         campaign, candidate, strategy = _fresh_generated(conn, "t2b-declared")
-        configs = dataclasses.replace(_configs(), monte_carlo=MonteCarloConfig(
-            n_simulations=100, risk_policy=_TEST_RISK_POLICY))
+        _bind_test_cost_profile(conn, campaign)
+        configs = dataclasses.replace(
+            _configs(), true_walk_forward=_T3C_TRUE_WFO, monte_carlo=MonteCarloConfig(
+                n_simulations=100, risk_policy=_TEST_RISK_POLICY,
+                cost_stress=TEST_COST_STRESS))
         tester = FakeTester([_make_profitable_report()])
         try:
             _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
@@ -7018,3 +7025,84 @@ class TestDeclaredRiskPolicyDriveBoundary:
         pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
         assert pin is not None
         assert json.loads(pin.monte_carlo_json)["risk_policy"] == _TEST_RISK_POLICY
+
+
+# ---------------------------------------------------------------------------
+# T3c: a never-started campaign also needs a declared, supported cost stress
+# ---------------------------------------------------------------------------
+
+
+def _bind_test_cost_profile(conn: sqlite3.Connection, campaign, **facts) -> None:
+    from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
+    from tests.cost_stress_fixtures import TEST_NATIVE_COST_FACTS
+    from tests.test_tester_profile import _profile
+
+    profile = dataclasses.replace(_profile(), **{**TEST_NATIVE_COST_FACTS, **facts})
+    ExecutionProfileRepository(conn).bind_once(
+        campaign.id,
+        profile=CampaignExecutionProfileInput(
+            schema_version=profile.schema_version, model=profile.model,
+            profile_json=profile.canonical_json(), profile_sha256=profile.canonical_sha256(),
+        ),
+        recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+
+
+_T3C_TRUE_WFO = ProfessionalWalkForwardConfig(
+    WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+)
+
+
+class TestDeclaredCostStressDriveBoundary:
+    def test_a_never_started_risk_only_campaign_is_refused_before_the_first_pin(
+        self, conn
+    ) -> None:
+        campaign, candidate, strategy = _fresh_generated(conn, "t3c-risk-only")
+        _bind_test_cost_profile(conn, campaign)
+        configs = dataclasses.replace(
+            _configs(), true_walk_forward=_T3C_TRUE_WFO, monte_carlo=MonteCarloConfig(
+                n_simulations=100, risk_policy=_TEST_RISK_POLICY))
+        tester = FakeTester([_make_profitable_report()])
+        with pytest.raises(InputBindingError, match="cost_stress"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps(), configs=configs)
+        assert tester.calls == []
+        assert CampaignRobustnessConfigRepository(conn).get(campaign.id) is None
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == "GENERATED"
+
+    def test_a_bound_profile_without_cost_facts_is_refused_before_the_first_pin(
+        self, conn
+    ) -> None:
+        from tests.cost_stress_fixtures import TEST_COST_STRESS
+
+        campaign, candidate, strategy = _fresh_generated(conn, "t3c-no-facts")
+        _bind_test_cost_profile(conn, campaign, trade_calc_mode=None, currency_profit=None)
+        configs = dataclasses.replace(
+            _configs(), true_walk_forward=_T3C_TRUE_WFO, monte_carlo=MonteCarloConfig(
+                n_simulations=100, risk_policy=_TEST_RISK_POLICY, cost_stress=TEST_COST_STRESS))
+        tester = FakeTester([_make_profitable_report()])
+        with pytest.raises(InputBindingError, match="trade_calc_mode"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps(), configs=configs)
+        assert tester.calls == []
+        assert CampaignRobustnessConfigRepository(conn).get(campaign.id) is None
+
+    def test_declared_risk_and_supported_costs_are_pinned_on_the_first_drive(
+        self, conn
+    ) -> None:
+        from tests.cost_stress_fixtures import TEST_COST_STRESS
+
+        campaign, candidate, strategy = _fresh_generated(conn, "t3c-declared")
+        _bind_test_cost_profile(conn, campaign)
+        configs = dataclasses.replace(
+            _configs(), true_walk_forward=_T3C_TRUE_WFO, monte_carlo=MonteCarloConfig(
+                n_simulations=100, risk_policy=_TEST_RISK_POLICY, cost_stress=TEST_COST_STRESS))
+        tester = FakeTester([_make_profitable_report()])
+        try:
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=tester.deps(), configs=configs)
+        except Exception as error:  # later stages are not this test's subject
+            assert "cost_stress" not in str(error) and "risk policy" not in str(error)
+        pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        assert pin is not None
+        assert json.loads(pin.monte_carlo_json)["cost_stress"] == TEST_COST_STRESS

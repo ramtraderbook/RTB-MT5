@@ -1869,13 +1869,14 @@ def test_mission_payload_omits_only_an_absent_risk_policy(tmp_path) -> None:
     )))
     legacy = _campaign_payload(bundle.campaign)["robustness_config"]["monte_carlo"]
     assert "risk_policy" not in legacy
-    # T3b's optional `cost_stress` is omitted by the same rule when absent.
+    # The shared fixture declares a TEST-ONLY cost stress (T3c), so only the
+    # removed risk policy is absent here.
     assert legacy == {
         key: value
         for key, value in bundle.campaign.robustness_config.monte_carlo.model_dump(
             mode="json"
         ).items()
-        if key not in {"risk_policy", "cost_stress"}
+        if key != "risk_policy"
     }
     policy = {
         "version": 1, "max_drawdown_pct": 12.5, "drawdown_percentile": 80,
