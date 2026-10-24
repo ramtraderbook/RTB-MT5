@@ -86,7 +86,7 @@ Missing/unsupported data refuses as `CostCoverageError`, never a strategy FAIL. 
 are drawn in the `cost` step (required before reorder/bootstrap) from a separate
 seeded stream, so for the same draws stress only lowers trades. Gate, reload, recall
 and the backend page retain the stored record without recomputation.
-T3c (local closure passed, pending independent verification) makes it mandatory for new work through
+T3c (locally committed `98fb5e85`, independently verified; Log L52) makes it mandatory for new work through
 `rtb.policy_admission`: creation (HTTP/MCP), never-authorized mission preview, doctor
 capture, drive admission and the driver's first pin require both risk_policy and
 cost_stress before writes. Then, SELECT-only, the selected or bound immutable profile
@@ -98,8 +98,11 @@ campaign write; profile-only preparation needs no RUN declaration. A refusal pau
 preparation; it never rejects a candidate. Started or authorized execution
 (`campaign_execution_started`) and authorized mission replay keep prior behavior;
 a never-started risk-only pin is refused unchanged. A present risk_policy is always
-validated, even when cost_stress is absent: a malformed one is refused, not read as legacy. T4 (guided cost form, static
-report context) remains pending. Current swap mode
+validated, even when cost_stress is absent: a malformed one is refused, not read as legacy.
+The final closure passed 1,531 tests with four live-only exclusions; the independent
+targeted recheck and parent admission rerun passed. T4 (guided cost form and static
+report context) remains pending: currently cost declarations require raw JSON. No
+whole-feature browser or representative whole-stage timing claim is made. Current swap mode
 and date crossings cannot establish historical zero or complete rollover coverage.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes

@@ -1442,7 +1442,7 @@ unchanged.
     enters the input hash; the stored result keeps declaration, instrument facts,
     coverage and limitations, shown on the backend page and in recall without
     recomputation. It is a bounded approximation, not a historical reconstruction.
-- Mandatory cost preparation (T3c, local closure passed, pending independent verification): new
+- Mandatory cost preparation (T3c, locally committed `98fb5e85`, independently verified): new
   campaign creation (HTTP and MCP), a never-authorized mission preview, doctor
   capture, drive admission and the driver's first pin refuse, before any write, a
   config without both `risk_policy` and `cost_stress`. With a selected or bound
@@ -1456,9 +1456,12 @@ unchanged.
   keep their behavior; a never-started pin lacking either declaration is refused with
   its rows unchanged. A declaration that is present is always validated first, so a
   malformed `risk_policy` is refused even when `cost_stress` is absent and the campaign
-  already started; only an omitted key reads as legacy (correction pending independent
-  recheck). Trade exits are still checked when exposure is bound.
-- **Pending:** the guided cost form and static report enrichment (T4).
+  already started; only an omitted key reads as legacy. The targeted independent
+  recheck passed; the final closure passed 1,531 tests with four live-only exclusions.
+  Trade exits are still checked when exposure is bound.
+- **Pending:** the guided cost form and static report enrichment (T4). Cost declarations
+  currently require raw JSON. Browser and representative whole-stage timing proof are
+  not complete; the earlier engine benchmark is not a whole-pipeline measurement.
 
 ---
 
