@@ -148,7 +148,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T5 Whole-feature checks | S1-S7 | Parent + high-risk independent verify | Isolated proof passed L66; representative timing/D4 unconfirmed | 611247c9 |
 | T6 Integration/delivery | S5/S7 | Parent | Merged/pushed; unrelated local work preserved; L67 | f8c85071 |
 | T7 Local activation | S4/S5/S7 | Parent + independent verify (Risk5) | API/index refreshed; browser/history PASS; L68 | Delivery notes |
-| T8 Audit follow-up presentation | S4/S5/S8 | Delegated: exact PI by explicit user selection; parent owns scope/git; independent verify for Risk3 | Complete locally: writer L70, correction L71, independent PASS and parent spotcheck L72; integration/activation pending | Local work-unit commit pending |
+| T8 Audit follow-up presentation | S4/S5/S8 | Delegated: exact PI by explicit user selection; parent owns scope/git; independent verify for Risk3 | Complete locally: writer L70, correction L71, independent PASS and parent spotcheck L72; integration/activation pending | `b6966ee84377261d40b1331b870a22c73db3bee7` |
 
 Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes work-unit delivery; L62/L67 authorize and verify Git integration.
 
@@ -582,3 +582,7 @@ The initial verification reported partial malformed dictionary handling as pre-e
 Parent checked all19modifiedpaths against approved surfaces (writer correction report's20 is a count typo), unchanged main package/lock hashes, and check-only diff validation. Native assessment high by explicit Risk3 after excluding the exact untracked inventory; RDD remains clone-local OFF, so no review lifecycle was started. Existing sidecar-shape baseline failure and one accidental untracked Vitest report from L70 remain disclosed and outside the commit; all pre-existing untracked work is preserved.
 
 One coherent report-provenance work unit includes behavior, regressions and docs; about618 authored changed lines before this closure note exceed the advisory forecast because all four surfaces and the evidence gap require regressions. Existing feature-branch-chain strategy remains; no artificial file-type split, new PR, push, merge, service activation, RUN or historical recalculation. Rollback is the T8 work-unit commit only; no data/schema/config rollback. Risk:item3 (shared dossier/report contract), independently verified. Memory writes resumed without an invented session ID; complete task mirror requires multipart storage because the document exceeds the provider's50000-byte limit.
+
+### L73 - Record local T8 work-unit commit, 2026-10-24
+
+Committed as `b6966ee84377261d40b1331b870a22c73db3bee7` (`fix(monte-carlo): align report labels with retained policy evidence`):19 scoped files,+572/-56 including closure documentation. Parent verified identical workspace file hashes before/after commit and no tracked remainder; no hook mutation. This notes-only follow-up records the behavior commit in T8. Both PI dispatches settled succeeded and were retained/ACKed. Integration, publication and local runtime activation are intentionally not performed by this follow-up; previously active66883dac remains the runtime delivery. Per-RUN settings and representative whole-pipeline timing remain operational preparation, not newly claimed proof.
