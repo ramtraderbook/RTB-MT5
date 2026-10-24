@@ -97,6 +97,12 @@ Approved scope: truthful applied/disabled/unknown ruin wording; the retained evi
 
 Acceptance: deterministic RED then GREEN for each rule through affected public report/API/UI seams; keep legacy behavior except the explicitly corrected explanations. Verify both `/reports/index.html` and `/reports/final-results.html` plus the related Monte Carlo page/dossier using isolated fixtures, not production services. A missing or conflicting currency stays unknown. A dossier fallback without pinned-rule evidence may show the retained metric as a neutral reference, never claim it was enforced. Update this existing document, relevant existing user documentation and `CLAUDE.md`. Independent verification is required for the shared dossier/report contract (Risk item 3).
 
+### S9 - Publish, integrate and synchronize the verified audit follow-up
+> "si dale. push y merge. sincroniza todo"
+> "continua"
+
+Acceptance: publish the verified T8 commits and delivery notes to the existing Git HTTPS origin, integrate into main without rewriting history or disturbing unrelated changes, then activate the local API/report presentation and verify both report endpoints. Synchronization is scoped to this Monte Carlo delivery, not other worktrees/tasks. Reuse the recorded API restart and saved-index refresh procedure only after verifying current process identity, compatible database schema and zero active jobs. No new RUN, broker access, historical recalculation, dependency changes or destructive Git cleanup. Preserve database contents and all retained reports except the refreshed index; independently verify the runtime boundary (Risk5) and document actual remote/local commit identities and evidence. Parent owns Git; exact retained PI owns bounded runtime activation; independent verifier is read-only.
+
 ### Design and boundaries
 
 Design fixes metric definitions, evidence/conversion rules and reproducibility. Before evaluation each RUN freezes approved risk limits, evidenced capital/sizing, instrument/broker profile, sourced cost ranges/units, methods/count/seed through the existing canonical lifecycle. Reusable validated profiles are allowed; universal costs, mutable overrides, tuning against outcomes and rewriting history are not. Missing mandatory coverage pauses preparation, never rejects a candidate (L13/L39).
@@ -149,6 +155,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T6 Integration/delivery | S5/S7 | Parent | Merged/pushed; unrelated local work preserved; L67 | f8c85071 |
 | T7 Local activation | S4/S5/S7 | Parent + independent verify (Risk5) | API/index refreshed; browser/history PASS; L68 | Delivery notes |
 | T8 Audit follow-up presentation | S4/S5/S8 | Delegated: exact PI by explicit user selection; parent owns scope/git; independent verify for Risk3 | Complete locally: writer L70, correction L71, independent PASS and parent spotcheck L72; integration/activation pending | `b6966ee84377261d40b1331b870a22c73db3bee7` |
+| T9 T8 publication and runtime synchronization | S5/S7/S8/S9 | Parent Git/docs; exact PI runtime; independent verify Risk5 | Authorized L74; preflight and delivery in progress | Pending |
 
 Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes work-unit delivery; L62/L67 authorize and verify Git integration.
 
@@ -586,3 +593,12 @@ One coherent report-provenance work unit includes behavior, regressions and docs
 ### L73 - Record local T8 work-unit commit, 2026-10-24
 
 Committed as `b6966ee84377261d40b1331b870a22c73db3bee7` (`fix(monte-carlo): align report labels with retained policy evidence`):19 scoped files,+572/-56 including closure documentation. Parent verified identical workspace file hashes before/after commit and no tracked remainder; no hook mutation. This notes-only follow-up records the behavior commit in T8. Both PI dispatches settled succeeded and were retained/ACKed. Integration, publication and local runtime activation are intentionally not performed by this follow-up; previously active66883dac remains the runtime delivery. Per-RUN settings and representative whole-pipeline timing remain operational preparation, not newly claimed proof.
+
+### L74 - Authorize T8 publication and synchronization, 2026-10-24
+
+User (verbatim):
+
+> "si dale. push y merge. sincroniza todo"
+> "continua"
+
+This accepts the prior explicit proposal to publish to github.com/ramtraderbook/RTB-MT5 using the already authorized configured Git HTTPS credentials, integrate main and activate local API/index. Parent verified main and both remote branches at66883dac, feature17de6f6b, no divergence, no staged changes, and unchanged unrelated main package/lock hashes. Full task memory12915+13207 reconciled exactly with file before this update. Add T9/S9 to track existing delivery; no source behavior changes or additional feature scope. Parent will use normal fast-forward pushes/merge, no force/reset/stash; exact PI will revalidate live state before bounded API/index activation. RDD remainsOFF. One old test-first memory is needs_review; current explicit test-first instructions and executed proof, not that stale memory, determine checks.
