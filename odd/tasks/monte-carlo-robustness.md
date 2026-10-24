@@ -139,7 +139,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified; parent40pass/36.48s; L64 | a6b77324 |
 | T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | 12fa2131 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
-| T6 Integration/delivery | S5/S7 | Parent | Authorized L62; remote channel and clean integration pending | pending |
+| T6 Integration/delivery | S5/S7 | Parent | Authorized L62; needs remote credential/channel confirmation | pending |
 
 Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes feature-branch-chain; L62 authorizes final integration after proof and remote-channel confirmation.
 
