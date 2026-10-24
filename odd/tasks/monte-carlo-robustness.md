@@ -21,6 +21,8 @@ Only incremental adverse costs may be subtracted: original net outcomes already 
 Acceptance: tested unit/volume/currency conversion; adverse handling of both positive and negative swap; source and calibration recorded; missing/unsupported inputs visibly reported without silently claiming complete stress coverage.
 Cost stress approximates economic deterioration, not a full execution retest. L39 makes it mandatory for new RUNs: pause preparation until required data and ranges are complete and validated, then continue before evaluation; never bypass, statistically reject, or rewrite history because data is missing.
 
+Approved model (L46): retain original recorded swap in net PnL and subtract only a variable additional adverse amount per lot and charge-night. Freeze sourced instrument/broker ranges, currency and applicable calendar before the RUN; no generic values, duplicate original charge or unsupported coverage claims. This is a bounded cost shock, not exact historical-charge reconstruction.
+
 ### S3 — Make approval useful without claiming guarantees
 > "quiero estar seguros que este modulo de montecarlo este funcionando bien y sea lo mas adeacuado para garantizar que una estrategia aguanta a las variaciones del mercado y no simplemente fue sobre optimizacion o suerte!!!"
 
@@ -149,6 +151,8 @@ Use the installed Python interpreter with pytest, disabled bytecode/cache and ex
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
 | T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
+| T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Approved L46; implement declared sourced costs through input/engine/gate/retained reports; Risk1/3 | pending |
+| T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Pending: validate before writes, obtain missing data then create; preserve history | pending |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
@@ -423,9 +427,15 @@ Scratch retained:%TEMP%/rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046
 
 T3a committed5d7ba253. Exact PI read-only task_303a266149f6/ctx_d11d55e5a089 maps minimal recoverable preparation, calibration/coverage decisions and exact next edit surfaces. No writer or operational values authorized by this map; source/receipt proof stands at L43.
 
-### L45 - Correct cost assumptions; model approval pending, 2026-10-24
+### L45 - Correct cost assumptions; model proposal, 2026-10-24
 
-Read-only maps task_303a266149f6/ctx_d11d55e5a089 and correction task_2c7c09b2b02d/ctx_b8aa6089a5b4 settled, retained and ACKed. Parent confirmed campaign_creation.py:232 binds an existing profile; profile_probe.py:603-630 observes current symbol properties only.
-PI retracted current swap_mode=0 as historical-zero proof, date-crossing-only rollover detection, and the bypass/new-RUN-only choice. L39 mandatory recoverable preparation remains binding. Existing profile capture precedes campaign creation; validate required declarations before the immutable pin. Missing evidence is not inherently unobtainable. No source edits from these maps.
-Proposed bounded swap model, NOT accepted yet: keep recorded swap inside original net PnL and subtract only a sourced additional adverse amount per lot per charge-night, with declared asset/broker rollover calendar and period coverage. Explicit source-backed zero is distinct from missing. A fixed weekly rule is an approximation, not proof of exact historical charges; cutoff, applicable days, broker-clock/DST and exceptions must not be guessed. Spread uses supported linear modes and evidenced currency compatibility. Costs/attributes stay aligned through sampling and are frozen before evaluation.
-Parent treats changing from a percentage of recorded swap to an additive exposure-based model as a consequential modelling choice, not merely a transport detail. Ask approval of this bounded model before implementation; do not choose operational ranges. T3b engine/binding/report and mandatory admission remain pending. Single read-only premise challenge exhausted; no further debate loop. Prior redundant design prose condensed; user quotations preserved.
+Maps task_303a266149f6/ctx_d11d55e5a089 and task_2c7c09b2b02d/ctx_b8aa6089a5b4 settled/retained/ACKed; no source edits. Parent confirmed existing-profile binding before creation (campaign_creation.py:232) and current-only observation (profile_probe.py:603-630). PI retracted current-mode-zero, date-only rollover and historical-data-impossible inferences, plus bypass/new-RUN-only alternatives. Mandatory recoverable preparation stands. Proposed additive swap per lot/charge-night; parent requested model approval, resolved L46. One premise challenge completed; no debate loop.
+
+### L46 - Approve bounded additive swap stress, 2026-10-24
+
+User (verbatim):
+
+si
+
+Approves the preceding proposal: variable additional swap per lot/charge-night, specific to asset/broker, sourced ranges/calendar before RUN, no defaults or double charge; not exact historical reconstruction. No numeric ranges or live access selected.
+T3b: declared versioned cost contract through configuration, input identity, aligned simulation, gate/reload and retained report context; absent legacy field stays byte-compatible. T3c adds mandatory new/never-started admission before writes after T3b proof. Parent owns git/task log; exact PI owns bounded behavior/tests/docs. Forecast roughly800-1200 authored lines, one coherent high-risk unit under approved feature-branch-chain (heuristic, not a hard cap). Offline deterministic RED/GREEN and public-interface differential checks, then independent verifier; no extra tester calls. Mandatory admission/full UI/runtime proof must not be claimed from T3b alone.

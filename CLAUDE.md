@@ -76,7 +76,7 @@ cost-contract facts while preserving legacy profiles. History stays unchanged.
 Independent checks passed: 371 profile/receipt tests, forged-provenance refusal and
 legacy identity/replay comparisons; parent reran 90 receipt tests. This is not
 end-to-end cost readiness or historical cost calibration.
-T3b model proposal awaits approval (Log L45): incremental swap stress per lot
+T3b model approved (Log L46), implementation pending: incremental swap stress per lot
 and charge-night, not a reconstruction of historical charges. Current swap mode
 and date crossings cannot establish historical zero or complete rollover coverage.
 Costs must identify asset, broker/account context, source, observation date and
