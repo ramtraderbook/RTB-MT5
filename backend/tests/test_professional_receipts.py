@@ -124,6 +124,51 @@ def _receipt_with_broker_clock(clock: BrokerClock):
     )
 
 
+# T3a: optional native cost facts observed at profile capture (MetaTrader5 values).
+_NATIVE_FACTS = {
+    "trade_calc_mode": 0, "currency_profit": "USD", "swap_mode": 4, "swap_rollover3days": 3,
+}
+
+
+def _receipt_with_profile_json(profile, profile_json: str):
+    profile_sha256 = hashlib.sha256(profile_json.encode("utf-8")).hexdigest()
+    receipt = _receipt()
+    reservation = dataclasses.replace(
+        receipt.reservation_identity, requested_profile_sha256=profile_sha256,
+    )
+    observed = dataclasses.replace(
+        receipt.post_run_evidence, reservation_sha256=reservation.canonical_sha256(),
+    )
+    return dataclasses.replace(
+        receipt, requested_profile_json=profile_json, requested_profile_sha256=profile_sha256,
+        effective=EffectiveTesterConfiguration.from_profile(profile),
+        reservation_identity=reservation, post_run_evidence=observed,
+    )
+
+
+def test_execution_receipt_snapshot_accepts_a_profile_with_native_cost_facts() -> None:
+    profile = dataclasses.replace(_profile(), **_NATIVE_FACTS)
+    receipt = _receipt_with_profile_json(profile, profile.canonical_json())
+
+    snapshot = ExecutionReceiptSnapshot.from_json(receipt.canonical_json())
+
+    assert snapshot.canonical_sha256 == receipt.canonical_sha256()
+
+
+@pytest.mark.parametrize("bad", [
+    {"swap_mode": "4"}, {"trade_calc_mode": True}, {"trade_calc_mode": 99},
+    {"swap_rollover3days": 7}, {"currency_profit": "usd"}, {"currency_profit": ""},
+], ids=repr)
+def test_execution_receipt_snapshot_refuses_malformed_native_cost_facts(bad) -> None:
+    profile = dataclasses.replace(_profile(), **_NATIVE_FACTS)
+    tampered = json.dumps({**json.loads(profile.canonical_json()), **bad},
+                          sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    receipt = _receipt_with_profile_json(profile, tampered)
+
+    with pytest.raises(ValueError, match=f"receipt profile {next(iter(bad))} is invalid"):
+        ExecutionReceiptSnapshot.from_json(receipt.canonical_json())
+
+
 @pytest.mark.parametrize("clock", [
     BrokerClock("iana", timezone="UTC"),
     BrokerClock(

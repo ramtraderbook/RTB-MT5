@@ -156,19 +156,21 @@ Existing command forms to refine after D1-D6; do not provision dependencies or r
 
 ## Tasks
 
-- **T0 | S5 | Route: inline, one passive document | Status: complete; structural readback passed | Commit: 04d55af1** — Create isolated worktree and this single design/logbook; initial authorization did not include implementation or PI dispatch.
-- **T1 | S1-S6 | Route: coordinator + exact PI read-only readiness | Status: in progress; L13 resolves preparation authority, implementation seams being reconciled | Commit: none** — Map the newly approved preparation boundary and exact edit surfaces without guessing operational profile values.
-- **T2 | S3/S6 | Route: exact PI coordinated writer after surface validation | Status: in progress; risk admission and guided creation verified locally | Commit: none** — Implement bounded preparation and coherent acceptance with effective declared limits, regression tests and report parity.
-- **T2a | S3/S4/S6 | Route: exact PI writer | Status: verified locally including native-capital correction L35 | Commit: 6011d1ac; correction in T2b unit** — Declared policy/gate/recall and native capital integration verified; preserve legacy serialization/resume.
-- **T2b | S6 | Route: exact PI writer after T2a | Status: backend verified; form covered by T2c | Commit: 79ef1db6 (backend)** — Require policy before new evaluation, including old never-started campaigns without limits; preserve authorized in-flight work/history. Backend proof L34-L35.
-- **T2c | S3/S6 | Route: exact PI writer, user-selected orchestration | Status: verified locally L37 | Commit: 62875503** ? Expose explicit risk policy in guided creation, backend metadata and payload round-trip; no operational defaults. Risk3, tests and independent verification required.
-- **T3 | S1-S2/S6 | Route: exact PI writer, user-selected coordination | Status: authorized L39; T3a native-facts prerequisite first | Commit: none** — Mandatory cost preparation, frozen instrument provenance, bounded incremental stress and recovery after evidence becomes available.
-- **T3a | S2/S5/S6 | Route: exact PI writer | Status: ready | Commit: none** — Add native profit-currency/calculation/swap facts without changing absent-field canonical profiles or contract hashes; offline capture/validation regressions. Risk1/3; independent verification. This unit alone does not yet enforce mandatory cost preparation.
-- **T4 | S4 | Route: exact PI coordinated writer after policy/surface approval | Status: in progress; T4.1 implemented, remaining metrics/persistence work pending | Commit: none** — Complete bounded summaries, immutable evidence/versioning, and the actual static/generated reports with compatibility/UI tests.
-- **T4.1 | S4 | Route: exact PI writer, explicitly selected by user | Status: implemented; offline and independent checks passed; integrated proof pending | Commit: 41a9ebb7** — Persisted trade-risk summaries are visible in the static report, with strict currency provenance. Default gate, real-browser and performance checks remain outside this verified slice.
-- **T5 | S1-S5 | Route: parent checks; independent verification only for named high-risk changes | Status: in progress; T4.1 offline/independent checks passed, whole-feature proof pending | Commit: none** — Verify complete behavior, historical compatibility, holdout isolation and runtime; present remaining gaps before delivery.
+| Task | Specs | Route | Status / evidence | Commit |
+| --- | --- | --- | --- | --- |
+| T0 Isolated design | S5 | Inline passive doc | Complete, structural readback | 04d55af1 |
+| T1 Readiness map | S1-S6 | Exact PI read-only + parent | Core maps complete; subsequent unit surfaces reconciled before dispatch | — |
+| T2 Policy/preparation | S3/S6 | Exact PI writer | Risk admission/form verified; cost preparation pending | See T2a-T2c |
+| T2a Declared gate/recall | S3/S4/S6 | Exact PI writer | Verified including native-capital correction L35; legacy preserved | 6011d1ac + T2b |
+| T2b Admission/native capital | S6 | Exact PI writer after T2a | Verified L34-L35; new/never-started policy required, authorized history preserved | 79ef1db6 |
+| T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
+| T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
+| T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | — |
+| T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
+| T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
+| T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 
-Implementation is authorized by L6, not by a task checkbox. T2-T4 are sequential coordinated deliveries through the exact PI session, not parallel writers; derive narrow surfaces and dependencies after decisions. The initial T1 dispatch remains read-only. Current planning is resumable from this document alone. Authored changes exceed 400 lines (L21); L22 authorizes local work-unit commits under `feature-branch-chain`, keeping main unchanged. Publishing PRs or merging requires separate authorization.
+Authority comes from L6 and later user decisions, not checkboxes. Sequential exact-PI deliveries; parent owns git, narrow surfaces and independent checks. L22 authorizes feature-branch-chain local work-unit commits despite the advisory400-line heuristic; main/push/PR/merge/deployment remain outside scope.
 
 ## Log
 
@@ -411,3 +413,25 @@ User (verbatim):
 Select option1: mandatory validated instrument cost stress for new RUNs. Missing/unsupported required evidence pauses preparation until data is obtained and validated; this is not strategy rejection or cancellation. Revalidate and freeze before evaluation, preserving historical results and authorized in-flight work. No generic/default ranges, silent bypass, live/broker access or automatic external research authorization added.
 
 T3a is a bounded prerequisite: optional native trade_calc_mode/currency_profit/swap_mode/swap_rollover3days evidence, omitted when absent to preserve old canonical bytes. Reuse profile/provenance validation and existing capture; no extra simulation/tester calls, no historical rewrites, no current-property-as-historical-conversion claim. Source surfaces: tester/profile.py, profile_probe.py, professional_profile.py, storage/profile_authority.py; relevant profile/capture tests and existing docs. Parent owns git; exact PI writes, observed RED/GREEN then independent contract verification. Mandatory preparation/engine/report binding follows; do not claim it works from T3a alone. Prior redundant planning/history condensed; user quotes preserved.
+
+### L40 — Receipt consumer boundary, 2026-10-23
+
+PI task_bc2da9342c5e/ctx_b1d7381d3c48 asked msg_ec2e098eeb2b (amended msg_2a8dd995fcb8): strict execution_receipt_snapshot.py:92-98 refuses new profile facts. Parent confirmed the consumer and existing test_professional_receipts.py; initial test_execution_receipt_snapshot.py was absent. Choices approve-receipt-surface/defer-and-record-gap awaited user, resolved L42. Five-file draft295+/10-, writer closure280pass/exit0 only; receipt regression and independent proof pending. Scratch:/tmp/t3a-EmeC retained. Risk1/3; no live work.
+
+### L41 - T3a native facts, 2026-10-24
+
+PI task_bc2da9342c5e: optional observed trade_calc_mode/currency_profit/swap_mode/swap_rollover3days in profile/probe/authority; unsupported or empty values stay missing, declared/corrected refused. RED 24 (+worker on base); closure 280 passed; absent-fact probe identical vs 8afff0a8. Receipt surface pending (L40).
+
+### L42 — Approve receipt compatibility scope, 2026-10-24
+
+User (verbatim):
+
+1
+
+Select approve-receipt-surface: backend/src/rtb/execution_receipt_snapshot.py and existing backend/tests/test_professional_receipts.py. Accept exactly the four optional native facts using shared validation; preserve absent-field behavior. Continue same PI task, demonstrate receipt RED/GREEN and rerun closure including receipts before independent verification. No new operational defaults, live action or additional surface authorized.
+
+### L43 ? Verify T3a native facts and receipts, 2026-10-24
+
+PI task_bc2da9342c5e/ctx_b1d7381d3c48 succeeded; retained before ACK. Self-checks:371 closure +223 consumers passed; behavioral RED and absent-fact differential reported. All10 modified paths within approved scope.
+Independent mc_t2a_verify:371 closure passed/140.83s,2 layering passed;16 forged provenance cases and direct declarations/corrections refused without writes/launch. Enriched receipts roundtrip/store/reload;5 invalid receipts refused with unchanged DB hash. Absent profile/v2/receipt identities and persisted state match8afff0a8; only migration-bootstrap timestamps normalized. Baseline rejects new fact keys, candidate accepts them. No blockers. Parent rerun:90 receipt tests passed/53.57s/exit0.
+Scratch retained:%TEMP%/rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046cd9552bcf3b732f37d. Flat receipts validate values/bindings; v2 admission owns provenance. Native assess unassessable/high (pre-existing untracked scratch); RDD clone OFF. Risk1/3. Rollback: optional facts, capture/authority/receipt adapters, tests and related docs. No extra native call or live proof. Cost preparation/stress, browser and runtime proof remain pending.

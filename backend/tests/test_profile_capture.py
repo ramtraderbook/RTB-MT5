@@ -993,3 +993,139 @@ def test_profile_child_refuses_unattributable_same_path_observations(
     monkeypatch.setattr(profile_probe, "_observe_terminal", observe)
     assert profile_probe._child(_terminal().path, "EURUSD", "EURUSD") == 2
     assert "one observable terminal identity" in json.loads(capsys.readouterr().out)["error"]
+
+
+# ---------------------------------------------------------------------------
+# T3a: native cost facts observed from symbol_info, never declared or guessed
+# ---------------------------------------------------------------------------
+
+_NATIVE_FACTS = {
+    "trade_calc_mode": 0, "currency_profit": "USD", "swap_mode": 4, "swap_rollover3days": 3,
+}
+
+
+def _native_session(monkeypatch: pytest.MonkeyPatch, **contract_facts):
+    observed = _payload()[0]
+    account = SimpleNamespace(currency=observed["currency"], leverage=observed["leverage"],
+                              company=observed["broker"], server=observed["data_server"],
+                              margin_mode=2)
+    contract = SimpleNamespace(
+        name="EURUSD", digits=5, point=0.00001, trade_contract_size=100000.0,
+        volume_min=0.01, volume_max=100.0, volume_step=0.01, trade_stops_level=0,
+        trade_freeze_level=0, spread=12, swap_long=-1.0, swap_short=0.5, **contract_facts,
+    )
+    mt5 = SimpleNamespace(
+        initialize=lambda **_kwargs: True, shutdown=lambda: None,
+        account_info=lambda: account, terminal_info=lambda: SimpleNamespace(build=5370),
+        symbol_info=lambda _symbol: contract,
+    )
+    real_import = importlib.import_module
+    monkeypatch.setattr(importlib, "import_module",
+                        lambda name: mt5 if name == "MetaTrader5" else real_import(name))
+    return profile_probe._observe_terminal(_terminal().path, "EURUSD", "EURUSD")
+
+
+class TestNativeCostFactObservation:
+    def test_present_native_facts_are_observed_verbatim(self, monkeypatch) -> None:
+        observed = _native_session(monkeypatch, **_NATIVE_FACTS)
+        assert {key: observed[key] for key in _NATIVE_FACTS} == _NATIVE_FACTS
+
+    def test_an_sdk_without_the_attributes_leaves_them_missing(self, monkeypatch) -> None:
+        observed = _native_session(monkeypatch)
+        assert not set(_NATIVE_FACTS) & set(observed)
+
+    @pytest.mark.parametrize("facts", [
+        {"trade_calc_mode": 99}, {"swap_mode": 42}, {"currency_profit": ""},
+    ], ids=repr)
+    def test_unsupported_or_empty_native_values_stay_missing(self, monkeypatch, facts) -> None:
+        observed = _native_session(monkeypatch, **facts)
+        assert not set(facts) & set(observed)
+
+    @pytest.mark.parametrize("facts", [
+        {"trade_calc_mode": True}, {"swap_mode": 4.0}, {"swap_rollover3days": "3"},
+        {"currency_profit": " USD"}, {"currency_profit": 840},
+    ], ids=repr)
+    def test_malformed_native_values_block_the_capture(self, monkeypatch, facts) -> None:
+        with pytest.raises(CaptureBlocked, match="native"):
+            _native_session(monkeypatch, **facts)
+
+    def test_captured_facts_persist_as_observed_terminal_evidence(self) -> None:
+        conn = db.connect(":memory:")
+        _, declarations = _payload()
+        profile_id = capture_profile(
+            conn, _terminal(), declarations, launcher=Launcher(), inventory=lambda: (),
+            observer=lambda *_args: {**_payload()[0], **_NATIVE_FACTS},
+            post_observation_dataset_snapshot=_observed_manifest,
+        )
+        rows = {name: (value, kind, identity, verification) for name, value, kind, identity,
+                verification in conn.execute(
+            "SELECT field_name,value_json,source_kind,source_identity,verification "
+            "FROM execution_profile_fields WHERE profile_id=?", (profile_id,))}
+        for name, value in _NATIVE_FACTS.items():
+            assert rows[name] == (json.dumps(value), "observed", "research_01", "verified")
+        runtime = ExecutionProfileRepository(conn).runtime_projection(profile_id).runtime_profile
+        assert runtime.swap_rollover3days == 3 and runtime.currency_profit == "USD"
+
+    def test_absent_facts_capture_exactly_as_before(self) -> None:
+        conn = db.connect(":memory:")
+        profile_id = _capture(conn, Launcher())
+        names = {row[0] for row in conn.execute(
+            "SELECT field_name FROM execution_profile_fields WHERE profile_id=?", (profile_id,))}
+        assert not set(_NATIVE_FACTS) & names
+
+    @pytest.mark.parametrize("route", ("declaration", "correction"))
+    def test_facts_can_never_be_declared_or_corrected(self, route) -> None:
+        conn = db.connect(":memory:")
+        _, declarations = _payload()
+        if route == "declaration":
+            declarations = {**declarations, "swap_mode": 4}
+        else:
+            declarations = {**declarations, "observed_corrections": {"swap_mode": 4}}
+        with pytest.raises(CaptureBlocked):
+            capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
+                            inventory=lambda: (), observer=_observer, supersedes=1,
+                            reason="r", actor="operator")
+        assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+
+
+def test_owned_worker_transport_carries_native_facts_as_observed_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production observation path: the Job-owned child reports the facts and the
+    parent persists them unchanged, attributed to the terminal it leased."""
+    terminal = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+
+    class ProfileWorker(Owned):
+        metadata = SimpleNamespace(pid=41)
+        alive = False
+
+        def resume(self):
+            self.alive = True
+
+        def authenticates_pid(self, pid):
+            return pid in {41, 42}
+
+        def stdout_snapshot(self):
+            return json.dumps({"observed": {**_payload()[0], **_NATIVE_FACTS},
+                               "terminal_pid": terminal.pid,
+                               "terminal_fingerprint": process_fingerprint(terminal)}) + "\n"
+
+    worker = ProfileWorker()
+
+    def close(pid):
+        worker.alive = False
+        return True
+
+    conn = db.connect(":memory:")
+    profile_id = capture_profile(
+        conn, _terminal(), _payload()[1], launcher=Launcher(worker),
+        inventory=lambda: (terminal,) if worker.alive else (), close_main_window=close,
+        post_observation_dataset_snapshot=lambda *_args: _observed_manifest(),
+    )
+    rows = dict(conn.execute(
+        "SELECT field_name,source_kind FROM execution_profile_fields WHERE profile_id=?",
+        (profile_id,),
+    ).fetchall())
+    assert {name: rows[name] for name in _NATIVE_FACTS} == dict.fromkeys(_NATIVE_FACTS, "observed")
+    runtime = ExecutionProfileRepository(conn).runtime_projection(profile_id).runtime_profile
+    assert runtime.trade_calc_mode == 0 and runtime.swap_mode == 4

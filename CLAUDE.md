@@ -59,6 +59,9 @@ raw JSON still works and a guided edit visibly replaces it.
 Independent actual-metadata DOM -> API checks passed; parent reran 52 frontend tests.
 Enabled ruin still requires the separate remaining-balance floor to equal 100 minus
 critical loss; this existing coupling is explained in the form, not silently defaulted.
+T3a (verified offline; Log L43) adds optional observed native facts
+(calc mode, profit currency, swap mode, triple-swap weekday) to profile capture; absent
+facts keep old identities. Decisive receipts now accept exactly these validated facts.
 T3 instrument-cost stress, further report context, browser/live integration and
 whole-stage performance remain pending.
 T3 mapping (Log L38) found missing profit-currency and calculation/swap-mode facts.
@@ -70,6 +73,9 @@ required data pauses preparation until it is obtained and validated, then work
 can continue before evaluation. No untested-cost bypass or statistical rejection
 for missing data. This behavior remains to be implemented; T3a first adds native
 cost-contract facts while preserving legacy profiles. History stays unchanged.
+Independent checks passed: 371 profile/receipt tests, forged-provenance refusal and
+legacy identity/replay comparisons; parent reran 90 receipt tests. This is not
+end-to-end cost readiness or historical cost calibration.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes
 or advertised minima do not establish stress ranges. LLM research can propose

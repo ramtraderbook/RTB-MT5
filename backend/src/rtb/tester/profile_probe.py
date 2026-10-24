@@ -24,6 +24,7 @@ from rtb.process_inventory import (
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
+from rtb.storage.profile_authority import NATIVE_COST_FACT_FIELDS, validate_native_cost_fact
 from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.process import (
     _sanitized_child_environment,
@@ -308,6 +309,11 @@ def capture_profile(
         raise CaptureBlocked("actor must be non-empty and have no surrounding whitespace")
     if "commondata_path" in declarations:
         raise CaptureBlocked("commondata_path must be observed, never declared")
+    declared_facts = sorted(set(NATIVE_COST_FACT_FIELDS) & set(declarations))
+    if declared_facts:
+        raise CaptureBlocked(
+            f"{', '.join(declared_facts)} must be observed, never declared"
+        )
     corrections = declarations.get("observed_corrections", {})
     if not isinstance(corrections, Mapping) or not corrections.keys() <= _OBSERVED:
         raise CaptureBlocked("observed_corrections must contain only observed profile fields")
@@ -555,6 +561,35 @@ def capture_profile(
     finally:
         if owned is not None:
             owned.close()
+def _native_cost_facts(contract: object) -> dict[str, object]:
+    """Optional native symbol facts, carried verbatim when the SDK exposes them.
+
+    An absent attribute, an empty currency or an enumeration value this code
+    does not support stays missing; it is never replaced by a default. A
+    present value of the wrong type is a malformed observation and blocks.
+    """
+    facts: dict[str, object] = {}
+    for name in NATIVE_COST_FACT_FIELDS:
+        value = getattr(contract, name, None)
+        if value is None:
+            continue
+        if name == "currency_profit":
+            if not isinstance(value, str):
+                raise CaptureBlocked("native currency_profit must be text")
+            if not value:
+                continue
+            if value.strip() != value or value != value.upper():
+                raise CaptureBlocked("native currency_profit must be trimmed uppercase text")
+        elif type(value) is not int:
+            raise CaptureBlocked(f"native {name} must be an integer enumeration")
+        try:
+            validate_native_cost_fact(name, value)
+        except ValueError:
+            continue  # unsupported value: left missing, never guessed
+        facts[name] = value
+    return facts
+
+
 def _observe_terminal(
     path: str, symbol: str, base_symbol: str, *,
     after_initialize: Callable[[], None] | None = None,
@@ -592,6 +627,7 @@ def _observe_terminal(
         }
         if root:
             observed["commondata_path"] = root
+        observed.update(_native_cost_facts(contract))
         return observed
     finally:
         mt5.shutdown()

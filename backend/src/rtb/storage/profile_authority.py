@@ -38,6 +38,37 @@ CORRECTABLE_OBSERVED_FIELDS = frozenset(
         "freeze_level_points spread_points swap_long swap_short"
     ).split()
 )
+# Optional native symbol facts (T3a). They are CURRENT observations of the
+# terminal's symbol properties, never historical conversion evidence, and they
+# are observed-only: not declared, not operator-correctable. An absent fact is
+# omitted from every canonical form, so older profiles keep their identity.
+NATIVE_COST_FACT_FIELDS = (
+    "trade_calc_mode", "currency_profit", "swap_mode", "swap_rollover3days"
+)
+# The numeric values published by the MetaTrader5 Python package (5.0.6090) for
+# ENUM_SYMBOL_CALC_MODE, ENUM_SYMBOL_SWAP_MODE and ENUM_DAY_OF_WEEK. Values
+# outside these sets are unsupported here and are left missing at capture.
+SYMBOL_CALC_MODES = frozenset({0, 1, 2, 3, 4, 5, 32, 33, 34, 36, 37, 38, 39, 64})
+SYMBOL_SWAP_MODES = frozenset(range(9))
+DAYS_OF_WEEK = frozenset(range(7))
+_NATIVE_ENUMS = {
+    "trade_calc_mode": SYMBOL_CALC_MODES,
+    "swap_mode": SYMBOL_SWAP_MODES,
+    "swap_rollover3days": DAYS_OF_WEEK,
+}
+
+
+def validate_native_cost_fact(name: str, value: object) -> None:
+    """Refuse a malformed or unsupported native cost fact."""
+    if name == "currency_profit":
+        _text(name, value)
+        if value != str(value).upper():
+            raise ValueError("currency_profit must be uppercase")
+        return
+    if type(value) is not int or value not in _NATIVE_ENUMS[name]:
+        raise ValueError(f"{name} must be a supported native MetaTrader5 enumeration value")
+
+
 PROVENANCE_KEYS = frozenset(
     {"value", "source_kind", "source_identity", "captured_at", "verification"}
 )
@@ -77,6 +108,10 @@ def validate_runtime_profile_values(values: Mapping[str, object]) -> None:
     if "commondata_path" in values:
         expected = expected | {"commondata_path"}
         _text("commondata_path", values["commondata_path"])
+    for name in NATIVE_COST_FACT_FIELDS:
+        if name in values:
+            expected = expected | {name}
+            validate_native_cost_fact(name, values[name])
     if set(values) != expected or values.get("schema_version") != 1:
         raise ValueError("schema_version must be 1 with exact canonical profile fields")
     if type(values.get("model")) is not int or values["model"] not in {0, 1, 2, 4}:
@@ -152,6 +187,7 @@ def validate_v2_profile_identity(model: object, payload: object) -> dict[str, ob
     expected = V2_FIELDS if "broker_clock" in payload else V1_FIELDS
     if "commondata_path" in payload:
         expected = expected | {"commondata_path"}
+    expected = expected | (set(NATIVE_COST_FACT_FIELDS) & set(payload))
     if payload["schema_version"]["value"] != 1 or set(payload) != expected:
         raise ValueError("profile_json v2 must contain the exact canonical profile fields")
     values = {name: field["value"] for name, field in payload.items()}

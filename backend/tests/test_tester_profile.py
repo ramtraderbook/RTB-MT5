@@ -539,3 +539,70 @@ def test_v30_and_v32_migrate_forward_without_backfilling_profiles(old_version: i
         "LEGACY",
         "INCONCLUSIVE",
     )
+
+
+# ---------------------------------------------------------------------------
+# T3a: optional native cost facts (current observations, not conversions)
+# ---------------------------------------------------------------------------
+
+# Realistic native values (MetaTrader5 constants): FOREX calc mode, money in
+# deposit currency swap mode, Wednesday triple swap.
+_COST_FACTS = {
+    "trade_calc_mode": 0, "currency_profit": "USD", "swap_mode": 4, "swap_rollover3days": 3,
+}
+
+
+class TestNativeCostFacts:
+    def test_absent_facts_keep_the_historical_canonical_identity(self) -> None:
+        profile = _profile()
+        payload = json.loads(profile.canonical_json())
+        assert not set(_COST_FACTS) & set(payload)
+        assert ExecutionProfile.from_json(profile.canonical_json()) == profile
+
+    def test_present_facts_are_part_of_the_canonical_identity_and_round_trip(self) -> None:
+        profile = dataclasses.replace(_profile(), **_COST_FACTS)
+        payload = json.loads(profile.canonical_json())
+        assert {key: payload[key] for key in _COST_FACTS} == _COST_FACTS
+        assert profile.canonical_sha256() != _profile().canonical_sha256()
+        assert ExecutionProfile.from_json(profile.canonical_json()) == profile
+
+    def test_each_fact_is_independently_optional(self) -> None:
+        for name, value in _COST_FACTS.items():
+            payload = json.loads(dataclasses.replace(_profile(), **{name: value}).canonical_json())
+            assert set(_COST_FACTS) & set(payload) == {name}
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"trade_calc_mode": True}, {"trade_calc_mode": 0.0}, {"trade_calc_mode": 99},
+            {"trade_calc_mode": -1}, {"swap_mode": "4"}, {"swap_mode": 42},
+            {"swap_rollover3days": 7}, {"swap_rollover3days": False},
+            {"currency_profit": ""}, {"currency_profit": " USD"}, {"currency_profit": "usd"},
+            {"currency_profit": 840},
+        ],
+        ids=repr,
+    )
+    def test_malformed_or_unsupported_facts_are_refused(self, changes) -> None:
+        with pytest.raises(ValueError):
+            dataclasses.replace(_profile(), **changes)
+
+    def test_the_symbol_contract_digest_ignores_the_new_facts(self) -> None:
+        from rtb.tester.professional_profile import canonical_symbol_contract_sha256
+
+        assert canonical_symbol_contract_sha256(
+            dataclasses.replace(_profile(), **_COST_FACTS)
+        ) == canonical_symbol_contract_sha256(_profile())
+
+    def test_v2_provenance_accepts_only_observed_terminal_facts(self) -> None:
+        from rtb.storage.profile_authority import validate_v2_profile_identity
+
+        payload = _v2_payload(dataclasses.replace(_profile(), **_COST_FACTS))
+        assert validate_v2_profile_identity(4, payload)["swap_mode"] == 4
+        for name in _COST_FACTS:
+            for forged in ({"source_kind": "declared", "source_identity": "operator"},
+                           {"source_kind": "declared", "verification": "operator-corrected"},
+                           {"source_identity": "another_terminal"}):
+                tampered = json.loads(json.dumps(payload))
+                tampered[name].update(forged)
+                with pytest.raises(ValueError, match="provenance"):
+                    validate_v2_profile_identity(4, tampered)

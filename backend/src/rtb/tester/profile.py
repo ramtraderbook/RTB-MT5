@@ -10,7 +10,10 @@ from typing import Literal, Self
 
 from rtb.broker_clock import BrokerClock
 from rtb.evaluation_dataset import EvaluationDatasetError, parse_evaluation_dataset_manifest
-from rtb.storage.profile_authority import validate_runtime_profile_values
+from rtb.storage.profile_authority import (
+    NATIVE_COST_FACT_FIELDS,
+    validate_runtime_profile_values,
+)
 
 __all__ = ["InconclusiveExecutionProfileError", "TesterExecutionProfile"]
 
@@ -56,20 +59,27 @@ class TesterExecutionProfile:
     broker_clock: BrokerClock | None = None
     # Native observation only; omission preserves historical canonical identity.
     commondata_path: str | None = None
+    # Native symbol facts (T3a): current observations only, omitted when absent,
+    # never defaulted, and not historical conversion or cost calibration.
+    trade_calc_mode: int | None = None
+    currency_profit: str | None = None
+    swap_mode: int | None = None
+    swap_rollover3days: int | None = None
 
-    def __post_init__(self) -> None:
+    def _identity_values(self) -> dict[str, object]:
         values = dataclasses.asdict(self)
         values.pop("broker_clock" if self.broker_clock is None else "timezone")
-        if self.commondata_path is None:
-            values.pop("commondata_path")
-        validate_runtime_profile_values(values)
+        for name in ("commondata_path", *NATIVE_COST_FACT_FIELDS):
+            if values[name] is None:
+                values.pop(name)
+        return values
+
+    def __post_init__(self) -> None:
+        validate_runtime_profile_values(self._identity_values())
 
     def canonical_json(self) -> str:
         """Stable JSON identity for persistence and cross-boundary comparison."""
-        payload = dataclasses.asdict(self)
-        payload.pop("broker_clock" if self.broker_clock is None else "timezone")
-        if self.commondata_path is None:
-            payload.pop("commondata_path")
+        payload = self._identity_values()
         return json.dumps(
             payload,
             sort_keys=True,
