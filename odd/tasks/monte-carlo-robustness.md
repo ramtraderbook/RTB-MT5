@@ -135,14 +135,7 @@ Use RED -> GREEN -> REFACTOR for deterministic behavior changes. Keep regression
 | Performance | Same environment/input sizes/simulation count; compare engine and full stage, including integrity check, against D4; zero added tester calls |
 | Isolation | Tests use external scratch/isolated DB and report directories; no active research DB, running pipeline, or other worktree is modified |
 
-Existing command forms to refine after D1-D6; do not provision dependencies or run live tests under the present authorization:
-
-- Repository root: `python -m pytest backend/tests/test_robustness_input.py backend/tests/test_robustness_engine.py backend/tests/test_montecarlo_gate.py backend/tests/test_campaign_robustness_config_store.py backend/tests/test_reporting_gate_agreement.py backend/tests/test_monte_carlo_visualization_persistence.py`.
-- Repository root, affected serialization/report paths: `python -m pytest backend/tests/test_reporting_robustness.py backend/tests/test_api_final_results_report.py backend/tests/test_api_monte_carlo_visualization.py`.
-- Frontend directory: `npm run test -- report/final-results/presentation.test.mjs`, then the applicable frontend suite once.
-- Frontend directory: `npx playwright test --config playwright.final-results.config.ts`, only after an isolated API is supplied through `RTB_FINAL_RESULTS_BASE_URL` and an external `RTB_FINAL_RESULTS_EVIDENCE_DIR`.
-- Full backend suite: `python -m pytest` (existing default excludes live-terminal markers). Functional/format checks apply to the eventual changed surface; record exact observed outcomes, environmental failures, and any skipped checks.
-- Compare touched pre-existing behavior against the baseline in external scratch; do not commit tests that depend on git history. An independent verifier is required only for concrete high-risk changes, notably persisted-format or consumed-contract changes.
+Use the installed Python interpreter with pytest, disabled bytecode/cache and external scratch; no provisioning or live markers. Focused backend suites cover robustness input/engine/config, gate/report agreement, persistence/recall and affected APIs; exact observed commands/results are in each unit's Log entry. Frontend: focused Vitest then applicable full suite. Browser: playwright.final-results.config.ts only with isolated RTB_FINAL_RESULTS_BASE_URL and external RTB_FINAL_RESULTS_EVIDENCE_DIR. Compare touched legacy behavior against baseline in external scratch; committed tests must not read git history. Persisted-format/consumed-contract changes require independent verification. Failed, skipped, unavailable and pending proof stay explicit.
 
 ## Tasks
 
