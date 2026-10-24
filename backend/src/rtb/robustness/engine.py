@@ -56,12 +56,15 @@ criterion in lockstep.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import math
 
 import numpy as np
 
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.costs import COST_STRESS_LIMITATIONS
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.input import PnLSeries
 from rtb.robustness.models import (
@@ -95,6 +98,12 @@ _EXPECTANCY_CI_PERCENTILES = (2.5, 50.0, 97.5)
 _EMPTY_ROW_STREAK = 0
 _EMPTY_ROW_EXPECTANCY = 0.0
 
+_COST_STRESS_STREAM = 1
+"""Spawn key of the separate generator a declared cost stress draws from.
+Keeping those draws OFF the shared generator leaves every reorder, bootstrap
+and dropout draw identical for the same seed, so for the same draws a declared
+additional adverse cost can only lower each simulated trade."""
+
 
 def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloResult:
     """Run `config.n_simulations` seeded resamples of `series.net_pnl`
@@ -105,7 +114,52 @@ def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloRe
     one with `rtb.robustness.input.derive_seed()` or set it directly).
     """
     matrix, keep_mask = _simulate_matrix(series, config)
-    return _reduce_to_result(matrix, keep_mask, series.starting_balance, config)
+    return _with_cost_stress(
+        _reduce_to_result(matrix, keep_mask, series.starting_balance, config), series, config
+    )
+
+
+def _with_cost_stress(
+    result: MonteCarloResult, series: PnLSeries, config: MonteCarloConfig
+) -> MonteCarloResult:
+    """Retain the declaration, bound instrument facts, coverage and model
+    limitations on a stressed result; an unstressed result is returned as-is."""
+    if config.cost_stress is None:
+        return result
+    exposure = series.cost_exposure
+    assert exposure is not None  # checked before simulation
+    summary = {
+        "model": "additional_adverse_cost_v1",
+        "declaration": config.cost_stress.document(),
+        "instrument": exposure.facts.document(),
+        "coverage": {
+            "trades": len(series.net_pnl),
+            "covered_trades": len(exposure.charge_nights),
+            "charged_trades": sum(1 for nights in exposure.charge_nights if nights > 0),
+            "total_charge_nights": sum(exposure.charge_nights),
+            "total_lot_charge_nights": math.fsum(exposure.swap_lot_charge_nights),
+        },
+        "limitations": list(COST_STRESS_LIMITATIONS),
+    }
+    return dataclasses.replace(result, cost_stress=summary)
+
+
+def _require_cost_exposure(series: PnLSeries, config: MonteCarloConfig) -> None:
+    exposure = series.cost_exposure
+    if config.cost_stress is None:
+        if exposure is not None:
+            raise RobustnessError(
+                "the series carries cost exposure but the config declares no cost_stress"
+            )
+        return
+    if exposure is None:
+        raise RobustnessError(
+            "the config declares a cost_stress but the series carries no bound exposure; "
+            "build it with extract_pnl_series(..., cost_facts=...)"
+        )
+    t = len(series.net_pnl)
+    if len(exposure.spread_cash_per_point) != t or len(exposure.swap_lot_charge_nights) != t:
+        raise RobustnessError("the bound cost exposure is not aligned with the trade series")
 
 
 def _simulate_matrix(series: PnLSeries, config: MonteCarloConfig) -> tuple[np.ndarray, np.ndarray]:
@@ -114,6 +168,7 @@ def _simulate_matrix(series: PnLSeries, config: MonteCarloConfig) -> tuple[np.nd
             "MonteCarloConfig.seed must be set before running the engine -- "
             "derive one with rtb.robustness.input.derive_seed() or set it explicitly"
         )
+    _require_cost_exposure(series, config)
     rng = np.random.Generator(np.random.PCG64(config.seed))
     n = config.n_simulations
     base = np.asarray(series.net_pnl, dtype=np.float64)
@@ -129,7 +184,7 @@ def _simulate_matrix(series: PnLSeries, config: MonteCarloConfig) -> tuple[np.nd
     keep_mask: np.ndarray | None = None
     for method in config.methods:
         if method == "cost":
-            matrix = _apply_cost(matrix, config, rng, n, keep_mask)
+            matrix = _apply_cost(matrix, config, rng, n, keep_mask, series)
         elif method == "reorder":
             matrix, keep_mask = _apply_reorder(matrix, keep_mask, rng, n)
         elif method == "bootstrap":
@@ -167,7 +222,9 @@ def run_monte_carlo_with_visualization(
     if not np.isfinite(series.starting_balance) or not np.all(np.isfinite(series.net_pnl)):
         raise RobustnessError("Monte Carlo visualization input must contain only finite values")
     matrix, keep_mask = _simulate_matrix(series, config)
-    result = _reduce_to_result(matrix, keep_mask, series.starting_balance, config)
+    result = _with_cost_stress(
+        _reduce_to_result(matrix, keep_mask, series.starting_balance, config), series, config
+    )
     equity = series.starting_balance + np.c_[np.zeros(matrix.shape[0]), np.cumsum(matrix, axis=1)]
     observed = series.starting_balance + np.r_[0.0, np.cumsum(np.asarray(series.net_pnl))]
     percentiles = np.percentile(equity, VISUALIZATION_PERCENTILES, axis=0, method="linear")
@@ -207,8 +264,16 @@ def _representative_paths(equity: np.ndarray) -> tuple[RepresentativePathV1, ...
 
 
 def canonical_pnl_series_json(series: PnLSeries) -> str:
+    document: dict[str, object] = {
+        "net_pnl": list(series.net_pnl),
+        "starting_balance": series.starting_balance,
+    }
+    # Bound cost exposure is part of the input identity; absent, the bytes
+    # (and every persisted input hash) are exactly the legacy ones.
+    if series.cost_exposure is not None:
+        document["cost_exposure"] = series.cost_exposure.document()
     return json.dumps(
-        {"net_pnl": list(series.net_pnl), "starting_balance": series.starting_balance},
+        document,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -231,6 +296,7 @@ def _apply_cost(
     rng: np.random.Generator,
     n: int,
     keep_mask: np.ndarray | None = None,
+    series: PnLSeries | None = None,
 ) -> np.ndarray:
     """Additive per-trade cost/slippage perturbation, subtracted
     BEFORE reordering/resampling/dropout (spec requirement "additive
@@ -253,11 +319,40 @@ def _apply_cost(
     every slot unchanged -- byte-identical to the pre-fix behavior."""
     shape = matrix.shape if matrix.ndim == 2 else (n, matrix.shape[-1])
     perturbation = config.per_trade_cost + rng.uniform(0.0, max(config.slippage_max, 0.0), shape)
+    if config.cost_stress is not None:
+        # Config validation guarantees this step precedes reorder/bootstrap,
+        # so column j is still trade j and its exposure applies to it.
+        perturbation = perturbation + _cost_stress_draws(series, config, shape)
     if keep_mask is not None:
         tiled = _ensure_matrix(matrix, n)
         perturbation = np.where(keep_mask, perturbation, 0.0)
         return tiled - perturbation
     return matrix - perturbation
+
+
+def _cost_stress_draws(
+    series: PnLSeries | None, config: MonteCarloConfig, shape: tuple[int, ...]
+) -> np.ndarray:
+    """Per-simulation, per-trade declared additional adverse cost (>= 0).
+
+    One uniform draw in each declared range, multiplied by the trade's
+    precomputed exposure: extra spread points x cash per point, plus extra
+    swap per lot-night x lot charge-nights. Drawn from a separate generator
+    (`_COST_STRESS_STREAM`)."""
+    assert series is not None and series.cost_exposure is not None
+    assert config.cost_stress is not None and config.seed is not None
+    stress = config.cost_stress
+    exposure = series.cost_exposure
+    rng = np.random.Generator(
+        np.random.PCG64(np.random.SeedSequence(config.seed, spawn_key=(_COST_STRESS_STREAM,)))
+    )
+    spread = rng.uniform(stress.spread_extra_points_min, stress.spread_extra_points_max, shape)
+    swap = rng.uniform(
+        stress.swap_extra_per_lot_night_min, stress.swap_extra_per_lot_night_max, shape
+    )
+    return spread * np.asarray(exposure.spread_cash_per_point) + swap * np.asarray(
+        exposure.swap_lot_charge_nights
+    )
 
 
 def _apply_reorder(

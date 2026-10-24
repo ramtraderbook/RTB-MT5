@@ -212,7 +212,12 @@ from rtb.policy_admission import RiskPolicyAdmissionError, require_drivable_camp
 from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
-from rtb.robustness.input import derive_seed, extract_pnl_series, opening_balance_for
+from rtb.robustness.input import (
+    cost_facts_for_campaign,
+    derive_seed,
+    extract_pnl_series,
+    opening_balance_for,
+)
 from rtb.robustness.models import (
     MonteCarloResult,
     MonteCarloVisualizationV1,
@@ -3655,7 +3660,10 @@ def _load_persisted_monte_carlo_result(
         )
         deals = DealRepository(conn).list_for_backtest(baseline_id)
         series = extract_pnl_series(
-            deals, config, opening_balance=opening_balance_for(conn, baseline_id)
+            deals,
+            config,
+            opening_balance=opening_balance_for(conn, baseline_id),
+            cost_facts=cost_facts_for_campaign(conn, campaign.id, config),
         )
         baseline = BacktestRepository(conn).get(baseline_id)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError, DegradedInputError) as exc:
@@ -4476,8 +4484,13 @@ def _measure_monte_carlo(
         mc_config = dataclasses.replace(
             mc_config, seed=derive_seed(campaign.campaign_id, candidate.candidate_id)
         )
+    # A declared cost stress binds the campaign's immutable profile facts once,
+    # here; a missing or unsupported fact refuses before any simulation.
     series = extract_pnl_series(
-        deals, mc_config, opening_balance=opening_balance_for(conn, baseline_id)
+        deals,
+        mc_config,
+        opening_balance=opening_balance_for(conn, baseline_id),
+        cost_facts=cost_facts_for_campaign(conn, campaign.id, mc_config),
     )
     result, visualization = run_monte_carlo_with_visualization(series, mc_config)
     baseline = BacktestRepository(conn).get(baseline_id)

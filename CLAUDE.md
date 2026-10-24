@@ -76,8 +76,19 @@ cost-contract facts while preserving legacy profiles. History stays unchanged.
 Independent checks passed: 371 profile/receipt tests, forged-provenance refusal and
 legacy identity/replay comparisons; parent reran 90 receipt tests. This is not
 end-to-end cost readiness or historical cost calibration.
-T3b model approved (Log L46), implementation pending: incremental swap stress per lot
-and charge-night, not a reconstruction of historical charges. Current swap mode
+T3b model approved (Log L46). T3b (verified offline; Log L47) adds the
+optional versioned `MonteCarloConfig.cost_stress` (`rtb.robustness.costs`): every range,
+the server-clock cutoff, Monday..Sunday cutoff multipliers, validity dates, source and
+observation time are required; absent stays omitted from canonical bytes and hashes.
+The campaign's bound profile facts convert extra spread points (calc modes 0/2/3/4/5,
+profit currency equal to account currency) and the extra swap is charged per lot and
+cutoff crossing (`entry < cutoff <= exit`), checked against the bound BrokerClock.
+Missing/unsupported data refuses as `CostCoverageError`, never a strategy FAIL. Costs
+are drawn in the `cost` step (required before reorder/bootstrap) from a separate
+seeded stream, so for the same draws stress only lowers trades. Gate, reload, recall
+and the backend page retain the stored record without recomputation. T3c (mandatory
+admission before writes) and T4 (guided form/static enrichment) remain pending; an
+absent declaration is still accepted until T3c. Current swap mode
 and date crossings cannot establish historical zero or complete rollover coverage.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes

@@ -235,21 +235,25 @@ def canonical_monte_carlo_json(config: Any) -> str:
 def monte_carlo_provenance_json(config: Any) -> str:
     """A `MonteCarloConfig`'s provenance serialization, `seed` included.
 
-    Byte-identical to `canonical_config_json(config)` for every config with
-    no declared `risk_policy`, so existing visualization provenance and its
-    resume check keep matching; a declared policy is part of the bytes.
+    Byte-identical to `canonical_config_json(config)`'s legacy bytes for every
+    config with no declared `risk_policy` or `cost_stress`, so existing
+    visualization provenance and its resume check keep matching; a declared
+    policy or cost stress is part of the bytes.
     """
     return json.dumps(_monte_carlo_document(config), sort_keys=True, separators=(",", ":"))
 
 
 def _monte_carlo_document(config: Any) -> dict[str, Any]:
-    """`asdict(config)` minus ONLY an absent `risk_policy`.
+    """`asdict(config)` minus ONLY absent `risk_policy`/`cost_stress`.
 
     The field was added after configs were pinned, so its absence is omitted
     rather than serialized as null; every other null field is kept exactly as
     before (never a global exclude-None).
     """
     document = dataclasses.asdict(config)
-    if document.get("risk_policy", ...) is None:
-        del document["risk_policy"]
+    # Each optional declaration added after configs were pinned (risk_policy,
+    # then T3b's cost_stress) is omitted when absent, never serialized as null.
+    for name in ("risk_policy", "cost_stress"):
+        if document.get(name, ...) is None:
+            del document[name]
     return document

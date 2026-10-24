@@ -546,7 +546,7 @@ def recall_sensitivity(
 
 
 def _pinned_monte_carlo_config(pinned: dict[str, Any]) -> object:
-    """The campaign's frozen `MonteCarloConfig`, risk policy included.
+    """The campaign's frozen `MonteCarloConfig`, risk policy and cost stress included.
 
     Any reconstruction failure -- an unknown policy version, a malformed or
     explicitly null policy, a field the dataclass refuses -- is a
@@ -566,11 +566,12 @@ def _pinned_monte_carlo_config(pinned: dict[str, Any]) -> object:
             )
         fields["methods"] = tuple(methods)
         config = MonteCarloConfig(**fields)
-        if config.risk_policy is None:
-            raise MalformedRow(
-                "the pinned monte_carlo config carries risk_policy = null; a config with "
-                "no declared policy omits the key, so this pin is not canonical"
-            )
+        for name in ("risk_policy", "cost_stress"):
+            if name in pinned and getattr(config, name) is None:
+                raise MalformedRow(
+                    f"the pinned monte_carlo config carries {name} = null; a config with "
+                    "no such declaration omits the key, so this pin is not canonical"
+                )
         stored = json.dumps(pinned, sort_keys=True, separators=(",", ":"))
         if not canonical_json_matches(canonical_monte_carlo_json(config), stored):
             raise MalformedRow(
@@ -639,8 +640,24 @@ def recall_monte_carlo(
     # retired p90 criterion. The pin is rebuilt through the engine's own
     # dataclass and must re-canonicalize to the stored identity. An absent key
     # keeps the legacy object, so a page without a policy is unchanged.
-    if "risk_policy" in row.monte_carlo:
+    if "risk_policy" in row.monte_carlo or "cost_stress" in row.monte_carlo:
         config = _pinned_monte_carlo_config(row.monte_carlo)
+    # A DECLARED COST STRESS is rendered from the STORED result's own record,
+    # never recomputed; it must state exactly the pinned declaration, and a
+    # record without a pin (or a pin without a record) is refused.
+    pinned_stress = getattr(config, "cost_stress", None)
+    recorded_stress = result.cost_stress
+    if (pinned_stress is None) != (recorded_stress is None) or (
+        pinned_stress is not None
+        and (
+            not isinstance(recorded_stress, dict)
+            or recorded_stress.get("declaration") != pinned_stress.document()
+        )
+    ):
+        raise MalformedRow(
+            "the monte_carlo_results row's cost_stress record does not state the "
+            "campaign's pinned cost-stress declaration"
+        )
     # THE PROFIT BAND'S MARKER TOO, not only the drawdown's. The driver
     # supplies both; supplying one left the recalled page silently
     # showing LESS than the page it claims to reproduce, on one of the

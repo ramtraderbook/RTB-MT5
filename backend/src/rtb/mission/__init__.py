@@ -1326,18 +1326,21 @@ def _risk_policy_conflict(bundle: MissionBundle) -> MissionConflict | None:
 
 
 def _robustness_payload(document: dict[str, object]) -> dict[str, object]:
-    """Omit ONLY an absent Monte Carlo `risk_policy` from the frozen payload.
+    """Omit ONLY absent Monte Carlo `risk_policy`/`cost_stress` from the payload.
 
     The field was added after missions were frozen, so a bundle without a
     policy must hash exactly as before; every other null field is kept.
     """
     monte_carlo = document.get("monte_carlo")
-    if isinstance(monte_carlo, dict) and monte_carlo.get("risk_policy", ...) is None:
-        document = {
-            **document,
-            "monte_carlo": {key: value for key, value in monte_carlo.items()
-                            if key != "risk_policy"},
-        }
+    if isinstance(monte_carlo, dict):
+        absent = {key for key in ("risk_policy", "cost_stress")
+                  if monte_carlo.get(key, ...) is None}
+        if absent:
+            document = {
+                **document,
+                "monte_carlo": {key: value for key, value in monte_carlo.items()
+                                if key not in absent},
+            }
     return document
 
 

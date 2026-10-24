@@ -1420,7 +1420,30 @@ unchanged.
   missing and old profiles keep their identity. They are current observations, not
   historical conversions or cost ranges. Decisive receipts accept exactly these facts,
   validated by the same rule, and refuse any malformed one.
-- **Pending:** mandatory cost preparation (pause until evidence exists) and stress (T3).
+- Declared cost stress (T3b, verified offline; design Log L47): an optional
+  versioned `monte_carlo.cost_stress` declares the account currency, additional spread
+  points per trade (min–max), an additional account-currency swap charge per lot and
+  charge-night (min–max), `clock_basis` `broker_server`, an `HH:MM` rollover cutoff,
+  seven Monday..Sunday multipliers for the weekday the cutoff falls on (0 = no charge),
+  inclusive validity dates, source and observation time. No value has a default; zero
+  is a declared value, never a missing one.
+  - Deal times are naive broker-server time (the report's own Time column, stored
+    as-is), so the cutoff is compared in that domain; every entry, exit and counted
+    cutoff is checked against the bound profile's BrokerClock and a nonexistent or
+    ambiguous local time is refused. A charge-night is a real crossing
+    (`entry < cutoff <= exit`), not a date difference.
+  - Spread cash is `points x point x contract size x volume`, only for calc modes
+    0/2/3/4/5 with profit currency equal to the account currency. The recorded swap
+    stays inside the original net result and is never stressed or credited.
+  - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
+    validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
+  - Costs are drawn per trade in the `cost` step, which must precede reorder and
+    bootstrap, from a separate seeded stream; dropped trades carry no cost. Exposure
+    enters the input hash; the stored result keeps declaration, instrument facts,
+    coverage and limitations, shown on the backend page and in recall without
+    recomputation. It is a bounded approximation, not a historical reconstruction.
+- **Pending:** mandatory cost preparation before writes (T3c) and the guided form and
+  static report enrichment (T4). Until T3c an absent declaration is still accepted.
 
 ---
 

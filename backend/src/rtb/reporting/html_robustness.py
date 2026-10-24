@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
-from rtb.reporting.copy_es import COPY, MONTE_CARLO_POLICY_COPY
+from rtb.reporting.copy_es import COPY, MONTE_CARLO_COST_COPY, MONTE_CARLO_POLICY_COPY
 from rtb.reporting.criteria import Criterion
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import RunIdentity
@@ -257,7 +257,71 @@ def _monte_carlo_copy(view: MonteCarloView) -> dict[str, object]:
     }
 
 
+def _cost_stress_section(view: MonteCarloView) -> str:
+    """Server-rendered, escaped record of a declared cost stress; empty without one."""
+    record = view.cost_stress
+    if record is None:
+        return ""
+    copy = MONTE_CARLO_COST_COPY
+    declaration = record["declaration"]
+    instrument = record["instrument"]
+    coverage = record["coverage"]
+
+    def pair(low: str, high: str) -> str:
+        return f"{declaration[low]} – {declaration[high]}"
+
+    rows = (
+        ("mc_cost_source", declaration["source"]),
+        ("mc_cost_observed", declaration["observed_at_utc"]),
+        ("mc_cost_valid", f"{declaration['valid_from']} .. {declaration['valid_to']}"),
+        ("mc_cost_currency", declaration["account_currency"]),
+        ("mc_cost_spread", pair("spread_extra_points_min", "spread_extra_points_max")),
+        ("mc_cost_swap", pair("swap_extra_per_lot_night_min", "swap_extra_per_lot_night_max")),
+        ("mc_cost_cutoff", declaration["rollover_cutoff"]),
+        ("mc_cost_multipliers",
+         " / ".join(str(item) for item in declaration["cutoff_weekday_multipliers"])),
+        ("mc_cost_trades", f"{coverage['covered_trades']} / {coverage['trades']}"),
+        ("mc_cost_charged", coverage["charged_trades"]),
+        ("mc_cost_nights", coverage["total_charge_nights"]),
+        ("mc_cost_lot_nights", coverage["total_lot_charge_nights"]),
+        ("mc_cost_calc_mode", instrument["trade_calc_mode"]),
+        ("mc_cost_profit_currency", instrument["currency_profit"]),
+        ("mc_cost_profile", instrument["profile_sha256"]),
+    )
+    newline = "\n"
+    items = "".join(
+        f"{newline}      <dt>{escape_html(copy[key])}</dt><dd>{escape_html(str(value))}</dd>"
+        for key, value in rows
+    )
+    limits = "".join(
+        f"{newline}      <li>{escape_html(copy.get('mc_cost_lim_' + str(code), str(code)))}</li>"
+        for code in record["limitations"]
+    )
+    lines = (
+        '  <section class="panel" id="panel-cost-stress" aria-labelledby="cost-stress-h">',
+        "    <header>",
+        f'      <h2 id="cost-stress-h">{escape_html(copy["sec_mc_cost"])}</h2>',
+        f'      <p class="note">{escape_html(copy["sec_mc_cost_note"])}</p>',
+        "    </header>",
+        f"    <dl>{items}",
+        "    </dl>",
+        f"    <h3>{escape_html(copy['mc_cost_limitations'])}</h3>",
+        f"    <ul>{limits}",
+        "    </ul>",
+        "  </section>",
+    )
+    return newline + newline.join(lines) + newline
+
+
 def build_monte_carlo_payload(view: MonteCarloView, generated_at: datetime) -> dict[str, object]:
+    payload = _monte_carlo_payload(view, generated_at)
+    if view.cost_stress is not None:
+        # Additive key: a page without a declared stress embeds the same payload.
+        payload["cost_stress"] = view.cost_stress
+    return payload
+
+
+def _monte_carlo_payload(view: MonteCarloView, generated_at: datetime) -> dict[str, object]:
     return {
         "copy": _monte_carlo_copy(view),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
@@ -301,6 +365,7 @@ def render_monte_carlo_page(view: MonteCarloView, *, generated_at: datetime) -> 
         crit_note=escape_html(_label("crit_note")),
         crit_verdict_note=escape_html(_label("crit_verdict_note")),
         no_curve_note=escape_html(_label("mc_no_curve_note")),
+        cost_stress_section=_cost_stress_section(view),
         crumb_all=escape_html(_label("crumb_all_reports")),
         crumb_here=escape_html(_label("crumb_monte_carlo")),
         foot_candidate=escape_html(_label("foot_candidate")),
@@ -468,4 +533,4 @@ _MONTE_CARLO = _HEAD + """
   </div>
 
   <p class="note tight">{no_curve_note}</p>
-""" + _FOOT
+{cost_stress_section}""" + _FOOT

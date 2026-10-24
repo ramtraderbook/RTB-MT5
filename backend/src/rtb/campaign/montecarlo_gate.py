@@ -220,7 +220,12 @@ from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateS
 from rtb.robustness.config import MonteCarloConfig, MonteCarloRiskPolicy
 from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
-from rtb.robustness.input import PnLSeries, extract_pnl_series, opening_balance_for
+from rtb.robustness.input import (
+    PnLSeries,
+    cost_facts_for_campaign,
+    extract_pnl_series,
+    opening_balance_for,
+)
 from rtb.robustness.models import MonteCarloResult, MonteCarloVisualizationV1
 from rtb.sensitivity.models import sensitivity_stage
 from rtb.serialization import canonical_json_matches
@@ -486,8 +491,13 @@ def _validate_monte_carlo_evidence(
 
     try:
         deals = DealRepository(conn).list_for_backtest(baseline_backtest_id)
+        # A declared cost stress re-binds the campaign's own immutable profile
+        # facts; a missing or unsupported fact is a coverage refusal here.
         derived_series = extract_pnl_series(
-            deals, config, opening_balance=opening_balance_for(conn, baseline_backtest_id)
+            deals,
+            config,
+            opening_balance=opening_balance_for(conn, baseline_backtest_id),
+            cost_facts=cost_facts_for_campaign(conn, campaign.id, config),
         )
     except (DegradedInputError, EmptyInputError, InsufficientTradesError) as exc:
         raise MonteCarloEvidenceError(

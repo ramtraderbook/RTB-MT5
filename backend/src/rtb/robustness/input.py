@@ -34,6 +34,13 @@ from dataclasses import dataclass
 
 from rtb.analytics.pairing import pair_deals
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.costs import (
+    CostCoverageError,
+    CostExposure,
+    CostFacts,
+    bind_cost_exposure,
+    cost_facts_from_profile,
+)
 from rtb.robustness.errors import (
     DegradedInputError,
     EmptyInputError,
@@ -42,7 +49,13 @@ from rtb.robustness.errors import (
 )
 from rtb.storage.repositories import Deal
 
-__all__ = ["PnLSeries", "derive_seed", "extract_pnl_series", "opening_balance_for"]
+__all__ = [
+    "PnLSeries",
+    "cost_facts_for_campaign",
+    "derive_seed",
+    "extract_pnl_series",
+    "opening_balance_for",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +65,10 @@ class PnLSeries:
 
     net_pnl: tuple[float, ...]
     starting_balance: float
+    # Present exactly when the config declares a cost stress: the per-trade
+    # exposure aligned with `net_pnl`. Absent stays absent, so legacy series
+    # and their input hashes are unchanged.
+    cost_exposure: CostExposure | None = None
 
 
 def derive_seed(campaign_id: str, candidate_id: str) -> int:
@@ -78,7 +95,11 @@ def _length_prefixed(component: str) -> bytes:
 
 
 def extract_pnl_series(
-    deals: Sequence[Deal], config: MonteCarloConfig, *, opening_balance: float | None = None
+    deals: Sequence[Deal],
+    config: MonteCarloConfig,
+    *,
+    opening_balance: float | None = None,
+    cost_facts: CostFacts | None = None,
 ) -> PnLSeries:
     """Extract a `PnLSeries` from `deals`, fail-closed.
 
@@ -93,6 +114,11 @@ def extract_pnl_series(
     balance row; otherwise `config.starting_balance` is used as-is
     (design open question, resolved: "derived from the leading
     balance deal row ... when available, else required in config").
+
+    Under a declared `config.cost_stress`, `cost_facts` (the campaign's bound
+    profile facts, see `cost_facts_for_campaign()`) are required and the
+    per-trade exposure is bound here, once; missing facts or coverage raise
+    `CostCoverageError`. Without a declaration `cost_facts` is not consulted.
     """
     if not deals:
         raise EmptyInputError("no deals supplied -- nothing to resample")
@@ -125,7 +151,46 @@ def extract_pnl_series(
             "value -- refusing to run Monte Carlo over a degraded starting balance "
             "(fail-closed, FIX 3)"
         )
-    return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
+    if config.cost_stress is None:
+        return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
+    if cost_facts is None:
+        raise CostCoverageError(
+            "a declared cost stress needs the campaign's bound execution profile facts; "
+            "none were supplied"
+        )
+    exposure = bind_cost_exposure(trades, config.cost_stress, cost_facts)
+    return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance, cost_exposure=exposure)
+
+
+def cost_facts_for_campaign(
+    conn: object, campaign_row_id: int, config: MonteCarloConfig
+) -> CostFacts | None:
+    """The bound profile's cost facts when `config` declares a stress, else None.
+
+    Reads the campaign's immutable profile binding; it never captures, guesses
+    or contacts a terminal. An unbound or unreadable profile is a coverage
+    refusal (`CostCoverageError`).
+    """
+    if config.cost_stress is None:
+        return None
+    from rtb.storage.campaigns import ExecutionProfileRepository
+
+    profiles = ExecutionProfileRepository(conn)
+    try:
+        binding = profiles.project_for_campaign(campaign_row_id)
+        if binding.profile_id is None:
+            raise CostCoverageError(
+                "the campaign has no bound execution profile; a declared cost stress "
+                "cannot be applied"
+            )
+        projection = profiles.runtime_projection(binding.profile_id)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CostCoverageError(
+            f"the campaign's bound execution profile is unreadable: {exc}"
+        ) from exc
+    return cost_facts_from_profile(
+        projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256
+    )
 
 
 def opening_balance_for(conn: object, backtest_id: int) -> float | None:

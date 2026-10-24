@@ -1488,8 +1488,9 @@ class AuditRunRequest(BaseModel):
 # so the API can never drift into offering a different one. The one
 # consequence worth naming: a field explicitly sent as `null` is NOT the
 # same as an omitted field here -- it is forwarded as `None`, which only
-# the four genuinely `| None` fields (`min_value`, `max_value`, `seed`,
-# `risk_of_ruin_ceiling`) accept; anywhere else the dataclass refuses it,
+# the genuinely `| None` fields accept (enumerated once, by
+# `_GENUINELY_NULLABLE_FIELDS` in `test_api_campaign_create.py`, and derived
+# from these models by its sweep); anywhere else the dataclass refuses it,
 # which is the correct fail-closed answer.
 #
 # That last sentence is a claim about every optional field of every model
@@ -1581,6 +1582,31 @@ class MonteCarloRiskPolicyRequest(BaseModel):
     ruin_max_frequency_pct: _JsonNumber | None
 
 
+class MonteCarloCostStressRequest(BaseModel):
+    """Request shape for `rtb.robustness.costs.MonteCarloCostStress`.
+
+    Every value is REQUIRED, with no default: ranges, calendar, clock basis,
+    validity period, source and observation time are all declared. Bounds and
+    the version stay owned by the engine dataclass, whose refusal the
+    robustness validator turns into a 422."""
+
+    model_config = _FORBID_EXTRA
+
+    version: StrictInt
+    account_currency: StrictStr
+    spread_extra_points_min: _JsonNumber
+    spread_extra_points_max: _JsonNumber
+    swap_extra_per_lot_night_min: _JsonNumber
+    swap_extra_per_lot_night_max: _JsonNumber
+    clock_basis: StrictStr
+    rollover_cutoff: StrictStr
+    cutoff_weekday_multipliers: list[StrictInt]
+    valid_from: StrictStr
+    valid_to: StrictStr
+    source: StrictStr
+    observed_at_utc: StrictStr
+
+
 class MonteCarloConfigRequest(BaseModel):
     """Request shape for `rtb.robustness.config.MonteCarloConfig`.
 
@@ -1608,6 +1634,8 @@ class MonteCarloConfigRequest(BaseModel):
     # Optional declared policy (T2a). Absent stays absent: `exclude_unset`
     # below never forwards it, so legacy configs canonicalize unchanged.
     risk_policy: MonteCarloRiskPolicyRequest | None = None
+    # Optional declared cost stress (T3b); absent stays absent, like risk_policy.
+    cost_stress: MonteCarloCostStressRequest | None = None
 
     def to_config(self) -> MonteCarloConfig:
         kwargs = self.model_dump(exclude_unset=True)

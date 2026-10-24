@@ -1,0 +1,392 @@
+"""Declared adverse cost stress for Monte Carlo (T3b).
+
+A campaign may pin a versioned, sourced `MonteCarloCostStress`. It is a bounded
+ECONOMIC approximation, not a reconstruction of historical spreads or swaps:
+
+- the tester's recorded swap stays inside each trade's original net P&L and is
+  never stressed, credited or improved;
+- the stress SUBTRACTS an additional adverse amount per trade: extra spread
+  points converted to account cash, plus an extra account-currency charge per
+  lot and charge-night;
+- a charge-night is an actual crossing of the declared server-clock cutoff
+  (`entry < cutoff <= exit`), weighted by the declared multiplier of the server
+  weekday on which that cutoff occurs. A date difference is never the test.
+
+Nothing has a default. Every range, the calendar, the source, the observation
+time and the validity period are declared by the operator, and an explicit
+zero is a declared value, never a missing one. The instrument facts used to
+convert points into cash come from the campaign's bound execution profile
+(current native observations, T3a); a missing or unsupported fact refuses the
+input with `CostCoverageError` instead of guessing.
+
+Deal times are naive broker-server time: `rtb.native_report` parses the
+report's own Time column and `rtb.storage.ingest` stores it as-is. They are
+compared with the cutoff in that same domain, and every entry, exit and counted
+cutoff is checked against the bound `BrokerClock`, so a nonexistent or
+ambiguous local time is refused rather than relabelled.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import date, datetime, time, timedelta
+
+from rtb.broker_clock import BrokerClock, broker_local_to_utc
+from rtb.robustness.errors import DegradedInputError, RobustnessError
+
+__all__ = [
+    "CLOCK_BASIS_BROKER_SERVER",
+    "COST_STRESS_LIMITATIONS",
+    "MONTE_CARLO_COST_STRESS_VERSION",
+    "SUPPORTED_SPREAD_CALC_MODES",
+    "CostCoverageError",
+    "CostExposure",
+    "CostFacts",
+    "MonteCarloCostStress",
+    "bind_cost_exposure",
+    "cost_facts_from_profile",
+    "parse_cost_stress",
+]
+
+MONTE_CARLO_COST_STRESS_VERSION = 1
+"""The only declared cost-stress version this codebase evaluates."""
+
+CLOCK_BASIS_BROKER_SERVER = "broker_server"
+"""The only supported cutoff clock: the broker-server time deals are stored in."""
+
+SUPPORTED_SPREAD_CALC_MODES = frozenset({0, 2, 3, 4, 5})
+"""`SYMBOL_CALC_MODE_FOREX`, `CFD`, `CFDINDEX`, `CFDLEVERAGE` and
+`FOREX_NO_LEVERAGE`: modes whose profit is `price difference x contract size x
+volume` in the profit currency. Futures, exchange and other modes are refused."""
+
+COST_STRESS_LIMITATIONS = (
+    "historical_swap_kept_in_net_pnl",
+    "additional_adverse_cost_only",
+    "spread_charged_once_per_trade",
+    "cutoff_in_broker_server_time",
+    "broker_holidays_and_exceptions_not_modelled",
+    "current_instrument_facts_not_historical",
+    "not_a_historical_reconstruction",
+    "no_additional_tester_runs",
+)
+"""Fixed model limitations retained with every stressed result."""
+
+_CUTOFF = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_UTC_INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+class CostCoverageError(DegradedInputError):
+    """The declared cost stress cannot be applied to this input.
+
+    A configuration/input coverage refusal, never a statistical strategy FAIL.
+    A `DegradedInputError` subclass, so every existing fail-closed catcher keeps
+    refusing it without mutation."""
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _canonical_text(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise RobustnessError(
+            f"MonteCarloCostStress.{name} must be non-empty canonical text, got {value!r}"
+        )
+    return value
+
+
+def _range(name: str, low: object, high: object) -> None:
+    for label, value in ((f"{name}_min", low), (f"{name}_max", high)):
+        if not _is_number(value) or not math.isfinite(value) or value < 0.0:
+            raise RobustnessError(
+                f"MonteCarloCostStress.{label} must be a finite number >= 0, got {value!r}"
+            )
+    if low > high:  # type: ignore[operator]
+        raise RobustnessError(
+            f"MonteCarloCostStress.{name}_min must not exceed {name}_max, got {low!r} > {high!r}"
+        )
+
+
+def _server_date(name: str, value: object) -> date:
+    text = _canonical_text(name, value)
+    try:
+        if not _DATE.match(text):
+            raise ValueError(text)
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise RobustnessError(
+            f"MonteCarloCostStress.{name} must be a YYYY-MM-DD server date, got {value!r}"
+        ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloCostStress:
+    """A declared, versioned, sourced additional adverse cost (T3b).
+
+    `account_currency` names the currency every cash amount is in.
+    `spread_extra_points_*` are ADDITIONAL adverse points (not the total
+    spread), charged once per trade. `swap_extra_per_lot_night_*` is an
+    additional account-currency charge per lot and charge-night.
+    `cutoff_weekday_multipliers` lists Monday..Sunday: the weight of a cutoff
+    that occurs on that server weekday (0 declares a no-charge day).
+    `valid_from`/`valid_to` are the inclusive server dates the declaration
+    covers; every trade must lie inside them.
+    """
+
+    version: int
+    account_currency: str
+    spread_extra_points_min: float
+    spread_extra_points_max: float
+    swap_extra_per_lot_night_min: float
+    swap_extra_per_lot_night_max: float
+    clock_basis: str
+    rollover_cutoff: str
+    cutoff_weekday_multipliers: tuple[int, ...]
+    valid_from: str
+    valid_to: str
+    source: str
+    observed_at_utc: str
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.version, bool)
+            or not isinstance(self.version, int)
+            or self.version != MONTE_CARLO_COST_STRESS_VERSION
+        ):
+            raise RobustnessError(
+                f"MonteCarloCostStress.version must be {MONTE_CARLO_COST_STRESS_VERSION}, "
+                f"got {self.version!r} -- an unknown cost-stress version is never evaluated"
+            )
+        _canonical_text("account_currency", self.account_currency)
+        _range("spread_extra_points", self.spread_extra_points_min, self.spread_extra_points_max)
+        _range(
+            "swap_extra_per_lot_night",
+            self.swap_extra_per_lot_night_min,
+            self.swap_extra_per_lot_night_max,
+        )
+        if self.clock_basis != CLOCK_BASIS_BROKER_SERVER:
+            raise RobustnessError(
+                f"MonteCarloCostStress.clock_basis must be {CLOCK_BASIS_BROKER_SERVER!r} "
+                f"(the clock deals are recorded in), got {self.clock_basis!r}"
+            )
+        if not isinstance(self.rollover_cutoff, str) or not _CUTOFF.match(self.rollover_cutoff):
+            raise RobustnessError(
+                "MonteCarloCostStress.rollover_cutoff must be an HH:MM server time, got "
+                f"{self.rollover_cutoff!r}"
+            )
+        multipliers = self.cutoff_weekday_multipliers
+        if not isinstance(multipliers, list | tuple) or len(multipliers) != 7 or any(
+            isinstance(item, bool) or not isinstance(item, int) or item < 0
+            for item in multipliers
+        ):
+            raise RobustnessError(
+                "MonteCarloCostStress.cutoff_weekday_multipliers must list seven integer "
+                f"weights >= 0 for Monday..Sunday, got {multipliers!r}"
+            )
+        object.__setattr__(self, "cutoff_weekday_multipliers", tuple(multipliers))
+        if _server_date("valid_from", self.valid_from) > _server_date("valid_to", self.valid_to):
+            raise RobustnessError("MonteCarloCostStress.valid_from must not follow valid_to")
+        _canonical_text("source", self.source)
+        observed = _canonical_text("observed_at_utc", self.observed_at_utc)
+        try:
+            if not _UTC_INSTANT.match(observed):
+                raise ValueError(observed)
+            datetime.fromisoformat(observed[:-1])
+        except ValueError as exc:
+            raise RobustnessError(
+                "MonteCarloCostStress.observed_at_utc must be a YYYY-MM-DDTHH:MM:SSZ UTC "
+                f"instant, got {observed!r}"
+            ) from exc
+
+    def document(self) -> dict[str, object]:
+        """The declaration as canonical JSON-ready values (multipliers as a list)."""
+        values: dict[str, object] = {item.name: getattr(self, item.name) for item in fields(self)}
+        values["cutoff_weekday_multipliers"] = list(self.cutoff_weekday_multipliers)
+        return values
+
+
+def parse_cost_stress(raw: Mapping[object, object]) -> MonteCarloCostStress:
+    """Strict decoding: the version first, then the exact key set."""
+    names = {item.name for item in fields(MonteCarloCostStress)}
+    if "version" in raw and raw["version"] != MONTE_CARLO_COST_STRESS_VERSION:
+        raise RobustnessError(
+            f"MonteCarloConfig.cost_stress version {raw['version']!r} is not supported "
+            f"(only version {MONTE_CARLO_COST_STRESS_VERSION})"
+        )
+    missing = sorted(names - set(raw))
+    unknown = sorted(str(key) for key in set(raw) - names)
+    if missing or unknown:
+        raise RobustnessError(
+            "MonteCarloConfig.cost_stress must declare every value explicitly -- "
+            f"missing {missing!r}, unknown {unknown!r}"
+        )
+    return MonteCarloCostStress(**{name: raw[name] for name in names})
+
+
+@dataclass(frozen=True, slots=True)
+class CostFacts:
+    """The bound profile's facts used to convert points into account cash."""
+
+    profile_sha256: str
+    account_currency: str
+    symbol: str
+    symbol_suffix: str
+    trade_calc_mode: int
+    currency_profit: str
+    point: float
+    contract_size: float
+    clock_reference: str
+
+    def document(self) -> dict[str, object]:
+        return {item.name: getattr(self, item.name) for item in fields(self)}
+
+
+def cost_facts_from_profile(profile: object, *, profile_sha256: str) -> CostFacts:
+    """Read and check the captured facts a declared stress needs.
+
+    Refuses, with `CostCoverageError`, a missing fact, an unsupported calc
+    mode, or a profit currency different from the account currency. The facts
+    are current observations; they convert units, they never prove history.
+    """
+    for name in ("trade_calc_mode", "currency_profit"):
+        if getattr(profile, name, None) is None:
+            raise CostCoverageError(
+                f"the bound execution profile has no captured {name}; a declared cost "
+                "stress cannot convert spread points to account cash without it"
+            )
+    mode = profile.trade_calc_mode  # type: ignore[attr-defined]
+    if mode not in SUPPORTED_SPREAD_CALC_MODES:
+        raise CostCoverageError(
+            f"the bound profile's trade_calc_mode {mode!r} is not a supported linear calc "
+            f"mode {sorted(SUPPORTED_SPREAD_CALC_MODES)!r}; no fallback conversion is applied"
+        )
+    account = profile.currency  # type: ignore[attr-defined]
+    if profile.currency_profit != account:  # type: ignore[attr-defined]
+        raise CostCoverageError(
+            f"the bound profile's profit currency {profile.currency_profit!r} differs from "  # type: ignore[attr-defined]
+            f"the account currency {account!r}; no currency conversion is evidenced"
+        )
+    point = profile.point  # type: ignore[attr-defined]
+    contract = profile.contract_size  # type: ignore[attr-defined]
+    for name, value in (("point", point), ("contract_size", contract)):
+        if not _is_number(value) or not math.isfinite(value) or value <= 0.0:
+            raise CostCoverageError(f"the bound profile's {name} {value!r} is not usable")
+    try:
+        clock = profile.clock  # type: ignore[attr-defined]
+    except (AttributeError, ValueError) as exc:
+        raise CostCoverageError("the bound profile has no usable broker clock") from exc
+    return CostFacts(
+        profile_sha256=profile_sha256,
+        account_currency=account,
+        symbol=profile.symbol,  # type: ignore[attr-defined]
+        symbol_suffix=profile.symbol_suffix,  # type: ignore[attr-defined]
+        trade_calc_mode=mode,
+        currency_profit=profile.currency_profit,  # type: ignore[attr-defined]
+        point=float(point),
+        contract_size=float(contract),
+        clock_reference=clock.reference(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CostExposure:
+    """Per-trade, precomputed stress exposure, aligned with `net_pnl`.
+
+    `spread_cash_per_point` is `point x contract_size x volume`;
+    `charge_nights` the weighted cutoff crossings; `swap_lot_charge_nights`
+    `volume x charge_nights`. Computed once, never per simulation."""
+
+    facts: CostFacts
+    spread_cash_per_point: tuple[float, ...]
+    charge_nights: tuple[int, ...]
+    swap_lot_charge_nights: tuple[float, ...]
+
+    def document(self) -> dict[str, object]:
+        return {
+            "facts": self.facts.document(),
+            "spread_cash_per_point": list(self.spread_cash_per_point),
+            "charge_nights": list(self.charge_nights),
+            "swap_lot_charge_nights": list(self.swap_lot_charge_nights),
+        }
+
+
+def _server_time(value: object, clock: BrokerClock, label: str) -> datetime:
+    try:
+        local = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        local = None
+    if local is None or local.tzinfo is not None:
+        raise CostCoverageError(
+            f"trade {label} time {value!r} is not a naive broker-server time"
+        )
+    _check_clock(local, clock, f"trade {label} time")
+    return local
+
+
+def _check_clock(local: datetime, clock: BrokerClock, label: str) -> None:
+    try:
+        broker_local_to_utc(local, clock)
+    except ValueError as exc:
+        raise CostCoverageError(f"{label} {local.isoformat()}: {exc}") from exc
+
+
+def _charge_nights(
+    entry: datetime, exit_: datetime, stress: MonteCarloCostStress, clock: BrokerClock
+) -> int:
+    cutoff = time.fromisoformat(stress.rollover_cutoff)
+    total = 0
+    day = entry.date()
+    while day <= exit_.date():
+        instant = datetime.combine(day, cutoff)
+        if entry < instant <= exit_:
+            _check_clock(instant, clock, "rollover cutoff")
+            total += stress.cutoff_weekday_multipliers[day.weekday()]
+        day += timedelta(days=1)
+    return total
+
+
+def bind_cost_exposure(
+    trades: Sequence[object], stress: MonteCarloCostStress, facts: CostFacts
+) -> CostExposure:
+    """Bind one declared stress to the paired trades, fail-closed on coverage."""
+    if stress.account_currency != facts.account_currency:
+        raise CostCoverageError(
+            f"the declared account currency {stress.account_currency!r} differs from the "
+            f"bound profile's account currency {facts.account_currency!r}"
+        )
+    clock = BrokerClock.from_reference(facts.clock_reference)
+    first = date.fromisoformat(stress.valid_from)
+    last = date.fromisoformat(stress.valid_to)
+    symbols = {facts.symbol, facts.symbol + facts.symbol_suffix}
+    spread: list[float] = []
+    nights: list[int] = []
+    lot_nights: list[float] = []
+    for trade in trades:
+        if trade.symbol not in symbols:  # type: ignore[attr-defined]
+            raise CostCoverageError(
+                f"trade symbol {trade.symbol!r} is not the bound profile's symbol"  # type: ignore[attr-defined]
+            )
+        volume = trade.volume  # type: ignore[attr-defined]
+        if not _is_number(volume) or not math.isfinite(volume) or volume <= 0.0:
+            raise CostCoverageError(f"trade volume {volume!r} is not a positive finite lot")
+        entry = _server_time(trade.entry_time, clock, "entry")  # type: ignore[attr-defined]
+        exit_ = _server_time(trade.exit_time, clock, "exit")  # type: ignore[attr-defined]
+        if entry.date() < first or exit_.date() > last:
+            raise CostCoverageError(
+                f"trade {entry.isoformat()} -> {exit_.isoformat()} lies outside the declared "
+                f"valid period {stress.valid_from} .. {stress.valid_to}"
+            )
+        weighted = _charge_nights(entry, exit_, stress, clock)
+        spread.append(facts.point * facts.contract_size * float(volume))
+        nights.append(weighted)
+        lot_nights.append(float(volume) * weighted)
+    return CostExposure(
+        facts=facts,
+        spread_cash_per_point=tuple(spread),
+        charge_nights=tuple(nights),
+        swap_lot_charge_nights=tuple(lot_nights),
+    )

@@ -34,6 +34,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
+from rtb.robustness.costs import MonteCarloCostStress, parse_cost_stress
 from rtb.robustness.errors import RobustnessError
 
 __all__ = [
@@ -253,6 +254,28 @@ def _validate_policy_consistency(config: MonteCarloConfig) -> None:
             )
 
 
+def _validate_cost_stress_order(config: MonteCarloConfig) -> None:
+    """A declared cost stress is drawn per trade in the `cost` step, so that
+    step must exist and run while every slot still holds its own trade: before
+    `reorder` and `bootstrap`. A preceding `dropout` keeps trade order and its
+    mask zeroes a dropped trade's cost. Never silently reordered."""
+    if config.cost_stress is None:
+        return
+    methods = config.methods
+    if "cost" not in methods:
+        raise RobustnessError(
+            "MonteCarloConfig.cost_stress is declared but methods has no 'cost' step; "
+            "a declared stress is never silently skipped"
+        )
+    position = methods.index("cost")
+    misplaced = [m for m in ("reorder", "bootstrap") if m in methods[:position]]
+    if misplaced:
+        raise RobustnessError(
+            f"MonteCarloConfig.cost_stress requires the 'cost' step before {misplaced!r}: "
+            "per-trade costs must stay with their own trades"
+        )
+
+
 def _require_finite_number(name: str, value: object) -> float:
     if not _is_numeric(value) or not math.isfinite(value):
         raise RobustnessError(
@@ -374,8 +397,20 @@ class MonteCarloConfig:
     # absent value is omitted from every canonical serialization so legacy
     # pins, provenance and mission digests stay byte-identical.
     risk_policy: MonteCarloRiskPolicy | None = None
+    # Optional declared additional adverse cost (T3b, `rtb.robustness.costs`).
+    # Absent is omitted from every canonical serialization, like risk_policy.
+    cost_stress: MonteCarloCostStress | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.cost_stress, Mapping):
+            object.__setattr__(self, "cost_stress", parse_cost_stress(self.cost_stress))
+        elif self.cost_stress is not None and not isinstance(
+            self.cost_stress, MonteCarloCostStress
+        ):
+            raise RobustnessError(
+                "MonteCarloConfig.cost_stress must be a mapping, a MonteCarloCostStress "
+                f"or None, got {self.cost_stress!r}"
+            )
         if isinstance(self.risk_policy, Mapping):
             object.__setattr__(self, "risk_policy", _parse_risk_policy(self.risk_policy))
         elif self.risk_policy is not None and not isinstance(
@@ -387,3 +422,4 @@ class MonteCarloConfig:
             )
         _validate(self)
         _validate_policy_consistency(self)
+        _validate_cost_stress_order(self)

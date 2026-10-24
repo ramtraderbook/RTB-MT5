@@ -675,6 +675,10 @@ class MonteCarloView:
     # True when the campaign pinned a declared risk policy: the policy rows
     # decide and the observed-versus-p90 reading is context only.
     policy_declared: bool = False
+    # The stored result's declared cost-stress record (T3b), copied verbatim:
+    # declaration, bound instrument facts, coverage and limitations. None for a
+    # run with no declared stress. Never recomputed here.
+    cost_stress: dict[str, object] | None = None
 
     @property
     def expectancy_crosses_zero(self) -> bool:
@@ -952,6 +956,7 @@ def _monte_carlo_view(
         ruin_threshold_pct=_float(getattr(config, "ruin_threshold_pct", None)) or 0.0,
         criteria=criteria,
         policy_declared=policy_declared,
+        cost_stress=getattr(result, "cost_stress", None),
     )
 
 

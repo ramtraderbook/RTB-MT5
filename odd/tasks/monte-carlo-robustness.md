@@ -151,7 +151,7 @@ Use the installed Python interpreter with pytest, disabled bytecode/cache and ex
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
 | T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
-| T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Approved L46; implement declared sourced costs through input/engine/gate/retained reports; Risk1/3 | pending |
+| T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | pending |
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Pending: validate before writes, obtain missing data then create; preserve history | pending |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
@@ -370,13 +370,11 @@ Approves correction now: robustness/input.py, campaign/montecarlo_gate.py, drive
 
 ### L34 ? T2b implementation, 2026-10-23
 
-PI task_fd3da72cb0ec/ctx_6ec595f687bb, S3/S6: root SELECT-only admission helper wired into creation, mission, doctor, job admission and driver before writes. Closed-campaign refusals preserved. Same-backtest opening feeds fresh/reload/gate; invalid/missing/conflicting capital refuses, legacy unchanged.
-RED:admission4,driver2,MCP1,capital9,conflict1. GREEN:closure551/exit0,consumers674/exit0,production-path57;7live tests deselected/not run. Policy/input/gate135pass. Baseline711a62a4 probe identical; ruff/diff clean. Initial21failures masked by wrapper exit0 were corrected. Approved obsolete helper draft removed after relocation. Scratch:%TEMP%/t2b-9Msn. Driver-front live fixture still uses legacy config; no live proof claimed.
+PI task_fd3da72cb0ec/ctx_6ec595f687bb: SELECT-only strict admission before writes; closed/authorized history preserved. Same-backtest opening bound through fresh/reload/gate, invalid/missing/conflicting refuses. RED admission4/driver2/MCP1/capital9/conflict1; GREEN closure551,consumers674,production57,policy/input/gate135;7live excluded. Baseline711a62a4 identical,ruff/diff clean. Initial21 failures masked by wrapper exit0 corrected. Scratch t2b-9Msn retained; live driver-front fixture remains legacy. Commit79ef1db6, independent L35.
 
 ### L35 ? Independent verification, 2026-10-23
 
-mc_t2a_verify:203pass/3live-deselected/exit0/75.75s; actual API-layering checks in test_permissions.py:2pass/112deselected/2.76s. No blockers. Native parser->ingest->fresh MC->gate->reload->recall parity, missing/invalid/conflicting evidence and same-backtest binding passed. Rejected preparation leaves DB hashes/dispatch unchanged; authorized legacy mission replay, codec and recall match711a62a4.
-Parent:previously failing production test1pass/exit0/4.25s; layering2pass/exit0/1.98s. Scratch:%TEMP%/rtb-t2b-verify-6fggifmo (snapshots/admission/native/parity-refusal/malformed-pin proof JSON),mc-t2b-parent-5bd31645c29845f9bce4bb0c65f70d5a,mc-t2b-layering-584cf0c731d542c6b08ca01b2bce3fd4; retained. PI retained; none reclaimable. Risk1/3; RDD OFF, assessment unassessable/high (inventory), no review approval. Form/T3/browser/live/timing remain pending. Rollback: this admission/capital source, fixtures/tests and associated docs; no migration/data rollback. One coherent unit keeps strict admission and the native evidence needed by admitted pipelines together.
+mc_t2a_verify:203pass/3live-deselected/75.75s; layering2pass/112deselected/2.76s. Native parse->ingest->MC->gate->reload->recall and capital refusals passed, DB/dispatch unchanged; authorized legacy/codecs/recall equal711a62a4. Parent production1pass4.25s,layering2pass1.98s; all exit0, no blockers. Scratch retained:rtb-t2b-verify-6fggifmo,mc-t2b-parent-5bd31645c29845f9bce4bb0c65f70d5a,mc-t2b-layering-584cf0c731d542c6b08ca01b2bce3fd4. Risk1/3; RDDOFF, assessmentunassessable/high, no reviewapproval. Rollback admission/capital sources+tests/docs, no migrations. UI/T3/browser/live/timing pending then.
 
 ### L36 ? Backend commit and form mapping, 2026-10-23
 
@@ -389,7 +387,7 @@ Independent mc_t41_verify:52frontend/153backend plus actual-metadata DOM->API pr
 
 ### L38 — Cost-evidence readiness, 2026-10-23
 
-Exact PI maps task_db4d740fd899/ctx_a90040a5c520 and task_f9a267dfe8ab/ctx_8b7054acf339 completed at a3a2a4ca; retained/ACKed, no source edits. Parent profile_probe.py:579-595 confirmed missing profit currency/calculation/swap modes. Proposed native facts plus sourced RUN declarations; no capture or operational values. Linear conversion needs supported calc mode and currency evidence; reopening swap may be in prices. Triple-swap weekday is not cutoff; server-date checks miss same-date rollover. Current facts are not historical evidence. [MQL5 properties](https://www.mql5.com/en/docs/constants/environment_state/marketinfoconstants), [OrderCalcProfit](https://www.mql5.com/en/docs/trading/ordercalcprofit). Mandatory/optional choice was pending, resolved L39.
+Read-only PI task_db4d740fd899/ctx_a90040a5c520 and task_f9a267dfe8ab/ctx_8b7054acf339 completed at a3a2a4ca; retained/ACKed. Missing native facts confirmed in profile_probe.py:579-595. Current properties are not historical evidence; same currency alone cannot establish conversion, weekday is not cutoff, and date crossing misses rollover. MQL5 marketinfoconstants/OrderCalcProfit references in evidence map. Mandatory choice resolved L39; later model correction L45.
 
 ### L39 — Require costs and resume after obtaining evidence, 2026-10-23
 
@@ -399,15 +397,15 @@ User (verbatim):
 
 Select option1: mandatory validated instrument cost stress for new RUNs. Missing/unsupported required evidence pauses preparation until data is obtained and validated; this is not strategy rejection or cancellation. Revalidate and freeze before evaluation, preserving historical results and authorized in-flight work. No generic/default ranges, silent bypass, live/broker access or automatic external research authorization added.
 
-T3a is a bounded prerequisite: optional native trade_calc_mode/currency_profit/swap_mode/swap_rollover3days evidence, omitted when absent to preserve old canonical bytes. Reuse profile/provenance validation and existing capture; no extra simulation/tester calls, no historical rewrites, no current-property-as-historical-conversion claim. Source surfaces: tester/profile.py, profile_probe.py, professional_profile.py, storage/profile_authority.py; relevant profile/capture tests and existing docs. Parent owns git; exact PI writes, observed RED/GREEN then independent contract verification. Mandatory preparation/engine/report binding follows; do not claim it works from T3a alone. Prior redundant planning/history condensed; user quotes preserved.
+T3a adds optional observed calc/profit-currency/swap-mode/rollover-weekday facts without changing absent canonical identities. Reuse native capture/provenance; no extra calls or historical inference. Exact PI source/tests/docs; parent git and independent proof. Full readiness/stress/report follows, not implied by T3a.
 
 ### L40 — Receipt consumer boundary, 2026-10-23
 
-PI task_bc2da9342c5e/ctx_b1d7381d3c48 asked msg_ec2e098eeb2b (amended msg_2a8dd995fcb8): strict execution_receipt_snapshot.py:92-98 refuses new profile facts. Parent confirmed the consumer and existing test_professional_receipts.py; initial test_execution_receipt_snapshot.py was absent. Choices approve-receipt-surface/defer-and-record-gap awaited user, resolved L42. Five-file draft295+/10-, writer closure280pass/exit0 only; receipt regression and independent proof pending. Scratch:/tmp/t3a-EmeC retained. Risk1/3; no live work.
+PI task_bc2da9342c5e/ctx_b1d7381d3c48 asked msg_ec2e098eeb2b, amended msg_2a8dd995fcb8: strict receipt validator refused new facts. Correct test is existing test_professional_receipts.py, not absent test_execution_receipt_snapshot.py. Parent confirmed; approval L42. Draft closure280pass only; final proof L43. Scratch /tmp/t3a-EmeC retained.
 
 ### L41 - T3a native facts, 2026-10-24
 
-PI task_bc2da9342c5e: optional observed trade_calc_mode/currency_profit/swap_mode/swap_rollover3days in profile/probe/authority; unsupported or empty values stay missing, declared/corrected refused. RED 24 (+worker on base); closure 280 passed; absent-fact probe identical vs 8afff0a8. Receipt surface pending (L40).
+Initial T3a optional-facts delivery: RED24 plus worker baseline probe; closure280pass, absent identities equal8afff0a8. Receipt addition awaited L42; complete proof L43.
 
 ### L42 — Approve receipt compatibility scope, 2026-10-24
 
@@ -439,3 +437,9 @@ si
 
 Approves the preceding proposal: variable additional swap per lot/charge-night, specific to asset/broker, sourced ranges/calendar before RUN, no defaults or double charge; not exact historical reconstruction. No numeric ranges or live access selected.
 T3b: declared versioned cost contract through configuration, input identity, aligned simulation, gate/reload and retained report context; absent legacy field stays byte-compatible. T3c adds mandatory new/never-started admission before writes after T3b proof. Parent owns git/task log; exact PI owns bounded behavior/tests/docs. Forecast roughly800-1200 authored lines, one coherent high-risk unit under approved feature-branch-chain (heuristic, not a hard cap). Offline deterministic RED/GREEN and public-interface differential checks, then independent verifier; no extra tester calls. Mandatory admission/full UI/runtime proof must not be claimed from T3b alone.
+
+### L47 - T3b implementation dispatch, 2026-10-24
+
+Exact PI task_be9a71f15da5/ctx_905f3cb62429 succeeded at baseline61492d06; retained/ACKed.20 writer paths approved; parent taskdoc separate. RED84fail/15pass used partial costs scaffold/input; pristine collection error is NOT behavioral RED (limitation). GREEN99new,closure592pass/168.8s; consumers512pass/3live-excluded195.6s. Initial closure2fail/591pass nullable-shape fixtures corrected. Ruff/diff clean.
+Independent mc_t2a_verify:592pass/175.29s; native report->ingest->MC->gate->reload->recall->report CLI passed. Same-date cutoff: original -5.06,extra0.50,P10 -5.56,capital10000 unchanged. Clock gap/fold, malformed HTTP422 and mismatched profile exposure refuse without writes; valid config201; skipped slotszero and three sampling orders adverse-only; HTML sourceescaped. Absent bytes/hashes/mission/gate/state/reports equal61492d06 (bootstrap timestamps only normalized). No blockers. Parent99pass/exit0/5.30s.
+Synthetic writer500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125s20.1MiB,stress .160-.164s23MiB; NOT whole-stage proof. Scratch retained:gpI33FJ4/t3b-impl,rtb-t3b-verify-xxk3zqft,mc-t3b-parent-86ea07df9fc847d8bb5f63fa21da7717. Risk1/3,RDDOFF; nativeassessunassessable/high. About1570lines, mostlytests; coherent unit exceeds forecast without artificial split. Rollback optional cost contract+engine/bindings/report adapters/tests/docs; no historical rewrite. T3c/T4/fullruntime pending.

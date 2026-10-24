@@ -126,7 +126,13 @@ def campaign_creation_schema() -> dict[str, object]:
         item
         for item in descriptors
         if item["path"]
-        not in {"robustness_config.monte_carlo.seed", "robustness_config.monte_carlo.risk_policy"}
+        not in {
+            "robustness_config.monte_carlo.seed",
+            "robustness_config.monte_carlo.risk_policy",
+            # T3b: the cost-stress declaration is accepted by the API, but its
+            # guided form controls are separate tracked work (T3c/T4).
+            "robustness_config.monte_carlo.cost_stress",
+        }
     ]
     descriptors += _risk_policy_fields()
     descriptors += _dataclass_fields(

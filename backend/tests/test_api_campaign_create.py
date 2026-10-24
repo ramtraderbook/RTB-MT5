@@ -258,8 +258,10 @@ def _professional_profile_values(
 # refuses; growing it means a dataclass genuinely gained a `| None` field,
 # and the sweep below follows either way without being re-listed by hand.
 # `risk_policy`: an explicit null is "no declared policy", the legacy criterion.
+# `cost_stress` (T3b): an explicit null is "no declared cost stress"; making a
+# declaration mandatory for new campaigns is T3c's admission, not this sweep's.
 _GENUINELY_NULLABLE_FIELDS = frozenset(
-    {"min_value", "max_value", "seed", "risk_of_ruin_ceiling", "risk_policy"}
+    {"min_value", "max_value", "seed", "risk_of_ruin_ceiling", "risk_policy", "cost_stress"}
 )
 
 # Every request model reachable from a `robustness_config` body, each with

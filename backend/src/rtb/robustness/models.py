@@ -175,8 +175,18 @@ class MonteCarloResult:
     expectancy_ci_mid: float
     expectancy_ci_high: float
     prob_end_negative: float
+    # Present exactly when a cost stress was declared (T3b): the declaration,
+    # bound instrument facts, coverage and model limitations. Omitted from
+    # `to_dict()` when absent, so legacy persisted results keep their bytes.
+    cost_stress: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
+        document = self._aggregates()
+        if self.cost_stress is not None:
+            document["cost_stress"] = self.cost_stress
+        return document
+
+    def _aggregates(self) -> dict[str, object]:
         return {
             "n_simulations": self.n_simulations,
             "seed": self.seed,

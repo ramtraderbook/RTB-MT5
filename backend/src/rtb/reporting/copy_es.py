@@ -1559,6 +1559,59 @@ COPY: dict[str, object] = {
 }
 
 
+MONTE_CARLO_COST_COPY: dict[str, str] = {
+    # Used ONLY when the stored result carries a declared cost stress, so every
+    # page without one keeps its bytes unchanged.
+    "sec_mc_cost": "Estrés de costos declarado",
+    "sec_mc_cost_note": (
+        "Costo adverso ADICIONAL declarado por la campaña y restado a cada operación "
+        "antes de reordenar y remuestrear. El swap histórico del tester se conserva en "
+        "el resultado neto original y no se modifica. Es una aproximación económica: "
+        "no reconstruye el spread ni el swap históricos y no ejecuta pruebas "
+        "adicionales en MT5."
+    ),
+    "mc_cost_source": "Fuente",
+    "mc_cost_observed": "Observado (UTC)",
+    "mc_cost_valid": "Vigencia (fechas del servidor)",
+    "mc_cost_currency": "Moneda de la cuenta",
+    "mc_cost_spread": "Puntos de spread adicionales por operación (mín.–máx.)",
+    "mc_cost_swap": "Swap adicional por lote y noche de cargo (mín.–máx.)",
+    "mc_cost_cutoff": "Corte de rollover (hora del servidor)",
+    "mc_cost_multipliers": "Multiplicadores por día del corte (lunes a domingo)",
+    "mc_cost_trades": "Operaciones cubiertas",
+    "mc_cost_charged": "Operaciones con noches de cargo",
+    "mc_cost_nights": "Noches de cargo ponderadas",
+    "mc_cost_lot_nights": "Lotes × noches de cargo",
+    "mc_cost_calc_mode": "Modo de cálculo del símbolo (observación actual)",
+    "mc_cost_profit_currency": "Moneda de beneficio (observación actual)",
+    "mc_cost_profile": "Perfil de ejecución vinculado",
+    "mc_cost_limitations": "Límites del modelo",
+    "mc_cost_lim_historical_swap_kept_in_net_pnl": (
+        "El swap histórico queda dentro del resultado neto original."
+    ),
+    "mc_cost_lim_additional_adverse_cost_only": (
+        "Solo se resta costo adicional: nunca mejora ni acredita una operación."
+    ),
+    "mc_cost_lim_spread_charged_once_per_trade": (
+        "El spread adicional se cobra una vez por operación."
+    ),
+    "mc_cost_lim_cutoff_in_broker_server_time": (
+        "El corte se evalúa en la hora del servidor del bróker."
+    ),
+    "mc_cost_lim_broker_holidays_and_exceptions_not_modelled": (
+        "No se modelan feriados ni excepciones del bróker más allá del calendario declarado."
+    ),
+    "mc_cost_lim_current_instrument_facts_not_historical": (
+        "Los datos del símbolo son observaciones actuales: convierten unidades, no prueban "
+        "el historial."
+    ),
+    "mc_cost_lim_not_a_historical_reconstruction": (
+        "No es una reconstrucción del historial de spread ni de swap."
+    ),
+    "mc_cost_lim_no_additional_tester_runs": "No ejecuta pruebas adicionales en el tester.",
+}
+
+
 MONTE_CARLO_POLICY_COPY: dict[str, str] = {
     # Merged into a Monte Carlo page's copy ONLY when the campaign pinned a
     # declared risk policy, so every legacy page keeps embedding COPY unchanged.
