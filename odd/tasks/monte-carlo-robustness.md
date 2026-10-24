@@ -121,23 +121,11 @@ Historical base f17e06c1: gate's observed-DD<=P90 rule and ignored ruin ceiling 
 - [SQX methods](https://strategyquant.com/doc/monte-carlo-tests/) distinguish trade manipulation from retests; [selection research](https://scholarworks.wmich.edu/math_pubs/40/) motivates separate overfitting checks.
 Screenshots show 1000 simulations, Exact reorder/10% skip, separate OHLC retests/slippage4-7/spread30-55. Units/full-sample/stagnation/truncated settings are not established; do not transplant values or monetary-profit/percentage-DD comparisons.
 
-### Verification required for future implementation
+### Verification
 
-Use RED -> GREEN -> REFACTOR for deterministic behavior changes. Keep regression tests and explanatory docs with each behavior unit. This was the original planning checklist; completed implementation proof and remaining gaps are recorded in the Log.
+For deterministic changes, observe behavioral RED before source edits, then GREEN. Test adverse-cost monotonicity, effective limits, conversion/sign/no-double-charge, explicit missing evidence, paired sampling/omission invariants, source/result/UI parity, pre-OOS isolation and deterministic historical replay. Older GET/recall must not simulate or rewrite evidence. Preserve failed/skipped/pending proof in each Log entry.
 
-| Check | Required observation |
-| --- | --- |
-| Adverse-cost monotonicity | Same outcomes/draws/policy: more adverse cash cost cannot change FAIL into PASS |
-| Effective limits | Configured ceiling/budget is enforced or rejected as unsupported; omitted settings follow documented policy; engine/driver/report agree |
-| Cost accounting | No double charging; correct units, currency, volume, direction and signs; positive/negative/zero/missing swap distinguished |
-| Missing evidence | Required missing metadata cannot quietly become zero or complete stress coverage |
-| Sampling invariants | Fixed seed/input/config repeats; trade attributes stay aligned; omitted trades do not dilute expectancy or falsely break losing streaks |
-| Metrics and UI | Tail direction, percent DD basis, per-simulation ratios, insolvency/undefined values, old missing fields and persisted verdict match across reports |
-| Holdout/history | Pre-OOS inputs only; no mutations to old evaluations; resume/GET does not run a new simulation |
-| Performance | Same environment/input sizes/simulation count; compare engine and full stage, including integrity check, against D4; zero added tester calls |
-| Isolation | Tests use external scratch/isolated DB and report directories; no active research DB, running pipeline, or other worktree is modified |
-
-Use the installed Python interpreter with pytest, disabled bytecode/cache and external scratch; no provisioning or live markers. Focused backend suites cover robustness input/engine/config, gate/report agreement, persistence/recall and affected APIs; exact observed commands/results are in each unit's Log entry. Frontend: focused Vitest then applicable full suite. Browser: playwright.final-results.config.ts only with isolated RTB_FINAL_RESULTS_BASE_URL and external RTB_FINAL_RESULTS_EVIDENCE_DIR. Compare touched legacy behavior against baseline in external scratch; committed tests must not read git history. Persisted-format/consumed-contract changes require independent verification. Failed, skipped, unavailable and pending proof stay explicit.
+Use installed pytest with -B, no cache, external scratch and no live markers. Run affected public interfaces plus legacy differentials against isolated baseline; committed tests never read git history. Consumed-contract/persisted-format changes require independent verification. Frontend uses focused Vitest plus its applicable suite; browser uses playwright.final-results.config.ts with isolated RTB_FINAL_RESULTS_BASE_URL and external RTB_FINAL_RESULTS_EVIDENCE_DIR. Measure engine AND complete stage including integrity checks, with identical input/count/environment, zero added tester calls; D4 remains open. No active DB/service/worktree mutation or scratch cleanup.
 
 ## Tasks
 
@@ -151,8 +139,8 @@ Use the installed Python interpreter with pytest, disabled bytecode/cache and ex
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
 | T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
-| T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | pending |
-| T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Pending: validate before writes, obtain missing data then create; preserve history | pending |
+| T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | cfed723c |
+| T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Mapped L48; implement pre-write declaration/profile validation; preserve history | pending |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
@@ -443,3 +431,9 @@ T3b: declared versioned cost contract through configuration, input identity, ali
 Exact PI task_be9a71f15da5/ctx_905f3cb62429 succeeded at baseline61492d06; retained/ACKed.20 writer paths approved; parent taskdoc separate. RED84fail/15pass used partial costs scaffold/input; pristine collection error is NOT behavioral RED (limitation). GREEN99new,closure592pass/168.8s; consumers512pass/3live-excluded195.6s. Initial closure2fail/591pass nullable-shape fixtures corrected. Ruff/diff clean.
 Independent mc_t2a_verify:592pass/175.29s; native report->ingest->MC->gate->reload->recall->report CLI passed. Same-date cutoff: original -5.06,extra0.50,P10 -5.56,capital10000 unchanged. Clock gap/fold, malformed HTTP422 and mismatched profile exposure refuse without writes; valid config201; skipped slotszero and three sampling orders adverse-only; HTML sourceescaped. Absent bytes/hashes/mission/gate/state/reports equal61492d06 (bootstrap timestamps only normalized). No blockers. Parent99pass/exit0/5.30s.
 Synthetic writer500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125s20.1MiB,stress .160-.164s23MiB; NOT whole-stage proof. Scratch retained:gpI33FJ4/t3b-impl,rtb-t3b-verify-xxk3zqft,mc-t3b-parent-86ea07df9fc847d8bb5f63fa21da7717. Risk1/3,RDDOFF; nativeassessunassessable/high. About1570lines, mostlytests; coherent unit exceeds forecast without artificial split. Rollback optional cost contract+engine/bindings/report adapters/tests/docs; no historical rewrite. T3c/T4/fullruntime pending.
+
+### L48 - Bound mandatory cost admission, 2026-10-24
+
+T3b committed cfed723caeca1fd312cd078e298ebea1c562f781 (21 files,1583+/51-). Exact PI read-only task_83cf70c20a31/ctx_64fe4ca5dda5 settled, retained and acknowledged. Parent confirmed campaign_scope.py:36-41 UTC MC interval and exact fixture paths. No new business decision.
+T3c reuses policy_admission SELECT-only declarations/history: require risk AND costs before new/never-started creation, mission, doctor capture, job dispatch or first driver pin. Then validate the selected immutable profile's supported facts/currency and broker-clock period coverage before campaign writes; profile-only preparation remains usable. A saved pin alone never authorizes legacy execution; genuine authorized history/replay remains unchanged. Bind-time uncovered exits still refuse coverage, not reject a strategy.
+Exact PI owns narrow source/tests/CLAUDE.md/BACKTESTING.md; parent owns this document/git. Shared cost_stress_fixtures.py is TEST ONLY, never an operational default. True behavioral RED precedes implementation, then affected public-entrypoint/legacy differential and required T3b closure, independent Risk1/3 verifier and parent rerun. Forecast600-1000 authored lines under approved feature-branch-chain; no forced split, new runtime service, live RUN or install. T4/static context/full-runtime checks remain pending.
