@@ -128,7 +128,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | 98fb5e85 |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
-| T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | commit pending |
+| T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 
 Authority comes from L6 and later user decisions, not checkboxes. Sequential exact-PI deliveries; parent owns git, narrow surfaces and independent checks. L22 authorizes feature-branch-chain local work-unit commits despite the advisory400-line heuristic; main/push/PR/merge/deployment remain outside scope.
@@ -479,7 +479,7 @@ Independent403 backend/186 frontend pass3 existing skips;41x17 arithmetic, bound
 
 ### L59 - Hold narrow recall correction scope, 2026-10-24
 
-Exact PI task_0001273c7159/ctx_1537617c9757 asks msg_22d071cbb622: add only backend/src/rtb/reporting/recall.py persisted-null guard before result construction (~5 lines), plus already-allowed tests/docs. Model None is legitimate in replace/engine paths; JSON boundary must distinguish present null from omitted key. Parent verified. Choices approve/decline; awaiting user, no new source authority. Delivery_b4cc06d63093 retained unACKed until answered. One correction/recheck budget unchanged.
+PI task_0001273c7159/ctx_1537617c9757 asked msg_22d071cbb622 for only recall.py's persisted-null guard plus allowed tests/docs. Parent confirmed model None is legitimate internally. Closed approve/decline choice resolved L60; one correction/recheck budget unchanged.
 
 ### L60 - Authorize narrow recall guard, 2026-10-24
 
@@ -491,4 +491,4 @@ Approve only L59 recall.py block plus allowed tests/docs. Reply msg_0eaf6e8ae651
 
 ### L61 - Close T4.2 correction and local verification, 2026-10-24
 
-PI correction settled/retained/ACKed: JSON-boundary null refusal, model/engine unchanged. RED2fail1pass;GREEN3pass;closure285pass. Independent blocker-only recheck69pass/25.50s: CLI4/noMCpage, unchanged logical DB, omitted bytes/internal None preserved. Parent same69pass/24.68s. Scratch rtb-t42-recheck-sf0_za0j and mc-t42-parent-bf4ba0d550b349eb980ca7645ead2e39 retained;full evidence memory13158. Both-page screenshots inspected. Risk1/3,RDDOFF. Coherent distribution/retention/UI/tests/docs work unit under feature-branch-chain; rollback that additive unit, not prior admission/cost work. No deployment/publish. Guided costs and whole-pipeline budget remain pending;commit pending.
+PI correction settled/retained/ACKed: JSON-boundary null refusal, model/engine unchanged. RED2fail1pass;GREEN3pass;closure285pass. Independent blocker-only recheck69pass/25.50s: CLI4/noMCpage, unchanged logical DB, omitted bytes/internal None preserved. Parent same69pass/24.68s. Scratch rtb-t42-recheck-sf0_za0j and mc-t42-parent-bf4ba0d550b349eb980ca7645ead2e39 retained;full evidence memory13158. Both-page screenshots inspected. Risk1/3,RDDOFF;assessment unassessable/high due to pre-existing untracked scratch, no lifecycle started. Coherent distribution/retention/UI/tests/docs unit af750719:27files2017+/34-, feature-branch-chain; rollback that additive unit, not prior admission/cost work. No deployment/publish. Guided costs and whole-pipeline budget remain pending.
