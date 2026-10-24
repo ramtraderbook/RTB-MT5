@@ -1552,12 +1552,14 @@ unchanged.
   service was untouched. No new RUN, historical recalculation or broker access.
   Legacy results without retained distributions correctly show "Distribución no
   registrada", not invented values. See the task document L68 for evidence.
-- **Audit follow-up (T8, independently verified locally; integration and activation pending):**
+- **Audit follow-up (T8, independently verified, merged, pushed and active locally):**
   ruin wording, retained account currency, capital provenance and the dossier rule now
   describe what was actually applied, with no engine, stored-value, schema or verdict
   change. Differential probes against 66883dac on identical synthetic inputs changed only
   those labels; engine `result_json`, report payloads/sidecar source and logical database
-  hashes stayed identical. See the task document T8 log entry for commands and results.
+  hashes stayed identical. T9 activated the API and refreshed only the saved index;
+  independent live desktop/mobile checks preserved the database and all 2,595 other report
+  files. Historical distributions remain explicitly unrecorded. See task log L75.
 - **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 

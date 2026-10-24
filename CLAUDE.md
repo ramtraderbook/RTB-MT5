@@ -133,7 +133,7 @@ with the frozen risk policy and retained costs; older results read "not recorded
 T4.4 (verified, merged; active locally) labels that retained cost record in the
 index and final-results with the Monte Carlo page's Spanish copy (units, Monday..Sunday
 multipliers, explained limitation codes); unknown fields/codes stay visible as unlabelled.
-T8 (independently verified locally; integration and activation pending) corrects audit-identified
+T8 (independently verified, merged, pushed and active locally) corrects audit-identified
 presentation only: final-results states whether the frozen policy applied, disabled or
 lacks a ruin limit (unknown when no valid record; a partial or mistyped declaration is not
 valid evidence, although the storage projection labels it declared); Monte Carlo amounts use the result's
