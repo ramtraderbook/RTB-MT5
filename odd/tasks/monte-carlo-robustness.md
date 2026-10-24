@@ -1,5 +1,5 @@
 # Monte Carlo robustness: bounded design and delivery log
-Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implementation authorized on 2026-10-23 through the exact PI session; pending policy decisions must not be guessed.
+Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implementation and isolated checks complete through exact PI; integration and operational values remain pending.
 Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L62 authorizes final commit/push/merge after checks, subject to explicit remote-channel authority.
 Verification: structural readback for this document; future implementation uses existing pytest, Vitest, and isolated Playwright checks plus a measured runtime comparison.
 
@@ -125,19 +125,19 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | --- | --- | --- | --- | --- |
 | T0 Isolated design | S5 | Inline passive doc | Complete, structural readback | 04d55af1 |
 | T1 Readiness map | S1-S6 | Exact PI read-only + parent | Core maps complete; subsequent unit surfaces reconciled before dispatch | — |
-| T2 Policy/preparation | S3/S6 | Exact PI writer | Risk admission/form and cost preparation verified; guided cost entry pending | See T2a-T2c/T3c |
+| T2 Policy/preparation | S3/S6 | Exact PI writer | Risk and cost preparation/forms verified | See T2a-T2c/T3c |
 | T2a Declared gate/recall | S3/S4/S6 | Exact PI writer | Verified including native-capital correction L35; legacy preserved | 6011d1ac + T2b |
 | T2b Admission/native capital | S6 | Exact PI writer after T2a | Verified L34-L35; new/never-started policy required, authorized history preserved | 79ef1db6 |
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
-| T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
+| T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3; readiness completed by T3c | 5d7ba253 |
 | T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | cfed723c |
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | 98fb5e85 |
-| T4 Reports/evidence | S4 | Exact PI writer | T4.1/T4.2 verified; guided costs/readability follow T4.3 | — |
-| T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
+| T4 Reports/evidence | S4 | Exact PI writer | T4.1-T4.4 verified locally | — |
+| T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Verified; exact-backtest units; browser/whole-drive proof L61/L66 | 41a9ebb7 |
 | T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
 | T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified; parent40pass/36.48s; L64 | a6b77324 |
-| T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | pending commit |
+| T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | 12fa2131 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 | T6 Integration/delivery | S5/S7 | Parent | Authorized L62; remote channel and clean integration pending | pending |
 
@@ -518,3 +518,7 @@ PI task_76997691b759/ctx_b22ba97ba1a8 settled/retained. RED backend3/frontend6 f
 ### L65 - Verify readable retained costs, 2026-10-24
 
 T4.4 exact PI settled/retained. RED2 backend/5 frontend failures; GREEN39 backend/87 frontend; related195, full1256+7 existing skips. Parent87/2.65s. Both browser routes1280/390: labels/units/escaping, no errors/overflow. Differential API/index rows/sidecars identical; copy adds39 keys only. Evidence t44-browser-juBE/evidence-lPPq retained. Rollback display/copy/tests only; Risk:none (existing copy keys/helpers unchanged). RDDOFF. T5: add actual whole-drive reporting/persistence/OOS-order proof and baseline timing using isolated fixtures; no live MT5.
+
+### L66 - Close isolated integration checks, 2026-10-24
+
+T5 PI task_18ab6cdc2b5d/ctx_c08f23acaa02 settled/retained. Tests/docs only; closure552pass/3live excluded. Independent2pass, baseline1expectedfail/1pass; parent2pass/5.11s. Real frozen-policy evaluator, pre-OOS isolation, reload/recall/API/report parity and unchanged logical DB proven. At1000sims/40trades:stage22.752->32.198ms,drive~1.06s,peak4.18->4.19MiB,12tester calls both. Synthetic, not representative/D4 approval. Evidence memory13178; all scratch retained. Prior Risk1/3 independently checked; no blocker. Remote channel, production serving and RUN-specific values remain pending.

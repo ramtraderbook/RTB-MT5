@@ -2,13 +2,14 @@
 
 Guidance for Claude Code sessions working in this repository.
 
-## Monte Carlo improvements (partial implementation)
+## Monte Carlo improvements (locally verified; integration pending)
 
 The single specification is [Monte Carlo robustness](odd/tasks/monte-carlo-robustness.md).
 Implementation is isolated, local and not deployed. Keep the exact user-selected PI
 session 01a16948-e795-72f8-9758-ff085cf9d542 and structured Orca task ownership.
-Local feature-branch-chain work-unit commits are authorized; main, publication,
-merge, deployment, live campaigns and broker access remain separately authorized.
+The user authorized final commits, push and merge after checks. Remote execution still
+requires the destination and credential/session to be confirmed; no remote contact has
+occurred. Service restart, index refresh, live campaigns and broker access are separate.
 
 ### Risk and preparation contract
 
@@ -50,7 +51,7 @@ with native parser -> ingest -> measurement -> gate -> reload -> recall probes.
 Parent reran the previously failing production path and the layering checks.
 These are scoped results, not whole-feature approval; live-marked tests were not run.
 
-### Remaining work and cost constraints
+### Cost preparation, retained evidence and remaining operational work
 
 T2c (local, independently verified; Log L37) exposes the declared policy in the guided
 creation form: backend descriptors with a fixed format version and the supported drawdown
@@ -62,8 +63,8 @@ critical loss; this existing coupling is explained in the form, not silently def
 T3a (verified offline; Log L43) adds optional observed native facts
 (calc mode, profit currency, swap mode, triple-swap weekday) to profile capture; absent
 facts keep old identities. Decisive receipts now accept exactly these validated facts.
-Further report context (T4), browser/live integration and whole-stage performance
-remain pending.
+Report context and isolated browser/whole-drive checks are complete below. Production
+serving, representative live timing and per-RUN calibration remain pending.
 T3 mapping (Log L38) found missing profit-currency and calculation/swap-mode facts.
 Same currency alone does not validate every point-to-cash formula. Triple-swap day
 is not a rollover cutoff, and current rates/modes are not historical evidence.
@@ -106,8 +107,8 @@ targeted recheck and parent admission rerun passed. T4.3 (locally verified, depl
 source, observation time and the seven Monday..Sunday multipliers start blank and are
 required). An untouched fieldset sends no declaration, a partial calendar is omitted
 rather than shifted or zero-filled, and the backend still refuses anything incomplete.
-Raw JSON remains an advanced override that a guided edit replaces. No
-whole-feature browser or representative whole-stage timing claim is made.
+Raw JSON remains an advanced override that a guided edit replaces. Isolated browser controls were verified; the pre-existing create-page mobile overflow
+is an advisory, not a clean responsive-layout acceptance.
 T4.2 (locally verified; not deployed) retains an optional versioned
 `MonteCarloResult.distribution` computed from the SAME simulations (no new draws,
 gates or scalar changes): net profit and max drawdown in money and % of INITIAL
@@ -122,6 +123,15 @@ with the frozen risk policy and retained costs; older results read "not recorded
 T4.4 (locally verified, deployment pending) labels that retained cost record in the
 index and final-results with the Monte Carlo page's Spanish copy (units, Monday..Sunday
 multipliers, explained limitation codes); unknown fields/codes stay visible as unlabelled.
+T5 (independently verified locally; deployment pending) proves the real driver stage end to end:
+`test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution` drives a minted
+candidate through `_drive` with reporting on, asserts `_measure_monte_carlo` ran before
+any OOS row and added no tester call, and checks stored, reloaded, page, sidecar, index
+and `GET /reports` agree. Independent instrumentation also verified the real gate used
+the frozen policy, not legacy criteria. Closure: 552 passed, 3 live exclusions; parent
+whole-drive rerun: 2 passed. At 1,000 simulations/40 trades, independent stage medians
+were 22.75 -> 32.20 ms, whole-drive about 1.06 s, 12 tester calls in both versions,
+whole traced peak 4.18 -> 4.19 MiB. This synthetic fixture is not live-MT5 or D4 proof.
 Independent arithmetic, persistence, legacy-compatibility and report checks passed;
 the null-recall correction passed a bounded recheck and 69 parent-rerun tests.
 Isolated Chromium checks covered both report entrypoints at desktop/mobile widths.

@@ -1505,6 +1505,24 @@ unchanged.
   until a value is entered, a calendar with any blank weekday is left out instead of being
   shifted or zero-filled, and an incomplete declaration is refused by the backend before
   any write. The raw robustness JSON stays an advanced override; a guided edit replaces it.
+- Whole-drive proof (T5, independently verified locally; deployment pending):
+  `test_production_path_integration.py::test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution`
+  drives one minted candidate through the real `_drive` (only MT5, the compiler and the
+  tester faked, real report writer confined to a temporary root). The real
+  `_measure_monte_carlo` runs once, before any out-of-sample row exists and without a
+  tester call; the stored result carries the validated distribution and the frozen cost
+  record, reloads to the same bytes, and reaches the Monte Carlo page, its sidecar, the
+  index and `GET /reports` unchanged. On that synthetic fixture (100 simulations) the
+  stage took about 16 ms before the distribution and 25 ms after, and the whole drive
+  about 1.07 s in both, with 12 tester calls in both. Independent measurement at
+  1,000 simulations and 40 closed trades: stage medians 22.752 -> 32.198 ms; whole
+  drive 1.064809 -> 1.058996 s (noise, not evidence of a speedup); whole traced peak
+  4.18 -> 4.19 MiB and MC-phase peak 2.335 -> 2.513 MiB. Tester calls remain 12.
+  The real gate consumed the policy frozen in the immutable pin. Candidate integration
+  tests: 2 passed; baseline: 1 expected missing-distribution failure and 1 passed, with
+  imported source roots asserted. Closure: 552 passed, 3 live exclusions. Read-only
+  report/API probes preserved the WAL-aware logical database hash. This is not live-MT5
+  timing; the external execution boundaries are fake.
 - **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 

@@ -2796,6 +2796,104 @@ def _patch_orchestrator_boundaries(
     return professional_calls
 
 
+def _drive_whole_path(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    *, report_root: Path | None = None,
+) -> SimpleNamespace:
+    """Mint one candidate through the real MCP server and drive it with the real
+    `_drive()`, faking only MT5, the compiler and the tester (shared by the
+    whole-path tests). `report_root` turns the REAL `ReportWriter` on, confined
+    to that directory; `None` keeps reporting off exactly as before."""
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    config_path = _write_config_file(tmp_path, professional=True)
+    campaign = _capture_professional_campaign(
+        rtb_db_path,
+        campaign_id="camp_whole_path",
+        config_path=config_path,
+        monkeypatch=monkeypatch,
+    )
+    with db.connect(rtb_db_path) as conn:
+        require_real_tick_admission(
+            conn,
+            campaign.id,
+            terminal_id="research_01",
+            symbol=_SYMBOL,
+            period=_PERIOD,
+            windows=required_evaluation_windows(
+                campaign, load_pipeline_config_file(config_path)
+            ),
+        )
+    design = _design(strategy_id="whole-path-strategy")
+    workspace_root = tmp_path / "generation"
+    design_id = "20260804-design-whole-path"
+    candidate_id = "20260804-cand-whole-path"
+
+    # --- Stage 1: the real MCP server, through dispatch ------------
+    server, connection = _bootstrap_research_server(
+        monkeypatch,
+        db_path=rtb_db_path,
+        workspace_root=workspace_root,
+        fake_mt5=fake_mt5,
+        campaign_id=campaign.campaign_id,
+    )
+    try:
+        mint = _walk_authoring_to_mint(
+            server,
+            design=design,
+            design_id=design_id,
+            campaign=campaign,
+            candidate_id=candidate_id,
+            source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
+        )
+    finally:
+        connection.disconnect()
+    assert mint["freeze_and_mint"]["status"] == "minted"
+    minted_candidate_id = mint["freeze_and_mint"]["candidate_id"]
+    selected_ex5 = workspace_root / design_id / "Experts" / f"{design.strategy_id}.ex5"
+    selected_ex5_before = hashlib.sha256(selected_ex5.read_bytes()).hexdigest()
+
+    # --- Stage 2: the real orchestrator launcher -------------------
+    # `minted_candidate_id` is read back out of stage 1's own
+    # payload, never re-spelled from a literal: driving a
+    # hand-built candidate instead of the minted one is exactly the
+    # blind spot this file exists to close.
+    tester = _full_chain_tester(professional=True)
+    compiler = FakeCompiler([Path("fake.ex5")])
+    professional_calls = _patch_orchestrator_boundaries(
+        monkeypatch,
+        tester=tester,
+        compiler=compiler,
+        professional_tmp_path=tmp_path,
+    )
+    if report_root is not None:
+        from rtb.reporting.sink import ReportWriter
+
+        built_deps = orchestrator_main._build_tester_deps
+        monkeypatch.setattr(
+            orchestrator_main, "_build_tester_deps",
+            lambda args, conn=None, **kwargs: replace(
+                built_deps(args, conn, **kwargs), report_sink=ReportWriter(root=report_root)
+            ),
+        )
+
+    document, exit_code = orchestrator_main._drive(
+        _orchestrator_argv(
+            candidate_id=str(minted_candidate_id),
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+            oos_spend_confirmed=True,
+        )
+    )
+    return SimpleNamespace(
+        document=document, exit_code=exit_code, campaign=campaign,
+        candidate_id=candidate_id, config_path=config_path, tester=tester,
+        compiler=compiler, professional_calls=professional_calls,
+        selected_ex5=selected_ex5, selected_ex5_before=selected_ex5_before,
+    )
+
+
 class TestTheWholeProductionPath:
     """The joined walk. Stage 2 consumes what stage 1 produced -- same
     database file, same workspace, same candidate id."""
@@ -2888,78 +2986,11 @@ class TestTheWholeProductionPath:
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Controlled non-edge proof of one identity through all nine transitions."""
-        monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-        config_path = _write_config_file(tmp_path, professional=True)
-        campaign = _capture_professional_campaign(
-            rtb_db_path,
-            campaign_id="camp_whole_path",
-            config_path=config_path,
-            monkeypatch=monkeypatch,
-        )
-        with db.connect(rtb_db_path) as conn:
-            require_real_tick_admission(
-                conn,
-                campaign.id,
-                terminal_id="research_01",
-                symbol=_SYMBOL,
-                period=_PERIOD,
-                windows=required_evaluation_windows(
-                    campaign, load_pipeline_config_file(config_path)
-                ),
-            )
-        design = _design(strategy_id="whole-path-strategy")
-        workspace_root = tmp_path / "generation"
-        design_id = "20260804-design-whole-path"
-        candidate_id = "20260804-cand-whole-path"
-
-        # --- Stage 1: the real MCP server, through dispatch ------------
-        server, connection = _bootstrap_research_server(
-            monkeypatch,
-            db_path=rtb_db_path,
-            workspace_root=workspace_root,
-            fake_mt5=fake_mt5,
-            campaign_id=campaign.campaign_id,
-        )
-        try:
-            mint = _walk_authoring_to_mint(
-                server,
-                design=design,
-                design_id=design_id,
-                campaign=campaign,
-                candidate_id=candidate_id,
-                source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
-            )
-        finally:
-            connection.disconnect()
-        assert mint["freeze_and_mint"]["status"] == "minted"
-        minted_candidate_id = mint["freeze_and_mint"]["candidate_id"]
-        selected_ex5 = workspace_root / design_id / "Experts" / f"{design.strategy_id}.ex5"
-        selected_ex5_before = hashlib.sha256(selected_ex5.read_bytes()).hexdigest()
-
-        # --- Stage 2: the real orchestrator launcher -------------------
-        # `minted_candidate_id` is read back out of stage 1's own
-        # payload, never re-spelled from a literal: driving a
-        # hand-built candidate instead of the minted one is exactly the
-        # blind spot this file exists to close.
-        tester = _full_chain_tester(professional=True)
-        compiler = FakeCompiler([Path("fake.ex5")])
-        professional_calls = _patch_orchestrator_boundaries(
-            monkeypatch,
-            tester=tester,
-            compiler=compiler,
-            professional_tmp_path=tmp_path,
-        )
-
-        document, exit_code = orchestrator_main._drive(
-            _orchestrator_argv(
-                candidate_id=str(minted_candidate_id),
-                db_path=rtb_db_path,
-                config_path=config_path,
-                workspace_root=workspace_root,
-                oos_spend_confirmed=True,
-            )
-        )
+        run = _drive_whole_path(fake_mt5, rtb_db_path, tmp_path, monkeypatch)
+        document, exit_code, campaign = run.document, run.exit_code, run.campaign
+        candidate_id, compiler = run.candidate_id, run.compiler
+        professional_calls = run.professional_calls
+        selected_ex5, selected_ex5_before = run.selected_ex5, run.selected_ex5_before
 
         assert document["kind"] == "APPROVED", json.dumps(document, sort_keys=True)
         assert exit_code == 0
@@ -6290,3 +6321,98 @@ def test_profile_bound_fixed_plan_authoring_reaches_readiness_without_dispatch(
     assert candidate_id in readiness["arguments"]
     with db.connect(rtb_db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
+def test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T5: the REAL driver stage (`_measure_monte_carlo`), not a test copy of it,
+    runs before the final out-of-sample look, persists the validated metric
+    distribution with the frozen cost record, reloads to the stored bytes, and
+    reaches the Monte Carlo page, its sidecar, the generated index and
+    `GET /reports` unchanged -- with no extra tester call."""
+    from fastapi.testclient import TestClient
+
+    import rtb.orchestrator.driver as driver_module
+    from rtb.api.app import create_app
+    from rtb.api.deps import ApiSettings
+    from rtb.storage.campaigns import MonteCarloResultRepository
+    from tests.cost_stress_fixtures import TEST_COST_STRESS
+
+    stage_events: list[dict[str, object]] = []
+    measure = driver_module._measure_monte_carlo
+
+    def observed_measure(conn, **kwargs):
+        candidate = kwargs["candidate"]
+        before = {
+            "oos_rows": conn.execute(
+                "SELECT COUNT(*) FROM oos_results WHERE candidate_id=?", (candidate.id,)
+            ).fetchone()[0],
+            "tester_calls": len(kwargs["deps"].run_backtest_fn.__self__.calls),
+        }
+        result = measure(conn, **kwargs)
+        stage_events.append({
+            **before,
+            "tester_calls_after": len(kwargs["deps"].run_backtest_fn.__self__.calls),
+        })
+        return result
+
+    monkeypatch.setattr(driver_module, "_measure_monte_carlo", observed_measure)
+    report_root = tmp_path / "reports"
+    run = _drive_whole_path(
+        fake_mt5, rtb_db_path, tmp_path, monkeypatch, report_root=report_root
+    )
+    assert run.document["kind"] == "APPROVED", json.dumps(run.document, sort_keys=True)
+    assert run.exit_code == 0
+    # The stage ran once, BEFORE any out-of-sample row existed, without a tester call;
+    # the final out-of-sample dispatch followed it.
+    assert stage_events == [{"oos_rows": 0, "tester_calls": stage_events[0]["tester_calls"],
+                             "tester_calls_after": stage_events[0]["tester_calls"]}]
+    assert run.professional_calls == ["winner-revalidation", "final-oos"]
+
+    conn = db.connect(rtb_db_path)
+    try:
+        candidate = CandidateRepository(conn).get(run.candidate_id)
+        stored = MonteCarloResultRepository(conn).get(candidate.id)
+        oos_backtest = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=?", (candidate.id,)
+        ).fetchone()[0]
+        reloaded = driver_module._load_persisted_monte_carlo_result(
+            conn, campaign=run.campaign, candidate=candidate,
+            configs=load_pipeline_config_file(run.config_path),
+        )
+    finally:
+        conn.close()
+    payload = json.loads(stored.result_json)
+    # Checked before the new reader is imported, so a build without the retained
+    # distribution fails on the missing evidence itself.
+    assert "distribution" in payload, sorted(payload)
+    from rtb.reports_root import read_report_monte_carlo, validate_monte_carlo_distribution
+
+    validate_monte_carlo_distribution(payload["distribution"])
+    assert payload["cost_stress"]["declaration"] == TEST_COST_STRESS
+    # The simulated evidence is the pre-OOS sensitivity baseline, never the OOS run.
+    assert stored.backtest_id != oos_backtest
+    assert reloaded[0].to_json() == stored.result_json
+    assert reloaded[0].distribution == payload["distribution"]
+
+    pages = sorted(report_root.rglob("monte-carlo-*.html"))
+    assert len(pages) == 1
+    sidecar = read_report_monte_carlo(pages[0])
+    assert sidecar is not None and sidecar["status"] == "recorded"
+    assert sidecar["distribution"] == payload["distribution"]
+    assert sidecar["cost_stress"]["declaration"] == TEST_COST_STRESS
+    assert "Distribución simulada de métricas" in pages[0].read_text(encoding="utf-8")
+    index = (report_root / "index.html").read_text(encoding="utf-8")
+    embedded = json.loads(re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>', index, re.S
+    ).group(1))["reports"]
+    listing = TestClient(
+        create_app(ApiSettings(db_path=rtb_db_path, registry_path=tmp_path / "unused.yaml",
+                               reports_root=report_root)),
+        base_url="http://127.0.0.1",
+    ).get("/reports").json()
+    for rows in (embedded, listing):
+        (row,) = [item for item in rows if item["name"] == pages[0].name]
+        assert row["monte_carlo"] == {"status": "recorded", **json.loads(
+            pages[0].with_name(pages[0].stem + ".monte-carlo.json").read_text("utf-8"))}
