@@ -138,7 +138,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
 | T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified; parent40pass/36.48s; L64 | a6b77324 |
 | T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | 12fa2131 |
-| T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
+| T5 Whole-feature checks | S1-S7 | Parent + high-risk independent verify | Isolated proof passed L66; representative timing/D4 unconfirmed | 611247c9 |
 | T6 Integration/delivery | S5/S7 | Parent | Authorized L62; needs remote credential/channel confirmation | pending |
 
 Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes feature-branch-chain; L62 authorizes final integration after proof and remote-channel confirmation.
