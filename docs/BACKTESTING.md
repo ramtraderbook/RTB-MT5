@@ -1524,9 +1524,14 @@ unchanged.
   report/API probes preserved the WAL-aware logical database hash. This is not live-MT5
   timing; the external execution boundaries are fake.
 - **Git delivery:** verified implementation f8c85071 was merged into main and both
-  branches pushed on 2026-10-24; post-merge whole-drive smoke passed (2 tests). Runtime
-  8010 was not restarted and its generated index was not refreshed. No live RUN was
-  launched or historical result rewritten.
+  branches pushed on 2026-10-24; post-merge whole-drive smoke passed (2 tests).
+- **Local activation:** separately authorized on 2026-10-24: restart only API 8010
+  and refresh index.html from saved reports. Independent browser checks passed on
+  both report pages at desktop/mobile widths with no console errors. The logical
+  database and all 2,595 non-index report files remained identical; the frontend
+  service was untouched. No new RUN, historical recalculation or broker access.
+  Legacy results without retained distributions correctly show "Distribución no
+  registrada", not invented values. See the task document L68 for evidence.
 - **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 
@@ -1540,7 +1545,7 @@ unchanged.
 | **Captured end to end once, with MT5 boundaries doubled** | One initial-IS + selected-IS + final-OOS chain, database closed and reopened, both endpoints read through the real HTTP surface. Not live-MT5 evidence |
 | **Legacy, preserved unchanged** | The 8 persisted scalars, historical rows without the extension, a historical selected-IS fallback reported as documented rather than authenticated |
 | **Explicitly not measured here** | Visual layout, mobile viewport, screenshots and accessibility acceptance: user-deferred and pending |
-| **Deferred, with its own authority and reopening condition** | Expanded joint-parameter robustness; Monte Carlo enhancements; uniform rich snapshots for every grid point; predictive/control bands, an edge-loss engine and new thresholds; System B raw-deal retention redesign and demo/live comparison enhancements; mark-to-market equity telemetry and annualised risk-adjusted calculations; R-multiple and live slippage instrumentation; the separately approved sensitivity-phase guide |
+| **Deferred, with its own authority and reopening condition** | Expanded joint-parameter robustness; uniform rich snapshots for every grid point; predictive/control bands, an edge-loss engine and new thresholds; System B raw-deal retention redesign and demo/live comparison enhancements; mark-to-market equity telemetry and annualised risk-adjusted calculations; R-multiple and live slippage instrumentation; the separately approved sensitivity-phase guide |
 
 The deferred-work register is the authority for the last row. This document states each
 item's boundary so a reader does not mistake a deferral for a missing feature or a

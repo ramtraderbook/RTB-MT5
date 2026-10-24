@@ -1,5 +1,5 @@
 # Monte Carlo robustness: bounded design and delivery log
-Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implemented, verified, merged and pushed; runtime activation and operational values remain pending.
+Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implemented, verified, merged, pushed and active on8010; per-RUN values remain operator preparation.
 Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L67 confirms authorized Git HTTPS delivery to main.
 Verification: structural readback for this document; future implementation uses existing pytest, Vitest, and isolated Playwright checks plus a measured runtime comparison.
 
@@ -88,7 +88,7 @@ These cover truthful policy report labels/notes and strict API/config field pari
 ### S7 - Finish and integrate the remaining work
 > "termina todos lo pendientes, haga las verificaciones necesarias y cuando sea  le momento commit, push y erge"
 
-Complete guided costs, whole-feature checks and measured stage performance, then commit/push/merge. Preserve unrelated work, sourced per-RUN settings and history. Confirm remote destination/credential authority before remote contact; never bypass branch protections or force-push. Local integration must account for the active checkout's existing changes. No broker RUN or invented operational defaults implied.
+Complete guided costs, whole-feature checks and measured stage performance, then commit/push/merge. Preserve unrelated work, sourced per-RUN settings and history. Confirm remote destination/credential authority before remote contact; never bypass branch protections or force-push. Local integration must account for the active checkout's existing changes. L68 separately authorizes API8010-only restart and saved-index refresh, with no result recalculation or new RUN. No broker RUN or invented operational defaults implied.
 
 ### Design and boundaries
 
@@ -140,6 +140,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | 12fa2131 |
 | T5 Whole-feature checks | S1-S7 | Parent + high-risk independent verify | Isolated proof passed L66; representative timing/D4 unconfirmed | 611247c9 |
 | T6 Integration/delivery | S5/S7 | Parent | Merged/pushed; unrelated local work preserved; L67 | f8c85071 |
+| T7 Local activation | S4/S5/S7 | Parent + independent verify (Risk5) | API/index refreshed; browser/history PASS; L68 | Delivery notes |
 
 Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes work-unit delivery; L62/L67 authorize and verify Git integration.
 
@@ -441,7 +442,7 @@ Approve only backend/tests/fixtures/unattended-mission-runner/config/profile.jso
 
 ### L51 - Independent T3c finding and bounded correction, 2026-10-24
 
-Original PI closure1523pass4live-excluded, parent28pass. Independent mc_t2a_verify:1523pass/502.26s and WAL-aware public/history/clock proofs passed except malformed explicit risk with absent cost classified as legacy before validation. HTTP still422/no writes/launch; helper/diagnostic regressed vs30464952. One bounded correction/recheck authorized; resolved L52. Full evidence: memory13139 and scratch rtb-t3c-verify-7i4jz3uj. Risk1/3,RDDOFF; assessment unassessable/high. Prohibited scratch deletion was cancelled;1523setup errors were infrastructure, not test outcomes. Preserve scratch.
+PI1523pass/4live-excluded,parent28; independent1523/502.26s. Malformed explicit risk plus absent cost misclassified legacy vs30464952; HTTP422/no writes held. Corrected L52. Evidence13139,rtb-t3c-verify-7i4jz3uj. Risk1/3,RDDOFF,assessment unavailable/high. Scratch deletion cancelled;1523setup errors were infrastructure. Preserve scratch.
 
 ### L52 - Close T3c correction and verification, 2026-10-24
 
@@ -449,7 +450,7 @@ PI task_7a84d71a6b14/ctx_a24a92b6cf90 settled/retained/ACKed: strict present-dec
 
 ### L53 - Map remaining UI and hold D3 scope, 2026-10-24
 
-T3c98fb5e85:18files1069+/98-. Read-only PI task_ab9a84901dd6/ctx_577904825c98 settled/retained/ACKed; memory13145. Schema128-135 excludes guided costs (rawJSON works); static report omits retained costs/pinned policy. Recommended deferring extra metrics, rejected L54. CLAUDE.md/BACKTESTING.md status reconciled. UI/browser/whole-stage proof pending.
+T3c98fb5e85:18files1069+/98-. PI map task_ab9a84901dd6/ctx_577904825c98,13145: rawJSON works, guided costs/retained context absent. Metric deferral rejected L54. Docs reconciled; browser/whole-drive pending.
 
 ### L54 - Require metrics and presentation in this delivery, 2026-10-24
 
@@ -505,23 +506,23 @@ User (verbatim):
 
 termina todos lo pendientes, haga las verificaciones necesarias y cuando sea  le momento commit, push y erge
 
-Continue exact PI from48ac55a1. Read-only map task_b8754db472c6/ctx_d449c4c970a8: guided costs, readable retained context, actual-stage/whole-feature proof and serving surface. Parent owns integration; source origin is locally configured GitHub ramtraderbook/RTB-MT5, remote credential/channel not yet authorized. Main has unrelated package.json/lock edits and untracked work: preserve them. No remote contact, live broker RUN or operational defaults authorized by inference. Prior completed proof stands.
+Continue exact PI from48ac55a1; map task_b8754db472c6/ctx_d449c4c970a8 identifies guided costs, retained labels and whole-drive proof. Parent owns integration; preserve main's package/lock and untracked work. GitHub ramtraderbook/RTB-MT5 channel authorization then pending; no inferred remote/broker RUN/default authority.
 
 ### L63 - Complete the guided cost contract, 2026-10-24
 
-T4.3: domain-derived cost descriptors, blank required fields, seven ordered weekdays; preserve raw-JSON override. Exact PI owns schema/form/types/tests/CLAUDE/BACKTESTING; parent owns log/git. Risk3 shared serialization; forecast400-700 lines advisory. Source map memory13167. T4.4 labels/T5 whole-drive follow.
+T4.3: domain descriptors, blank inputs, seven weekdays; retain rawJSON. PI owns implementation/tests/docs; parent log/git. Risk3,forecast400-700 advisory; map13167. Labels/whole-drive follow.
 
 ### L64 - Verify guided cost entry, 2026-10-24
 
-T4.3 a6b77324: exact PI settled/retained. RED3backend/6frontend; GREEN326backend/1251frontend+7skips. Independent326/40; parent40/36.48s. Chromium controls->API complete201/invalid422, DB unchanged, baseline compatible. Pre-existing390px overflow remains advisory. Evidence13172; scratch retained/ownedservers stopped. Risk3,RDDOFF.
+T4.3 a6b77324:RED3backend/6frontend;GREEN326/1251+7skips;independent326/40,parent40/36.48s. Browser controls->API201/invalid422,DB unchanged,baseline compatible. Existing mobile overflow advisory. Evidence13172,scratch retained/ownedservers stopped. Risk3,RDDOFF.
 
 ### L65 - Verify readable retained costs, 2026-10-24
 
-T4.4 exact PI settled/retained. RED2 backend/5 frontend failures; GREEN39 backend/87 frontend; related195, full1256+7 existing skips. Parent87/2.65s. Both browser routes1280/390: labels/units/escaping, no errors/overflow. Differential API/index rows/sidecars identical; copy adds39 keys only. Evidence t44-browser-juBE/evidence-lPPq retained. Rollback display/copy/tests only; Risk:none (existing copy keys/helpers unchanged). RDDOFF. T5: add actual whole-drive reporting/persistence/OOS-order proof and baseline timing using isolated fixtures; no live MT5.
+T4.4 PI settled. RED2backend/5frontend;GREEN39/87,related195,full1256+7skips,parent87/2.65s. Browser1280/390 labels/units/escaping pass;no errors/overflow. API/index rows/sidecars identical;39 additive keys. Evidence t44-browser-juBE/evidence-lPPq retained. Rollback display/copy/tests;Risk:none (existing keys/helpers unchanged),RDDOFF.
 
 ### L66 - Close isolated integration checks, 2026-10-24
 
-T5 PI task_18ab6cdc2b5d/ctx_c08f23acaa02 settled/retained. Tests/docs only; closure552pass/3live excluded. Independent2pass, baseline1expectedfail/1pass; parent2pass/5.11s. Real frozen-policy evaluator, pre-OOS isolation, reload/recall/API/report parity and unchanged logical DB proven. At1000sims/40trades:stage22.752->32.198ms,drive~1.06s,peak4.18->4.19MiB,12tester calls both. Synthetic, not representative/D4 approval. Evidence memory13178; all scratch retained. Prior Risk1/3 independently checked; no blocker. Remote channel, production serving and RUN-specific values remain pending.
+T5 task_18ab6cdc2b5d/ctx_c08f23acaa02 settled. Closure552/3live-excluded;independent2pass,base1expectedfail/1pass,parent2/5.11s. Frozen policy/pre-OOS/reload/recall/API/report parity and unchanged DB proven.1000sims/40trades:stage22.752->32.198ms,drive~1.06s,peak4.18->4.19MiB,12tester calls both. Synthetic,not D4 approval. Evidence13178,scratch retained;Risk1/3 checked. Remote/serving/RUN values pending then.
 
 ### L67 - Authorize and complete Git delivery, 2026-10-24
 
@@ -529,4 +530,12 @@ User (verbatim):
 
 si
 
-Confirms configured Git HTTPS credentials for origin github.com/ramtraderbook/RTB-MT5, remote checks, feature push and main integration. Origin main remained7361ec96; feature and main pushed at f8c85071, remote refs verified. Main fast-forward preserved identical dirty status and package/lock hashes; no stash/reset/force/deletion. Post-merge whole-drive2passed/6.83s. Final delivery-doc commit follows. Runtime8010 restart/index refresh, liveRUN and per-RUN calibration are separate and not performed.
+Authorizes configured Git HTTPS credentials for github.com/ramtraderbook/RTB-MT5 checks/push/main integration. Origin main7361ec96;both refs pushed/verified f8c85071,notes e05a331e. Fast-forward preserved dirty status/package hashes;no stash/reset/force/deletion. Post-merge2pass/6.83s. Runtime refresh/RUN calibration not yet performed.
+
+### L68 - Activate API and retained reports, 2026-10-24
+
+User (verbatim):
+
+si
+
+Authorizes only API8010 restart and saved-index refresh; no recalculation/newRUN. Preflight schema95/latest95,activejobs0,exact process tree/paths valid. Hidden scripts/dev.py --only api replaced listener565892 with443716; frontend176572 untouched. ReportWriter._refresh_index changed only index.html among2596 files; logical DB hash unchanged. Independent desktop/mobile PASS: both routes200,225 MC disclosures,13 cost descriptors,zero page/console errors. Legacy distributions stay explicitly unrecorded. Evidence13186-13188; temp mc-api-refresh-e9w538dn and mc-runtime-independent-93k52_4g retained. Risk5 verified;RDDOFF. Passive docs rollback affects notes only; no further runtime actions. D1/D2 per-RUN preparation and representative D4 budget remain, not incomplete code.
