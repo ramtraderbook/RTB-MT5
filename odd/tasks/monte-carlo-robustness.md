@@ -165,7 +165,7 @@ Existing command forms to refine after D1-D6; do not provision dependencies or r
 | T2b Admission/native capital | S6 | Exact PI writer after T2a | Verified L34-L35; new/never-started policy required, authorized history preserved | 79ef1db6 |
 | T2c Guided policy | S3/S6 | Exact PI writer, user-selected | Verified L37, no defaults; Risk3 | 62875503 |
 | T3 Instrument cost stress | S1-S2/S6 | Exact PI writer | Authorized L39: mandatory preparation, frozen provenance, bounded adverse costs and recovery | — |
-| T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | — |
+| T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
@@ -430,8 +430,12 @@ User (verbatim):
 
 Select approve-receipt-surface: backend/src/rtb/execution_receipt_snapshot.py and existing backend/tests/test_professional_receipts.py. Accept exactly the four optional native facts using shared validation; preserve absent-field behavior. Continue same PI task, demonstrate receipt RED/GREEN and rerun closure including receipts before independent verification. No new operational defaults, live action or additional surface authorized.
 
-### L43 ? Verify T3a native facts and receipts, 2026-10-24
+### L43 - Verify T3a native facts and receipts, 2026-10-24
 
 PI task_bc2da9342c5e/ctx_b1d7381d3c48 succeeded; retained before ACK. Self-checks:371 closure +223 consumers passed; behavioral RED and absent-fact differential reported. All10 modified paths within approved scope.
 Independent mc_t2a_verify:371 closure passed/140.83s,2 layering passed;16 forged provenance cases and direct declarations/corrections refused without writes/launch. Enriched receipts roundtrip/store/reload;5 invalid receipts refused with unchanged DB hash. Absent profile/v2/receipt identities and persisted state match8afff0a8; only migration-bootstrap timestamps normalized. Baseline rejects new fact keys, candidate accepts them. No blockers. Parent rerun:90 receipt tests passed/53.57s/exit0.
 Scratch retained:%TEMP%/rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046cd9552bcf3b732f37d. Flat receipts validate values/bindings; v2 admission owns provenance. Native assess unassessable/high (pre-existing untracked scratch); RDD clone OFF. Risk1/3. Rollback: optional facts, capture/authority/receipt adapters, tests and related docs. No extra native call or live proof. Cost preparation/stress, browser and runtime proof remain pending.
+
+### L44 - Map the next cost-preparation unit, 2026-10-24
+
+T3a committed5d7ba253. Exact PI read-only task_303a266149f6/ctx_d11d55e5a089 maps minimal recoverable preparation, calibration/coverage decisions and exact next edit surfaces. No writer or operational values authorized by this map; source/receipt proof stands at L43.
