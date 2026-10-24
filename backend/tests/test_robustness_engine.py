@@ -300,6 +300,7 @@ class TestCostAppliedBeforeResamplingEndToEnd:
             np.ones_like(matrix_a, dtype=bool) if mask_a is None else mask_a,
             series.starting_balance,
             config,
+            original_net_pnl=series.net_pnl,
         )
 
         # Replica B: cost applied AFTER bootstrap -- the contract
@@ -312,6 +313,7 @@ class TestCostAppliedBeforeResamplingEndToEnd:
             np.ones_like(costed_b, dtype=bool) if mask_b is None else mask_b,
             series.starting_balance,
             config,
+            original_net_pnl=series.net_pnl,
         )
 
         assert result.to_json() == expected_a.to_json()

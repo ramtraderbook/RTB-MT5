@@ -46,6 +46,7 @@ Acceptance: decision/stored reason/report agree; preserve pre-final-OOS isolatio
 > "intervenimos al modulo de backstesting y analisis de sensibilidad para guardar y mostrar los resultados en las interfaces (http://127.0.0.1:8010/reports/index.html y http://127.0.0.1:8010/reports/final-results.html?   ) para en el futuro poder comparar los resultados de todos estos analisis con los resultados de operativa real y demo y poder decidir si descartar o continuar con las EA"
 > "maxima consecutiva loss + esperanza matematica....."
 > "no. en este momento soluciona el tema de las metricas y su presentacion"
+> "los reusltados deben ser presentados en: http://127.0.0.1:8010/reports/index.html y http://127.0.0.1:8010/reports/final-results.html? , en la seccion que corresponda......"
 
 Implement the added metrics/table NOW (L54), not deferred: profit/DD with explicit money and capital-% basis, profit factor, win %, return/DD, losing streak, expectancy and defensible stagnation units; preserve existing ruin summaries. Target the generated catalogue and static final-results journey plus retained backend reports. Reuse the same simulations and stored cost/policy context; no extra filters or low-win-rate rejection.
 Acceptance: source/result/UI parity; no GET simulation, historical rewriting or fabricated legacy quantiles. Compute ratios per simulation before summaries; represent undefined denominators honestly. Compare original versus adverse levels: favorable lower tails, adverse upper tails; marginal columns are not one joint scenario. Label extremes "worst observed", never guaranteed 100% future coverage. Shuffled trade-slot stagnation cannot be labelled calendar days; expose its actual unit/model.
@@ -127,7 +128,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | 98fb5e85 |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
-| T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; mapping then bounded writer | Required now L54; RED/GREEN, historical parity, independent contract check and runtime/browser proof | pending |
+| T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | commit pending |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 
 Authority comes from L6 and later user decisions, not checkboxes. Sequential exact-PI deliveries; parent owns git, narrow surfaces and independent checks. L22 authorizes feature-branch-chain local work-unit commits despite the advisory400-line heuristic; main/push/PR/merge/deployment remain outside scope.
@@ -210,7 +211,7 @@ Focused npm test (presentation.test.mjs/page.test.mjs): RED7fail/119pass/3skip; 
 ### L12 ? Parent and independent verification, 2026-10-23
 
 Parent126pass/3skip,exit0,11.51s; mc_t41_verify126pass/3skip,27.97s;30non-MC+3MC byte comparisons and missing/zero/nonfinite/unit/verdict/currency probes passed. T4.1 only. Base/candidate default gate both fail missing .venv/Scripts/python.exe. Browser/integration/timing pending. Assessment unassessable (inventory), RDD OFF; PI retained.
-Cleanup denied before execution; no retry. Retain .rtb-oos-visual-check (2JSONs), temp t41-baseline-nqp7,rtb-mc-t41-parent-2d32fa6d42e74f1b9231be2672c3ce8d,t41-independent-a74c7e08af344467a64870fa4e505e9b,t41-independent-location.txt; do not follow junctions. Memory13045/13046 preserved progress during session ambiguity; L13 restored mirror. No live/deploy operations.
+Cleanup denied; no retry or junction traversal. Retain .rtb-oos-visual-check and all scratch (identities memory13045/13046). L13 restored mirror after session ambiguity. No live/deploy operations.
 
 ### L13 — Approve bounded preparation authority, 2026-10-23
 
@@ -265,7 +266,7 @@ PI task_0b1ba7ee7636/ctx_fc12f39fd02a: recall reconstructs/validates canonical p
 
 ### L21 ? Recall recheck, 2026-10-23
 
-Parent57pass/exit0/50.72s. Independent failing DB recheck: correct policy pass/reject0; null/unknown/nonobject4/no page; DB and legacy output hashes unchanged. Prior606 proof retained. Scratch:%TEMP%/rtb-t2a-recheck-dc2s4oxm/recheck-proof.json,mc-recall-parent-9b626e051b8d4c7eb6f8f1cba6807df9. No cleanup. PI retained; no reclaimable workers. Risk1/3, RDD OFF; assessment unassessable/high. Native gap reopened L32. Delivery choice L22.
+Parent57pass/50.72s. Independent recheck: policy pass/reject exit0; null/unknown/nonobject exit4/no page; DB/legacy hashes unchanged. Prior606 proof retained. All scratch/PI retained, no reclaimable workers. Risk1/3,RDDOFF, assessunassessable/high. Native gap reopened L32; delivery L22.
 
 ### L22 — Authorize isolated work-unit commits, 2026-10-23
 
@@ -347,7 +348,7 @@ PI task_fd3da72cb0ec/ctx_6ec595f687bb: SELECT-only strict admission before write
 
 ### L35 ? Independent verification, 2026-10-23
 
-mc_t2a_verify:203pass/3live-deselected/75.75s; layering2pass/112deselected/2.76s. Native parse->ingest->MC->gate->reload->recall and capital refusals passed, DB/dispatch unchanged; authorized legacy/codecs/recall equal711a62a4. Parent production1pass4.25s,layering2pass1.98s; all exit0, no blockers. Scratch retained:rtb-t2b-verify-6fggifmo,mc-t2b-parent-5bd31645c29845f9bce4bb0c65f70d5a,mc-t2b-layering-584cf0c731d542c6b08ca01b2bce3fd4. Risk1/3; RDDOFF, assessmentunassessable/high, no reviewapproval. Rollback admission/capital sources+tests/docs, no migrations. UI/T3/browser/live/timing pending then.
+Independent203pass/3live-excluded75.75s; layering2pass/2.76s. Native ingest/MC/gate/reload/recall and capital refusals passed without DB/dispatch changes; legacy/codecs/recall equal711a62a4. Parent production1pass4.25s,layering2pass1.98s; no blockers. All scratch retained. Risk1/3,RDDOFF, assessunassessable/high. Rollback admission/capital+tests/docs, no migration. UI/T3/browser/live/timing pending then.
 
 ### L36 ? Backend commit and form mapping, 2026-10-23
 
@@ -390,17 +391,15 @@ Select approve-receipt-surface: backend/src/rtb/execution_receipt_snapshot.py an
 
 ### L43 - Verify T3a native facts and receipts, 2026-10-24
 
-PI task_bc2da9342c5e/ctx_b1d7381d3c48 succeeded; retained before ACK. Self-checks:371 closure +223 consumers passed; behavioral RED and absent-fact differential reported. All10 modified paths within approved scope.
-Independent mc_t2a_verify:371 closure passed/140.83s,2 layering passed;16 forged provenance cases and direct declarations/corrections refused without writes/launch. Enriched receipts roundtrip/store/reload;5 invalid receipts refused with unchanged DB hash. Absent profile/v2/receipt identities and persisted state match8afff0a8; only migration-bootstrap timestamps normalized. Baseline rejects new fact keys, candidate accepts them. No blockers. Parent rerun:90 receipt tests passed/53.57s/exit0.
-Scratch retained:%TEMP%/rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046cd9552bcf3b732f37d. Flat receipts validate values/bindings; v2 admission owns provenance. Native assess unassessable/high (pre-existing untracked scratch); RDD clone OFF. Risk1/3. Rollback: optional facts, capture/authority/receipt adapters, tests and related docs. No extra native call or live proof. Cost preparation/stress, browser and runtime proof remain pending.
+T3a PI task_bc2da9342c5e/ctx_b1d7381d3c48 settled/retained/ACKed,10 allowed paths. Self371+223pass; independent371pass/140.83s+2layering;16 forged provenance/5 invalid receipt cases refused without writes, enriched roundtrips and absent-field baseline8afff0a8 parity passed. Parent90pass/53.57s. Scratch rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046cd9552bcf3b732f37d retained. Risk1/3; assessunassessable/high,RDDOFF. Rollback optional facts/receipt adapters/tests/docs. No live or complete cost/UI/runtime proof.
 
 ### L44 - Map the next cost-preparation unit, 2026-10-24
 
-T3a committed5d7ba253. Exact PI read-only task_303a266149f6/ctx_d11d55e5a089 maps minimal recoverable preparation, calibration/coverage decisions and exact next edit surfaces. No writer or operational values authorized by this map; source/receipt proof stands at L43.
+T3a committed5d7ba253. PI read-only task_303a266149f6/ctx_d11d55e5a089 maps preparation/calibration/surfaces only; no operational values selected.
 
 ### L45 - Correct cost assumptions; model proposal, 2026-10-24
 
-Maps task_303a266149f6/ctx_d11d55e5a089 and task_2c7c09b2b02d/ctx_b8aa6089a5b4 settled/retained/ACKed; no source edits. Parent confirmed existing-profile binding before creation (campaign_creation.py:232) and current-only observation (profile_probe.py:603-630). PI retracted current-mode-zero, date-only rollover and historical-data-impossible inferences, plus bypass/new-RUN-only alternatives. Mandatory recoverable preparation stands. Proposed additive swap per lot/charge-night; parent requested model approval, resolved L46. One premise challenge completed; no debate loop.
+Both maps settled/retained/ACKed. Parent checked campaign_creation.py:232/profile_probe.py:603-630. PI retracted current-mode-zero/date-only/historical-impossibility inferences and bypass alternatives. Mandatory preparation stands; one premise challenge led to L46 additive-swap approval.
 
 ### L46 - Approve bounded additive swap stress, 2026-10-24
 
@@ -409,21 +408,19 @@ User (verbatim):
 si
 
 Approves the preceding proposal: variable additional swap per lot/charge-night, specific to asset/broker, sourced ranges/calendar before RUN, no defaults or double charge; not exact historical reconstruction. No numeric ranges or live access selected.
-T3b: declared versioned cost contract through configuration, input identity, aligned simulation, gate/reload and retained report context; absent legacy field stays byte-compatible. T3c adds mandatory new/never-started admission before writes after T3b proof. Parent owns git/task log; exact PI owns bounded behavior/tests/docs. Forecast roughly800-1200 authored lines, one coherent high-risk unit under approved feature-branch-chain (heuristic, not a hard cap). Offline deterministic RED/GREEN and public-interface differential checks, then independent verifier; no extra tester calls. Mandatory admission/full UI/runtime proof must not be claimed from T3b alone.
+T3b adds optional versioned cost stress/bindings/report context with legacy byte parity; T3c mandatory admission follows. Parent owns git/log, exact PI implementation. Forecast800-1200lines advisory under feature-branch-chain. RED/GREEN/differential/independent proof required; no extra tester calls or premature whole-feature claim.
 
 ### L47 - T3b implementation dispatch, 2026-10-24
 
-PI task_be9a71f15da5/ctx_905f3cb62429 succeeded from61492d06, retained/ACKed. RED84fail/15pass used partial scaffold (not pristine behavioral RED); GREEN99new,592closure,512consumers/3live-excluded; two nullable fixture failures corrected. Independent592pass/175.29s plus native ingest/gate/reload/recall, cutoff/gap/fold/currency/refusal/no-write, dropout/sampling/escaping and absent-byte/hash/history differential passed; parent99pass/5.30s. Ruff/diff clean. Full proof memory13123/13126.
-Synthetic500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125s,stress .160-.164s23MiB; not whole-stage proof. All scratch retained (gpI33FJ4/t3b-impl,rtb-t3b-verify-xxk3zqft,parent86ea07df9fc847d8bb5f63fa21da7717). Risk1/3,RDDOFF, assessunassessable/high. Coherent1570line unit; rollback cost contract/engine/bindings/report/tests/docs, no historical rewrite.
+T3b PI task_be9a71f15da5/ctx_905f3cb62429 settled/retained/ACKed. RED84fail15pass used partial scaffold; GREEN99new/592closure/512consumers3excluded. Independent592pass/175.29s and ingest/gate/reload/recall, currency/time/no-write/legacy differentials passed;parent99pass/5.30s. Full proof memory13123/13126. Synthetic500trades/1000sims:base .117-.126s20.1MiB,stress .160-.164s23MiB;not whole-stage. Scratch retained. Risk1/3,RDDOFF,assessunassessable/high. Rollback cost contract/engine/bindings/report/tests/docs.
 
 ### L48 - Bound mandatory cost admission, 2026-10-24
 
-T3b committed cfed723c (21files1583+/51-). Read-only PI task_83cf70c20a31/ctx_64fe4ca5dda5 settled/retained/ACKed; parent checked UTC scope and fixture paths. T3c reuses SELECT-only declarations/history before writes/capture/dispatch, then selected-profile facts/currency/broker-period validation. Profile-only preparation and authorized history remain usable; pins alone never authorize execution. Bind-time coverage still guards actual trade exits.
-PI task_7105aafffd1d/ctx_91cfeefcb74e dispatched at30464952 with exact source/tests/docs surfaces; parent owns taskdoc/git. TEST_COST_STRESS is test-only. Behavioral RED, affected closure/differential, Risk1/3 verifier and parent rerun required. Forecast600-1000lines advisory, approved feature-branch-chain. T4/full-runtime proof pending.
+T3b cfed723c:21files1583+/51-. T3c map settled/retained; PI task_7105aafffd1d/ctx_91cfeefcb74e dispatched at30464952. SELECT-only admission before writes/capture/dispatch, then profile/currency/period validation; authorized history preserved, pins alone insufficient. TEST_COST_STRESS fixture-only; parent owns git/log. Risk1/3,forecast600-1000lines advisory,feature-branch-chain;fullUI/runtime pending.
 
 ### L49 - Hold test-fixture scope decision, 2026-10-24
 
-T3c partial: behavioral RED14failed17passed31collected, pristine source; first closure20failed1503passed4deselected/476.20s. Static runner profile lacked risk/cost declarations; PI reported2baseline failures. Ask msg_7502b7a2132d requested only that JSON; no approval or outside edit yet. Parent checked missing fields/failing logs; local placeholder cancellation was NOT consent. Decision resolved L50; full evidence memory13130.
+T3c RED14fail17pass; closure20fail1503pass4excluded/476.20s. Runner fixture lacked risk/cost declarations;2 baseline failures reported. Ask msg_7502b7a2132d resolved L50; placeholder cancellation was not consent. Evidence memory13130.
 
 ### L50 - Authorize runner test-profile alignment, 2026-10-24
 
@@ -457,4 +454,41 @@ Reject L53's deferral recommendation; implement expanded metric evidence and act
 
 ### L55 - Bind metric definitions and implementation, 2026-10-24
 
-PI map task_823219e58064/ctx_fd6b9d4c0870 settled/retained/ACKed; parent checked reducer/gate/reload/recall. Matrix+keep_mask supports S4 without new draws. Optional versioned distribution must omit absent legacy data; existing aggregate integrity covers new summaries. Map/definitions memory13148. One coherent exact-PI T4.2 unit includes engine/retention/backend/static presentation and tests/docs; forecast1200-2000lines advisory, approved feature-branch-chain. Risk1/3 requires independent verification. Parent owns taskdoc/git; no live/remote/cleanup/install or historical recomputation.
+PI map task_823219e58064/ctx_fd6b9d4c0870 settled/retained; parent checked reducer/gate/reload. S4 definitions memory13148; no new draws, optional versioned summaries preserve legacyabsence. Coherent T4.2 engine/retention/presentation/tests/docs, forecast1200-2000lines advisory, approved feature-branch-chain. Risk1/3 independent check; parent owns doc/git.
+
+### L56 - Confirm both report entrypoints, 2026-10-24
+
+User (verbatim):
+
+los reusltados deben ser presentados en: http://127.0.0.1:8010/reports/index.html y http://127.0.0.1:8010/reports/final-results.html? , en la seccion que corresponda......
+
+Both pages show MC results, not links alone. Preserve catalogue snapshot/live parity and separate MC distributions from backtest scalars. Parent mapped sink/reports_root/index/API/page.js. No GET simulation or active8010deployment/restart.
+
+### L57 - Approve golden result-shape test, 2026-10-24
+
+User (verbatim):
+
+1
+
+Approve only backend/tests/test_robustness_golden.py: append distribution to expected keys and legacy-absence comment; retain scalar assertions. Parent RED1fail1pass/1.14s. Reply msg_c7db91754a73 answered msg_0466bb1244e7 once; same task_5039981e7ff0/ctx_34b25bcc2560 continues. Full proof pending.
+
+### L58 - Verify T4.2 and bound one correction, 2026-10-24
+
+PI task_5039981e7ff0/ctx_34b25bcc2560 settled/retained/ACKed. Writer1078 backend pass/309.9s;1245 frontend pass7 existing skips; Ruff/oxlint/diff clean. Isolated browser both requested paths1280/390/new+legacy; no deployment. Synthetic1000sims:500trades .11->.13s,2000 .46->.54s;memory+19%,gate+8%,no tester calls. Not whole-pipeline D4 proof.
+Independent403 backend/186 frontend pass3 existing skips;41x17 arithmetic, bound persistence/legacy/no-write probes passed. One blocker: persisted distribution:null becomes legacyabsence on recall (baselineCLI4,candidate0);driver refuses. Evidence memory13158/scratch rtb-t42-verify-_i2xjd02. One correction then blocker-only recheck. Risk1/3,assessunassessable/high,RDDOFF. Guided cost form pending.
+
+### L59 - Hold narrow recall correction scope, 2026-10-24
+
+Exact PI task_0001273c7159/ctx_1537617c9757 asks msg_22d071cbb622: add only backend/src/rtb/reporting/recall.py persisted-null guard before result construction (~5 lines), plus already-allowed tests/docs. Model None is legitimate in replace/engine paths; JSON boundary must distinguish present null from omitted key. Parent verified. Choices approve/decline; awaiting user, no new source authority. Delivery_b4cc06d63093 retained unACKed until answered. One correction/recheck budget unchanged.
+
+### L60 - Authorize narrow recall guard, 2026-10-24
+
+User (verbatim):
+
+1
+
+Approve only L59 recall.py block plus allowed tests/docs. Reply msg_0eaf6e8ae651 answered ask once; delivery ACKed. Same PI continues. RED2fail1pass reproduced null CLI/library acceptance; omitted-key case passed. Correction and independent recheck pending.
+
+### L61 - Close T4.2 correction and local verification, 2026-10-24
+
+PI correction settled/retained/ACKed: JSON-boundary null refusal, model/engine unchanged. RED2fail1pass;GREEN3pass;closure285pass. Independent blocker-only recheck69pass/25.50s: CLI4/noMCpage, unchanged logical DB, omitted bytes/internal None preserved. Parent same69pass/24.68s. Scratch rtb-t42-recheck-sf0_za0j and mc-t42-parent-bf4ba0d550b349eb980ca7645ead2e39 retained;full evidence memory13158. Both-page screenshots inspected. Risk1/3,RDDOFF. Coherent distribution/retention/UI/tests/docs work unit under feature-branch-chain; rollback that additive unit, not prior admission/cost work. No deployment/publish. Guided costs and whole-pipeline budget remain pending;commit pending.

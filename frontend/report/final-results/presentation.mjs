@@ -174,7 +174,64 @@ function monteCarlo(row, currency) {
     const labelX = (index) => collides ? 40 + (index / Math.max(1, entries.length - 1)) * 320 : labelAnchors[index];
     return `<svg class="quantile-plot" data-measure="${measure}" viewBox="0 0 400 80" role="img" aria-label="${e(label)}: ${e(entries.map(([key,value]) => `${key} ${money(value, currency)}`).join('; '))}"><line x1="40" x2="360" y1="35" y2="35" class="quantile-range"/>${entries.map(([key,value],i) => `<g data-quantile="${key}"><circle cx="${x(value)}" cy="35" r="5"/><text x="${labelX(i)}" y="${i % 2 ? 70 : 14}" text-anchor="${i === 0 ? 'start' : i === entries.length - 1 ? 'end' : 'middle'}">${key}: ${n(value)}</text></g>`).join("")}</svg>`;
   };
-  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(percentiles, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdowns, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>${monteCarloTradeSummary(data, currency)}`;
+  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(percentiles, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdowns, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>${monteCarloTradeSummary(data, currency)}${monteCarloDistribution(row, data, currency)}`;
+}
+// T4.2. The stored per-simulation metric distribution, read as the backend projected
+// it (`recorded`, `not_recorded`, `malformed`) and never recomputed. Rows are levels,
+// columns are metrics; each column is its own marginal distribution.
+const MC_METRIC_LABELS = {
+  net_profit: "Beneficio neto", net_profit_pct: "Beneficio neto (% capital inicial)",
+  max_drawdown: "Drawdown máximo", max_drawdown_pct: "Drawdown máximo (% capital inicial)",
+  profit_factor: "Factor de beneficio", win_rate_pct: "Aciertos (% operaciones conservadas)",
+  return_to_drawdown: "Retorno / drawdown", max_losing_streak: "Racha máxima de pérdidas (operaciones)",
+  expectancy: "Expectativa por operación", stagnation: "Estancamiento (posiciones de operación)",
+};
+const MC_REASONS = { no_kept_trades: "sin operaciones conservadas", no_losing_trades: "sin operaciones perdedoras", zero_drawdown: "drawdown cero" };
+const MC_POLICY_LABELS = [
+  ["max_drawdown_pct", "Drawdown máximo permitido (% capital inicial)"],
+  ["drawdown_percentile", "Percentil de drawdown evaluado"],
+  ["min_profit_p10_pct", "Beneficio neto P10 mínimo (% capital inicial)"],
+  ["ruin_enabled", "Límite de ruina"],
+  ["ruin_critical_loss_pct", "Pérdida crítica (% capital inicial)"],
+  ["ruin_max_frequency_pct", "Frecuencia máxima de ruina (% simulaciones)"],
+];
+const mcValue = (value, unit) => Number.isFinite(value) ? n(value, unit.startsWith("percent") ? " %" : "") : "No disponible";
+function mcHead(metric, currency) {
+  const label = MC_METRIC_LABELS[metric.name] || metric.name;
+  return metric.unit.startsWith("account_currency") ? `${label} (${currency || "divisa no documentada"})` : label;
+}
+function mcCoverage(metric) {
+  const reasons = Object.entries(metric.unavailable_reasons || {});
+  return `${metric.defined} / ${metric.evaluated}${reasons.length ? ` (${reasons.map(([reason, count]) => `${count} ${MC_REASONS[reason] || reason}`).join(", ")})` : ""}`;
+}
+function monteCarloPolicy(row) {
+  const policy = row.risk_policy;
+  if (!policy || policy.status === "not_recorded") return '<p class="muted">Política de riesgo congelada no registrada.</p>';
+  if (policy.status === "malformed") return '<p class="unavailable" role="alert">La política de riesgo registrada no cumple su formato.</p>';
+  if (policy.status === "not_declared" || !policy.value) return '<p class="muted">Sin política de riesgo declarada: rige el criterio heredado.</p>';
+  return facts(MC_POLICY_LABELS.map(([key, label]) => [label, key === "ruin_enabled" ? (policy.value[key] === true ? "sí" : "no") : n(policy.value[key])]));
+}
+function monteCarloCostContext(data) {
+  const cost = data.cost_stress;
+  const declaration = cost?.declaration;
+  if (!declaration) return '<p class="muted">Sin estrés de costos declarado.</p>';
+  const pairs = Object.keys(declaration).sort().map((key) => [key, Array.isArray(declaration[key]) ? declaration[key].join(" / ") : declaration[key]]);
+  const coverage = Object.keys(cost.coverage || {}).sort().map((key) => [key, cost.coverage[key]]);
+  return `${facts([...pairs, ...coverage])}${Array.isArray(cost.limitations) && cost.limitations.length ? `<ul class="muted">${cost.limitations.map((code) => `<li>${e(code)}</li>`).join("")}</ul>` : ""}`;
+}
+function monteCarloDistribution(row, data, currency) {
+  const projected = row.distribution;
+  const title = "<h4>Distribución simulada de métricas</h4>";
+  if (!projected || projected.status === "not_recorded") return `<div class="mc-distribution" data-distribution="not-recorded">${title}<p class="muted">Distribución no registrada: este resultado se guardó antes de que se conservara y no se recalcula al mostrarlo.</p></div>`;
+  if (projected.status !== "recorded" || !projected.value) return `<div class="mc-distribution" data-distribution="malformed">${title}<p class="unavailable" role="alert">La distribución registrada no cumple su formato y no se muestra: se trata como evidencia dañada.</p></div>`;
+  const distribution = projected.value;
+  const metrics = distribution.metrics;
+  const rows = [["Secuencia original", (m) => mcValue(m.original, m.unit)],
+    ...distribution.levels.map((level, index) => [`${level} %`, (m) => mcValue(m.quantiles[index], m.unit)]),
+    ["Peor observado", (m) => mcValue(m.worst_observed, m.unit)],
+    ["Simulaciones definidas / evaluadas", mcCoverage]];
+  const table = `<div class="comparison-table-region" role="region" aria-label="Distribución simulada de métricas" tabindex="0"><table class="mc-distribution-table"><caption>Cada columna se resume por separado; una fila no es una simulación conjunta. «Peor observado» es el extremo de ${e(n(data.n_simulations))} simulaciones, no una garantía futura.</caption><thead><tr><th scope="col">Nivel</th>${metrics.map((metric) => `<th scope="col" data-metric="${e(metric.name)}">${e(mcHead(metric, currency))}</th>`).join("")}</tr></thead><tbody>${rows.map(([label, cell]) => `<tr><th scope="row">${e(label)}</th>${metrics.map((metric) => `<td data-metric="${e(metric.name)}">${e(cell(metric))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  return `<details class="mc-distribution" data-distribution="recorded" open><summary>Distribución simulada de métricas · nivel, secuencia original y peor observado</summary><p class="muted">Métricas favorables en la cola inferior y adversas en la superior: al nivel 95 %, el 95 % de las simulaciones fue igual o mejor. Porcentajes de beneficio y drawdown sobre el capital inicial registrado (${e(money(distribution.capital.amount, currency))}), no sobre el pico. El estancamiento cuenta posiciones de operación sin nuevo máximo de balance, no días. Los cuantiles usan solo las simulaciones donde la métrica está definida.</p><p class="muted">«Secuencia original»: las mismas definiciones sobre las operaciones del backtest en su orden real, sin estrés de costos ni omisiones.</p>${table}<h4>Política de riesgo congelada</h4>${monteCarloPolicy(row)}<h4>Estrés de costos congelado</h4>${monteCarloCostContext(data)}</details>`;
 }
 // Descriptive summaries already persisted in the Monte Carlo result. Values are read as
 // stored (never recomputed), a missing or non-finite value stays "No disponible", and the

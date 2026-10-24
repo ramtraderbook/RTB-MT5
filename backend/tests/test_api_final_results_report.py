@@ -1229,8 +1229,16 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     # These captures retain closing rows, not opening-lifecycle proof.
                     assert value["opened_operations"]["status"] == "unavailable"
                     assert value["opened_operations"]["value"] is None
+                additive = {"recorded_detail", "opened_operations"}
+                if value.get("key") == "monte_carlo":
+                    # T4.2 additive projection: these archives predate the stored
+                    # distribution, so it reads as not recorded -- never recomputed.
+                    if value.get("available"):
+                        assert value["distribution"] == {"status": "not_recorded", "value": None}
+                        assert value["risk_policy"]["status"] in {"declared", "not_declared", "not_recorded"}
+                    additive |= {"distribution", "risk_policy"}
                 return {key: captured_shape(item) for key, item in value.items()
-                        if key not in {"recorded_detail", "opened_operations"}}
+                        if key not in additive}
             return [captured_shape(item) for item in value] if isinstance(value, list) else value
 
         historical = captured_shape(body)
@@ -1783,3 +1791,81 @@ def test_catalogue_marks_openings_undocumented_instead_of_aliasing_mt5_counts(tm
         assert "total_trades" in item["metrics"]
         assert item["opened_operations"]["status"] == "unavailable"
         assert item["opened_operations"]["value"] is None
+
+
+def _detail_with_monte_carlo(tmp_path: Path, result_json: str, pin: dict | None):
+    import json
+    import sqlite3
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate_id, campaign_id = conn.execute(
+            "SELECT id,campaign_id FROM candidates WHERE candidate_id='cand_approved'"
+        ).fetchone()
+        for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN "
+            "('monte_carlo_results','campaign_robustness_configs')"
+        ):
+            conn.execute(f"DROP TRIGGER {name}")
+        conn.execute("DELETE FROM monte_carlo_results WHERE candidate_id=?", (candidate_id,))
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=?", (candidate_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO monte_carlo_results VALUES (NULL,?,?,1,5.0,?,'2024-02-03T00:00:00Z')",
+            (candidate_id, backtest_id, result_json),
+        )
+        if pin is not None:
+            from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+            conn.execute("DELETE FROM campaign_robustness_configs WHERE campaign_id=?",
+                         (campaign_id,))
+            CampaignRobustnessConfigRepository(conn).put_once(
+                campaign_id, walk_forward_json="{}", sensitivity_json="{}",
+                monte_carlo_json=json.dumps(pin), optimization_json="{}",
+                recorded_at_utc="2024-02-03T00:00:00Z",
+            )
+        detail = report_projection.get_report_detail(conn, "cand_approved")
+    assert detail is not None
+    return {row["key"]: row for row in detail["journey"]}["monte_carlo"]
+
+
+def _recorded_result_json() -> str:
+    from rtb.robustness.config import MonteCarloConfig
+    from rtb.robustness.engine import run_monte_carlo
+    from rtb.robustness.input import PnLSeries
+
+    series = PnLSeries(net_pnl=tuple([-4.0, 2.5, 3.0, -1.0, 5.5] * 8), starting_balance=100.0)
+    return run_monte_carlo(series, MonteCarloConfig(n_simulations=50, seed=5, min_trades=3)).to_json()
+
+
+def test_detail_projects_the_stored_monte_carlo_distribution_and_frozen_policy(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    policy = {"version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
+              "min_profit_p10_pct": -30.0, "ruin_enabled": False,
+              "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None}
+    stored = _recorded_result_json()
+    row = _detail_with_monte_carlo(tmp_path, stored, {"n_simulations": 50, "risk_policy": policy})
+    assert row["distribution"] == {"status": "recorded",
+                                   "value": json.loads(stored)["distribution"]}
+    assert row["risk_policy"] == {"status": "declared", "value": policy}
+
+
+def test_detail_keeps_an_older_result_not_recorded_and_a_corrupted_one_malformed(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    stored = json.loads(_recorded_result_json())
+    legacy = {key: value for key, value in stored.items() if key != "distribution"}
+    row = _detail_with_monte_carlo(tmp_path / "legacy", json.dumps(legacy), {"n_simulations": 1})
+    assert row["distribution"] == {"status": "not_recorded", "value": None}
+    assert row["risk_policy"] == {"status": "not_declared", "value": None}
+    stored["distribution"]["version"] = 7
+    row = _detail_with_monte_carlo(tmp_path / "bad", json.dumps(stored), None)
+    assert row["distribution"] == {"status": "malformed", "value": None}

@@ -16,6 +16,7 @@ from rtb.analytics import AnalyticsError, return_to_max_drawdown
 from rtb.backtest_snapshot_contract import RunRole
 from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.final_results_sources import FinalResultsSource
+from rtb.reports_root import validate_monte_carlo_distribution
 from rtb.storage.backtest_snapshots import (
     SnapshotAssociation,
     absent_summary_payload,
@@ -487,6 +488,50 @@ def _stage_run(
     return run
 
 
+def _monte_carlo_distribution(result_json: object) -> dict[str, Any]:
+    """The stored T4.2 distribution, read as stored and never recomputed.
+
+    `not_recorded` for a result written before the distribution existed;
+    `malformed` when a declared one fails its contract, so a corrupted value
+    is named rather than partly displayed.
+    """
+    try:
+        payload = json.loads(str(result_json))
+    except (TypeError, ValueError):
+        return {"status": "malformed", "value": None}
+    if not isinstance(payload, dict) or "distribution" not in payload:
+        return {"status": "not_recorded", "value": None}
+    try:
+        return {"status": "recorded",
+                "value": validate_monte_carlo_distribution(payload["distribution"])}
+    except ValueError:
+        return {"status": "malformed", "value": None}
+
+
+def _pinned_risk_policy(conn: sqlite3.Connection, candidate_id: int) -> dict[str, Any]:
+    """The campaign's frozen Monte Carlo risk policy, as pinned (never defaulted)."""
+    row = conn.execute(
+        "SELECT p.monte_carlo_json FROM candidates AS c "
+        "JOIN campaign_robustness_configs AS p ON p.campaign_id = c.campaign_id "
+        "WHERE c.id = ?",
+        (candidate_id,),
+    ).fetchone()
+    if row is None:
+        return {"status": "not_recorded", "value": None}
+    try:
+        pinned = json.loads(row[0])
+    except (TypeError, ValueError):
+        return {"status": "malformed", "value": None}
+    if not isinstance(pinned, dict):
+        return {"status": "malformed", "value": None}
+    if "risk_policy" not in pinned:
+        return {"status": "not_declared", "value": None}
+    policy = pinned["risk_policy"]
+    if not isinstance(policy, dict):
+        return {"status": "malformed", "value": None}
+    return {"status": "declared", "value": policy}
+
+
 def _journey(
     conn: sqlite3.Connection,
     candidate_id: int,
@@ -590,6 +635,8 @@ def _journey(
          "real_max_drawdown": _metric(monte[2]) if monte else None,
          "passed": bool(monte[3]) if monte else None,
          "recorded_at_utc": monte[4] if monte else None,
+         "distribution": _monte_carlo_distribution(monte[1]) if monte else None,
+         "risk_policy": _pinned_risk_policy(conn, candidate_id) if monte else None,
          "unavailable_reason": None if monte else "Monte Carlo evidence is unavailable"},
         {"key": "true_walk_forward", "label": "Walk-forward verdadero", "kind": "attempts",
          "available": true_wfo,

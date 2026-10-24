@@ -679,6 +679,14 @@ class MonteCarloView:
     # declaration, bound instrument facts, coverage and limitations. None for a
     # run with no declared stress. Never recomputed here.
     cost_stress: dict[str, object] | None = None
+    # T4.2, copied verbatim from the stored result and the frozen pin, never
+    # recomputed: the versioned metric distribution (None for an older
+    # result, which renders "not recorded"), the frozen risk policy, and the
+    # account currency evidenced by the bound profile's cost facts (None
+    # when nothing evidences it -- never a generic default).
+    distribution: dict[str, object] | None = None
+    risk_policy: dict[str, object] | None = None
+    currency: str | None = None
 
     @property
     def expectancy_crosses_zero(self) -> bool:
@@ -957,7 +965,37 @@ def _monte_carlo_view(
         criteria=criteria,
         policy_declared=policy_declared,
         cost_stress=getattr(result, "cost_stress", None),
+        distribution=getattr(result, "distribution", None),
+        risk_policy=_policy_document(getattr(config, "risk_policy", None)),
+        currency=_evidenced_currency(getattr(result, "cost_stress", None)),
     )
+
+
+def _policy_document(policy: object) -> dict[str, object] | None:
+    """The frozen risk policy as stored values, or None when none was declared."""
+    if policy is None:
+        return None
+    return {
+        name: getattr(policy, name)
+        for name in (
+            "version",
+            "max_drawdown_pct",
+            "drawdown_percentile",
+            "min_profit_p10_pct",
+            "ruin_enabled",
+            "ruin_critical_loss_pct",
+            "ruin_max_frequency_pct",
+        )
+    }
+
+
+def _evidenced_currency(cost_stress: object) -> str | None:
+    """The account currency recorded with the bound profile facts, if any."""
+    if not isinstance(cost_stress, dict):
+        return None
+    instrument = cost_stress.get("instrument")
+    currency = instrument.get("account_currency") if isinstance(instrument, dict) else None
+    return currency if isinstance(currency, str) and currency.strip() else None
 
 
 def _float(value: object) -> float | None:

@@ -24,7 +24,12 @@ from __future__ import annotations
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
-from rtb.reporting.copy_es import COPY, MONTE_CARLO_COST_COPY, MONTE_CARLO_POLICY_COPY
+from rtb.reporting.copy_es import (
+    COPY,
+    MONTE_CARLO_COST_COPY,
+    MONTE_CARLO_DISTRIBUTION_COPY,
+    MONTE_CARLO_POLICY_COPY,
+)
 from rtb.reporting.criteria import Criterion
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import RunIdentity
@@ -313,11 +318,166 @@ def _cost_stress_section(view: MonteCarloView) -> str:
     return newline + newline.join(lines) + newline
 
 
+_UNIT_DIGITS = {
+    "account_currency": 2,
+    "percent_of_initial_capital": 2,
+    "ratio": 2,
+    "percent_of_kept_trades": 2,
+    "kept_trades": 1,
+    "account_currency_per_kept_trade": 2,
+    "trade_slots": 1,
+}
+
+
+def _es_number(value: object, digits: int) -> str:
+    """Spanish grouping (`1.234,56`); a missing value is the explicit word."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return MONTE_CARLO_DISTRIBUTION_COPY["mc_dist_unavailable"]
+    text = f"{value:,.{digits}f}"
+    return text.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
+
+
+def _distribution_cell(value: object, unit: str) -> str:
+    text = _es_number(value, _UNIT_DIGITS[unit])
+    if isinstance(value, int | float) and not isinstance(value, bool) and unit.startswith(
+        "percent"
+    ):
+        text += " %"
+    return text
+
+
+def _metric_head(item: dict[str, object], currency: str | None) -> str:
+    copy = MONTE_CARLO_DISTRIBUTION_COPY
+    label = copy[f"mc_dist_m_{item['name']}"]
+    if str(item["unit"]).startswith("account_currency"):
+        label += f" ({currency or copy['mc_dist_currency_unknown']})"
+    return label
+
+
+def _coverage_cell(item: dict[str, object]) -> str:
+    copy = MONTE_CARLO_DISTRIBUTION_COPY
+    text = f"{item['defined']} / {item['evaluated']}"
+    reasons = item["unavailable_reasons"]
+    if isinstance(reasons, dict) and reasons:
+        text += " (" + ", ".join(
+            f"{count} {copy.get('mc_dist_reason_' + str(reason), str(reason))}"
+            for reason, count in reasons.items()
+        ) + ")"
+    return text
+
+
+def _distribution_table(distribution: dict[str, object], currency: str | None) -> list[str]:
+    copy = MONTE_CARLO_DISTRIBUTION_COPY
+    metrics = distribution["metrics"]
+    assert isinstance(metrics, list)
+    heads = "".join(f"<th scope=\"col\">{escape_html(_metric_head(item, currency))}</th>"
+                    for item in metrics)
+    rows: list[tuple[str, list[str]]] = [
+        (copy["mc_dist_row_original"], [
+            _distribution_cell(item["original"], str(item["unit"])) for item in metrics
+        ]),
+    ]
+    for index, level in enumerate(distribution["levels"]):  # type: ignore[arg-type]
+        rows.append((f"{level} %", [
+            _distribution_cell(item["quantiles"][index], str(item["unit"])) for item in metrics
+        ]))
+    rows.append((copy["mc_dist_row_worst"], [
+        _distribution_cell(item["worst_observed"], str(item["unit"])) for item in metrics
+    ]))
+    rows.append((copy["mc_dist_row_coverage"], [_coverage_cell(item) for item in metrics]))
+    body = "".join(
+        f"<tr><th scope=\"row\" class=\"l\">{escape_html(label)}</th>"
+        + "".join(f"<td>{escape_html(cell)}</td>" for cell in cells)
+        + "</tr>"
+        for label, cells in rows
+    )
+    return [
+        '    <div class="scroll">',
+        '      <table class="mc-distribution">',
+        f'        <thead><tr><th scope="col" class="l">{escape_html(copy["mc_dist_level"])}'
+        f"</th>{heads}</tr></thead>",
+        f"        <tbody>{body}</tbody>",
+        "      </table>",
+        "    </div>",
+    ]
+
+
+def _policy_items(policy: dict[str, object] | None) -> str:
+    copy = MONTE_CARLO_DISTRIBUTION_COPY
+    if policy is None:
+        return f"<dd>{escape_html(copy['mc_dist_policy_none'])}</dd>"
+    items = []
+    for name in ("max_drawdown_pct", "drawdown_percentile", "min_profit_p10_pct",
+                 "ruin_enabled", "ruin_critical_loss_pct", "ruin_max_frequency_pct"):
+        value = policy.get(name)
+        if name == "ruin_enabled":
+            text = copy["mc_dist_yes"] if value is True else copy["mc_dist_no"]
+        elif value is None:
+            text = copy["mc_dist_unavailable"]
+        else:
+            text = _es_number(value, 0 if name == "drawdown_percentile" else 2)
+        items.append(f"<dt>{escape_html(copy['mc_dist_policy_' + name])}</dt>"
+                     f"<dd>{escape_html(text)}</dd>")
+    return "".join(items)
+
+
+def _distribution_section(view: MonteCarloView) -> str:
+    """Server-rendered, escaped T4.2 table and its frozen context.
+
+    An older result shows "not recorded" -- nothing is recomputed on render.
+    """
+    copy = MONTE_CARLO_DISTRIBUTION_COPY
+    newline = "\n"
+    lines = [
+        '  <section class="panel" id="panel-mc-distribution" aria-labelledby="mc-dist-h">',
+        "    <header>",
+        f'      <h2 id="mc-dist-h">{escape_html(copy["mc_dist_title"])}</h2>',
+    ]
+    distribution = view.distribution
+    if distribution is None:
+        lines += [
+            f'      <p class="note">{escape_html(copy["mc_dist_not_recorded"])}</p>',
+            "    </header>",
+            "  </section>",
+        ]
+        return newline + newline.join(lines) + newline
+    capital = distribution["capital"]
+    amount = capital["amount"] if isinstance(capital, dict) else None
+    currency = view.currency or copy["mc_dist_currency_unknown"]
+    context = (
+        (copy["mc_dist_simulations"], str(view.n_simulations)),
+        (copy["mc_dist_capital"], f"{_es_number(amount, 2)} {currency}"),
+        (copy["mc_dist_ruin"], f"{_es_number(100.0 * view.risk_of_ruin, 2)} %"),
+        (copy["mc_dist_prob_negative"], f"{_es_number(100.0 * view.prob_end_negative, 2)} %"),
+    )
+    lines += [
+        f'      <p class="note">{escape_html(copy["mc_dist_note"])}</p>',
+        f'      <p class="note">{escape_html(copy["mc_dist_basis_note"])}</p>',
+        f'      <p class="note">{escape_html(copy["mc_dist_original_note"])}</p>',
+        "    </header>",
+        *_distribution_table(distribution, view.currency),
+        f"    <h3>{escape_html(copy['mc_dist_context'])}</h3>",
+        "    <dl>" + "".join(
+            f"<dt>{escape_html(label)}</dt><dd>{escape_html(value)}</dd>"
+            for label, value in context
+        ) + "</dl>",
+        f"    <h3>{escape_html(copy['mc_dist_policy'])}</h3>",
+        f"    <dl>{_policy_items(view.risk_policy)}</dl>",
+        "  </section>",
+    ]
+    return newline + newline.join(lines) + newline
+
+
 def build_monte_carlo_payload(view: MonteCarloView, generated_at: datetime) -> dict[str, object]:
     payload = _monte_carlo_payload(view, generated_at)
     if view.cost_stress is not None:
         # Additive key: a page without a declared stress embeds the same payload.
         payload["cost_stress"] = view.cost_stress
+    if view.distribution is not None:
+        # Additive keys (T4.2): an older result embeds exactly its old payload.
+        payload["distribution"] = view.distribution
+        payload["risk_policy"] = view.risk_policy
+        payload["currency"] = view.currency
     return payload
 
 
@@ -366,6 +526,7 @@ def render_monte_carlo_page(view: MonteCarloView, *, generated_at: datetime) -> 
         crit_verdict_note=escape_html(_label("crit_verdict_note")),
         no_curve_note=escape_html(_label("mc_no_curve_note")),
         cost_stress_section=_cost_stress_section(view),
+        distribution_section=_distribution_section(view),
         crumb_all=escape_html(_label("crumb_all_reports")),
         crumb_here=escape_html(_label("crumb_monte_carlo")),
         foot_candidate=escape_html(_label("foot_candidate")),
@@ -533,4 +694,4 @@ _MONTE_CARLO = _HEAD + """
   </div>
 
   <p class="note tight">{no_curve_note}</p>
-{cost_stress_section}""" + _FOOT
+{distribution_section}{cost_stress_section}""" + _FOOT

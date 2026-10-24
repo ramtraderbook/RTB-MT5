@@ -60,11 +60,13 @@ import dataclasses
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 
 import numpy as np
 
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.costs import COST_STRESS_LIMITATIONS
+from rtb.robustness.distribution import summarize_distribution
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.input import PnLSeries
 from rtb.robustness.models import (
@@ -115,7 +117,12 @@ def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloRe
     """
     matrix, keep_mask = _simulate_matrix(series, config)
     return _with_cost_stress(
-        _reduce_to_result(matrix, keep_mask, series.starting_balance, config), series, config
+        _reduce_to_result(
+            matrix, keep_mask, series.starting_balance, config,
+            original_net_pnl=series.net_pnl,
+        ),
+        series,
+        config,
     )
 
 
@@ -223,7 +230,12 @@ def run_monte_carlo_with_visualization(
         raise RobustnessError("Monte Carlo visualization input must contain only finite values")
     matrix, keep_mask = _simulate_matrix(series, config)
     result = _with_cost_stress(
-        _reduce_to_result(matrix, keep_mask, series.starting_balance, config), series, config
+        _reduce_to_result(
+            matrix, keep_mask, series.starting_balance, config,
+            original_net_pnl=series.net_pnl,
+        ),
+        series,
+        config,
     )
     equity = series.starting_balance + np.c_[np.zeros(matrix.shape[0]), np.cumsum(matrix, axis=1)]
     observed = series.starting_balance + np.r_[0.0, np.cumsum(np.asarray(series.net_pnl))]
@@ -469,8 +481,18 @@ def _expectancy_per_sim(matrix: np.ndarray, keep_mask: np.ndarray) -> np.ndarray
 
 
 def _reduce_to_result(
-    matrix: np.ndarray, keep_mask: np.ndarray, starting_balance: float, config: MonteCarloConfig
+    matrix: np.ndarray,
+    keep_mask: np.ndarray,
+    starting_balance: float,
+    config: MonteCarloConfig,
+    *,
+    original_net_pnl: Sequence[float] | None = None,
 ) -> MonteCarloResult:
+    """Reduce one simulation matrix to the persisted result.
+
+    `original_net_pnl` (the bound, unshuffled, pre-stress sequence) enables
+    the T4.2 `distribution` summary, computed from the SAME equity, drawdown
+    and streak arrays below; every existing scalar is unchanged by it."""
     n = matrix.shape[0]
     zeros_column = np.zeros((n, 1), dtype=np.float64)
     # Equity/drawdown/risk-of-ruin: unchanged by the dropout fix --
@@ -534,4 +556,16 @@ def _reduce_to_result(
         expectancy_ci_mid=ci_mid,
         expectancy_ci_high=ci_high,
         prob_end_negative=prob_end_negative,
+        distribution=None
+        if original_net_pnl is None
+        else summarize_distribution(
+            matrix,
+            keep_mask,
+            equity=equity,
+            running_peak=running_peak,
+            max_drawdown=max_dd_per_sim,
+            losing_streak=losing_streak_per_sim,
+            starting_balance=float(starting_balance),
+            original_net_pnl=original_net_pnl,
+        ),
     )

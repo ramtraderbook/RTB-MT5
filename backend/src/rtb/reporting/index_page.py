@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
-from rtb.reporting.copy_es import COPY
+from rtb.reporting.copy_es import COPY, MONTE_CARLO_DISTRIBUTION_COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reports_root import (
     METRIC_FIELDS,
@@ -85,6 +85,9 @@ class ReportEntry:
     url: str
     metrics: Mapping[str, float | int] | None = None
     search_cost: Mapping[str, object] | None = None
+    monte_carlo: Mapping[str, object] | None = None
+    """The `.monte-carlo.json` sidecar as `rtb.reports_root.read_report_monte_carlo`
+    reads it (`status` recorded or malformed), or `None` when there is none."""
 
     kind: str = PROVENANCE_EXPLORATORY
     """`pipeline` or `exploratory` -- see `rtb.reports_root.classify_report`.
@@ -155,6 +158,10 @@ def _row(entry: ReportEntry) -> dict[str, object]:
         if entry.search_cost is not None
         else None
     )
+    # ADDITIVE ONLY WHEN PRESENT: every other row keeps its exact old shape,
+    # and `GET /reports` omits the same key under the same condition.
+    if entry.monte_carlo is not None:
+        row["monte_carlo"] = dict(entry.monte_carlo)
     return row
 
 
@@ -179,7 +186,7 @@ def render_index_page(
     assets = load_page_assets(_PAGE)
     payload = embed_json(
         {
-            "copy": COPY,
+            "copy": {**COPY, **MONTE_CARLO_DISTRIBUTION_COPY},
             "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
             "root": root_label,
             "api_path": api_path,

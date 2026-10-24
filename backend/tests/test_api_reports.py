@@ -546,3 +546,115 @@ def test_api_projections_import_does_not_load_tester() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+# --------------------------------------------------------------------------
+# T4.2: the Monte Carlo distribution reaches the catalogue in place
+# --------------------------------------------------------------------------
+
+
+def _monte_carlo_view(*, hostile: str = "plain", recorded: bool = True):
+    import dataclasses
+
+    from rtb.reporting.models import RunIdentity
+    from rtb.reporting.robustness import monte_carlo_view
+    from rtb.robustness.config import MonteCarloConfig
+    from rtb.robustness.engine import run_monte_carlo
+    from rtb.robustness.input import PnLSeries
+
+    series = PnLSeries(net_pnl=tuple([-40.0, 25.0, 30.0, -10.0, 55.0] * 8),
+                       starting_balance=1000.0)
+    config = MonteCarloConfig(n_simulations=100, seed=3, min_trades=3, risk_policy={
+        "version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
+        "min_profit_p10_pct": -30.0, "ruin_enabled": False,
+        "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+    })
+    result = run_monte_carlo(series, config)
+    if not recorded:
+        result = dataclasses.replace(result, distribution=None)
+    identity = RunIdentity(symbol="EURUSD", period="H1", candidate_id=f"cand-{hostile}-c001")
+    return monte_carlo_view(result, config, identity, real_max_drawdown=50.0)
+
+
+def _embedded_rows(root: Path) -> list[dict]:
+    import json
+    import re
+
+    text = (root / "index.html").read_text(encoding="utf-8")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      text, re.S)
+    assert match is not None
+    return json.loads(match.group(1))["reports"]
+
+
+class TestMonteCarloDistributionInTheCatalogue:
+    def test_the_sidecar_reaches_the_snapshot_and_the_live_listing_identically(
+        self, tmp_path: Path
+    ) -> None:
+        from rtb.reporting.sink import ReportWriter
+        from rtb.reports_root import monte_carlo_path_for
+
+        writer = ReportWriter(root=tmp_path)
+        outcome = writer.emit_monte_carlo(_monte_carlo_view())
+        assert monte_carlo_path_for(outcome.page_path).is_file()
+        _write_report(tmp_path, "cand-plain-c001", "smoke-20260803-133000.html")
+        live = {row["name"]: row for row in _client(tmp_path).get("/reports").json()}
+        snapshot = {row["name"]: row for row in _embedded_rows(tmp_path)}
+        page = outcome.page_path.name
+        assert live[page]["monte_carlo"]["status"] == "recorded"
+        assert live[page]["monte_carlo"] == snapshot[page]["monte_carlo"]
+        recorded = live[page]["monte_carlo"]
+        assert recorded["risk_policy"]["max_drawdown_pct"] == 35.0
+        assert recorded["currency"] is None  # nothing evidences one: never a default
+        assert [m["name"] for m in recorded["distribution"]["metrics"]][0] == "net_profit"
+
+    def test_an_ordinary_report_keeps_its_exact_old_shape(self, tmp_path: Path) -> None:
+        from rtb.reporting.sink import ReportWriter
+
+        ReportWriter(root=tmp_path).emit_monte_carlo(_monte_carlo_view())
+        _write_report(tmp_path, "cand-plain-c001", "smoke-20260803-133000.html")
+        live = {row["name"]: row for row in _client(tmp_path).get("/reports").json()}
+        assert "monte_carlo" not in live["smoke-20260803-133000.html"]
+
+    def test_an_older_result_writes_no_sidecar_and_lists_without_the_key(
+        self, tmp_path: Path
+    ) -> None:
+        from rtb.reporting.sink import ReportWriter
+        from rtb.reports_root import monte_carlo_path_for
+
+        outcome = ReportWriter(root=tmp_path).emit_monte_carlo(
+            _monte_carlo_view(recorded=False))
+        assert not monte_carlo_path_for(outcome.page_path).exists()
+        (row,) = _client(tmp_path).get("/reports").json()
+        assert "monte_carlo" not in row
+        assert "monte_carlo" not in _embedded_rows(tmp_path)[0]
+
+    @pytest.mark.parametrize("content", [
+        "{not json", '{"version": 1}', b"\xff\xfe".decode("latin-1"),
+    ], ids=("not-json", "incomplete", "bad-bytes"))
+    def test_a_corrupted_sidecar_is_named_malformed_not_partly_shown(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        from rtb.reporting.sink import ReportWriter
+        from rtb.reports_root import monte_carlo_path_for
+
+        outcome = ReportWriter(root=tmp_path).emit_monte_carlo(_monte_carlo_view())
+        sidecar = monte_carlo_path_for(outcome.page_path)
+        if content.startswith("\xff"):
+            sidecar.write_bytes(b"\xff\xfe{")
+        else:
+            sidecar.write_text(content, encoding="utf-8")
+        (row,) = _client(tmp_path).get("/reports").json()
+        assert row["monte_carlo"] == {"status": "malformed"}
+
+    def test_listing_never_runs_a_simulation(self, tmp_path: Path, monkeypatch) -> None:
+        from rtb.reporting.sink import ReportWriter
+        from rtb.robustness import engine
+
+        ReportWriter(root=tmp_path).emit_monte_carlo(_monte_carlo_view())
+
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("a GET must never simulate")
+
+        monkeypatch.setattr(engine, "_simulate_matrix", refuse)
+        assert _client(tmp_path).get("/reports").status_code == 200

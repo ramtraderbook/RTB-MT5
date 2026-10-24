@@ -1459,9 +1459,40 @@ unchanged.
   already started; only an omitted key reads as legacy. The targeted independent
   recheck passed; the final closure passed 1,531 tests with four live-only exclusions.
   Trade exits are still checked when exposure is bound.
-- **Pending:** the guided cost form and static report enrichment (T4). Cost declarations
-  currently require raw JSON. Browser and representative whole-stage timing proof are
-  not complete; the earlier engine benchmark is not a whole-pipeline measurement.
+- Monte Carlo metric distribution (T4.2, locally verified; not deployed):
+  every new result keeps `distribution` (version 1), computed once from the same
+  simulation matrix, keep mask, equity, drawdown and streak arrays; no new random
+  draw, MT5 run, gate or scalar change. Per simulation, before any quantile: net
+  profit (money and 100 x net / initial capital), max balance drawdown (money and
+  100 x DD / initial capital, not the peak-relative percentage), profit factor
+  (positive / |negative| kept results), win % (kept wins / kept trades; a kept
+  breakeven counts, a dropped trade does not), return / DD, kept-trade losing streak
+  and expectancy, and stagnation as the longest run of trade slots without a strictly
+  new balance high (dropped slots are flat steps; the unit is trade slots, never days).
+  Levels 50, 60, 70, 80, 90, 92, 95, 97, 98 and 99 read the lower tail for favorable
+  metrics and the upper tail for adverse ones, plus "worst observed" (the sampled
+  extreme, not a guarantee). Columns are marginal, not one joint scenario. A zero
+  denominator or a row with no kept trade is counted with its reason, never stored as
+  NaN, infinity or zero, and quantiles are conditional on the defined samples. The
+  "original" row applies the same definitions to the bound, unshuffled, pre-stress
+  sequence. `rtb.reports_root.validate_monte_carlo_distribution` is the single
+  contract; an absent key keeps old results byte-identical and reads "not recorded",
+  a malformed one -- including an explicitly stored `null` -- is refused (recall) or
+  shown as malformed (reports). It appears on
+  the Monte Carlo page, in the report index under the Monte Carlo run (from a
+  separate `.monte-carlo.json` sidecar that never feeds the backtest scalar columns,
+  identical in the embedded snapshot and `GET /reports`), and in the final-results
+  Monte Carlo section, with the frozen risk policy and the retained cost record.
+  Currency is named only from the run's own evidence.
+- Verification: independent metric arithmetic, persistence/recall and historical-byte
+  compatibility checks passed. The explicit-null correction passed its bounded recheck
+  and 69 parent-rerun tests. Isolated Chromium fixtures exercised both report pages at
+  1280/390 widths with new and legacy results; no deployment to the active service.
+  Synthetic 1,000-simulation runs at 500/2,000 trades measured about 18% more engine
+  time, 19% more traced memory and 8% more gate-path time, without extra tester calls.
+- **Pending:** the guided cost form (T4); declarations currently require raw JSON.
+  A representative whole-pipeline timing budget is still unconfirmed. The synthetic
+  engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 
 ---
 

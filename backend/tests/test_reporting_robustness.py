@@ -495,3 +495,89 @@ class TestDeclaredPolicyCopy:
         assert "?mc_c_policy" not in page
         assert escape_html(MONTE_CARLO_POLICY_COPY["sec_mc_drawdown_note_policy"]) in page
         assert escape_html(str(COPY["sec_mc_drawdown_note"])) not in page
+
+
+# --------------------------------------------------------------------------
+# T4.2: the metric distribution on the Monte Carlo page
+# --------------------------------------------------------------------------
+
+
+def _distribution_view(*, recorded: bool = True, source: str = "plain source"):
+    import dataclasses
+
+    from rtb.robustness.config import MonteCarloConfig
+    from rtb.robustness.engine import run_monte_carlo
+    from rtb.robustness.input import PnLSeries
+
+    series = PnLSeries(net_pnl=tuple([-40.0, 25.0, 30.0, -10.0, 55.0] * 8),
+                       starting_balance=1000.0)
+    config = MonteCarloConfig(n_simulations=100, seed=3, min_trades=3, risk_policy={
+        "version": 1, "max_drawdown_pct": 35.0, "drawdown_percentile": 90,
+        "min_profit_p10_pct": -30.0, "ruin_enabled": False,
+        "ruin_critical_loss_pct": None, "ruin_max_frequency_pct": None,
+    })
+    result = run_monte_carlo(series, config)
+    record = {
+        "model": "additional_adverse_cost_v1",
+        "declaration": {"source": source},
+        "instrument": {"account_currency": "USD"},
+        "coverage": {},
+        "limitations": [],
+    }
+    result = dataclasses.replace(
+        result, distribution=result.distribution if recorded else None, cost_stress=None)
+    view = monte_carlo_view(result, config, IDENTITY, real_max_drawdown=200.0)
+    return dataclasses.replace(view, currency=record["instrument"]["account_currency"])
+
+
+class TestDistributionSection:
+    def test_the_page_shows_every_level_the_original_row_and_coverage(self) -> None:
+        from rtb.reporting.html_robustness import render_monte_carlo_page
+
+        page = render_monte_carlo_page(_distribution_view(), generated_at=datetime(2020, 1, 1))
+        assert "Distribución simulada de métricas" in page
+        for label in ("Secuencia original", "Peor observado",
+                      "Simulaciones definidas / evaluadas", "99 %", "92 %", "50 %"):
+            assert label in page
+        assert "Beneficio neto (USD)" in page
+        assert "Estancamiento (posiciones de operación)" in page
+        assert "no son días" in page
+        assert "Política de riesgo congelada" in page
+        assert "Drawdown máximo permitido (% capital inicial)" in page
+
+    def test_the_payload_carries_the_stored_distribution_verbatim(self) -> None:
+        from rtb.reporting.html_robustness import build_monte_carlo_payload
+
+        view = _distribution_view()
+        payload = build_monte_carlo_payload(view, datetime(2020, 1, 1))
+        assert payload["distribution"] == view.distribution
+        assert payload["risk_policy"]["max_drawdown_pct"] == 35.0
+
+    def test_an_older_result_says_not_recorded_and_keeps_its_payload(self) -> None:
+        from rtb.reporting.html_robustness import build_monte_carlo_payload, render_monte_carlo_page
+
+        view = _distribution_view(recorded=False)
+        page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
+        assert "Distribución no registrada" in page
+        payload = build_monte_carlo_payload(view, datetime(2020, 1, 1))
+        assert not {"distribution", "risk_policy", "currency"} & set(payload)
+
+    def test_an_unevidenced_currency_is_named_not_defaulted(self) -> None:
+        import dataclasses
+
+        from rtb.reporting.html_robustness import render_monte_carlo_page
+
+        view = dataclasses.replace(_distribution_view(), currency=None)
+        page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
+        assert "Beneficio neto (divisa no documentada)" in page
+        assert "(USD)" not in page
+
+    def test_hostile_identity_text_is_escaped(self) -> None:
+        import dataclasses
+
+        from rtb.reporting.html_robustness import render_monte_carlo_page
+
+        view = dataclasses.replace(_distribution_view(), currency="<img src=x onerror=1>")
+        page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
+        assert "<img src=x" not in page
+        assert "&lt;img src=x onerror=1&gt;" in page

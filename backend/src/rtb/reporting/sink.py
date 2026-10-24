@@ -97,6 +97,7 @@ from rtb.reporting.trades import (
     pair_report_deals,
 )
 from rtb.reports_root import (
+    MONTE_CARLO_DISTRIBUTION_VERSION,
     PROVENANCE_EXPLORATORY,
     PROVENANCE_KEY,
     PROVENANCE_PIPELINE,
@@ -104,10 +105,13 @@ from rtb.reports_root import (
     classify_report,
     default_reports_root,
     metrics_path_for,
+    monte_carlo_path_for,
     parse_report_stem,
     read_report_metrics,
+    read_report_monte_carlo,
     read_report_provenance,
     read_report_search_cost,
+    validate_monte_carlo_distribution,
 )
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
@@ -681,8 +685,47 @@ class ReportWriter:
         return None, None
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
-        """Write the Monte Carlo page."""
-        return self._emit_robustness(view, "monte-carlo", render_monte_carlo_page)
+        """Write the Monte Carlo page and, for a T4.2 result, its distribution sidecar."""
+        return self._emit_robustness(
+            view, "monte-carlo", render_monte_carlo_page, sidecar=self._write_monte_carlo
+        )
+
+    def _write_monte_carlo(self, report_path: Path, view: MonteCarloView) -> None:
+        """Write the `.monte-carlo.json` sidecar the index reads, if there is data.
+
+        COPIED FROM THE STORED RESULT AND THE FROZEN PIN, NEVER RECOMPUTED:
+        the distribution, ruin context, frozen risk policy, retained cost
+        record and evidenced currency travel to the catalogue so it can show
+        them in place. A result recorded before T4.2 writes nothing and the
+        index reads it as "not recorded". Separate from `.metrics.json` on
+        purpose: simulated quantiles never enter the backtest scalar columns.
+        Like the metric sidecar, a failure here never costs the report.
+        """
+        if view.distribution is None:
+            return
+        try:
+            payload = {
+                "version": MONTE_CARLO_DISTRIBUTION_VERSION,
+                "n_simulations": view.n_simulations,
+                "currency": view.currency,
+                "risk_of_ruin": view.risk_of_ruin,
+                "prob_end_negative": view.prob_end_negative,
+                "risk_policy": view.risk_policy,
+                "cost_stress": view.cost_stress,
+                "distribution": validate_monte_carlo_distribution(view.distribution),
+            }
+            self._write(
+                monte_carlo_path_for(report_path),
+                json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + chr(10),
+                atomic=True,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "the Monte Carlo sidecar for %s could not be written; the report itself "
+                "is unaffected and the index will show its distribution as not recorded",
+                report_path,
+                exc_info=True,
+            )
 
     def _existing_durable_report(
         self, identity: RunIdentity, stage: str, *, expected_payload: dict[str, object]
@@ -731,6 +774,7 @@ class ReportWriter:
         *,
         reuse_existing: bool = False,
         payload_builder=None,
+        sidecar=None,
     ) -> ReportOutcome:
         """One path for every robustness page.
 
@@ -765,6 +809,10 @@ class ReportWriter:
                 self._target(identity, generated_at, stage),
                 render(view, generated_at=generated_at),
             )
+            if sidecar is not None:
+                # Before the index refresh, so the listing that announces the
+                # page already carries what the page's sidecar records.
+                sidecar(path, view)
             self._refresh_index(generated_at)
         elif reuse_existing:
             # A page from before keyed reuse may predate the current index.
@@ -1084,6 +1132,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     url=f"{directory.name}/{report.name}",
                     metrics=read_report_metrics(report),
                     search_cost=read_report_search_cost(report),
+                    monte_carlo=read_report_monte_carlo(report),
                     kind=classify_report(stage, read_report_provenance(report)),
                 )
             )

@@ -73,6 +73,26 @@
     { field: "trade_count", copy: "trades", digits: 0 }
   ];
 
+  /* T4.2: decimals per distribution unit and the frozen policy fields, up
+   * here for the hoisting reason above (`render()` runs below). */
+  var MC_DIGITS = {
+    account_currency: 2,
+    percent_of_initial_capital: 2,
+    ratio: 2,
+    percent_of_kept_trades: 2,
+    kept_trades: 1,
+    account_currency_per_kept_trade: 2,
+    trade_slots: 1
+  };
+  var MC_POLICY_FIELDS = [
+    "max_drawdown_pct",
+    "drawdown_percentile",
+    "min_profit_p10_pct",
+    "ruin_enabled",
+    "ruin_critical_loss_pct",
+    "ruin_max_frequency_pct"
+  ];
+
   F.applyCopy(D.copy);
 
   function text(id, value) {
@@ -436,7 +456,142 @@
       anchor.setAttribute("target", "_blank");
       anchor.setAttribute("rel", "noopener");
     });
+    renderMonteCarloDistributions(section, reports);
     return withMetrics;
+  }
+
+  /* T4.2. THE MONTE CARLO DISTRIBUTION IN PLACE, under the block that lists
+   * its run, read from the `monte_carlo` row key the shared leaf validated
+   * (`recorded` or `malformed`). An older Monte Carlo row carries no key
+   * and reads "not recorded": nothing here computes a value. Every string
+   * goes through `textContent`, never markup. The table is wrapped in the
+   * same horizontally scrolling container as the listing above. */
+
+  function mcCell(value, unit) {
+    if (value === null || value === undefined) return F.label("mc_dist_unavailable");
+    var text = F.nf(value, MC_DIGITS[unit]);
+    return unit.indexOf("percent") === 0 ? text + " %" : text;
+  }
+
+  function mcHead(metric, currency) {
+    var label = F.label("mc_dist_m_" + metric.name);
+    if (metric.unit.indexOf("account_currency") === 0) {
+      label += " (" + (currency || F.label("mc_dist_currency_unknown")) + ")";
+    }
+    return label;
+  }
+
+  function mcCoverage(metric) {
+    var text = metric.defined + " / " + metric.evaluated;
+    var reasons = Object.keys(metric.unavailable_reasons || {});
+    if (reasons.length) {
+      text += " (" + reasons.map(function (reason) {
+        return metric.unavailable_reasons[reason] + " " + F.label("mc_dist_reason_" + reason);
+      }).join(", ") + ")";
+    }
+    return text;
+  }
+
+  function mcPairs(node, pairs) {
+    var list = F.html("dl", null, node);
+    pairs.forEach(function (pair) {
+      F.html("dt", null, list).textContent = pair[0];
+      F.html("dd", null, list).textContent = pair[1];
+    });
+  }
+
+  function renderMonteCarloDistribution(section, report) {
+    var details = F.html("details", "mc-distribution", section);
+    details.setAttribute("data-report", report.name);
+    F.html("summary", null, details).textContent =
+      F.label("mc_dist_title") + " · " + (report.generated_at || report.name);
+    var recorded = report.monte_carlo;
+    if (!recorded) {
+      F.html("p", "note", details).textContent = F.label("mc_dist_not_recorded");
+      return;
+    }
+    if (recorded.status !== "recorded") {
+      var alert = F.html("p", "note", details);
+      alert.setAttribute("role", "alert");
+      alert.textContent = F.label("mc_dist_malformed");
+      return;
+    }
+    details.open = true;
+    var distribution = recorded.distribution;
+    ["mc_dist_note", "mc_dist_basis_note", "mc_dist_original_note"].forEach(function (key) {
+      F.html("p", "note", details).textContent = F.label(key);
+    });
+    var columns = [{ label: F.label("mc_dist_level"), left: true }].concat(
+      distribution.metrics.map(function (metric) {
+        return { label: mcHead(metric, recorded.currency) };
+      })
+    );
+    var rows = [[F.label("mc_dist_row_original"), function (m) { return mcCell(m.original, m.unit); }]];
+    distribution.levels.forEach(function (level, index) {
+      rows.push([level + " %", function (m) { return mcCell(m.quantiles[index], m.unit); }]);
+    });
+    rows.push([F.label("mc_dist_row_worst"), function (m) { return mcCell(m.worst_observed, m.unit); }]);
+    rows.push([F.label("mc_dist_row_coverage"), mcCoverage]);
+    var scroll = F.html("div", "scroll", details);
+    var table = F.html("table", "mc-distribution-table", scroll);
+    F.table(table, columns, rows.map(function (row) {
+      return {
+        cells: [{ text: row[0], className: "l" }].concat(
+          distribution.metrics.map(function (metric) { return { text: row[1](metric) }; })
+        )
+      };
+    }));
+    F.html("h4", null, details).textContent = F.label("mc_dist_context");
+    mcPairs(details, [
+      [F.label("mc_dist_simulations"), String(recorded.n_simulations)],
+      [F.label("mc_dist_capital"),
+        F.nf(distribution.capital.amount, 2) + " " +
+        (recorded.currency || F.label("mc_dist_currency_unknown"))],
+      [F.label("mc_dist_ruin"), F.nf(100 * recorded.risk_of_ruin, 2) + " %"],
+      [F.label("mc_dist_prob_negative"), F.nf(100 * recorded.prob_end_negative, 2) + " %"]
+    ]);
+    F.html("h4", null, details).textContent = F.label("mc_dist_policy");
+    var policy = recorded.risk_policy;
+    if (!policy) {
+      F.html("p", "note", details).textContent = F.label("mc_dist_policy_none");
+    } else {
+      mcPairs(details, MC_POLICY_FIELDS.map(function (name) {
+        var value = policy[name];
+        var text = name === "ruin_enabled"
+          ? F.label(value === true ? "mc_dist_yes" : "mc_dist_no")
+          : (value === null || value === undefined
+            ? F.label("mc_dist_unavailable")
+            : F.nf(value, name === "drawdown_percentile" ? 0 : 2));
+        return [F.label("mc_dist_policy_" + name), text];
+      }));
+    }
+    F.html("h4", null, details).textContent = F.label("mc_dist_cost");
+    var cost = recorded.cost_stress;
+    var declaration = cost && cost.declaration;
+    if (!declaration) {
+      F.html("p", "note", details).textContent = F.label("mc_dist_cost_none");
+    } else {
+      mcPairs(details, Object.keys(declaration).sort().map(function (key) {
+        var value = declaration[key];
+        return [key, Array.isArray(value) ? value.join(" / ") : String(value)];
+      }).concat(cost.coverage ? Object.keys(cost.coverage).sort().map(function (key) {
+        return [key, String(cost.coverage[key])];
+      }) : []));
+      if (Array.isArray(cost.limitations) && cost.limitations.length) {
+        var limits = F.html("ul", null, details);
+        cost.limitations.forEach(function (code) {
+          F.html("li", null, limits).textContent = String(code);
+        });
+      }
+    }
+  }
+
+  function renderMonteCarloDistributions(section, reports) {
+    reports.forEach(function (report) {
+      if ((report.stage_base || report.stage) === "monte-carlo") {
+        renderMonteCarloDistribution(section, report);
+      }
+    });
   }
 
   /* ONE LINE, ONCE, and only when some run on the page actually carries

@@ -521,3 +521,59 @@ class TestADeclaredRiskPolicyComesBackFromThePin:
                             candidate_id="cand-corrupt")
         with pytest.raises(RecallError, match="could not be read back|risk_policy"):
             recall_monte_carlo(conn, "cand-corrupt")
+
+
+class TestAnExplicitNullDistributionIsCorruption:
+    """T4.2: a stored `distribution: null` is a present-but-invalid
+    declaration, never the omitted key an older result carries. Reading it
+    as "not recorded" would render a page that states nothing was kept when
+    the row says something else; it is refused like every other malformed
+    Monte Carlo field, and an omitted key keeps reading as not recorded."""
+
+    @staticmethod
+    def _database(tmp_path, distribution_present: bool):
+        path = tmp_path / "recall.db"
+        connection = db.connect(path)
+        _seed_campaign(connection)
+        result = dict(_MONTE_CARLO_RESULT)
+        if distribution_present:
+            result["distribution"] = None
+        _insert_monte_carlo(connection, real_drawdown=150.0, result=result)
+        connection.commit()
+        return path, connection
+
+    @staticmethod
+    def _logical(connection) -> str:
+        import hashlib
+
+        return hashlib.sha256("\n".join(connection.iterdump()).encode()).hexdigest()
+
+    def test_the_library_refuses_a_null_distribution(self, tmp_path):
+        _path, connection = self._database(tmp_path, distribution_present=True)
+        before = self._logical(connection)
+        with pytest.raises(MalformedRow, match="distribution"):
+            recall_monte_carlo(connection, "cand-recall")
+        assert self._logical(connection) == before
+
+    def test_the_cli_exits_refused_and_writes_no_monte_carlo_page(self, tmp_path):
+        import subprocess
+        import sys
+
+        path, connection = self._database(tmp_path, distribution_present=True)
+        before = self._logical(connection)
+        reports = tmp_path / "reports"
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "rtb.reporting", "robustness", "--db", str(path),
+             "--candidate-id", "cand-recall", "--stage", "monte-carlo",
+             "--reports-root", str(reports)],
+            capture_output=True, text=True, check=False,
+        )
+        assert completed.returncode == 4, completed.stdout + completed.stderr
+        assert "distribution" in completed.stdout + completed.stderr
+        assert not list(reports.rglob("monte-carlo-*.html"))
+        assert self._logical(connection) == before
+
+    def test_an_omitted_distribution_still_reads_as_not_recorded(self, tmp_path):
+        _path, connection = self._database(tmp_path, distribution_present=False)
+        view = recall_monte_carlo(connection, "cand-recall")
+        assert view.distribution is None

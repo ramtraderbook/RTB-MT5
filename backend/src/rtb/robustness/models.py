@@ -179,11 +179,24 @@ class MonteCarloResult:
     # bound instrument facts, coverage and model limitations. Omitted from
     # `to_dict()` when absent, so legacy persisted results keep their bytes.
     cost_stress: dict[str, object] | None = None
+    # Present for every result produced since T4.2: the versioned per-metric
+    # distribution of the same simulations (`rtb.robustness.distribution`).
+    # Omitted from `to_dict()` when absent, so older persisted results keep
+    # their exact bytes, hashes and reload; a present value must validate.
+    distribution: dict[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        if self.distribution is not None:
+            from rtb.reports_root import validate_monte_carlo_distribution
+
+            validate_monte_carlo_distribution(self.distribution)
 
     def to_dict(self) -> dict[str, object]:
         document = self._aggregates()
         if self.cost_stress is not None:
             document["cost_stress"] = self.cost_stress
+        if self.distribution is not None:
+            document["distribution"] = self.distribution
         return document
 
     def _aggregates(self) -> dict[str, object]:

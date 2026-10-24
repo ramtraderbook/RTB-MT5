@@ -164,6 +164,8 @@ class TestGoldenFixturePinnedStatistics:
             "risk_of_ruin",
             "expectancy_ci_low", "expectancy_ci_mid", "expectancy_ci_high",
             "prob_end_negative",
+            # T4.2: appended last; a result without it keeps the old order exactly.
+            "distribution",
         ]  # fmt: skip
 
         assert list(result.to_dict().keys()) == expected_key_order

@@ -36,6 +36,12 @@ from pathlib import Path
 
 __all__ = [
     "DEFAULT_REPORT_BASE_URL",
+    "DISTRIBUTION_LEVELS",
+    "DISTRIBUTION_METRICS",
+    "DISTRIBUTION_UNAVAILABLE_REASONS",
+    "MONTE_CARLO_DISTRIBUTION_VERSION",
+    "MONTE_CARLO_KEY",
+    "MONTE_CARLO_SUFFIX",
     "METRICS_SUFFIX",
     "METRIC_FIELDS",
     "SEARCH_COST_FIELDS",
@@ -54,11 +60,14 @@ __all__ = [
     "describe_slug",
     "is_servable_segment",
     "metrics_path_for",
+    "monte_carlo_path_for",
     "parse_report_stem",
     "read_report_metrics",
     "read_report_provenance",
+    "read_report_monte_carlo",
     "read_report_search_cost",
     "split_stage",
+    "validate_monte_carlo_distribution",
 ]
 """Completed rather than extended. Both scanners already imported
 `PIPELINE_STAGES`, `classify_report`, `read_report_provenance` and the
@@ -672,3 +681,217 @@ def _split_stem(stem: str) -> tuple[str | None, str, str]:
 
 def _is_stamp(day: str, clock: str) -> bool:
     return len(day) == 8 and len(clock) == 6 and day.isdigit() and clock.isdigit()
+
+
+# --------------------------------------------------------------------------
+# Monte Carlo metric distribution (T4.2): ONE contract for the engine that
+# writes it, the gate/reload/recall that read it, and both report scanners.
+# --------------------------------------------------------------------------
+
+MONTE_CARLO_DISTRIBUTION_VERSION = 1
+"""The only declared `MonteCarloResult.distribution` version that is read."""
+
+DISTRIBUTION_LEVELS = (50, 60, 70, 80, 90, 92, 95, 97, 98, 99)
+"""Confidence levels of the comparison table. A level L reads percentile L of
+an adverse metric (upper tail) and percentile 100 - L of a favorable one
+(lower tail), so every column states the same "at least this bad, L % of the
+time" claim. `worst_observed` is the sampled extreme, never a 100 % bound."""
+
+DISTRIBUTION_METRICS = (
+    ("net_profit", "account_currency", "lower"),
+    ("net_profit_pct", "percent_of_initial_capital", "lower"),
+    ("max_drawdown", "account_currency", "upper"),
+    ("max_drawdown_pct", "percent_of_initial_capital", "upper"),
+    ("profit_factor", "ratio", "lower"),
+    ("win_rate_pct", "percent_of_kept_trades", "lower"),
+    ("return_to_drawdown", "ratio", "lower"),
+    ("max_losing_streak", "kept_trades", "upper"),
+    ("expectancy", "account_currency_per_kept_trade", "lower"),
+    ("stagnation", "trade_slots", "upper"),
+)
+"""`(name, unit, tail)` in table order. Each metric is computed per simulation
+before any quantile, so a ratio row is never a ratio of two quantiles, and
+each row is MARGINAL: its cells come from different simulations."""
+
+DISTRIBUTION_UNAVAILABLE_REASONS = frozenset(
+    {"no_kept_trades", "no_losing_trades", "zero_drawdown"}
+)
+"""Why a simulation leaves a metric undefined (zero denominator or no kept
+trade). Undefined samples are counted, never replaced by zero or infinity."""
+
+_DISTRIBUTION_KEYS = frozenset({"version", "levels", "capital", "metrics"})
+_DISTRIBUTION_METRIC_KEYS = frozenset(
+    {
+        "name",
+        "unit",
+        "tail",
+        "original",
+        "original_unavailable_reason",
+        "quantiles",
+        "worst_observed",
+        "evaluated",
+        "defined",
+        "unavailable",
+        "unavailable_reasons",
+    }
+)
+
+MONTE_CARLO_SUFFIX = ".monte-carlo.json"
+"""The Monte Carlo sidecar beside a `monte-carlo` report page. Separate from
+the ordinary `.metrics.json` on purpose: simulated quantiles must never land
+in the backtest scalar columns `METRIC_FIELDS` names."""
+
+MONTE_CARLO_KEY = "monte_carlo"
+_MONTE_CARLO_SIDECAR_KEYS = frozenset(
+    {
+        "version",
+        "n_simulations",
+        "currency",
+        "risk_of_ruin",
+        "prob_end_negative",
+        "risk_policy",
+        "cost_stress",
+        "distribution",
+    }
+)
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_finite_number(value: object) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def validate_monte_carlo_distribution(value: object) -> dict[str, object]:
+    """Return `value` when it is an exact version-1 distribution, else raise.
+
+    STRICT, unlike the fail-soft scalar readers above: a declared extension
+    that does not match its contract is CORRUPTED evidence, and displaying
+    part of it would present a number nobody measured. Callers decide how a
+    refusal surfaces (a recall `MalformedRow`, a report "malformed" state).
+    """
+    if not isinstance(value, dict) or set(value) != _DISTRIBUTION_KEYS:
+        raise ValueError("Monte Carlo distribution must have exactly the version-1 keys")
+    if value["version"] != MONTE_CARLO_DISTRIBUTION_VERSION or isinstance(
+        value["version"], bool
+    ):
+        raise ValueError(f"unsupported Monte Carlo distribution version {value['version']!r}")
+    if value["levels"] != list(DISTRIBUTION_LEVELS):
+        raise ValueError("Monte Carlo distribution levels are not the declared levels")
+    capital = value["capital"]
+    if (
+        not isinstance(capital, dict)
+        or set(capital) != {"amount", "basis"}
+        or capital["basis"] != "initial_capital"
+        or not _is_finite_number(capital["amount"])
+        or capital["amount"] <= 0
+    ):
+        raise ValueError("Monte Carlo distribution capital must be a positive initial capital")
+    metrics = value["metrics"]
+    if not isinstance(metrics, list) or len(metrics) != len(DISTRIBUTION_METRICS):
+        raise ValueError("Monte Carlo distribution must list every declared metric")
+    evaluated: int | None = None
+    for item, (name, unit, tail) in zip(metrics, DISTRIBUTION_METRICS, strict=True):
+        if not isinstance(item, dict) or set(item) != _DISTRIBUTION_METRIC_KEYS:
+            raise ValueError(f"Monte Carlo metric {name!r} has unexpected keys")
+        if (item["name"], item["unit"], item["tail"]) != (name, unit, tail):
+            raise ValueError(f"Monte Carlo metric {name!r} has a wrong name, unit or tail")
+        counts = (item["evaluated"], item["defined"], item["unavailable"])
+        if not all(_is_count(count) for count in counts) or item["evaluated"] <= 0:
+            raise ValueError(f"Monte Carlo metric {name!r} has malformed counts")
+        if item["defined"] + item["unavailable"] != item["evaluated"]:
+            raise ValueError(f"Monte Carlo metric {name!r} counts do not add up")
+        if evaluated is not None and item["evaluated"] != evaluated:
+            raise ValueError("Monte Carlo metrics disagree on the simulation count")
+        evaluated = item["evaluated"]
+        reasons = item["unavailable_reasons"]
+        if (
+            not isinstance(reasons, dict)
+            or not set(reasons) <= DISTRIBUTION_UNAVAILABLE_REASONS
+            or not all(_is_count(count) and count > 0 for count in reasons.values())
+            or sum(reasons.values()) != item["unavailable"]
+        ):
+            raise ValueError(f"Monte Carlo metric {name!r} has malformed unavailable reasons")
+        quantiles = item["quantiles"]
+        if not isinstance(quantiles, list) or len(quantiles) != len(DISTRIBUTION_LEVELS):
+            raise ValueError(f"Monte Carlo metric {name!r} must list one value per level")
+        worst = item["worst_observed"]
+        if item["defined"] == 0:
+            if any(entry is not None for entry in quantiles) or worst is not None:
+                raise ValueError(f"Monte Carlo metric {name!r} has values but no defined sample")
+        else:
+            if not all(_is_finite_number(entry) for entry in quantiles) or not _is_finite_number(
+                worst
+            ):
+                raise ValueError(f"Monte Carlo metric {name!r} values must be finite numbers")
+            ordered = [*quantiles, worst]
+            pairs = zip(ordered, ordered[1:], strict=False)
+            if tail == "upper" and any(later < earlier for earlier, later in pairs):
+                raise ValueError(f"Monte Carlo metric {name!r} upper tail is not monotonic")
+            if tail == "lower" and any(later > earlier for earlier, later in pairs):
+                raise ValueError(f"Monte Carlo metric {name!r} lower tail is not monotonic")
+        original = item["original"]
+        reason = item["original_unavailable_reason"]
+        if original is None:
+            if reason not in DISTRIBUTION_UNAVAILABLE_REASONS:
+                raise ValueError(f"Monte Carlo metric {name!r} original needs a reason")
+        elif not _is_finite_number(original) or reason is not None:
+            raise ValueError(f"Monte Carlo metric {name!r} original is malformed")
+    return value
+
+
+def monte_carlo_path_for(report_path: Path) -> Path:
+    """The Monte Carlo sidecar beside `report_path` (same stem rule)."""
+    return report_path.with_name(f"{report_path.stem}{MONTE_CARLO_SUFFIX}")
+
+
+def _validate_monte_carlo_sidecar(payload: object) -> dict[str, object]:
+    if not isinstance(payload, dict) or set(payload) != _MONTE_CARLO_SIDECAR_KEYS:
+        raise ValueError("Monte Carlo sidecar has unexpected keys")
+    if payload["version"] != MONTE_CARLO_DISTRIBUTION_VERSION:
+        raise ValueError("unsupported Monte Carlo sidecar version")
+    if not _is_count(payload["n_simulations"]) or payload["n_simulations"] <= 0:
+        raise ValueError("Monte Carlo sidecar simulation count is malformed")
+    currency = payload["currency"]
+    if currency is not None and (not isinstance(currency, str) or not currency.strip()):
+        raise ValueError("Monte Carlo sidecar currency is malformed")
+    for key in ("risk_of_ruin", "prob_end_negative"):
+        value = payload[key]
+        if not _is_finite_number(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"Monte Carlo sidecar {key} is malformed")
+    for key in ("risk_policy", "cost_stress"):
+        if payload[key] is not None and not isinstance(payload[key], dict):
+            raise ValueError(f"Monte Carlo sidecar {key} must be an object or null")
+    distribution = validate_monte_carlo_distribution(payload["distribution"])
+    if distribution["metrics"][0]["evaluated"] != payload["n_simulations"]:  # type: ignore[index]
+        raise ValueError("Monte Carlo sidecar simulation count disagrees with its distribution")
+    return payload
+
+
+def read_report_monte_carlo(report_path: Path) -> dict[str, object] | None:
+    """The Monte Carlo sidecar as `{"status": ...}`, or `None` when absent.
+
+    `None` means no sidecar -- every report but a T4.2 `monte-carlo` page,
+    and older Monte Carlo pages, which must read as "not recorded" rather
+    than as anything computed now. A sidecar that exists but does not match
+    the contract is `{"status": "malformed"}`: shown as corrupted, never
+    partly rendered. A valid one is `{"status": "recorded", ...payload}`.
+    """
+    path = monte_carlo_path_for(report_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"status": "malformed"}
+    try:
+        payload = _validate_monte_carlo_sidecar(json.loads(raw))
+    except (ValueError, TypeError, KeyError, IndexError):
+        return {"status": "malformed"}
+    return {"status": "recorded", **payload}

@@ -100,9 +100,27 @@ preparation; it never rejects a candidate. Started or authorized execution
 a never-started risk-only pin is refused unchanged. A present risk_policy is always
 validated, even when cost_stress is absent: a malformed one is refused, not read as legacy.
 The final closure passed 1,531 tests with four live-only exclusions; the independent
-targeted recheck and parent admission rerun passed. T4 (guided cost form and static
-report context) remains pending: currently cost declarations require raw JSON. No
-whole-feature browser or representative whole-stage timing claim is made. Current swap mode
+targeted recheck and parent admission rerun passed. The guided cost form (T4) remains
+pending: currently cost declarations require raw JSON. No
+whole-feature browser or representative whole-stage timing claim is made.
+T4.2 (locally verified; not deployed) retains an optional versioned
+`MonteCarloResult.distribution` computed from the SAME simulations (no new draws,
+gates or scalar changes): net profit and max drawdown in money and % of INITIAL
+capital (not peak-relative), profit factor, win % of kept trades, per-simulation
+return/DD, kept-trade losing streak and expectancy, and stagnation in trade slots
+(never days), at levels 50-99 plus worst observed, with an original-sequence row and
+per-metric defined/evaluated/unavailable counts. `rtb.reports_root` owns the one
+validator; absent stays omitted (old bytes, hashes, reload unchanged), malformed --
+including an explicitly stored null -- is refused. The Monte Carlo page, the report index (separate `.monte-carlo.json`
+sidecar, never the backtest scalar columns) and the final-results journey show it
+with the frozen risk policy and retained costs; older results read "not recorded".
+Independent arithmetic, persistence, legacy-compatibility and report checks passed;
+the null-recall correction passed a bounded recheck and 69 parent-rerun tests.
+Isolated Chromium checks covered both report entrypoints at desktop/mobile widths.
+Synthetic 1,000-simulation measurements added about 18% engine time and 19% traced
+memory (500/2,000 trades), with about 8% gate-path time; these are not whole-pipeline
+or live-broker measurements. No extra tester calls or historical recalculation.
+Current swap mode
 and date crossings cannot establish historical zero or complete rollover coverage.
 Costs must identify asset, broker/account context, source, observation date and
 units. Prefer authorized MT5 evidence and official broker sources; current quotes

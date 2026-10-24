@@ -398,3 +398,53 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     expect(journeyPresentation([mcRow(stored)], {})).toBe(journeyPresentation([mcRow(stored)]));
   });
 });
+
+describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
+  const LEVELS = [50, 60, 70, 80, 90, 92, 95, 97, 98, 99];
+  const metric = (name, unit, tail, overrides = {}) => ({ name, unit, tail, original: 12.5, original_unavailable_reason: null,
+    quantiles: LEVELS.map((level) => (tail === "lower" ? 100 - level : level)), worst_observed: tail === "lower" ? -1 : 100,
+    evaluated: 4, defined: 4, unavailable: 0, unavailable_reasons: {}, ...overrides });
+  const distribution = { version: 1, levels: LEVELS, capital: { amount: 1000, basis: "initial_capital" }, metrics: [
+    metric("net_profit_pct", "percent_of_initial_capital", "lower"),
+    metric("max_drawdown", "account_currency", "upper"),
+    metric("return_to_drawdown", "ratio", "lower", { original: null, original_unavailable_reason: "zero_drawdown",
+      quantiles: LEVELS.map(() => null), worst_observed: null, defined: 0, unavailable: 4, unavailable_reasons: { zero_drawdown: 4 } }),
+  ] };
+  const policy = { version: 1, max_drawdown_pct: 35, drawdown_percentile: 90, min_profit_p10_pct: -30, ruin_enabled: false,
+    ruin_critical_loss_pct: null, ruin_max_frequency_pct: null };
+  const stored = { n_simulations: 4, prob_end_negative: 0.25, cost_stress: { declaration: { source: "<b>hostil</b>" }, coverage: { trades: 3 }, limitations: ["not_a_historical_reconstruction"] } };
+  const row = (extra) => ({ key: "monte_carlo", available: true, real_max_drawdown: 12, passed: true, result_json: { available: true, value: stored }, ...extra });
+  const recorded = { distribution: { status: "recorded", value: distribution }, risk_policy: { status: "declared", value: policy } };
+  const section = (html) => host(html).querySelector(".mc-distribution");
+
+  it("renders every level, the original row, the worst observed row and per-metric coverage", () => {
+    const node = section(journeyPresentation([row(recorded)], { monteCarloCurrency: "EUR" }));
+    expect(node.dataset.distribution).toBe("recorded");
+    const rows = [...node.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
+    expect(rows.map((cells) => cells[0])).toEqual(["Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado", "Simulaciones definidas / evaluadas"]);
+    const heads = [...node.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads).toEqual(["Nivel", "Beneficio neto (% capital inicial)", "Drawdown máximo (EUR)", "Retorno / drawdown"]);
+    expect(rows[1][1]).toBe("50 %");
+    expect(rows[10][2]).toBe("99");
+    expect(rows[0][3]).toBe("No disponible");
+    expect(rows[12][3]).toBe("0 / 4 (4 drawdown cero)");
+    expect(node.querySelector(".comparison-table-region")).not.toBeNull();
+  });
+
+  it("shows the frozen risk policy and the retained cost record as text", () => {
+    const node = section(journeyPresentation([row(recorded)]));
+    expect(node.textContent).toContain("Drawdown máximo permitido (% capital inicial)");
+    expect(node.textContent).toContain("35");
+    expect(node.querySelector("b")).toBeNull();
+    expect(node.textContent).toContain("<b>hostil</b>");
+    expect(node.textContent).toContain("divisa no documentada");
+  });
+
+  it("keeps an older result not recorded and a corrupted one malformed", () => {
+    expect(section(journeyPresentation([row({ distribution: { status: "not_recorded", value: null } })])).dataset.distribution).toBe("not-recorded");
+    expect(section(journeyPresentation([row({})])).dataset.distribution).toBe("not-recorded");
+    const bad = section(journeyPresentation([row({ distribution: { status: "malformed", value: null } })]));
+    expect(bad.dataset.distribution).toBe("malformed");
+    expect(bad.querySelector("table")).toBeNull();
+  });
+});

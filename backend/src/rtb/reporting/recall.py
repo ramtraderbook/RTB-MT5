@@ -621,6 +621,16 @@ def recall_monte_carlo(
                     f"result_json has methods = {methods!r}, expected an array"
                 )
             payload["methods"] = tuple(methods)
+        # PRESENT IS NOT OMITTED (T4.2). An older result omits the key and
+        # reads as "not recorded"; a stored `null` is a declared value that
+        # does not match its contract. The dataclass cannot tell the two
+        # apart (callers legitimately pass `distribution=None`), so the
+        # persisted boundary refuses it, like a null pinned policy above.
+        if "distribution" in payload and payload["distribution"] is None:
+            raise MalformedRow(
+                "result_json carries distribution = null; a result without a "
+                "distribution omits the key"
+            )
         result = MonteCarloResult(**payload)
 
     # `ruin_threshold_pct` is REFUSED like every other declared value,

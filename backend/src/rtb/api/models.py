@@ -529,6 +529,11 @@ class ReportResponse(BaseModel):
     max_stagnation_days: float | None = None
     trade_count: int | None = None
     search_cost: ReportSearchCostResponse | None = None
+    monte_carlo: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The Monte Carlo distribution sidecar, as `rtb.reports_root.read_report_monte_carlo`
+    validates it (`status` recorded or malformed). OMITTED, not null, when a
+    report has none, so every other report keeps its exact old response shape
+    and this route stays identical to the generated index row."""
 
 
 class CampaignResponse(BaseModel):

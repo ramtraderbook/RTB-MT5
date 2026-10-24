@@ -849,3 +849,137 @@ describe("what a group says it is", () => {
     );
   });
 });
+
+/* T4.2: the Monte Carlo distribution in place, read only from the row. */
+const MC_COPY = {
+  mc_dist_title: "Distribución simulada de métricas",
+  mc_dist_note: "nota de colas",
+  mc_dist_basis_note: "nota de base",
+  mc_dist_original_note: "nota de original",
+  mc_dist_not_recorded: "Distribución no registrada",
+  mc_dist_malformed: "La distribución registrada no cumple su formato",
+  mc_dist_row_original: "Secuencia original",
+  mc_dist_row_worst: "Peor observado",
+  mc_dist_row_coverage: "Simulaciones definidas / evaluadas",
+  mc_dist_level: "Nivel",
+  mc_dist_unavailable: "No disponible",
+  mc_dist_m_net_profit: "Beneficio neto",
+  mc_dist_m_profit_factor: "Factor de beneficio",
+  mc_dist_reason_no_losing_trades: "sin operaciones perdedoras",
+  mc_dist_currency_unknown: "divisa no documentada",
+  mc_dist_context: "Contexto",
+  mc_dist_simulations: "Simulaciones",
+  mc_dist_capital: "Capital inicial registrado",
+  mc_dist_ruin: "Frecuencia de ruina simulada",
+  mc_dist_prob_negative: "Terminan en negativo",
+  mc_dist_policy: "Política de riesgo congelada",
+  mc_dist_policy_none: "Sin política",
+  mc_dist_policy_max_drawdown_pct: "Drawdown máximo permitido",
+  mc_dist_cost: "Estrés de costos congelado",
+  mc_dist_cost_none: "Sin estrés de costos declarado.",
+  mc_dist_yes: "sí",
+  mc_dist_no: "no",
+};
+
+const LEVELS = [50, 60, 70, 80, 90, 92, 95, 97, 98, 99];
+
+function mcMetric(name, unit, tail, overrides = {}) {
+  return {
+    name, unit, tail, original: 12.5, original_unavailable_reason: null,
+    quantiles: LEVELS.map((level) => (tail === "lower" ? 100 - level : level)),
+    worst_observed: tail === "lower" ? -1 : 100, evaluated: 4, defined: 4, unavailable: 0,
+    unavailable_reasons: {}, ...overrides,
+  };
+}
+
+function monteCarlo(overrides = {}) {
+  return {
+    status: "recorded", version: 1, n_simulations: 4, currency: "USD",
+    risk_of_ruin: 0.25, prob_end_negative: 0.5,
+    risk_policy: { version: 1, max_drawdown_pct: 35, drawdown_percentile: 90,
+      min_profit_p10_pct: -30, ruin_enabled: false,
+      ruin_critical_loss_pct: null, ruin_max_frequency_pct: null },
+    cost_stress: { declaration: { source: "<img src=x onerror=alert(1)>" },
+      coverage: { trades: 3 }, limitations: ["not_a_historical_reconstruction"] },
+    distribution: {
+      version: 1, levels: LEVELS, capital: { amount: 1000, basis: "initial_capital" },
+      metrics: [
+        mcMetric("net_profit", "account_currency", "lower"),
+        mcMetric("profit_factor", "ratio", "lower", {
+          original: null, original_unavailable_reason: "no_losing_trades",
+          quantiles: LEVELS.map(() => null), worst_observed: null, defined: 0, unavailable: 4,
+          unavailable_reasons: { no_losing_trades: 4 } }),
+      ],
+    },
+    ...overrides,
+  };
+}
+
+function renderWithCopy(reports) {
+  document.body.innerHTML = SKELETON;
+  document.getElementById("report-data").textContent = JSON.stringify({
+    copy: { ...COPY, ...MC_COPY }, generated_at: "2026-08-04 07:51:02", root: "reports",
+    api_path: "../reports", reports,
+  });
+  globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
+  new Function(PAGE_JS)();
+}
+
+function mcReport(overrides = {}) {
+  return report({ name: "monte-carlo-20260803-130000.html", stage: "monte-carlo",
+    stage_base: "monte-carlo", url: "cand-001/monte-carlo-20260803-130000.html", ...overrides });
+}
+
+describe("the Monte Carlo distribution in the catalogue", () => {
+  it("draws the stored table with levels, original, worst observed and coverage", () => {
+    renderWithCopy([mcReport({ monte_carlo: monteCarlo() })]);
+    const details = document.querySelector("details.mc-distribution");
+    expect(details.open).toBe(true);
+    const rows = Array.from(details.querySelectorAll("tbody tr"))
+      .map((tr) => Array.from(tr.children).map((cell) => cell.textContent));
+    expect(rows.map((row) => row[0])).toEqual([
+      "Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado",
+      "Simulaciones definidas / evaluadas",
+    ]);
+    const heads = Array.from(details.querySelectorAll("thead th")).map((th) => th.textContent);
+    expect(heads).toEqual(["Nivel", "Beneficio neto (USD)", "Factor de beneficio"]);
+    expect(rows[10][1]).toBe("1,00");
+    expect(rows[11][1]).toBe("-1,00");
+    expect(rows[0][2]).toBe("No disponible");
+    expect(rows[12][2]).toBe("0 / 4 (4 sin operaciones perdedoras)");
+    expect(details.textContent).toContain("Drawdown máximo permitido");
+    expect(details.textContent).toContain("25,00 %");
+  });
+
+  it("renders hostile recorded text as text, never markup", () => {
+    renderWithCopy([mcReport({ monte_carlo: monteCarlo() })]);
+    const details = document.querySelector("details.mc-distribution");
+    expect(details.querySelector("img")).toBeNull();
+    expect(details.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+
+  it("names an unknown currency instead of defaulting one", () => {
+    renderWithCopy([mcReport({ monte_carlo: monteCarlo({ currency: null }) })]);
+    const heads = Array.from(document.querySelectorAll("details.mc-distribution thead th"))
+      .map((th) => th.textContent);
+    expect(heads[1]).toBe("Beneficio neto (divisa no documentada)");
+  });
+
+  it("says not recorded for an older Monte Carlo row and malformed for a corrupt one", () => {
+    renderWithCopy([
+      mcReport(),
+      mcReport({ name: "monte-carlo-20260803-140000.html", monte_carlo: { status: "malformed" } }),
+    ]);
+    const notes = Array.from(document.querySelectorAll("details.mc-distribution"))
+      .map((node) => node.textContent);
+    expect(notes.some((text) => text.includes("Distribución no registrada"))).toBe(true);
+    expect(document.querySelector("details.mc-distribution [role=alert]").textContent)
+      .toContain("no cumple su formato");
+    expect(document.querySelectorAll("details.mc-distribution table")).toHaveLength(0);
+  });
+
+  it("adds nothing to a block without a Monte Carlo run", () => {
+    renderWithCopy([report()]);
+    expect(document.querySelector("details.mc-distribution")).toBeNull();
+  });
+});

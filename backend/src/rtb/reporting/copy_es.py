@@ -25,7 +25,12 @@ each label accepts are listed beside it.
 
 from __future__ import annotations
 
-__all__ = ["COPY", "MONTE_CARLO_POLICY_COPY"]
+__all__ = [
+    "COPY",
+    "MONTE_CARLO_COST_COPY",
+    "MONTE_CARLO_DISTRIBUTION_COPY",
+    "MONTE_CARLO_POLICY_COPY",
+]
 
 COPY: dict[str, object] = {
     # Persisted profile descriptions; no UI verdict or receipt authority.
@@ -1626,4 +1631,75 @@ MONTE_CARLO_POLICY_COPY: dict[str, str] = {
         "del capital inicial registrado. La posición del drawdown real frente al p90 "
         "simulado se muestra solo como contexto: ya no decide."
     ),
+}
+
+
+MONTE_CARLO_DISTRIBUTION_COPY: dict[str, str] = {
+    # T4.2. Used only by the Monte Carlo page and the report index, so every
+    # other page keeps embedding COPY unchanged.
+    "mc_dist_title": "Distribución simulada de métricas",
+    "mc_dist_note": (
+        "Cada métrica se calcula en cada simulación y después se resume. Para cada nivel, "
+        "las métricas favorables (beneficio, factor de beneficio, % de aciertos, retorno/"
+        "drawdown, expectativa) muestran la cola inferior y las adversas (drawdown, racha "
+        "de pérdidas, estancamiento) la cola superior: al nivel 95 %, el 95 % de las "
+        "simulaciones fue igual o mejor. Cada columna es independiente: una fila no es "
+        "una única simulación conjunta. «Peor observado» es el extremo de estas "
+        "simulaciones, no una garantía de cobertura futura."
+    ),
+    "mc_dist_basis_note": (
+        "Los porcentajes de beneficio y drawdown son sobre el capital inicial registrado, "
+        "no sobre el pico. El estancamiento cuenta posiciones de operación de la secuencia "
+        "simulada sin un nuevo máximo de balance (incluye operaciones omitidas como pasos "
+        "planos); no son días. Los cuantiles usan solo las simulaciones donde la métrica "
+        "está definida; las demás se cuentan aparte con su motivo."
+    ),
+    "mc_dist_original_note": (
+        "«Secuencia original»: las mismas definiciones sobre las operaciones del backtest en "
+        "su orden real, sin estrés de costos ni omisiones."
+    ),
+    "mc_dist_not_recorded": (
+        "Distribución no registrada: este resultado se guardó antes de que se conservara y "
+        "no se recalcula al mostrarlo."
+    ),
+    "mc_dist_malformed": (
+        "La distribución registrada no cumple su formato y no se muestra: se trata como "
+        "evidencia dañada."
+    ),
+    "mc_dist_row_original": "Secuencia original",
+    "mc_dist_row_worst": "Peor observado",
+    "mc_dist_row_coverage": "Simulaciones definidas / evaluadas",
+    "mc_dist_level": "Nivel",
+    "mc_dist_unavailable": "No disponible",
+    "mc_dist_m_net_profit": "Beneficio neto",
+    "mc_dist_m_net_profit_pct": "Beneficio neto (% capital inicial)",
+    "mc_dist_m_max_drawdown": "Drawdown máximo",
+    "mc_dist_m_max_drawdown_pct": "Drawdown máximo (% capital inicial)",
+    "mc_dist_m_profit_factor": "Factor de beneficio",
+    "mc_dist_m_win_rate_pct": "Aciertos (% operaciones conservadas)",
+    "mc_dist_m_return_to_drawdown": "Retorno / drawdown",
+    "mc_dist_m_max_losing_streak": "Racha máxima de pérdidas (operaciones)",
+    "mc_dist_m_expectancy": "Expectativa por operación",
+    "mc_dist_m_stagnation": "Estancamiento (posiciones de operación)",
+    "mc_dist_reason_no_kept_trades": "sin operaciones conservadas",
+    "mc_dist_reason_no_losing_trades": "sin operaciones perdedoras",
+    "mc_dist_reason_zero_drawdown": "drawdown cero",
+    "mc_dist_currency_unknown": "divisa no documentada",
+    "mc_dist_context": "Contexto congelado de esta simulación",
+    "mc_dist_simulations": "Simulaciones",
+    "mc_dist_capital": "Capital inicial registrado",
+    "mc_dist_ruin": "Frecuencia de ruina simulada",
+    "mc_dist_prob_negative": "Simulaciones que terminan en negativo",
+    "mc_dist_policy": "Política de riesgo congelada",
+    "mc_dist_policy_none": "Sin política de riesgo declarada: rige el criterio heredado.",
+    "mc_dist_policy_max_drawdown_pct": "Drawdown máximo permitido (% capital inicial)",
+    "mc_dist_policy_drawdown_percentile": "Percentil de drawdown evaluado",
+    "mc_dist_policy_min_profit_p10_pct": "Beneficio neto P10 mínimo (% capital inicial)",
+    "mc_dist_policy_ruin_enabled": "Límite de ruina",
+    "mc_dist_policy_ruin_critical_loss_pct": "Pérdida crítica (% capital inicial)",
+    "mc_dist_policy_ruin_max_frequency_pct": "Frecuencia máxima de ruina (% simulaciones)",
+    "mc_dist_cost": "Estrés de costos congelado",
+    "mc_dist_cost_none": "Sin estrés de costos declarado.",
+    "mc_dist_yes": "sí",
+    "mc_dist_no": "no",
 }
