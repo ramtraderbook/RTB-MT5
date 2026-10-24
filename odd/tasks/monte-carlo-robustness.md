@@ -1,6 +1,6 @@
 # Monte Carlo robustness: bounded design and delivery log
-Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implementation and isolated checks complete through exact PI; integration and operational values remain pending.
-Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L62 authorizes final commit/push/merge after checks, subject to explicit remote-channel authority.
+Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implemented, verified, merged and pushed; runtime activation and operational values remain pending.
+Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L67 confirms authorized Git HTTPS delivery to main.
 Verification: structural readback for this document; future implementation uses existing pytest, Vitest, and isolated Playwright checks plus a measured runtime comparison.
 
 ## Specs
@@ -139,9 +139,9 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Verified; parent40pass/36.48s; L64 | a6b77324 |
 | T4.4 Readable retained costs | S4 | Exact PI, user-selected | Writer/parent verified; L65 | 12fa2131 |
 | T5 Whole-feature checks | S1-S7 | Parent + high-risk independent verify | Isolated proof passed L66; representative timing/D4 unconfirmed | 611247c9 |
-| T6 Integration/delivery | S5/S7 | Parent | Authorized L62; needs remote credential/channel confirmation | pending |
+| T6 Integration/delivery | S5/S7 | Parent | Merged/pushed; unrelated local work preserved; L67 | f8c85071 |
 
-Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes feature-branch-chain; L62 authorizes final integration after proof and remote-channel confirmation.
+Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes work-unit delivery; L62/L67 authorize and verify Git integration.
 
 ## Log
 
@@ -513,7 +513,7 @@ T4.3: domain-derived cost descriptors, blank required fields, seven ordered week
 
 ### L64 - Verify guided cost entry, 2026-10-24
 
-PI task_76997691b759/ctx_b22ba97ba1a8 settled/retained. RED backend3/frontend6 failures; GREEN backend326/frontend1251+7 existing skips, focused40; tsc/oxlint/ruff clean. Independent326/40 passed; actual metadata -> Chromium controls -> API: complete201/canonical pin, invalid422/unchanged logical DB; baseline compatible. No blockers. Both pages already overflow at390px (7323px document width); no clean mobile-layout claim. Parent40passed/36.48s; commit a6b77324 (454+/17-). Evidence memory13172, external t43-independent-ladshn3f retained; owned servers stopped. Rollback only additive guided cost entry; Risk3, RDDOFF. T4.4 maps readable Spanish labels/units with unchanged payloads; tests plus both report routes, no new simulation.
+T4.3 a6b77324: exact PI settled/retained. RED3backend/6frontend; GREEN326backend/1251frontend+7skips. Independent326/40; parent40/36.48s. Chromium controls->API complete201/invalid422, DB unchanged, baseline compatible. Pre-existing390px overflow remains advisory. Evidence13172; scratch retained/ownedservers stopped. Risk3,RDDOFF.
 
 ### L65 - Verify readable retained costs, 2026-10-24
 
@@ -522,3 +522,11 @@ T4.4 exact PI settled/retained. RED2 backend/5 frontend failures; GREEN39 backen
 ### L66 - Close isolated integration checks, 2026-10-24
 
 T5 PI task_18ab6cdc2b5d/ctx_c08f23acaa02 settled/retained. Tests/docs only; closure552pass/3live excluded. Independent2pass, baseline1expectedfail/1pass; parent2pass/5.11s. Real frozen-policy evaluator, pre-OOS isolation, reload/recall/API/report parity and unchanged logical DB proven. At1000sims/40trades:stage22.752->32.198ms,drive~1.06s,peak4.18->4.19MiB,12tester calls both. Synthetic, not representative/D4 approval. Evidence memory13178; all scratch retained. Prior Risk1/3 independently checked; no blocker. Remote channel, production serving and RUN-specific values remain pending.
+
+### L67 - Authorize and complete Git delivery, 2026-10-24
+
+User (verbatim):
+
+si
+
+Confirms configured Git HTTPS credentials for origin github.com/ramtraderbook/RTB-MT5, remote checks, feature push and main integration. Origin main remained7361ec96; feature and main pushed at f8c85071, remote refs verified. Main fast-forward preserved identical dirty status and package/lock hashes; no stash/reset/force/deletion. Post-merge whole-drive2passed/6.83s. Final delivery-doc commit follows. Runtime8010 restart/index refresh, liveRUN and per-RUN calibration are separate and not performed.

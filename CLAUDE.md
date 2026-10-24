@@ -2,14 +2,18 @@
 
 Guidance for Claude Code sessions working in this repository.
 
-## Monte Carlo improvements (locally verified; integration pending)
+## Monte Carlo improvements (merged and pushed; runtime refresh pending)
 
 The single specification is [Monte Carlo robustness](odd/tasks/monte-carlo-robustness.md).
-Implementation is isolated, local and not deployed. Keep the exact user-selected PI
-session 01a16948-e795-72f8-9758-ff085cf9d542 and structured Orca task ownership.
-The user authorized final commits, push and merge after checks. Remote execution still
-requires the destination and credential/session to be confirmed; no remote contact has
-occurred. Service restart, index refresh, live campaigns and broker access are separate.
+The verified feature was fast-forwarded into main and both remote branches were
+confirmed at f8c85071 on 2026-10-24. The user authorized the origin Git HTTPS channel,
+branch publication and main integration. Unrelated local package/lock edits remain
+byte-identical and uncommitted. Exact PI session 01a16948-e795-72f8-9758-ff085cf9d542
+implemented the feature; the coordinator owns delivery. Post-merge whole-drive smoke:
+2 passed. The delivery-document commit follows the verified implementation.
+No service restart, generated-index refresh, live campaign or broker access was
+performed. Repository integration does not prove that the running 8010 service has
+loaded the new backend or regenerated index; confirm that separately before use.
 
 ### Risk and preparation contract
 
@@ -101,7 +105,7 @@ preparation; it never rejects a candidate. Started or authorized execution
 a never-started risk-only pin is refused unchanged. A present risk_policy is always
 validated, even when cost_stress is absent: a malformed one is refused, not read as legacy.
 The final closure passed 1,531 tests with four live-only exclusions; the independent
-targeted recheck and parent admission rerun passed. T4.3 (locally verified, deployment pending) adds the guided cost form: the creation schema describes every
+targeted recheck and parent admission rerun passed. T4.3 (verified, merged; runtime refresh pending) adds the guided cost form: the creation schema describes every
 `cost_stress` value from the domain dataclass (only the format version and the
 `broker_server` clock basis are fixed metadata; ranges, currency, cutoff, validity dates,
 source, observation time and the seven Monday..Sunday multipliers start blank and are
@@ -109,7 +113,7 @@ required). An untouched fieldset sends no declaration, a partial calendar is omi
 rather than shifted or zero-filled, and the backend still refuses anything incomplete.
 Raw JSON remains an advanced override that a guided edit replaces. Isolated browser controls were verified; the pre-existing create-page mobile overflow
 is an advisory, not a clean responsive-layout acceptance.
-T4.2 (locally verified; not deployed) retains an optional versioned
+T4.2 (verified, merged; runtime refresh pending) retains an optional versioned
 `MonteCarloResult.distribution` computed from the SAME simulations (no new draws,
 gates or scalar changes): net profit and max drawdown in money and % of INITIAL
 capital (not peak-relative), profit factor, win % of kept trades, per-simulation
@@ -120,10 +124,10 @@ validator; absent stays omitted (old bytes, hashes, reload unchanged), malformed
 including an explicitly stored null -- is refused. The Monte Carlo page, the report index (separate `.monte-carlo.json`
 sidecar, never the backtest scalar columns) and the final-results journey show it
 with the frozen risk policy and retained costs; older results read "not recorded".
-T4.4 (locally verified, deployment pending) labels that retained cost record in the
+T4.4 (verified, merged; runtime refresh pending) labels that retained cost record in the
 index and final-results with the Monte Carlo page's Spanish copy (units, Monday..Sunday
 multipliers, explained limitation codes); unknown fields/codes stay visible as unlabelled.
-T5 (independently verified locally; deployment pending) proves the real driver stage end to end:
+T5 (independently verified; runtime refresh pending) proves the real driver stage end to end:
 `test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution` drives a minted
 candidate through `_drive` with reporting on, asserts `_measure_monte_carlo` ran before
 any OOS row and added no tester call, and checks stored, reloaded, page, sidecar, index

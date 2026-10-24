@@ -1459,7 +1459,7 @@ unchanged.
   already started; only an omitted key reads as legacy. The targeted independent
   recheck passed; the final closure passed 1,531 tests with four live-only exclusions.
   Trade exits are still checked when exposure is bound.
-- Monte Carlo metric distribution (T4.2, locally verified; not deployed):
+- Monte Carlo metric distribution (T4.2, verified, merged; runtime refresh pending):
   every new result keeps `distribution` (version 1), computed once from the same
   simulation matrix, keep mask, equity, drawdown and streak arrays; no new random
   draw, MT5 run, gate or scalar change. Per simulation, before any quantile: net
@@ -1483,7 +1483,7 @@ unchanged.
   separate `.monte-carlo.json` sidecar that never feeds the backtest scalar columns,
   identical in the embedded snapshot and `GET /reports`), and in the final-results
   Monte Carlo section, with the frozen risk policy and the retained cost record.
-  T4.4 (locally verified, deployment pending): in the index and final-results the
+  T4.4 (verified, merged; runtime refresh pending): in the index and final-results the
   retained cost record uses the same Spanish labels as the Monte Carlo page, with units
   (extra spread points per trade, swap in the account currency per lot and charge-night),
   the cutoff multipliers named Monday to Sunday in order, and the known limitation codes
@@ -1496,7 +1496,7 @@ unchanged.
   1280/390 widths with new and legacy results; no deployment to the active service.
   Synthetic 1,000-simulation runs at 500/2,000 trades measured about 18% more engine
   time, 19% more traced memory and 8% more gate-path time, without extra tester calls.
-- Guided cost entry (T4.3, locally verified, deployment pending): the campaign
+- Guided cost entry (T4.3, verified, merged; runtime refresh pending): the campaign
   creation form now offers the `cost_stress` declaration field by field, from the same
   domain dataclass the backend validates. Only the format version (1) and the clock basis
   (`broker_server`) are fixed; every range, the account currency, the cutoff, the validity
@@ -1505,7 +1505,7 @@ unchanged.
   until a value is entered, a calendar with any blank weekday is left out instead of being
   shifted or zero-filled, and an incomplete declaration is refused by the backend before
   any write. The raw robustness JSON stays an advanced override; a guided edit replaces it.
-- Whole-drive proof (T5, independently verified locally; deployment pending):
+- Whole-drive proof (T5, independently verified; runtime refresh pending):
   `test_production_path_integration.py::test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution`
   drives one minted candidate through the real `_drive` (only MT5, the compiler and the
   tester faked, real report writer confined to a temporary root). The real
@@ -1523,6 +1523,10 @@ unchanged.
   imported source roots asserted. Closure: 552 passed, 3 live exclusions. Read-only
   report/API probes preserved the WAL-aware logical database hash. This is not live-MT5
   timing; the external execution boundaries are fake.
+- **Git delivery:** verified implementation f8c85071 was merged into main and both
+  branches pushed on 2026-10-24; post-merge whole-drive smoke passed (2 tests). Runtime
+  8010 was not restarted and its generated index was not refreshed. No live RUN was
+  launched or historical result rewritten.
 - **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
   engine/gate benchmark is not a whole-pipeline or live-trading measurement.
 
