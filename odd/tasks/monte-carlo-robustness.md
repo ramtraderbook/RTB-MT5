@@ -1,6 +1,6 @@
 # Monte Carlo robustness: bounded design and delivery log
 Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: implementation authorized on 2026-10-23 through the exact PI session; pending policy decisions must not be guessed.
-Branch: `ramtraderbook/monte-carlo-robustness-implementation`; implementation base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `ask-on-risk`, resolved to `feature-branch-chain` by L22; local work-unit commits authorized, no push, merge, or publication.
+Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L62 authorizes final commit/push/merge after checks, subject to explicit remote-channel authority.
 Verification: structural readback for this document; future implementation uses existing pytest, Vitest, and isolated Playwright checks plus a measured runtime comparison.
 
 ## Specs
@@ -20,6 +20,8 @@ Acceptance: tested unit/volume/currency conversion; adverse handling of both pos
 Cost stress approximates economic deterioration, not a full execution retest. L39 makes it mandatory for new RUNs: pause preparation until required data and ranges are complete and validated, then continue before evaluation; never bypass, statistically reject, or rewrite history because data is missing.
 
 Approved model (L46): retain original recorded swap in net PnL and subtract only a variable additional adverse amount per lot and charge-night. Freeze sourced instrument/broker ranges, currency and applicable calendar before the RUN; no generic values, duplicate original charge or unsupported coverage claims. This is a bounded cost shock, not exact historical-charge reconstruction.
+
+Guided entry must expose the existing cost contract without hand-written JSON: blank required numeric/evidence/date/currency inputs and seven explicit weekday multipliers. Only protocol constants (version and supported clock basis) are fixed. Preserve documented raw-JSON override behavior; backend validation remains authoritative. Never infer costs/calendar from the symbol alone.
 
 ### S3 — Make approval useful without claiming guarantees
 > "quiero estar seguros que este modulo de montecarlo este funcionando bien y sea lo mas adeacuado para garantizar que una estrategia aguanta a las variaciones del mercado y no simplemente fue sobre optimizacion o suerte!!!"
@@ -83,6 +85,11 @@ The user explicitly approved these additions to the original T2a writer scope:
 
 These cover truthful policy report labels/notes and strict API/config field parity. `backend/src/rtb/mission/__init__.py` was already allowed; exclude only absent new policy data to preserve historical mission digests. Correct all known T2a blockers together, then run the assigned tests plus API/report/mission regression checks. Preserve legacy outputs. This authorizes no live campaign, deployment or additional files.
 
+### S7 - Finish and integrate the remaining work
+> "termina todos lo pendientes, haga las verificaciones necesarias y cuando sea  le momento commit, push y erge"
+
+Complete guided costs, whole-feature checks and measured stage performance, then commit/push/merge. Preserve unrelated work, sourced per-RUN settings and history. Confirm remote destination/credential authority before remote contact; never bypass branch protections or force-push. Local integration must account for the active checkout's existing changes. No broker RUN or invented operational defaults implied.
+
 ### Design and boundaries
 
 Design fixes metric definitions, evidence/conversion rules and reproducibility. Before evaluation each RUN freezes approved risk limits, evidenced capital/sizing, instrument/broker profile, sourced cost ranges/units, methods/count/seed through the existing canonical lifecycle. Reusable validated profiles are allowed; universal costs, mutable overrides, tuning against outcomes and rewriting history are not. Missing mandatory coverage pauses preparation, never rejects a candidate (L13/L39).
@@ -95,7 +102,7 @@ Keep outcome/volume/side/exposure aligned; subtract only incremental adverse cos
 | --- | --- |
 | D1 | Units/preparation resolved (S3/S6); user-approved per-RUN thresholds and adverse DD level still required. Examples are not defaults or tuning targets. |
 | D2 | Mandatory sourced costs (L39); actual instrument ranges/evidence required per RUN. Supported implementation/proof follows T3a-T3c, not a bypass. |
-| D3 | L54 requires metrics and presentation now. Derive explicit definitions/units and retained percentile table; no deferral or new acceptance filters. |
+| D3 | Resolved by verified T4.2/L61; no new acceptance filters. |
 | D4 | Representative sizes and whole-stage time/memory budget; measure before claiming unchanged duration. |
 | D5 | Reuse immutable configuration/version lifecycle; preserve historical verdicts and no GET resimulation. |
 | D6 | Implementation authorized2026-10-23 through exact PI01a16948-e795-72f8-9758-ff085cf9d542; no substitute. |
@@ -126,12 +133,15 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T3a Native facts/receipts | S2/S5/S6 | Exact PI writer | Verified L43; optional current facts and receipts preserve legacy identities. Risk1/3. Mandatory cost readiness still pending | 5d7ba253 |
 | T3b Cost contract/engine | S1-S4/S6 | Exact PI writer, user-selected | Verified L47; optional sourced costs through engine/gate/retained backend reports; Risk1/3 | cfed723c |
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | 98fb5e85 |
-| T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
+| T4 Reports/evidence | S4 | Exact PI writer | T4.1/T4.2 verified; guided costs/readability follow T4.3 | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
 | T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; bounded writer | Verified locally; correction/recheck PASS L61 | af750719 |
+| T4.3 Guided cost preparation | S1/S2/S4/S6 | Exact PI, user-selected | Implement existing contract controls; L63 | pending |
+| T4.4 Readable retained costs | S4 | Exact PI, user-selected | Pending labels/units only; no payload change | pending |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
+| T6 Integration/delivery | S5/S7 | Parent | Authorized L62; remote channel and clean integration pending | pending |
 
-Authority comes from L6 and later user decisions, not checkboxes. Sequential exact-PI deliveries; parent owns git, narrow surfaces and independent checks. L22 authorizes feature-branch-chain local work-unit commits despite the advisory400-line heuristic; main/push/PR/merge/deployment remain outside scope.
+Authority comes from user decisions, not checkboxes. Exact PI writes; parent owns git/surfaces/independent checks. L22 fixes feature-branch-chain; L62 authorizes final integration after proof and remote-channel confirmation.
 
 ## Log
 
@@ -205,13 +215,11 @@ Accepted minimum P10 profit as percent of frozen capital with cash equivalent; n
 
 ### L11 ? T4.1 implementation evidence, 2026-10-23
 
-PI task_1932fae9c6b6/ctx_1976c364e367, base7361ec96: display-only stored streakP50/P90/worst, expectancyP2.5/P50/P97.5 money/trade and ruin frequency; missing/nonfinite unavailable, currency bound to exact backtest. Rollback: presentation/page+tests and BACKTESTING paragraph.
-Focused npm test (presentation.test.mjs/page.test.mjs): RED7fail/119pass/3skip; GREEN126pass/3skip. Full offline:61files/1231pass/7skip. npm ci --ignore-scripts --no-audit --no-fund:127packages; lock unchanged. Offline env RTB_U4B_REOPEN_PROOF_CORE=backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json, external RTB_U4B_GATE_DIR. Default gate ENOENT; original outputs byte-identical; diff clean. Independent proof L12.
+T4.1 display-only existing trade-risk summaries, exact-backtest units. RED7fail119pass3skip;GREEN126pass3skip;full1231pass7skip. Offline core fixture/external gate required;default gateENOENT. Installed127packages,lock unchanged. Rollback presentation/tests/docs;independent L12.
 
 ### L12 ? Parent and independent verification, 2026-10-23
 
-Parent126pass/3skip,exit0,11.51s; mc_t41_verify126pass/3skip,27.97s;30non-MC+3MC byte comparisons and missing/zero/nonfinite/unit/verdict/currency probes passed. T4.1 only. Base/candidate default gate both fail missing .venv/Scripts/python.exe. Browser/integration/timing pending. Assessment unassessable (inventory), RDD OFF; PI retained.
-Cleanup denied; no retry or junction traversal. Retain .rtb-oos-visual-check and all scratch (identities memory13045/13046). L13 restored mirror after session ambiguity. No live/deploy operations.
+T4.1 parent/independent:126 passed,3 skipped each;33 byte comparisons and edge probes passed. Default gate failed equally on both revisions. RDD OFF;no live/deploy proof. Cleanup denied: preserve all scratch and .rtb-oos-visual-check (memory13045/13046). Mirror restored L13.
 
 ### L13 — Approve bounded preparation authority, 2026-10-23
 
@@ -253,7 +261,7 @@ autorizado: 1. approve-api-and-test — Autorizar ambos archivos y corregir la i
 Both API paths approved. Retry exact PI for API/mission/report fixes; RED L16 and independent verification required. No operational risk/deployment/commit authority added.
 ### L18 ? T2a correction retry evidence, 2026-10-23
 
-PI task_d89ef338ceb3/ctx_62c63b16ec50: strict optional API policy, absent-only mission omission, separate policy report copy. RED4fail/174pass; GREEN118API/report,606focused,268consumers; ruff/diff clean. Real mission preview/payload, legacy HTML, canonical/engine/loader/schema outputs matched base. L15 API regression fixed; recall fixed later L20-L21. Scratch: %TEMP%/t2a-scratch,t2a-diff-IIyE,t2a-r2-diff-hFsY. Risk1/3.
+T2a API correction: RED4 failed/174 passed; GREEN118 API/report,606 focused,268 consumers. Canonical/legacy differentials passed; recall followed L20-L21. Risk1/3;scratch retained.
 
 ### L19 ? T2a verification and recall blocker, 2026-10-23
 
@@ -282,7 +290,7 @@ Verified T2a codec/gate/API/mission/report/recall form one coherent unit despite
 
 ### L24 — Local delivery checkpoint, 2026-10-23
 
-T2a commit6011d1ac2323f998ce10999b73943681c12db2c3:26files1352+/30-, proof L18-L21. Parent confirmed creation freezes config and drive verifies pin; pin alone is not execution. L25 approves legacy handling. T3/browser/performance pending.
+T2a6011d1ac:26 files1352+/30-, proof L18-L21. Creation freezes configuration; a pin alone is not execution. Legacy handling approved L25.
 
 ### L25 — Approve legacy admission; delegation unavailable, 2026-10-23
 
@@ -332,7 +340,7 @@ Approves backend/src/rtb/policy_admission.py instead of campaign/policy_admissio
 
 ### L32 — Native capital integration blocker, 2026-10-23
 
-RED admission4/driver2/MCP1; GREEN16. First wide run21failures (wrapper exit0 misleading). Native parser excludes deposits from deals; ingest stores backtest_openings; T2a incorrectly requires a balance Deal. Parent reproduced test_production_path_integration.py::TestTheWholeProductionPath::test_a_minted_candidate_is_driven_to_approved_for_demo:1failed/3.66s, INCONCLUSIVE/exit4 UnevidencedCapitalError. Earlier proof missed this contract. No fabricated deposits/defaults. Subsequent closure540pass; added suites304pass/5capital failures/6live deselected. Scratch retained; risk1/3.
+Native deposits live in backtest_openings, not deals. Parent production-path probe reproduced UnevidencedCapitalError/exit4;earlier proof missed it. RED7/GREEN16;wide21failures despite wrapper0;later540pass,additional304pass5capitalfail6liveexcluded. No fabricated capital;subsequently fixed L35. Risk1/3.
 
 ### L33 — Authorize native capital correction, 2026-10-23
 
@@ -344,11 +352,11 @@ Approves correction now: robustness/input.py, campaign/montecarlo_gate.py, drive
 
 ### L34 ? T2b implementation, 2026-10-23
 
-PI task_fd3da72cb0ec/ctx_6ec595f687bb: SELECT-only strict admission before writes; closed/authorized history preserved. Same-backtest opening bound through fresh/reload/gate, invalid/missing/conflicting refuses. RED admission4/driver2/MCP1/capital9/conflict1; GREEN closure551,consumers674,production57,policy/input/gate135;7live excluded. Baseline711a62a4 identical,ruff/diff clean. Initial21 failures masked by wrapper exit0 corrected. Scratch t2b-9Msn retained; live driver-front fixture remains legacy. Commit79ef1db6, independent L35.
+T2b79ef1db6:pre-write admission and same-backtest capital,legacy preserved. Behavioral RED observed;GREEN551 closure,674 consumers,57 production,135 policy/input/gate;7 live excluded. Baseline711a62a4 parity passed. Misleading wrapper exit0 corrected;scratch retained.
 
 ### L35 ? Independent verification, 2026-10-23
 
-Independent203pass/3live-excluded75.75s; layering2pass/2.76s. Native ingest/MC/gate/reload/recall and capital refusals passed without DB/dispatch changes; legacy/codecs/recall equal711a62a4. Parent production1pass4.25s,layering2pass1.98s; no blockers. All scratch retained. Risk1/3,RDDOFF, assessunassessable/high. Rollback admission/capital+tests/docs, no migration. UI/T3/browser/live/timing pending then.
+T2b independent:203 passed/3 live excluded plus2 layering;ingest/gate/recall/capital refusals and legacy parity passed. Parent production/layering passed. Risk1/3,RDDOFF;rollback admission/capital/tests/docs,no migration. Scratch retained.
 
 ### L36 ? Backend commit and form mapping, 2026-10-23
 
@@ -356,8 +364,7 @@ Commit79ef1db6e6a5caf6e8e049261f3c8cc5bbc7196c:21files1029+/121-. PI task0dc9afe
 
 ### L37 ? Guided-policy implementation and verification, 2026-10-23
 
-PI task_c8c029039813/ctx_6127440feaa8: nested descriptors/fixed version/DD choices, blank inputs, explicit ruin, raw-overwrite notice. RED backend3/frontend5; GREEN backend189, frontend52, full frontend1237/7skip; tsc/oxlint/ruff/diff clean.
-Independent mc_t41_verify:52frontend/153backend plus actual-metadata DOM->API probe passed; complete enabled/disabled policies201, incomplete/invalid422 with unchanged DB hashes. Nonpolicy descriptors, optional/collection payloads and raw JSON match79ef1db6. Parent52pass/exit0/30.92s. Scratch:%TEMP%/t2c-98uD,t2c-independent-z7vc9wj9,t2c-independent-location.txt,mc-t2c-parent-078b38ec7649473fabe8a87b12449155 retained. No blockers. Advisory: enabled ruin needs outer remaining floor=100-critical loss; baseline and candidate agree, fieldset explains it. No live/browser/timing proof. Rollback: metadata/form/types/tests and associated docs only. Risk3; RDD OFF; no native approval claimed.
+T2c nested descriptors/blank risk inputs/explicit ruin/raw-overwrite notice. RED3backend5frontend;GREEN189backend52frontend/full1237pass7skip. Independent52frontend153backend plus DOM->API201/422/no-write and baseline79ef1db6 parity passed;parent52pass30.92s. Scratch retained. Enabled ruin requires remaining floor=100-critical loss;explained,not a regression. Rollback metadata/form/tests/docs. Risk3,RDDOFF;no live/browser/timing claim.
 
 ### L38 — Cost-evidence readiness, 2026-10-23
 
@@ -474,8 +481,7 @@ Approve only backend/tests/test_robustness_golden.py: append distribution to exp
 
 ### L58 - Verify T4.2 and bound one correction, 2026-10-24
 
-PI task_5039981e7ff0/ctx_34b25bcc2560 settled/retained/ACKed. Writer1078 backend pass/309.9s;1245 frontend pass7 existing skips; Ruff/oxlint/diff clean. Isolated browser both requested paths1280/390/new+legacy; no deployment. Synthetic1000sims:500trades .11->.13s,2000 .46->.54s;memory+19%,gate+8%,no tester calls. Not whole-pipeline D4 proof.
-Independent403 backend/186 frontend pass3 existing skips;41x17 arithmetic, bound persistence/legacy/no-write probes passed. One blocker: persisted distribution:null becomes legacyabsence on recall (baselineCLI4,candidate0);driver refuses. Evidence memory13158/scratch rtb-t42-verify-_i2xjd02. One correction then blocker-only recheck. Risk1/3,assessunassessable/high,RDDOFF. Guided cost form pending.
+T4.2 writer:1078 backend/1245 frontend passed,7 existing skips;browser both paths1280/390/new+legacy passed. Synthetic1000sims:500trades .11->.13s,2000 .46->.54s;memory+19%,gate+8%,no tester calls. Independent403 backend/186 frontend passed,3 skips;arithmetic/persistence/legacy proofs passed except explicit-null recall downgrade. Evidence memory13158;corrected L61. Not whole-pipeline proof.
 
 ### L59 - Hold narrow recall correction scope, 2026-10-24
 
@@ -491,4 +497,16 @@ Approve only L59 recall.py block plus allowed tests/docs. Reply msg_0eaf6e8ae651
 
 ### L61 - Close T4.2 correction and local verification, 2026-10-24
 
-PI correction settled/retained/ACKed: JSON-boundary null refusal, model/engine unchanged. RED2fail1pass;GREEN3pass;closure285pass. Independent blocker-only recheck69pass/25.50s: CLI4/noMCpage, unchanged logical DB, omitted bytes/internal None preserved. Parent same69pass/24.68s. Scratch rtb-t42-recheck-sf0_za0j and mc-t42-parent-bf4ba0d550b349eb980ca7645ead2e39 retained;full evidence memory13158. Both-page screenshots inspected. Risk1/3,RDDOFF;assessment unassessable/high due to pre-existing untracked scratch, no lifecycle started. Coherent distribution/retention/UI/tests/docs unit af750719:27files2017+/34-, feature-branch-chain; rollback that additive unit, not prior admission/cost work. No deployment/publish. Guided costs and whole-pipeline budget remain pending.
+T4.2 correction:RED2 failed/1 passed;GREEN3/closure285 passed. Independent69 passed/25.50s,parent69/24.68s:CLI4/noMCpage,unchanged logical DB,legacy bytes/internal None preserved. Evidence memory13158;scratch retained. af750719:27 files2017+/34-,rollback this additive metric/report unit only. Risk1/3,RDDOFF;assessment unassessable/high due unrelated scratch. No deployment/publish;costs form/full-pipeline proof pending then.
+
+### L62 - Authorize remaining work and final delivery, 2026-10-24
+
+User (verbatim):
+
+termina todos lo pendientes, haga las verificaciones necesarias y cuando sea  le momento commit, push y erge
+
+Continue exact PI from48ac55a1. Read-only map task_b8754db472c6/ctx_d449c4c970a8: guided costs, readable retained context, actual-stage/whole-feature proof and serving surface. Parent owns integration; source origin is locally configured GitHub ramtraderbook/RTB-MT5, remote credential/channel not yet authorized. Main has unrelated package.json/lock edits and untracked work: preserve them. No remote contact, live broker RUN or operational defaults authorized by inference. Prior completed proof stands.
+
+### L63 - Complete the guided cost contract, 2026-10-24
+
+Map settled/retained; parent confirmed campaign_schema.py128-135 excludes cost_stress and guided publish replaces raw JSON. T4.3 adds domain-derived cost descriptors and a blank-required fieldset with seven named weekdays; existing advanced override semantics remain explicit. Scope: schema, guided component/create page/types, related tests and CLAUDE/BACKTESTING. Exact PI writes; parent owns log/git. Risk3 (shared metadata/serialization), forecast400-700 lines advisory; RED/GREEN and actual-metadata DOM->API checks, then final independent verification. No new engine behavior/defaults/live runs. T4.4 labels and T5 full-drive fixtures follow separately. Evidence memory13167.
