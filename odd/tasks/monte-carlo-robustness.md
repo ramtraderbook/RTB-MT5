@@ -87,18 +87,8 @@ These cover truthful policy report labels/notes and strict API/config field pari
 
 ### Design: policy versus per-RUN settings
 
-Both levels are necessary; they serve different purposes.
-
-| Layer | Defined here | Resolved for each run before evaluating candidates |
-| --- | --- | --- |
-| Risk policy | Meaning of acceptable loss, metric basis, tail direction, missing-data behavior, decision rules | Approved numeric budget, selected conservative levels, applicable ruin threshold/ceiling, capital/sizing context |
-| Instrument cost profile | Allowed sources, provenance, conversion requirements, adverse-only treatment, calibration method | Instrument/broker profile version, recorded spread/swap/execution assumptions, validated stress ranges and units |
-| Reproducibility | What must be frozen, retained, and displayed | Exact resolved policy/profile snapshot, engine version, input identity, methods, simulation count, seed |
-
-A reusable validated profile can populate a run; the operator need not retype everything. The system must not invent universal spread/swap values or arbitrary universal multipliers.
-Freeze the resolved values before candidate evaluation, preferably with campaign/run creation using the existing configuration lifecycle. Current robustness configuration is campaign-owned and canonical: do not bolt on mutable per-run overrides that bypass those guards. D5 determines how run identity maps onto that existing storage.
-Changing the policy/profile produces a distinguishable future configuration/evaluation, not a retrospective change to the original verdict. Log changes and keep the final holdout independent; do not adjust settings until a favored candidate passes.
-If required cost coverage is unavailable, pause future RUN preparation with a configuration/coverage problem rather than labeling the EA statistically failed or fully robust. Only explicitly authorized coverage/methods may proceed; never silently substitute an incomplete profile. L13 resolves this boundary, while D2 still requires instrument-specific evidence and supported conversions.
+Design fixes metric meaning, missing-data behavior, source/conversion rules and reproducibility. Each RUN supplies approved risk limits, capital/sizing, instrument/broker profile, sourced cost ranges/units, methods, count and seed before evaluation. Reusable validated profiles may populate these; no universal costs or multipliers.
+Freeze through the existing campaign-owned canonical lifecycle, not mutable overrides. Changed policy/profile creates distinguishable future evidence, never a revised historical verdict. Preserve final holdout independence; do not tune to pass candidates. Missing required coverage pauses preparation, not statistical rejection or a silent bypass (L13/L39). D1/D2 concern concrete values/method; D5 compatibility.
 
 ### Proposed implementation boundaries
 
@@ -439,3 +429,10 @@ Scratch retained:%TEMP%/rtb-t3a-verify-s1534upj and mc-t3a-parent-68c3087401e046
 ### L44 - Map the next cost-preparation unit, 2026-10-24
 
 T3a committed5d7ba253. Exact PI read-only task_303a266149f6/ctx_d11d55e5a089 maps minimal recoverable preparation, calibration/coverage decisions and exact next edit surfaces. No writer or operational values authorized by this map; source/receipt proof stands at L43.
+
+### L45 - Correct cost assumptions; model approval pending, 2026-10-24
+
+Read-only maps task_303a266149f6/ctx_d11d55e5a089 and correction task_2c7c09b2b02d/ctx_b8aa6089a5b4 settled, retained and ACKed. Parent confirmed campaign_creation.py:232 binds an existing profile; profile_probe.py:603-630 observes current symbol properties only.
+PI retracted current swap_mode=0 as historical-zero proof, date-crossing-only rollover detection, and the bypass/new-RUN-only choice. L39 mandatory recoverable preparation remains binding. Existing profile capture precedes campaign creation; validate required declarations before the immutable pin. Missing evidence is not inherently unobtainable. No source edits from these maps.
+Proposed bounded swap model, NOT accepted yet: keep recorded swap inside original net PnL and subtract only a sourced additional adverse amount per lot per charge-night, with declared asset/broker rollover calendar and period coverage. Explicit source-backed zero is distinct from missing. A fixed weekly rule is an approximation, not proof of exact historical charges; cutoff, applicable days, broker-clock/DST and exceptions must not be guessed. Spread uses supported linear modes and evidenced currency compatibility. Costs/attributes stay aligned through sampling and are frozen before evaluation.
+Parent treats changing from a percentage of recorded swap to an additive exposure-based model as a consequential modelling choice, not merely a transport detail. Ask approval of this bounded model before implementation; do not choose operational ranges. T3b engine/binding/report and mandatory admission remain pending. Single read-only premise challenge exhausted; no further debate loop. Prior redundant design prose condensed; user quotations preserved.
