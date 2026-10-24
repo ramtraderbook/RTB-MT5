@@ -45,12 +45,11 @@ Acceptance: decision/stored reason/report agree; preserve pre-final-OOS isolatio
 ### S4 — Improve the actual report surfaces and retain comparable evidence
 > "intervenimos al modulo de backstesting y analisis de sensibilidad para guardar y mostrar los resultados en las interfaces (http://127.0.0.1:8010/reports/index.html y http://127.0.0.1:8010/reports/final-results.html?   ) para en el futuro poder comparar los resultados de todos estos analisis con los resultados de operativa real y demo y poder decidir si descartar o continuar con las EA"
 > "maxima consecutiva loss + esperanza matematica....."
+> "no. en este momento soluciona el tema de las metricas y su presentacion"
 
-Target the generated report catalogue and static final-results journey, not only the separate React candidate dossier.
-First expose already stored losing-streak, expectancy, and ruin summaries with meaningful units and coverage. Retain existing profit/drawdown summaries and add cost/policy context. Candidate additions using the same simulation matrix are drawdown percentage, profit factor, win percentage, and return/drawdown. Do not add each metric as another mandatory filter.
-Acceptance: source/result/UI parity; no recalculation on GET; clear missing values for older evidence; no rewriting historical decisions; drawdown basis and all metric units explicit. A low win rate alone is not a rejection rule.
-A compact original-versus-adverse-level table is proposed. Favorable metrics use lower-tail values; adverse metrics use upper-tail values. Label the sampled extreme as "worst observed", not guaranteed 100% future coverage. A row's marginal statistics are not one joint simulation; calculate ratios per simulation before summarizing them.
-Stagnation in calendar days is deferred unless D3 establishes a defensible time model. A trade-slot duration may be added only with an explicit unit. Do not manufacture days from shuffled cash outcomes or infer missing quantiles from old summary values.
+Implement the added metrics/table NOW (L54), not deferred: profit/DD with explicit money and capital-% basis, profit factor, win %, return/DD, losing streak, expectancy and defensible stagnation units; preserve existing ruin summaries. Target the generated catalogue and static final-results journey plus retained backend reports. Reuse the same simulations and stored cost/policy context; no extra filters or low-win-rate rejection.
+Acceptance: source/result/UI parity; no GET simulation, historical rewriting or fabricated legacy quantiles. Compute ratios per simulation before summaries; represent undefined denominators honestly. Compare original versus adverse levels: favorable lower tails, adverse upper tails; marginal columns are not one joint scenario. Label extremes "worst observed", never guaranteed 100% future coverage. Shuffled trade-slot stagnation cannot be labelled calendar days; expose its actual unit/model.
+Definitions (L55): use levels50/60/70/80/90/92/95/97/98/99 plus worst. Percent units use100xratio; DD denominator is evidenced initial capital. Win% counts kept breakevens but no omitted trades; PF=positive net outcomes/absolute negative net outcomes; return/DD=net/cashDD. Undefined quantiles are conditional on defined samples, with coverage/reasons. Stagnation counts consecutive non-new-high trade slots, including omitted flat slots. Original is the unstressed bound sequence. Existing gates/random draws/scalars stay unchanged.
 
 ### S5 — Implement under exact PI coordination in an isolated workspace
 > "solo estamos analizando, planificando, disenando, aun no apliques nada"
@@ -95,7 +94,7 @@ Keep outcome/volume/side/exposure aligned; subtract only incremental adverse cos
 | --- | --- |
 | D1 | Units/preparation resolved (S3/S6); user-approved per-RUN thresholds and adverse DD level still required. Examples are not defaults or tuning targets. |
 | D2 | Mandatory sourced costs (L39); actual instrument ranges/evidence required per RUN. Supported implementation/proof follows T3a-T3c, not a bypass. |
-| D3 | Minimal added metrics, percentile levels and stagnation unit/deferral; prioritize requested streak/expectancy, not an SQX clone. |
+| D3 | L54 requires metrics and presentation now. Derive explicit definitions/units and retained percentile table; no deferral or new acceptance filters. |
 | D4 | Representative sizes and whole-stage time/memory budget; measure before claiming unchanged duration. |
 | D5 | Reuse immutable configuration/version lifecycle; preserve historical verdicts and no GET resimulation. |
 | D6 | Implementation authorized2026-10-23 through exact PI01a16948-e795-72f8-9758-ff085cf9d542; no substitute. |
@@ -128,6 +127,7 @@ Use installed pytest with -B, no cache, external scratch and no live markers. Ru
 | T3c Mandatory cost preparation | S2/S6 | Exact PI writer after T3b | Verified L52; strict partial-pin correction passed; Risk1/3 | 98fb5e85 |
 | T4 Reports/evidence | S4 | Exact PI writer | T4.1 complete; remaining bounded metrics/context pending | — |
 | T4.1 Existing trade-risk summaries | S4 | Exact PI writer | Offline/independent proof passed; exact-backtest units. Browser/integrated/performance proof pending | 41a9ebb7 |
+| T4.2 Expanded metric evidence/presentation | S1/S3-S5 | Exact PI, user-selected; mapping then bounded writer | Required now L54; RED/GREEN, historical parity, independent contract check and runtime/browser proof | pending |
 | T5 Whole-feature checks | S1-S5 | Parent + high-risk independent verify | Whole-feature historical/holdout/UI/runtime proof pending; scoped results in Log | — |
 
 Authority comes from L6 and later user decisions, not checkboxes. Sequential exact-PI deliveries; parent owns git, narrow surfaces and independent checks. L22 authorizes feature-branch-chain local work-unit commits despite the advisory400-line heuristic; main/push/PR/merge/deployment remain outside scope.
@@ -413,9 +413,8 @@ T3b: declared versioned cost contract through configuration, input identity, ali
 
 ### L47 - T3b implementation dispatch, 2026-10-24
 
-Exact PI task_be9a71f15da5/ctx_905f3cb62429 succeeded at baseline61492d06; retained/ACKed.20 writer paths approved; parent taskdoc separate. RED84fail/15pass used partial costs scaffold/input; pristine collection error is NOT behavioral RED (limitation). GREEN99new,closure592pass/168.8s; consumers512pass/3live-excluded195.6s. Initial closure2fail/591pass nullable-shape fixtures corrected. Ruff/diff clean.
-Independent mc_t2a_verify:592pass/175.29s; native report->ingest->MC->gate->reload->recall->report CLI passed. Same-date cutoff: original -5.06,extra0.50,P10 -5.56,capital10000 unchanged. Clock gap/fold, malformed HTTP422 and mismatched profile exposure refuse without writes; valid config201; skipped slotszero and three sampling orders adverse-only; HTML sourceescaped. Absent bytes/hashes/mission/gate/state/reports equal61492d06 (bootstrap timestamps only normalized). No blockers. Parent99pass/exit0/5.30s.
-Synthetic writer500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125s20.1MiB,stress .160-.164s23MiB; NOT whole-stage proof. Scratch retained:gpI33FJ4/t3b-impl,rtb-t3b-verify-xxk3zqft,mc-t3b-parent-86ea07df9fc847d8bb5f63fa21da7717. Risk1/3,RDDOFF; nativeassessunassessable/high. About1570lines, mostlytests; coherent unit exceeds forecast without artificial split. Rollback optional cost contract+engine/bindings/report adapters/tests/docs; no historical rewrite. T3c/T4/fullruntime pending.
+PI task_be9a71f15da5/ctx_905f3cb62429 succeeded from61492d06, retained/ACKed. RED84fail/15pass used partial scaffold (not pristine behavioral RED); GREEN99new,592closure,512consumers/3live-excluded; two nullable fixture failures corrected. Independent592pass/175.29s plus native ingest/gate/reload/recall, cutoff/gap/fold/currency/refusal/no-write, dropout/sampling/escaping and absent-byte/hash/history differential passed; parent99pass/5.30s. Ruff/diff clean. Full proof memory13123/13126.
+Synthetic500trades/1000sims/5reps:base .117-.126s20.1MiB,legacy .121-.125s,stress .160-.164s23MiB; not whole-stage proof. All scratch retained (gpI33FJ4/t3b-impl,rtb-t3b-verify-xxk3zqft,parent86ea07df9fc847d8bb5f63fa21da7717). Risk1/3,RDDOFF, assessunassessable/high. Coherent1570line unit; rollback cost contract/engine/bindings/report/tests/docs, no historical rewrite.
 
 ### L48 - Bound mandatory cost admission, 2026-10-24
 
@@ -449,3 +448,15 @@ Rollback unit: generalized admission/profile-cost/window checks with their fixtu
 ### L53 - Map remaining UI and hold D3 scope, 2026-10-24
 
 T3c commit98fb5e85:18files1069+/98-. Read-only PI task_ab9a84901dd6/ctx_577904825c98 settled/retained/ACKed; map memory13145. Parent confirmed campaign_schema.py128-135 excludes costs: guided creation cannot yet supply the mandatory declaration; raw JSON can. Static final-results receives stored costs but omits their display and pinned policy context. Existing authorized work: guided blank cost fields and stored report context. D3 remains a real scope choice: recommend deferring new engine metrics/SQX-style table/stagnation, not silently approving them. No browser or representative whole-stage proof yet. CLAUDE.md/BACKTESTING.md verification status reconciled; no source change.
+
+### L54 - Require metrics and presentation in this delivery, 2026-10-24
+
+User (verbatim):
+
+no. en este momento soluciona el tema de las metricas y su presentacion
+
+Reject L53's deferral recommendation; implement expanded metric evidence and actual report presentation now. Preserve S1/S3/S5 boundaries. Exact PI maps denominator/drop semantics, stored compatibility and precise surfaces before implementation; no repeat generic approval question. Existing T4.1/T3c proof remains valid.
+
+### L55 - Bind metric definitions and implementation, 2026-10-24
+
+PI map task_823219e58064/ctx_fd6b9d4c0870 settled/retained/ACKed; parent checked reducer/gate/reload/recall. Matrix+keep_mask supports S4 without new draws. Optional versioned distribution must omit absent legacy data; existing aggregate integrity covers new summaries. Map/definitions memory13148. One coherent exact-PI T4.2 unit includes engine/retention/backend/static presentation and tests/docs; forecast1200-2000lines advisory, approved feature-branch-chain. Risk1/3 requires independent verification. Parent owns taskdoc/git; no live/remote/cleanup/install or historical recomputation.
