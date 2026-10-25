@@ -1,4 +1,4 @@
-import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
+import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, bindHeatmapNavigation, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
 import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
@@ -1353,6 +1353,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
+    bindHeatmapNavigation(detail);
     detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: host.dataset.phase === "final-oos" ? "oos" : "is" })); });
     const show = (view) => {
       const selectedRun = view === "is" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, verdict: payload.verdict };

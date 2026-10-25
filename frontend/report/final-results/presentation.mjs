@@ -102,11 +102,17 @@ function optimization(row, currency) {
     const scored = indexed.filter((item) => item.state === "scored").length;
     const status = (item) => ({ scored: "Puntuación", excluded: "Excluida: beneficio no positivo", unscored: "Medida sin puntuación", unmeasured: "Medición no disponible" }[item.state]);
     const metricText = (item) => objectiveOnly ? "Desglose financiero no conservado para este punto." : `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`;
-    const cell = (item) => `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}" tabindex="0" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`;
+    // Roving tabindex: one tab stop per grid (the selected cell, else the first rendered one).
+    const scoredValues = indexed.filter((item) => item.state === "scored").map((item) => item.score);
+    const scoreLow = minOf(scoredValues), scoreHigh = maxOf(scoredValues);
+    const magnitudeStyle = (item) => item.state === "scored" ? ` style="--magnitude:${scoreHigh === scoreLow ? 1 : Number(((item.score - scoreLow) / (scoreHigh - scoreLow)).toFixed(2))}"` : "";
+    const hasSelected = indexed.some((item) => item.selected);
+    let tabStopTaken = hasSelected;
+    const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`; };
     let visual;
     if (dimensions.length === 2) {
       const [x, y] = dimensions;
-      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><th scope="col">${e(parameterLabel(y.key))} ↓ / ${e(parameterLabel(x.key))} →</th>${x.values.map((value) => `<th scope="col">${e(typeof value === "number" ? n(value) : value)}</th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row">${e(typeof yv === "number" ? n(yv) : yv)}</th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table><p class="heatmap-legend">★ Configuración elegida · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas.</p></div>`;
+      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><th scope="col">${e(parameterLabel(y.key))} ↓ / ${e(parameterLabel(x.key))} →</th>${x.values.map((value) => `<th scope="col">${e(typeof value === "number" ? n(value) : value)}</th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row">${e(typeof yv === "number" ? n(yv) : yv)}</th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table><p class="heatmap-legend">★ Seleccionada: configuración elegida por el objetivo · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas. Teclado: use las flechas para moverse entre configuraciones, Inicio y Fin para ir a los extremos de la fila.</p></div>`;
     } else {
       visual = `<div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>`;
     }
@@ -391,4 +397,41 @@ export function strategyPresentation(payload) {
   const riskText = `${risk.mode === "fixed_cash_risk" ? `Riesgo planificado de ${n(risk.risk_per_trade)} por operación, en la moneda de la cuenta. Las pérdidas pueden superarlo por gaps o deslizamiento.` : `Modo declarado: ${humanize(risk.mode)}.`} ${execution.max_positions != null ? `Máximo de posiciones: ${execution.max_positions}.` : ""} ${risk.min_lot != null ? `Lote mínimo: ${n(risk.min_lot)}.` : ""} ${risk.max_lot != null ? `Lote máximo: ${n(risk.max_lot)}.` : ""}`;
   const rules = [["Cuándo entra", narrative?.entry || (execution.evaluate_on === "closed_bar" ? "Evalúa sobre vela cerrada. La condición completa se conserva en el diseño original; no se infiere a partir del nombre." : "La condición completa se conserva en el diseño original; no se infiere a partir del nombre.")], ["Cuándo sale", narrative?.exit || "Consulte la regla original de salida: no hay una traducción verificada para esta descripción."], ["Cómo controla el riesgo", riskText]];
   return `<section id="como-opera" class="section"><header class="section-heading"><span>02</span><h2>Cómo opera</h2><p>Reglas respaldadas por el diseño</p></header><div class="strategy-grid"><section class="panel strategy-rules"><p class="strategy-description">${e(narrative?.idea || "Estrategia definida por sus condiciones de entrada, salida y riesgo registradas.")}</p><ol class="logic-rules">${rules.map(([heading,text]) => `<li><h3>${heading}</h3><p>${e(text)}</p></li>`).join("")}</ol><p class="muted">Diseño de estrategia persistido · ${e(({ VERIFIED: "Verificado", GENERATED: "Generado" }[design.status] || humanize(design.status)))}</p>${rawDisclosure("Diseño y reglas originales completos", design)}</section><section class="panel selected-parameters"><h3>Configuración seleccionada</h3><p class="muted">${origin}</p>${parameterTable(selected)}${rawDisclosure("Identidad y ventanas exactas", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, campaign_window: payload.campaign_window })}</section></div></section>`;
+}
+
+// Roving-tabindex keyboard model for the optimization heatmap; binding twice is a no-op.
+export function bindHeatmapNavigation(root) {
+  root.querySelectorAll(".optimization-heatmap").forEach((table) => {
+    if (table.dataset.keyboardBound === "true") return;
+    table.dataset.keyboardBound = "true";
+    const makeStop = (target) => {
+      table.querySelectorAll('.heatmap-cell[tabindex="0"]').forEach((cell) => { if (cell !== target) cell.setAttribute("tabindex", "-1"); });
+      target.setAttribute("tabindex", "0");
+    };
+    // Pointer focus moves the single tab stop too, so Tab returns to the last visited cell.
+    table.addEventListener("focusin", (event) => { const cell = event.target.closest?.(".heatmap-cell"); if (cell) makeStop(cell); });
+    table.addEventListener("keydown", (event) => {
+      const current = event.target.closest?.(".heatmap-cell");
+      if (!current || event.altKey || event.metaKey) return;
+      // rows[r][c] lists every cell of a grid square: duplicated configurations share one.
+      const rows = [...table.tBodies[0].rows].map((row) => [...row.cells].map((td) => [...td.querySelectorAll(".heatmap-cell")]));
+      const r = rows.findIndex((row) => row.some((cells) => cells.includes(current)));
+      const c = rows[r].findIndex((cells) => cells.includes(current));
+      const line = rows[r].flat();
+      let target = null;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        target = line[line.indexOf(current) + (event.key === "ArrowLeft" ? -1 : 1)] ?? null;
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const step = event.key === "ArrowUp" ? -1 : 1;
+        for (let row = r + step; rows[row] && !target; row += step) target = rows[row][c]?.[0] ?? null;
+      } else if (event.key === "Home" || event.key === "End") {
+        const pool = event.ctrlKey ? rows.flat(2) : line;
+        target = event.key === "Home" ? pool[0] : pool[pool.length - 1];
+      } else return;
+      event.preventDefault();
+      if (!target || target === current) return;
+      makeStop(target);
+      target.focus();
+    });
+  });
 }

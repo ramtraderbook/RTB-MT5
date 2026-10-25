@@ -6,7 +6,7 @@
   --balance: #00a8a8; --comparison: #9c72de; --drawdown: #da6f54;
   --green: #a8ceae; --red: #f0a999; --warning: #e5ae62;
   --positive-ground: #18372d; --negative-ground: #392d27;
-  --scored-ground: color-mix(in srgb, #79b7ff 13%, var(--paper)); --score: #d3cbbf;
+  --scored-hue: #79b7ff; --scored-ground: color-mix(in srgb, #79b7ff 13%, var(--paper)); --score: #d3cbbf;
   --section-index: #bcc7d2; --link: #9ce5d3; --focus: #f1f4f8; --selected: #f1f4f8;
   --control-line: #aab9c6; --grid: #354658; --axis: #aebccc;
   --on-accent: #1c1b19; --shadow: #0002;
@@ -20,7 +20,7 @@
   --balance: #00866e; --comparison: #7a4aba; --drawdown: #c13e2e;
   --green: #326643; --red: #a33e38; --warning: #915410;
   --positive-ground: #e9f3ec; --negative-ground: #f9ebea;
-  --scored-ground: color-mix(in srgb, #2a78d6 13%, var(--paper)); --score: #625550;
+  --scored-hue: #2a78d6; --scored-ground: color-mix(in srgb, #2a78d6 13%, var(--paper)); --score: #625550;
   --section-index: #506070; --link: #176d63; --focus: #174b68; --selected: #174b68;
   --control-line: #73716d; --grid: #deddd9; --axis: #636f7b;
   --on-accent: #fff; --shadow: #152d4410;
@@ -250,12 +250,14 @@ main.wrap { padding-bottom: 64px; }
 .optimization-heatmap thead th:first-child { max-width: 85px; font-size: 10px; }
 .heatmap-cell { padding: 8px 5px; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; min-width: 49px; }
 .heatmap-cell[data-state="scored"] { border-color: var(--score); background: var(--scored-ground); }
+/* Single-hue sequential tint: 8%..28% of one hue by normalized score (--magnitude 0..1). */
+.heatmap-cell[data-state="scored"][style*="--magnitude"] { background: color-mix(in srgb, var(--scored-hue) calc(8% + var(--magnitude) * 20%), var(--paper)); }
 .heatmap-cell[data-state="excluded"] { background: var(--negative-ground); color: var(--warning); }
 .heatmap-cell[data-selected="true"] { outline: 2px solid var(--selected); outline-offset: 1px; }
 .heatmap-cell strong { display: block; font-size: 13px; font-weight: 600; }
 .heatmap-cell small { display: block; font-size: 9px; }
 .cell-evidence { display: none; }
-.heatmap-cell:focus .cell-evidence { display: block; margin-top: 5px; font-size: 10px; }
+.heatmap-cell:hover .cell-evidence, .heatmap-cell:focus .cell-evidence { display: block; margin-top: 5px; font-size: 10px; }
 .heatmap-legend { font-size: 10px !important; line-height: 1.5; }
 .stage-coverage { margin-top: 20px; padding: 16px 20px; }
 .stage-coverage > summary { font-size: 13px; }

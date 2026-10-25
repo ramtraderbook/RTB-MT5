@@ -80,8 +80,8 @@ no new npm dependencies.
 |---|---|---|---|---|
 | T1 | S1, S8 | inline | done | 41a29a20 |
 | T2 | S2, S8 | inline | done | a8bef00c |
-| T3 | S4 | inline | done | see git log |
-| T4 | S3, S8 | inline | pending | |
+| T3 | S4 | inline | done | 06cc787f |
+| T4 | S3, S8 | delegated (worker) + inline fix | done | see git log |
 | T5 | S5 | inline | pending | |
 | T6 | S6 | inline | pending | |
 | T7 | S7 | inline | pending | |
@@ -98,3 +98,5 @@ L5: T2 RED: `.legend-line.reset` (capital legend) still dashed. Dashes now only 
 L6: Session 01a1698a adopts the feature by operator decision, replacing stopped Pi session 01a169a7. Re-verified T1/T2: palette validator ALL PASS on every real surface (dark ground/paper/surface #0c1520/#142131/#1a2b3e, light #eef0f2/#ffffff/#f4f7fa); suites 392 passed, 3 skipped plus the inherited T3 RED; lint clean. Not redone.
 L7: Leftovers from 01a169a7 reviewed: kept the uncommitted strategyTitle RED tests in presentation.test.mjs (correct; reproduce the brief TypeError) and the L3-L5 log entries; deleted untracked .rtb-oos-visual-check/delivery-commits-01/ (two vitest JSON captures with 0 tests run, no evidence value).
 L8: T3 RED: strategyTitle edge separators -> TypeError (reading toUpperCase); new charts.test.mjs 300k-sample mini chart -> RangeError: Maximum call stack size exceeded. Fix: drop empty words; minOf/maxOf reduce helpers in helpers.mjs replace every production Math.min/max spread (charts.mjs, helpers.mjs, presentation.mjs). GREEN 394 passed, 3 skipped; lint clean.
+L9: T4 (worker mvn3hi3d): RED 7/7 in new heatmap.test.mjs (no :hover rule; 6 tab stops; bindHeatmapNavigation missing; legend "★ Configuración elegida"; no --magnitude). Implemented hover+focus evidence, roving tabindex (selected else first) with arrows/Home/End/Ctrl+Home/End bound from page.js, legend "★ Seleccionada: configuración elegida por el objetivo" + keyboard hint, scored-only single-hue tint 8%-28% via --magnitude (worst text contrast 7.44:1 dark, 7.89:1 light). Parent review RED 2 more: pointer focus did not move the tab stop; a duplicated configuration sharing a grid square was unreachable by keyboard (previously every cell was a tab stop). Fixed with focusin sync and per-square cell lists. GREEN final-results 354 passed, 3 skipped; lint clean.
+L10: Incident 19:37:43: T6 worker ran git stash / pytest / git stash pop in the shared worktree for a baseline comparison; a parent test run inside that window saw a clean tree. Verified no loss: working tree byte-identical to dangling stash 789dea34 (all six files). Local ref backup/report-pages-ux-wip-1937 kept until closure. Workers told never to stash/reset; baselines via git show into a temp dir.
