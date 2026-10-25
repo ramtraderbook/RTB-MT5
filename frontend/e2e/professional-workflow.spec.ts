@@ -53,6 +53,7 @@ test("professional dossier renders exact persisted lineage through read-only req
   const dossier = {
     candidate, outcome: "APPROVED_FOR_DEMO", outcome_reason: "Authenticated approval.",
     timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+    screening: null, funnel_calibration: null,
     professional_summary: {
       status: "PASS", profile_conformance: "PASS", statistical_sufficiency: "PASS",
       causality: "PASS", true_walk_forward: "PASS", reproducibility: "PASS", blockers: [],
@@ -72,16 +73,20 @@ test("professional dossier renders exact persisted lineage through read-only req
       walk_forward_checkpoints: [{ kind: "VALIDATION", fold_index: 1, ordinal: 1, payload: { net_profit: 2 }, payload_sha256: "f".repeat(64) }],
     }, optimization_trials: [],
   };
-  await page.route(/^http:\/\/127\.0\.0\.1:5183\/api\//, async (route) => {
+  await page.route(/^http:\/\/[^/]+\/api\//, async (route) => {
     methods.push(route.request().method());
     const url = route.request().url();
+    // The shell's results-source probe would otherwise receive the dossier body.
+    if (url.endsWith("/results-source")) return route.fulfill({ status: 404, json: {} });
     if (url.endsWith("/reports")) return route.fulfill({ json: [], status: 200 });
     if (url.endsWith("/monte-carlo-visualization")) return route.fulfill({ json: { status: "legacy_absent", artifact: null, reason: "Not recorded." }, status: 200 });
     return route.fulfill({ json: dossier, status: 200 });
   });
   await page.goto("/candidates/cand-professional");
   expect(pageErrors).toEqual([]);
-  await expect(page.getByRole("heading", { name: "Evidence lineage" })).toBeVisible();
+  // Since 6a75dd6b the lineage lives in the collapsed "Technical evidence and lineage" disclosure.
+  await page.getByText("Technical evidence and lineage", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Authenticated attempts" })).toBeVisible();
   await expect(page.getByText("attempt-final")).toBeVisible();
   await expect(page.getByText("VALIDATION fold 1 ordinal 1")).toBeVisible();
   expect(methods.length).toBeGreaterThan(0);

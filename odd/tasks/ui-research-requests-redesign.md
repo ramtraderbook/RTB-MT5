@@ -129,6 +129,37 @@ S11 (slice 2, brief section 9, verbatim):
 >     incomplete must be gone), screenshots.
 > 
 
+S12 (slice 3, brief section 10, verbatim):
+> ## 10. Slice 3 specification: `/campaigns/:id` and `/designs/:id`
+> 
+> Sources: `frontend/src/pages/CampaignDetailPage.tsx` (78 lines; tests: 4), `frontend/src/pages/DesignDetailPage.tsx`
+> (27 lines; tests: 2), `components/CampaignComparison.tsx` (comparison table with links), `components/KeyValueTable.tsx`,
+> `components/ReportCatalogue.tsx`. Audit (live, campaign `20260827-gbpjpy-h1-r2-breakout-006`, design
+> `20260827-gbpjpy-h1-r2-breakout-007`): campaign page has no eyebrow and no `page-stack`, `h2` is the raw id, a raw
+> key/value table dumps `spec` and `limits` as JSON `<pre>` ~600 px tall, comparison rows ~550 px tall because the narrow
+> "Reason" column breaks words, 17 links; at 390 px the DOCUMENT scrolls horizontally (scrollWidth 1030); axe incomplete
+> `aria-prohibited-attr` on `.comparison-table-wrap`. Design page: bare `<article>`, `Outcome`/`Reason` as `<strong>`
+> paragraphs, five of six lifecycle stages read "unavailable", two links.
+> 
+> C1. Campaign structure: `div.page-stack` + eyebrow "Campaign" + `h2` with the id in monospace, same panel idiom
+>     (root `.campaign-detail`, `frontend/src/styles/campaign-detail.css`, prefix `campaign-*`).
+> C2. `spec` and `limits` move inside `<details>` ("Declared spec", "Declared limits") with the JSON `<pre>` wrapped in
+>     an `overflow-x: auto` container with `max-width: 100%` and `white-space: pre-wrap; word-break: break-word` so the
+>     document never scrolls horizontally. The scalar rows of the key/value table stay visible.
+> C3. Comparison table: `.comparison-table-wrap` gets `role="region"` + `tabindex="0"` (scroll inside the wrapper), the
+>     "Reason" column gets `min-width: 18rem` and normal word breaking, identities monospace `nowrap`. Links to
+>     `/designs/:id` and `/candidates/:id` stay (tests read them).
+> C4. Buttons at lines 29, 42, 58 get explicit `type` (`type="button"` for non-submit actions); the two simultaneous
+>     `Loading` at lines 69-71 collapse into one `role="status"`.
+> C5. Design page: `div.page-stack` + eyebrow "Design" + `h2` monospace id; `Outcome`/`Reason` become a `<dl>`; the
+>     lifecycle becomes a compact list where "unavailable" stages are visually muted and the verdict text is kept verbatim
+>     (tests read it); campaign and candidate links kept, `No candidate was minted.` kept. Root `.design-detail`, same CSS
+>     file as C1 or its own `design-detail.css` (prefix `design-*`).
+> C6. Both pages: no overflow at 320/390/768/1440, axe clean, English copy, no changes to `CampaignGuidedConfig`,
+>     `bindCampaign` or the brief-preparation logic (presentation only).
+> C7. New e2e `frontend/e2e/campaign-detail.spec.ts` covering both routes with mocked GETs: four widths, document no
+>     horizontal scroll, comparison wrapper focusable, axe scoped zero violations, screenshots.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -142,7 +173,12 @@ S11 (slice 2, brief section 9, verbatim):
 | T7 | S11 J5-J6 (CSS) | inline | done | b651b54f, 0e2e8159 |
 | T8 | S11 J7 (e2e) | inline | done | f98d611a |
 | T9 | S11 | inline | done | closure slice 2 (this document) |
-| P3 | slice 3 `/campaigns/:id` + `/designs/:id` | — | planned, NOT authorized | |
+| T10 | professional-workflow.spec.ts:43 maintenance (L15-L16) | inline | done | (this commit) |
+| T11 | S12 C1-C4 (campaign page logic) | inline | pending | |
+| T12 | S12 C5 (design page logic) | inline | pending | |
+| T13 | S12 C1/C5/C6 CSS | inline | pending | |
+| T14 | S12 C7 e2e | inline | pending | |
+| T15 | S12 | inline | pending | closure slice 3 |
 | P4 | slice 4 `/candidates/:id` | — | planned, NOT authorized | |
 
 ## Log
@@ -162,3 +198,5 @@ L11: T5+T6 RED (3 new tests added; the 20 existing tests untouched and passing):
 L12: T7/T8. The first e2e run failed for three reasons, all fixed: (a) my error-state mock failed only the first read, but dev StrictMode aborts that duplicate request, so the mock now fails until "Retry request" is pressed; (b) forward Tab from a Chromium `datetime-local` walks its internal date segments, so keyboard reachability is proven with Shift+Tab from the region's first link; (c) a real axe finding: the new row header inherited the global `.job-table th { color: #52667a }` = 2.57:1 on the panel, fixed with `--jobs-text`. Final e2e: operator-jobs 5/5 + research-requests 5/5; `professional-workflow.spec.ts` 2 passed, 1 skipped, 1 failed at `:43` (same environmental 5183-bound route as L5). `aria-prohibited-attr` absent from axe incomplete.
 L13: Live acceptance (own vite 5184, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 51 jobs, document scrollWidth == clientWidth at 1440 and 390, wrapper `role="region"` scrolls internally, 51 candidate links, first header "Job ID", seven KPI tiles with the live values. Screenshot review found word splitting ("Driv/e") from the root `overflow-wrap: anywhere` and rows up to 256 px; fixed in 0e2e8159 (table wraps at word boundaries; min widths on the reason, fingerprint and progress columns): max row 99 px, median 79 px. Rows carrying a 64-hex fingerprint wrap it to three lines inside 18rem by design; nowrap would add about 470 px of in-region scroll.
 L14: Final on HEAD 0e2e8159: vitest 63 files, 1324 passed, 7 skipped; oxlint exit 0 (pre-existing warning only); `npm run build` exit 0. Cumulative branch now about 870 authored lines in 8 commits across two slices; each slice stays split into reviewable units (logic+tests, CSS, e2e, fix).
+L15 (user, verbatim): "Recibido el entregable de la entrega 2; mi verificación independiente de la 1 dio verde y la de la 2 está corriendo aparte. La huella de 64 hex en tres líneas queda como está. Queda autorizada la entrega 3 (/campaigns/:id y /designs/:id): releé la sección 10 del brief C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/ui-research-requests-redesign/brief.md, C1-C7. Además, como primera unidad de esta entrega, corregí el hallazgo preexistente de frontend/e2e/professional-workflow.spec.ts línea 75: el regex de intercepción está fijo a 127.0.0.1:5183, por eso falla en 5184; anclalo al host como hacen los otros specs (^http://[^/]+/api/) sin cambiar ninguna otra aserción, y verificá que el spec completo pase en 5184 (commit test: propio). Mismo worktree, misma rama, mismo ODD con nuevas filas T, mismas restricciones: CSS propio con tokens locales por página, los 4 tests de CampaignDetailPage y los 2 de DesignDetailPage siguen verdes con sus textos exactos, e2e nuevo frontend/e2e/campaign-detail.spec.ts cubriendo ambas rutas con mocks, aceptación en vivo con tu vite en 5184 sobre campaña 20260827-gbpjpy-h1-r2-breakout-006 y diseño 20260827-gbpjpy-h1-r2-breakout-007, servidores del operador intactos. Commits por unidad, sin push ni merge. Al cerrar, mismo entregable de la sección 8."
+L16: T10. Anchoring the route regex was necessary but not sufficient; the test at `:43` had three stacked pre-existing defects, each revealed after fixing the previous one at 5184: (1) the route regex was bound to `127.0.0.1:5183`; (2) the catch-all mock also answered the shell's later `/api/results-source` probe with the dossier body ("Results source probe failed: Invalid response body"), and the fixture lacked `screening` and `funnel_calibration`, now required (nullable) by `isCandidateDossierResponse` (`src/api/guards.ts:436`), so the dossier itself was "Invalid response body"; (3) stale assertions: commit `6a75dd6b` (feat(frontend): improve results interpretation) removed the "Evidence lineage" heading and moved attempts/checkpoints into the collapsed "Technical evidence and lineage" `<details>`. User decision (verbatim): "Opción B, autorizada: actualizá solo las aserciones de professional-workflow.spec.ts:43 contra lo que el dossier renderiza hoy (heading real del dossier, attempt id y checkpoint visibles), sin aflojar la intención del test (sigue exigiendo solo GETs y axe limpio si lo hacía). La prohibición de tocar strings de tests aplica a los tests de las páginas que rediseñamos; este era un test muerto desde 6a75dd6b y arreglarlo es mantenimiento legítimo. Mismo commit test: con los arreglos 1 y 2, verificado con el spec completo pasando en 5184, y registrá en el ODD la causa (6a75dd6b) y qué aserciones cambiaron. Después seguí con C1-C7." Assertions changed: `getByRole("heading", { name: "Evidence lineage" })` → open the "Technical evidence and lineage" disclosure, then `getByRole("heading", { name: "Authenticated attempts" })`. Unchanged: `pageErrors` empty, `attempt-final` visible, `VALIDATION fold 1 ordinal 1` visible, GET-only methods (this test never ran axe). Result at 5184: 3 passed, 1 skipped (`:96` requires `RTB_CONTROLLED_PROOF_CANDIDATE_ID` against the real API, by design).
