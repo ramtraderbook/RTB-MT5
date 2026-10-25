@@ -94,6 +94,24 @@ describe("coherent report foreground palette", () => {
     expect(css).toMatch(/\.balance-path\.oos-path[^}]*stroke-dasharray/);
     expect(css).toMatch(/\.drawdown-path[^}]*var\(--drawdown\)/);
   });
+  it("reserves the dashed chart stroke for OOS and gives baseline/reset their own marks", () => {
+    const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
+    const dashed = rules.filter(([selector, body]) => /stroke-dasharray/.test(body) || (/legend-line/.test(selector) && /dashed/.test(body)));
+    expect(dashed.length).toBeGreaterThan(0);
+    for (const [selector] of dashed) expect(selector, selector).toMatch(/oos/);
+    expect(css).toMatch(/\.legend-line\.capital\s*\{/);
+    expect(css).toMatch(/\.legend-line\.reset-mark\s*\{/);
+    const target = host();
+    const later = run("approved");
+    later.balance.samples = samples.map((sample) => ({ ...sample, time_utc: sample.time_utc.replace("2024", "2025") }));
+    renderCombinedChart(target, run("rejected"), later);
+    expect(target.querySelector(".reset-label").textContent).toBe("Inicio OOS");
+    const titles = [...target.querySelectorAll(".chart-pane-title")].map((node) => node.textContent).join(" | ");
+    expect(titles).not.toMatch(/discontinu/);
+    expect(titles).toContain("línea fina continua: capital inicial");
+    expect(titles).toContain("cero: línea fina continua");
+    expect(target.querySelector("svg").getAttribute("aria-label")).not.toMatch(/discontinu/);
+  });
   it("uses the same monetary/risk roles for persisted Monte Carlo quantiles", () => {
     const target = host();
     target.innerHTML = journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: { profit_p10: 10, profit_p50: 20, profit_p90: 30, dd_p50: 5, dd_p90: 15 } } }]);

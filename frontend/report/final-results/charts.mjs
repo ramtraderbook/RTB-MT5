@@ -194,14 +194,14 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
   const balanceHost = document.createElement("div"); balanceHost.className = "balance-panel"; container.append(balanceHost);
   if (!mini) {
     const title = document.createElement("p"); title.className = "chart-pane-title";
-    title.textContent = `Balance realizado · ${currencyLabel} · línea discontinua: ${baselineLabel}`; balanceHost.append(title);
+    title.textContent = `Balance realizado · ${currencyLabel} · línea fina continua: ${baselineLabel}${combined ? " · barra vertical: inicio OOS" : ""}`; balanceHost.append(title);
   }
-  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}; línea discontinua: ${baselineLabel}`);
+  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}`);
   if (mini) balanceChart.classList.add("mini-chart");
   let drawdownChart = null;
   if (!mini) {
     const host = document.createElement("div"); host.className = "drawdown-panel";
-    const label = document.createElement("p"); label.className = "chart-pane-title drawdown-label"; label.textContent = `Drawdown monetario · ${currencyLabel} · cero discontinuo · propio de cada ejecución`; host.append(label); container.append(host);
+    const label = document.createElement("p"); label.className = "chart-pane-title drawdown-label"; label.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`; host.append(label); container.append(host);
     drawdownChart = chartSvg(host, width, ddHeight, left, `Drawdown monetario; ${currencyLabel}; ${clockLabel}; flechas para inspeccionar las mismas muestras`, true);
     axes(balanceChart, width, height, left, balanceDomain.ticks, y, start, end, x, false, dateFormatter);
     axes(drawdownChart, width, ddHeight, left, ddDomain.ticks, ddY, start, end, x, true, dateFormatter);
@@ -216,6 +216,9 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
   if (combined) {
     const reset = x(timeValue(segments[1].samples[0]));
     balanceChart.append(svg("line", { x1: reset, x2: reset, y1: 13, y2: height - 28, class: "reset-marker" }));
+    // Direct label: the solid bar is the OOS start, never a capital transfer.
+    const flip = reset > width * 0.75;
+    text(balanceChart, { x: flip ? reset - 5 : reset + 5, y: 12, class: "reset-label", "text-anchor": flip ? "end" : "start" }, "Inicio OOS");
   }
   if (mini) {
     text(balanceChart, { x: left, y: height - 5, class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(start).toISOString()));

@@ -830,6 +830,7 @@ describe("evidenced position-opening headlines", () => {
       document.querySelector("[data-view='combined']").click();
       expect(document.querySelectorAll(".independent-chart")).toHaveLength(0);
       expect(document.querySelectorAll(".combined-chart-host .balance-path")).toHaveLength(2);
+      expect([...document.querySelectorAll("#resultado .chart-legend span")].slice(-2).map((node) => node.textContent)).toEqual(["Línea base de cada prueba", "Inicio OOS"]);
       expect(document.querySelector(".combined-chart-host .chart-pane-title").textContent).toContain("GBP");
       expect(document.querySelector(".combined-chart-host svg.result-chart").getAttribute("aria-label")).toContain("UTC");
     },
@@ -1094,7 +1095,7 @@ describe("evidenced position-opening headlines", () => {
     expect(host.querySelectorAll(".chart-tick").length).toBeGreaterThan(2);
     expect(drawdown.classList.contains("drawdown-chart")).toBe(true);
     expect(host.querySelector(".balance-panel .chart-pane-title").textContent).toContain("capital inicial");
-    expect(host.querySelector(".drawdown-panel .chart-pane-title").textContent).toContain("cero discontinuo");
+    expect(host.querySelector(".drawdown-panel .chart-pane-title").textContent).toContain("cero: línea fina continua");
     expect(host.querySelector(".drawdown-zero")).not.toBeNull();
     expect(balance.getAttribute("height")).toBe("300");
     expect(drawdown.getAttribute("height")).toBe("150");
