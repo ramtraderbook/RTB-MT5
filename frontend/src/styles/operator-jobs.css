@@ -65,7 +65,11 @@
 .operator-jobs .jobs-table-wrap {
   max-width: 100%; background: var(--jobs-panel); border: 1px solid var(--jobs-line); border-radius: .2rem; box-shadow: none;
 }
-.operator-jobs .jobs-table { font-size: .82rem; }
+/* Cells wrap at word boundaries only; the region scrolls instead of splitting words. */
+.operator-jobs .jobs-table { font-size: .82rem; overflow-wrap: normal; }
+.operator-jobs .jobs-table td:nth-child(8) { min-width: 16rem; }
+.operator-jobs .jobs-table td:nth-child(9) { min-width: 18rem; overflow-wrap: anywhere; }
+.operator-jobs .jobs-table td:nth-child(12) { min-width: 18rem; }
 .operator-jobs .jobs-table caption { color: var(--jobs-text); font-size: .85rem; font-weight: 600; }
 .operator-jobs .jobs-table th, .operator-jobs .jobs-table td { padding: .6rem .8rem; border-top-color: var(--jobs-line); }
 .operator-jobs .jobs-table thead th { color: var(--jobs-muted); font-size: .72rem; font-weight: 600; }
