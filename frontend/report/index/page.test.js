@@ -1169,6 +1169,15 @@ describe("the stage and origin filter (S6)", () => {
     expect(links()).toHaveLength(3);
   });
 
+  it("keeps each filter label and its select together when the controls wrap", () => {
+    renderPage(rows());
+    for (const [id, text] of [["filter-stage", "Etapa"], ["filter-kind", "Origen"]]) {
+      const label = document.getElementById(id).closest("label");
+      expect(label, id).not.toBeNull();
+      expect(label.textContent).toContain(text);
+    }
+  });
+
   it("filters by stage and states how many are shown", () => {
     renderPage(rows());
     pick("filter-stage", "monte-carlo");

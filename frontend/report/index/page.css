@@ -7,6 +7,12 @@
   margin: var(--s2) 0;
 }
 
+#index-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
 #index-filters select,
 #index-body button {
   font: inherit;

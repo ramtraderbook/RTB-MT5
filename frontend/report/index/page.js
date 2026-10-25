@@ -383,7 +383,8 @@
     var label = F.html("label", "note tight", host);
     label.setAttribute("for", id);
     label.textContent = F.label(labelKey) + " ";
-    var select = F.html("select", null, host);
+    // Nested in its label so the pair wraps as one unit on narrow screens.
+    var select = F.html("select", null, label);
     select.id = id;
     var all = F.html("option", null, select);
     all.value = "";
