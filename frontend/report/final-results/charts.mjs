@@ -1,5 +1,5 @@
 import { formatSpanishDate, formatSpanishNumber, parseUtcTime } from "./format.mjs";
-import { clampTooltip, selectCombinedSegment } from "./helpers.mjs";
+import { clampTooltip, maxOf, minOf, selectCombinedSegment } from "./helpers.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const DEFAULT_WIDTH = 700;
@@ -179,14 +179,14 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
   const height = mini ? MINI_HEIGHT : width < 480 ? 250 : HEIGHT;
   const ddHeight = width < 480 ? 132 : DD_HEIGHT;
   const all = segments.flatMap((segment) => segment.samples);
-  const start = Math.min(...all.map(timeValue)); const end = Math.max(...all.map(timeValue));
+  const times = all.map(timeValue); const start = minOf(times); const end = maxOf(times);
   const values = all.map((point) => point.balance).concat(runs.map((run) => run.capital?.initial).filter(Number.isFinite));
-  const balanceDomain = displayDomain(Math.min(...values), Math.max(...values));
+  const balanceDomain = displayDomain(minOf(values), maxOf(values));
   const { high, low } = balanceDomain;
-  const ddDomain = displayDomain(Math.min(...all.map((point) => point.drawdown), -1), 0, 2);
+  const ddDomain = displayDomain(minOf(all.map((point) => point.drawdown), -1), 0, 2);
   // Both panes share an axis gutter sized for the longest actual monetary tick.
   const tickLabels = [...balanceDomain.ticks, ...ddDomain.ticks].map(formatSpanishNumber);
-  const left = mini ? 12 : Math.max(70, Math.min(width * .42, Math.max(...tickLabels.map((label) => label.length)) * 8 + 19));
+  const left = mini ? 12 : Math.max(70, Math.min(width * .42, maxOf(tickLabels.map((label) => label.length)) * 8 + 19));
   const x = (instant) => left + ((instant - start) / Math.max(1, end - start)) * (width - left - RIGHT);
   const y = (value) => 19 + (high - value) / (high - low) * (height - 51);
   const minDD = ddDomain.low;

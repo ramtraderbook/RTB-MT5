@@ -19,6 +19,9 @@ describe("typed final report presentation", () => {
     expect(strategyTitle({ strategy_id: "20260920-xauusd-h1-turtle-donchian-design-006", symbol: "XAUUSD", timeframe: "H1" })).toBe("Turtle / Donchian");
     expect(strategyTitle({ strategy_id: "xauusd-h4-macd-rsi-v3", symbol: "XAUUSD", timeframe: "H4" })).toBe("MACD / RSI / V3");
     expect(strategyTitle({ display_name: "Named strategy", strategy_id: "internal" })).toBe("Named strategy");
+    for (const strategy_id of ["-rsi2-connors", "rsi2-connors-", "_rsi2__connors_", "--rsi2-connors--"]) expect(strategyTitle({ strategy_id }), strategy_id).toBe("RSI2 / Connors");
+    expect(strategyTitle({ strategy_id: "-" })).toBe("-");
+    expect(strategyTitle({ strategy_id: "-eurusd-h1-", symbol: "EURUSD", timeframe: "H1" })).toBe("-eurusd-h1-");
   });
   it("uses schema-v2 signals, retains originals, and never presents design defaults as selected parameters", () => {
     const node = host(strategyPresentation({ design: { design: { signals: { entry_description: "Original entry", exit_description: "Original exit" }, parameters: [{ name: "InpAtrPeriod", default: 20 }] } } }));

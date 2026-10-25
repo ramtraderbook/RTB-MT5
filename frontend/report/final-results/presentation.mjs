@@ -1,5 +1,6 @@
 import { translatedRules } from "./narrative.mjs";
 import { formatSpanishDate, formatSpanishNumber, parseUtcTime } from "./format.mjs";
+import { maxOf, minOf } from "./helpers.mjs";
 
 export const escapeHtml = (value) => String(value == null ? "No disponible" : value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const e = escapeHtml;
@@ -35,7 +36,7 @@ export function strategyTitle(identity) {
   const name = identity.display_name || identity.strategy_id || "Estrategia registrada";
   if (!/[-_]/.test(name)) return name;
   const abbreviations = new Set(["rsi", "rsi2", "macd", "ema", "sma", "atr"]);
-  const words = name.split(/[-_]+/).filter((word) => !/^\d{3,}$/.test(word) && !/^\d{8}$/.test(word) && !/^(design|candidate|strategy)$/i.test(word) && word.toUpperCase() !== identity.symbol && word.toUpperCase() !== identity.timeframe);
+  const words = name.split(/[-_]+/).filter((word) => word && !/^\d{3,}$/.test(word) && !/^\d{8}$/.test(word) && !/^(design|candidate|strategy)$/i.test(word) && word.toUpperCase() !== identity.symbol && word.toUpperCase() !== identity.timeframe);
   return words.map((word) => abbreviations.has(word.toLowerCase()) ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)).join(" / ") || name;
 }
 export const assetName = (symbol) => ({ XAUUSD: "Oro / dólar", EURUSD: "Euro / dólar", GBPJPY: "Libra / yen" }[symbol] || symbol);
@@ -77,7 +78,7 @@ function windowText(window) {
 }
 function bars(entries, label, currency) {
   if (!entries.length) return '<p class="unavailable">No hay valores comparables persistidos.</p>';
-  const extent = Math.max(...entries.map((row) => Math.abs(row.value)), 1);
+  const extent = maxOf(entries.map((row) => Math.abs(row.value)), 1);
   return `<div class="evidence-bars" role="group" aria-label="${e(label)}">${entries.map((row) => `<div class="evidence-bar"><div><strong>${e(row.label)}</strong>${row.note ? `<small>${e(row.note)}</small>` : ""}</div><svg class="bar-track" aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" class="bar-ground"/><rect x="0" y="0" width="${Math.abs(row.value) / extent * 100}" height="10" class="${row.value < 0 ? "negative" : "positive"}"/></svg><b>${e(money(row.value, currency))}</b></div>`).join("")}</div>`;
 }
 function optimization(row, currency) {
@@ -170,7 +171,7 @@ function monteCarlo(row, currency) {
   const drawdowns = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]].filter(([, value]) => Number.isFinite(value));
   const quantilePlot = (entries, label, measure = "balance") => {
     if (!entries.length) return '<p class="unavailable">Percentiles no disponibles.</p>';
-    const min = Math.min(...entries.map(([,v]) => v)), max = Math.max(...entries.map(([,v]) => v));
+    const min = minOf(entries.map(([,v]) => v)), max = maxOf(entries.map(([,v]) => v));
     const x = (value) => 40 + (value - min) / (max - min || 1) * 320;
     // Markers keep the x of their own measured value. The LABELS get their own
     // track: an all-zero drawdown is a real result, so coincident or close quantiles

@@ -244,3 +244,11 @@ describe("historical reported-calendar chart selection", () => {
     }));
   }
 });
+
+it("renders a series longer than the engine's argument limit without a RangeError", () => withDom((document) => {
+  const host = document.getElementById("host");
+  const start = Date.UTC(2020, 0, 1);
+  const samples = Array.from({ length: 300_000 }, (_, index) => ({ time_utc: new Date(start + index * 60_000).toISOString(), balance: 100 + (index % 7), drawdown: -(index % 5) }));
+  expect(() => renderMiniChart(host, { label: "IS", capital: { initial: 100 }, balance: { available: true, samples } })).not.toThrow();
+  expect(host.querySelector("svg.result-chart")).not.toBeNull();
+}), 60_000);

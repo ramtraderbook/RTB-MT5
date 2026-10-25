@@ -1,5 +1,10 @@
 import { parseUtcTime } from "./format.mjs";
 
+// reduce instead of Math.min(...values): spreading a long series exceeds the
+// engine's argument limit and throws RangeError.
+export const minOf = (values, floor = Infinity) => values.reduce((low, value) => value < low ? value : low, floor);
+export const maxOf = (values, floor = -Infinity) => values.reduce((high, value) => value > high ? value : high, floor);
+
 export function apiPrefix(pathname = globalThis.location?.pathname ?? "/") {
   return pathname.startsWith("/api/reports/") ? "/api" : "";
 }
@@ -74,7 +79,7 @@ export function selectCombinedSegment(segments, instant, timeParser = (sample) =
     .filter(({ point }) => point != null);
   if (!candidates.length) return null;
   const distance = ({ point }) => Math.abs(timeParser(point) - instant);
-  const minimum = Math.min(...candidates.map(distance));
+  const minimum = minOf(candidates.map(distance));
   const nearest = candidates.filter((candidate) => distance(candidate) === minimum);
   // Repeated taps on coincident samples cycle the phase; moving the pointer still
   // picks the nearest observed sample on either compatible run.

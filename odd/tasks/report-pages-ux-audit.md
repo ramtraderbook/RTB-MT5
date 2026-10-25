@@ -78,9 +78,9 @@ no new npm dependencies.
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| T1 | S1, S8 | inline | pending | |
-| T2 | S2, S8 | inline | pending | |
-| T3 | S4 | inline | pending | |
+| T1 | S1, S8 | inline | done | 41a29a20 |
+| T2 | S2, S8 | inline | done | a8bef00c |
+| T3 | S4 | inline | done | see git log |
 | T4 | S3, S8 | inline | pending | |
 | T5 | S5 | inline | pending | |
 | T6 | S6 | inline | pending | |
@@ -92,3 +92,9 @@ no new npm dependencies.
 L1 (user request, verbatim): "Trabajá con ODD el encargo descripto en C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/report-pages-ux-audit/brief.md. Leelo completo primero: contiene la especificación del operador textual, la evidencia de auditoría con archivo:línea, el comando del validador de paleta, la receta de verificación y las restricciones. Trabajá exclusivamente en el worktree C:/Users/Administrator/Desktop/RTB-MT5-report-pages-ux (rama fix/report-pages-ux-audit, creado desde main dec9d85a); no toques el checkout principal, donde hay otras sesiones activas. Antes del primer cambio corré npm ci en frontend del worktree y creá el documento odd/tasks/ citando la especificación textual. Empezá por los puntos 1, 2 y 4 (paleta IS/OOS, trazo discontinuo, bug de strategyTitle), después 3, 5, 6 y 7. Commits por unidad de trabajo en esa rama, sin push ni merge. Al cerrar, devolvé el entregable que pide la sección final del brief: archivos tocados, evidencia RED/GREEN por tarea, conteos finales de tests, salida del validador de paleta en ambos temas, nota de aceptación en navegador y la lista de commits."
 
 L2: `npm ci` in worktree `frontend/` succeeded (exit 0).
+L3: Baseline (worktree, main dec9d85a): `report/final-results` + `report/index` = 390 passed, 3 skipped. Vitest needs `RTB_U4B_REOPEN_PROOF_CORE` set; without it the global setup spawns the worktree `.venv` python (absent) and aborts.
+L4: T1 RED `palette.test.mjs` "separates IS, OOS and drawdown": dark ΔE 5.72, light 6.20 (< 15). New tokens dark `#00a8a8/#9c72de/#da6f54`, light `#00866e/#7a4aba/#c13e2e` (OKLCH-derived); validator ALL PASS both themes. Form submit button moved from `--balance` to `--link` background (light `#00866e` vs ground text was 3.97:1; `--link` keeps the previous look). Pin `page.test.mjs:1560` updated deliberately. GREEN 392 passed, 3 skipped.
+L5: T2 RED: `.legend-line.reset` (capital legend) still dashed. Dashes now only on `.balance-path.oos-path`, `.drawdown-path.oos-path`, `.legend-line.oos`; capital baseline, drawdown zero and crosshair are solid; reset marker is a solid labelled bar "Inicio OOS"; legend gains capital/reset entries in the combined view; pane titles say "línea fina continua". `page.test.mjs:1097` pin updated for the S2 wording. GREEN 393 passed, 3 skipped; mutation of the legend text fails the new assertion.
+L6: Session 01a1698a adopts the feature by operator decision, replacing stopped Pi session 01a169a7. Re-verified T1/T2: palette validator ALL PASS on every real surface (dark ground/paper/surface #0c1520/#142131/#1a2b3e, light #eef0f2/#ffffff/#f4f7fa); suites 392 passed, 3 skipped plus the inherited T3 RED; lint clean. Not redone.
+L7: Leftovers from 01a169a7 reviewed: kept the uncommitted strategyTitle RED tests in presentation.test.mjs (correct; reproduce the brief TypeError) and the L3-L5 log entries; deleted untracked .rtb-oos-visual-check/delivery-commits-01/ (two vitest JSON captures with 0 tests run, no evidence value).
+L8: T3 RED: strategyTitle edge separators -> TypeError (reading toUpperCase); new charts.test.mjs 300k-sample mini chart -> RangeError: Maximum call stack size exceeded. Fix: drop empty words; minOf/maxOf reduce helpers in helpers.mjs replace every production Math.min/max spread (charts.mjs, helpers.mjs, presentation.mjs). GREEN 394 passed, 3 skipped; lint clean.
