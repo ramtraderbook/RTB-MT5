@@ -189,3 +189,21 @@ def test_the_final_results_journey_uses_the_same_cost_wording() -> None:
     for key, text in MONTE_CARLO_COST_COPY.items():
         if key.startswith("mc_cost_lim_"):
             assert text in module, key
+
+
+def test_the_index_declares_a_theme_color_for_each_color_scheme() -> None:
+    """The browser chrome follows the same light/dark grounds as `tokens.css`."""
+    from datetime import datetime
+
+    from rtb.reporting.index_page import render_index_page
+
+    page = render_index_page((), generated_at=datetime(2026, 1, 1), root_label="reports")
+    head = page.split("</head>", 1)[0]
+    assert (
+        '<meta name="theme-color" content="#eef0f2" media="(prefers-color-scheme: light)">'
+        in head
+    )
+    assert (
+        '<meta name="theme-color" content="#0e1013" media="(prefers-color-scheme: dark)">'
+        in head
+    )

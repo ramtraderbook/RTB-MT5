@@ -128,7 +128,7 @@ describe("native navigation and persisted appearance", () => {
     const source = readFileSync(`${process.cwd()}/report/final-results/theme.js`, "utf8");
     let ready, change;
     const control = { value: "", addEventListener: (_name, listener) => { change = listener; } };
-    const document = { documentElement: { dataset: {} }, readyState: "loading", addEventListener: (_name, listener) => { ready = listener; }, getElementById: () => control };
+    const document = { documentElement: { dataset: {} }, readyState: "loading", addEventListener: (_name, listener) => { ready = listener; }, getElementById: () => control, querySelectorAll: () => [] };
     const storage = { getItem: () => "light", setItem: vi.fn() };
     runInNewContext(source, { document, localStorage: storage });
     expect(document.documentElement.dataset.theme).toBe("light");
