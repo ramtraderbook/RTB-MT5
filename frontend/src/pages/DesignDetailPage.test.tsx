@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { DesignDetailPage } from "./DesignDetailPage";
@@ -27,6 +27,38 @@ describe("DesignDetailPage", () => {
     expect(screen.getByRole("heading", { name: "Smoke test: not reached" })).toBeInTheDocument();
     expect(screen.getByText(/Outcome:/).parentElement).toHaveTextContent("GENERATION FAILED");
     expect(screen.getByText("No candidate was minted.")).toBeInTheDocument();
+  });
+
+  it("frames the design with an eyebrow, a term list and a muted compact lifecycle", async () => {
+    const dossier = {
+      design: { design_id: "design-ok", campaign_id: "camp-1", status: "VERIFIED", candidate_id: "cand-1", failure_stage: null, created_at_utc: "t0", finalized_at_utc: "t1" },
+      outcome: "VERIFIED", outcome_reason: "Minted.",
+      timeline: [
+        { key: "generation", status: "passed", label: "Code generation", reason: "preceded", occurred_at_utc: null, source: "strategy_designs", metrics: [], thresholds: [] },
+        { key: "smoke", status: "unavailable", label: "Smoke test", reason: "No smoke record.", occurred_at_utc: null, source: "strategy_designs", metrics: [], thresholds: [] },
+      ],
+      report_slugs: [], candidate_id: "cand-1",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
+      JSON.stringify(String(input).endsWith("/reports") ? [] : dossier),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    const { container } = render(<MemoryRouter initialEntries={["/designs/design-ok"]}><Routes><Route path="/designs/:designId" element={<DesignDetailPage />} /></Routes></MemoryRouter>);
+
+    const heading = await screen.findByRole("heading", { name: "design-ok" });
+    expect(heading.querySelector("code")).toHaveTextContent("design-ok");
+    const root = container.querySelector(".design-detail")!;
+    expect(root).toHaveClass("page-stack");
+    expect(within(root as HTMLElement).getByText("Design", { selector: ".eyebrow" })).toBeInTheDocument();
+    expect(screen.getByText("Outcome:").tagName).toBe("DT");
+    expect(screen.getByText("Reason:").tagName).toBe("DT");
+    expect(screen.getByText("Minted.").tagName).toBe("DD");
+    const stages = within(screen.getByRole("list", { name: "Pre-candidate lifecycle" })).getAllByRole("listitem");
+    expect(stages.map((stage) => stage.getAttribute("data-status"))).toEqual(["passed", "unavailable"]);
+    expect(within(stages[1]).getByRole("heading", { name: "Smoke test: unavailable" })).toBeInTheDocument();
+    expect(within(stages[1]).getByText("No smoke record.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "camp-1" })).toHaveAttribute("href", "/campaigns/camp-1");
+    expect(screen.getByRole("link", { name: "cand-1" })).toHaveAttribute("href", "/candidates/cand-1");
   });
 
   it("renders an exact-slug pre-candidate report as a safe reachable link", async () => {

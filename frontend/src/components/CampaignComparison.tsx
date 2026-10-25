@@ -111,10 +111,10 @@ export function CampaignComparison({ comparison }: { comparison: CampaignCompari
           : `Showing ${firstVisible === lastVisible ? firstVisible : `${firstVisible}-${lastVisible}`} of ${filteredRows.length} matching rows (${rows.length} persisted).`}
       </p>
       {filteredRows.length === 0 && <p>No persisted rows match these filters.</p>}
-      <div className="comparison-table-wrap" tabIndex={0} aria-label="Campaign comparison results">
+      <div className="comparison-table-wrap" role="region" tabIndex={0} aria-label="Campaign comparison results">
         <table className="comparison-table">
           <caption>Comparison values and their persisted provenance.</caption>
-          <thead><tr><th>Design / candidate</th><th>Outcome</th><th>Reason</th>{columns.map((metric) => (
+          <thead><tr><th>Design / candidate</th><th>Outcome</th><th className="campaign-reason">Reason</th>{columns.map((metric) => (
             <th key={metric.label}>{displayMetricLabel(metric)}</th>
           ))}<th scope="col" aria-labelledby="comparison-reports-heading"><span id="comparison-reports-heading" className="comparison-report-heading">Reports</span>{catalogueStatus && <small className="comparison-catalogue-status" role={reports.loading ? "status" : "alert"} aria-label="Report catalogue status">{catalogueStatus}</small>}</th></tr></thead>
           <tbody>

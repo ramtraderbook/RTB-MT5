@@ -4,6 +4,7 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import { ReportCatalogue } from "../components/EvaluationDossier";
 import { Loading } from "../components/Loading";
 import { displayEnum } from "../components/display";
+import "../styles/design-detail.css";
 
 export function DesignDetailPage() {
   const { designId } = useParams<{ designId: string }>();
@@ -12,16 +13,34 @@ export function DesignDetailPage() {
   if (state.kind !== "ok") return <ErrorMessage result={state} />;
   const dossier = state.data;
   return (
-    <article>
-      <h2>{dossier.design.design_id}</h2>
-      <p><strong>Outcome:</strong> {displayEnum(dossier.outcome)}</p>
-      <p><strong>Reason:</strong> {dossier.outcome_reason}</p>
-      <p>Campaign: <Link to={`/campaigns/${encodeURIComponent(dossier.design.campaign_id)}`}>{dossier.design.campaign_id}</Link></p>
-      {dossier.candidate_id ? <p>Candidate: <Link to={`/candidates/${encodeURIComponent(dossier.candidate_id)}`}>{dossier.candidate_id}</Link></p> : <p>No candidate was minted.</p>}
-      <h3>Pre-candidate lifecycle</h3>
-      {dossier.timeline.map((stage) => <section key={stage.key}><h4>{stage.label}: {displayEnum(stage.status)}</h4><p>{stage.reason}</p></section>)}
-      <h3>Reports</h3>
-      <ReportCatalogue slugs={dossier.report_slugs} />
+    <article className="page-stack design-detail">
+      <header className="design-heading">
+        <p className="eyebrow">Design</p>
+        <h2><code>{dossier.design.design_id}</code></h2>
+      </header>
+      <dl className="design-facts">
+        <div><dt>Outcome:</dt><dd>{displayEnum(dossier.outcome)}</dd></div>
+        <div><dt>Reason:</dt><dd>{dossier.outcome_reason}</dd></div>
+      </dl>
+      <div className="design-lineage">
+        <p>Campaign: <Link to={`/campaigns/${encodeURIComponent(dossier.design.campaign_id)}`}><code>{dossier.design.campaign_id}</code></Link></p>
+        {dossier.candidate_id ? <p>Candidate: <Link to={`/candidates/${encodeURIComponent(dossier.candidate_id)}`}><code>{dossier.candidate_id}</code></Link></p> : <p>No candidate was minted.</p>}
+      </div>
+      <section className="design-lifecycle">
+        <h3 id="design-lifecycle-heading">Pre-candidate lifecycle</h3>
+        <ol aria-labelledby="design-lifecycle-heading">
+          {dossier.timeline.map((stage) => (
+            <li key={stage.key} data-status={stage.status}>
+              <h4>{stage.label}: {displayEnum(stage.status)}</h4>
+              <p>{stage.reason}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+      <section className="design-reports">
+        <h3>Reports</h3>
+        <ReportCatalogue slugs={dossier.report_slugs} />
+      </section>
     </article>
   );
 }

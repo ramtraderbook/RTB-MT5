@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -81,6 +81,64 @@ describe("CampaignDetailPage", () => {
 
     expect(await screen.findByText(/Use MCP and check_prior_attempts/)).toBeInTheDocument();
     expect(screen.getByText(/creates no candidate and authors no MQL5/)).toBeInTheDocument();
+  });
+
+  it("frames the campaign with an eyebrow, folds declared JSON and keeps scalar facts visible", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
+      JSON.stringify(String(input).endsWith("/comparison") ? { campaign_id: "camp-1", rows: [] }
+        : String(input).endsWith("/reports") ? []
+          : campaignResponse({ campaign_id: "camp-1", spec: { symbol: "GBPJPY", timeframe: "H1" }, limits: { max_candidates: 3 } })),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    const { container } = render(<MemoryRouter initialEntries={["/campaigns/camp-1"]}><Routes>
+      <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
+    </Routes></MemoryRouter>);
+
+    const heading = await screen.findByRole("heading", { name: "camp-1" });
+    expect(heading.querySelector("code")).toHaveTextContent("camp-1");
+    const root = container.querySelector(".campaign-detail")!;
+    expect(root).toHaveClass("page-stack");
+    expect(within(root as HTMLElement).getByText("Campaign", { selector: ".eyebrow" })).toBeInTheDocument();
+
+    expect(screen.getByRole("rowheader", { name: "state" })).toBeVisible();
+    expect(screen.queryByRole("rowheader", { name: "spec" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("rowheader", { name: "limits" })).not.toBeInTheDocument();
+    const spec = screen.getByText("Declared spec");
+    const limits = screen.getByText("Declared limits");
+    expect(spec.tagName).toBe("SUMMARY");
+    expect(limits.tagName).toBe("SUMMARY");
+    expect(spec.parentElement!.querySelector(".campaign-json pre")).toHaveTextContent("\"symbol\": \"GBPJPY\"");
+    expect(limits.parentElement!.querySelector(".campaign-json pre")).toHaveTextContent("\"max_candidates\": 3");
+    expect(screen.getByText(/"symbol": "GBPJPY"/)).not.toBeVisible();
+
+    for (const name of ["Work on this campaign", "Load checklist"]) {
+      expect(screen.getByRole("button", { name })).toHaveAttribute("type", "button");
+    }
+  });
+
+  it("scrolls the comparison inside a named focusable region and shows one loading status", async () => {
+    let releaseComparison: (value: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/comparison")) return new Promise<Response>((resolve) => { releaseComparison = resolve; });
+      return Promise.resolve(new Response(JSON.stringify(url.endsWith("/reports") ? [] : campaignResponse({ campaign_id: "camp-1" })),
+        { status: 200, headers: { "Content-Type": "application/json" } }));
+    }));
+    render(<MemoryRouter initialEntries={["/campaigns/camp-1"]}><Routes>
+      <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
+    </Routes></MemoryRouter>);
+
+    await screen.findByRole("heading", { name: "camp-1" });
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    releaseComparison(new Response(JSON.stringify({ campaign_id: "camp-1", rows: [
+      { design_id: "design-1", candidate_id: "cand-1", outcome: "APPROVED_FOR_DEMO", reason: "approved", metrics: [], report_slugs: [] },
+    ] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    const region = await screen.findByRole("region", { name: "Campaign comparison results" });
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(within(region).getByRole("link", { name: "design-1" })).toHaveAttribute("href", "/designs/design-1");
+    expect(within(region).getByRole("link", { name: "cand-1" })).toHaveAttribute("href", "/candidates/cand-1");
+    expect(within(region).getByRole("columnheader", { name: "Reason" })).toHaveClass("campaign-reason");
   });
 
   it("shows a binding mutation failure instead of silently doing nothing", async () => {
