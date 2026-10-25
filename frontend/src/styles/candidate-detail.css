@@ -1,2 +1,36 @@
-/* Candidate detail: containment only (filled in the next commit). */
-.candidate-detail { min-width: 0; }
+/* Candidate detail: containment only. Light page-local tokens; dossier sections keep their own styling. */
+.candidate-detail {
+  --candidate-accent: #0f766e;
+  --candidate-line: #d9e2ec;
+  --candidate-focus: #b45309;
+  min-width: 0;
+  /* The track must not grow with the widest table: tables scroll inside their wrappers. */
+  grid-template-columns: minmax(0, 1fr);
+}
+.candidate-detail > *, .candidate-detail section, .candidate-detail article, .candidate-detail div,
+.candidate-detail details, .candidate-detail fieldset, .candidate-detail figure, .candidate-detail li, .candidate-detail dd { min-width: 0; }
+.candidate-detail .eyebrow { margin: 0 0 -1rem; color: var(--candidate-accent); font-size: .75rem; letter-spacing: .12em; }
+.candidate-detail h2 { font-size: clamp(1.3rem, 3.5vw, 2rem); line-height: 1.25; overflow-wrap: anywhere; }
+
+/* Readiness tables get the same contained, focusable scroll as the dossier tables. */
+.candidate-detail .candidate-table-wrap {
+  max-width: 100%; overflow-x: auto; border: 1px solid var(--candidate-line); border-radius: .5rem;
+}
+.candidate-detail .candidate-table-wrap table { width: 100%; min-width: 36rem; border-collapse: collapse; }
+.candidate-detail .candidate-table-wrap th, .candidate-detail .candidate-table-wrap td {
+  padding: .5rem .75rem; border-top: 1px solid var(--candidate-line); text-align: left; vertical-align: top;
+}
+.candidate-detail .candidate-table-wrap thead th { border-top: 0; white-space: nowrap; }
+.candidate-detail .candidate-table-wrap:focus-visible { outline: 3px solid var(--candidate-focus); outline-offset: 3px; }
+
+/* Identities stay whole inside a scrolling wrapper instead of breaking per fragment. */
+.candidate-detail .metric-table td:last-child, .candidate-detail .candidate-table-wrap td:first-child { white-space: nowrap; }
+
+/* Server commands and job output wrap rather than widening the page. */
+.candidate-detail pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Persisted reasons can carry a whole digest; only such unbreakable tokens wrap. */
+.candidate-detail p { overflow-wrap: anywhere; }
+
+/* Pagination rows wrap on narrow screens instead of widening the page. */
+.candidate-detail .optimization-trials-pagination { flex-wrap: wrap; }
