@@ -160,6 +160,28 @@ S12 (slice 3, brief section 10, verbatim):
 > C7. New e2e `frontend/e2e/campaign-detail.spec.ts` covering both routes with mocked GETs: four widths, document no
 >     horizontal scroll, comparison wrapper focusable, axe scoped zero violations, screenshots.
 
+S13 (slice 4, brief section 11, verbatim):
+> ## 11. Slice 4 specification: `/candidates/:id` (containment only)
+> 
+> Source: `frontend/src/pages/CandidateDetailPage.tsx` (396 lines; ~22 tests, including the design-lineage link
+> encoding and a focusable long-identity table region), `components/EvaluationDossier.tsx` (links at 163-164),
+> `MetricTable`. Audit (live, candidate `20260827-gbpjpy-h1-r2-breakout-c007`): 9008 px dossier, five INCONCLUSIVE
+> tiles, seven limitation `h3`, a ten-stage timeline each with a metric table, five links; at 390 px scrollWidth 685
+> (metric tables overflow despite a wrapper); tables at lines 319 and 337 have no `caption`, no `scope`, no scroll
+> wrapper; one Spanish heading `Contexto y extensión retenida por rol` among English ones.
+> 
+> D1. Every table gets a `<caption>` (visually hidden is acceptable) and `scope="col"` on header cells; the readiness
+>     tables at lines 319 and 337 get a focusable `role="region"` scroll wrapper like the existing long-identity one.
+> D2. Metric tables inside the timeline: wrapper `overflow-x: auto; max-width: 100%`, identities `nowrap` inside the
+>     wrapper, so the document never scrolls horizontally at 320/390.
+> D3. The Spanish heading becomes English (`Context and extent retained by role`) unless a test pins the Spanish text;
+>     if a test pins it, leave it and report it.
+> D4. Light visual alignment only: root `.candidate-detail`, a small `candidate-detail.css` (prefix `candidate-*`) for
+>     panel/eyebrow/heading scale and table containment. Do NOT restyle or restructure the dossier sections, the
+>     screening checkpoint form, calibration, divergence incidents, the drive button or its polling.
+> D5. New e2e `frontend/e2e/candidate-detail.spec.ts` with mocked GETs: four widths with document
+>     `scrollWidth <= clientWidth`, every table region reachable by keyboard, axe scoped zero violations, screenshots.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -179,7 +201,10 @@ S12 (slice 3, brief section 10, verbatim):
 | T13 | S12 C1/C5/C6 CSS | inline | done | d8856d5a, 188c9dd8 |
 | T14 | S12 C7 e2e | inline | done | e9bb4bf2 |
 | T15 | S12 | inline | done | closure slice 3 (this document) |
-| P4 | slice 4 `/candidates/:id` | — | planned, NOT authorized | |
+| T16 | S13 D1, D3 (captions, scope, readiness regions) | inline | done | 141ceb35 |
+| T17 | S13 D2, D4 (containment CSS) | inline | done | 6666b555 |
+| T18 | S13 D5 e2e | inline | done | 02a958a3 |
+| T19 | S13 + whole branch | inline | done | closure (this document) |
 
 ## Log
 
@@ -205,3 +230,8 @@ L18: T13/T14. e2e `campaign-detail.spec.ts` 8/8 (both routes × 320/390/768/1440
 L19: Live acceptance (own vite 5184, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched). Campaign `20260827-gbpjpy-h1-r2-breakout-006`: no document scroll at 1440 and 390 (was 1030 at 390), 17 links in `main` (same as the audit), 3 comparison rows. Two defects found in screenshots and fixed in 188c9dd8: (a) the Reports column collapsed to 120 px and stacked titles (max row 420 px), now min 24rem with one link per line (max row 145 px, audit ~550); (b) my `flex-basis: 14rem` on comparison filter labels beat the global <=720 px reset and became height in the column layout (390 px main 2686 px), removed (2380 px). Design `20260827-gbpjpy-h1-r2-breakout-007`: no document scroll, 2 links, lifecycle 5 x unavailable muted + 1 passed accent, verdict text verbatim.
 L20: Final on HEAD 188c9dd8 recorded in the slice 3 deliverable. Branch total about 1420 authored lines in 14 code/doc commits across three slices; each slice stays split into reviewable units.
 L21: Final on HEAD 188c9dd8: vitest 63 files, 1327 passed, 7 skipped; oxlint exit 0 (pre-existing warning only); `npm run build` exit 0.
+L22 (user, verbatim): "Recibido el entregable de la entrega 3; la verificación independiente de la 2 dio verde y la de la 3 está corriendo aparte. Queda autorizada la entrega 4, la última: /candidates/:id solo contención, sección 11 del brief C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/ui-research-requests-redesign/brief.md, D1-D5. Recordá el límite: captions, scope, wrappers con role=region y scroll interno, overflow móvil (la auditoría midió scrollWidth 685 a 390 con candidato 20260827-gbpjpy-h1-r2-breakout-c007), alineación visual liviana con candidate-detail.css y tokens locales; no reestructures el dossier, el formulario de screening, calibración, incidentes de divergencia ni el botón de drive y su polling. Los ~22 tests de CandidateDetailPage y los del EvaluationDossier siguen verdes con sus textos exactos; e2e nuevo frontend/e2e/candidate-detail.spec.ts con mocks; aceptación en vivo con tu vite en 5184 sobre ese candidato, servidores del operador intactos. Commits por unidad, sin push ni merge. Al cerrar, mismo entregable de la sección 8 y además un resumen final de las 4 entregas (lista completa de commits de la rama y conteos finales), porque después de mi verificación integro a main."
+L23: T16 RED: 2 new tests (page: every table captioned and column/row scoped, readiness tables in named focusable regions, root/eyebrow; MonteCarloFanChart: both value tables captioned and scoped) failed for the right reasons; the first fixture attempt failed earlier on an invalid process shape (`blocks_selected_terminal`/`registered_terminal_id` required), corrected before the real RED. GREEN: CandidateDetailPage + all components 111 passed, 1 skipped; full vitest 1329 passed, 7 skipped; oxlint 0; tsc 0. Decisions: (a) existing wrappers keep `role="group"` because tests pin `getByRole("group", …)` and the code documents why (repeated per stage, a landmark per table would flood the list); only the two new readiness wrappers use `role="region"` as D1 asks; the two Monte Carlo value wrappers gained `role="group"` (they carried `aria-label` on a role-less div). (b) Captions are visually hidden via a new shared `styles/table-captions.css` (`.table-caption-hidden`) because `EvaluationDossier` also renders on the final-results pages and `app.css` is out of scope. (c) D3: "Contexto y extensión retenida por rol" is not in the source; it is an API-supplied snapshot `label` pinned by test fixtures (`CandidateDetailPage.test.tsx:694`, `EvaluationDossier.test.tsx:401,494`, `RoleSnapshot.test.tsx:1428`), so it is left and reported. (d) The page stays light: a dark root would recolour every dossier section, which D4 forbids.
+L24: T17 root cause of the 685 px at 390 (live): `.page-stack` is a grid whose implicit `auto` track grew to the widest `min-width: 38rem` table; fixed with `grid-template-columns: minmax(0, 1fr)` plus `min-width: 0` down the container chain. Two further live/e2e offenders: a stage reason carrying a whole digest (`compile:selected-generation:<sha256>`) -> `overflow-wrap: anywhere` on paragraphs only; the optimization-trials pagination row at 320 px -> `flex-wrap: wrap`. Process defect of my own: Playwright empties `test-results/` at the start of every run, which deleted my scratch copy of this CSS mid-task (restored from the written content before committing) and the live screenshots reported for slices 1-3 under `frontend/test-results/acceptance/`. Those were regenerated on 2026-10-25 into the durable, untracked `.acceptance-screenshots/` at the worktree root, with identical measurements (requests 1091/1683 px, 9 links; jobs max row 99 px, 51 links; campaign max row 145 px, 17 links; design 2 links; no document scroll anywhere).
+L25: T18 e2e `candidate-detail.spec.ts` 4/4 (four widths, document scrollWidth <= clientWidth after readiness renders, every table wrapper reached by Tab, axe in `main` zero violations, GET only). Live acceptance on candidate `20260827-gbpjpy-h1-r2-breakout-c007` (own vite 5184, stopped by verified PID; operator servers untouched): document scroll 1440/1440 and 390/390 (audit 685 at 390), 4 tables, 0 uncaptioned, 0 unscoped, 0 unwrapped, 5 links. Pre-existing finding, not caused by this branch (`git diff 7a8bf0a1 -- frontend/src/api` is empty): the live readiness response returns `"screening_opt_in": 0` (SQLite integer) where the frontend guard requires a boolean, so "Check readiness" shows "Invalid response body" against the operator's API; backend changes are out of scope, so the readiness tables are proven by the mocked e2e only.
+L26: Final branch verification on HEAD 02a958a3: vitest 63 files, 1329 passed, 7 skipped; oxlint exit 0 (pre-existing `report/shared/snapshot-renderer.js:283` warning only); `npm run build` exit 0; Playwright at 5184: candidate-detail 4, campaign-detail 8, operator-jobs 5, research-requests 5, professional-workflow 3 passed + 1 skipped (`:96`, env-gated real API) = 25 passed, 1 skipped. E2E screenshots in `.acceptance-screenshots/e2e/`, live ones in `.acceptance-screenshots/` (untracked, not committed).
