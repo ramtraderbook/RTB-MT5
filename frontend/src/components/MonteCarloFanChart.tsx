@@ -3,6 +3,7 @@ import type { ApiState } from "../api/hooks";
 import type { MonteCarloVisualizationArtifact, MonteCarloVisualizationResponse } from "../api/types";
 import { ErrorMessage } from "./ErrorMessage";
 import { Loading } from "./Loading";
+import "../styles/table-captions.css";
 
 const WIDTH = 760;
 const HEIGHT = 300;
@@ -220,9 +221,10 @@ export function MonteCarloFanChart({ artifact }: { artifact: MonteCarloVisualiza
         totalItems={artifact.step_axis.length}
         onPageChange={setValuesPage}
       />
-      <div className="monte-carlo-values-wrap" tabIndex={0} aria-label="Monte Carlo values scroll region">
+      <div className="monte-carlo-values-wrap" role="group" tabIndex={0} aria-label="Monte Carlo values scroll region">
         <table aria-label="Monte Carlo values by balance step">
-          <thead><tr><th>Balance step</th><th>Observed</th><th>p05</th><th>p10</th><th>p25</th><th>p50</th><th>p75</th><th>p90</th><th>p95</th></tr></thead>
+          <caption className="table-caption-hidden">Monte Carlo values by balance step</caption>
+          <thead><tr><th scope="col">Balance step</th><th scope="col">Observed</th><th scope="col">p05</th><th scope="col">p10</th><th scope="col">p25</th><th scope="col">p50</th><th scope="col">p75</th><th scope="col">p90</th><th scope="col">p95</th></tr></thead>
           <tbody>{artifact.step_axis.slice(valuesStart, valuesEnd).map((step, offset) => {
             const index = valuesStart + offset;
             return <tr key={step}>
@@ -256,9 +258,10 @@ export function MonteCarloFanChart({ artifact }: { artifact: MonteCarloVisualiza
           totalItems={artifact.step_axis.length}
           onPageChange={setPathPage}
         />
-        <div className="monte-carlo-values-wrap" tabIndex={0} aria-label="Representative Monte Carlo path values scroll region">
+        <div className="monte-carlo-values-wrap" role="group" tabIndex={0} aria-label="Representative Monte Carlo path values scroll region">
           <table aria-label={`Representative Monte Carlo path rank ${selectedPath.rank}`}>
-            <thead><tr><th>Balance step</th><th>Persisted value</th></tr></thead>
+            <caption className="table-caption-hidden">Representative Monte Carlo path rank {selectedPath.rank}</caption>
+            <thead><tr><th scope="col">Balance step</th><th scope="col">Persisted value</th></tr></thead>
             <tbody>{artifact.step_axis.slice(pathStart, pathEnd).map((step, offset) => {
               const index = pathStart + offset;
               return <tr key={step}><th scope="row">{step}</th><td>{selectedPath.values[index]}</td></tr>;

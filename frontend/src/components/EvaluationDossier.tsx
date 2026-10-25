@@ -10,6 +10,7 @@ import type {
 import { ErrorMessage } from "./ErrorMessage";
 import { Loading } from "./Loading";
 import { MonteCarloDrawdownChart } from "./MonteCarloDrawdownChart";
+import "../styles/table-captions.css";
 import { MonteCarloVisualizationState } from "./MonteCarloFanChart";
 import { MetricValue } from "./MetricValue";
 import { RoleSnapshot } from "./RoleSnapshot";
@@ -27,11 +28,12 @@ export function MetricTable({ metrics }: { metrics: MetricProjection[] }) {
      * wrapper repeats per timeline stage and per optimization attempt. */
     <div className="metric-table-wrap" role="group" tabIndex={0} aria-label="Persisted metric values">
       <table className="metric-table">
-        <thead><tr><th>Measurement</th><th>Value</th><th>Source</th></tr></thead>
+        <caption className="table-caption-hidden">Persisted metric values</caption>
+        <thead><tr><th scope="col">Measurement</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
         <tbody>
           {metrics.map((metric, index) => (
             <tr key={`${metric.label}-${metric.provenance}-${index}`}>
-              <th>{displayMetricLabel(metric)}</th>
+              <th scope="row">{displayMetricLabel(metric)}</th>
               <td>
                 {metric.value === null
                   ? metric.unavailable_reason ?? "Unavailable"
@@ -242,7 +244,8 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
           </p>
           <div className="optimization-trials-wrap" role="group" tabIndex={0} aria-label="Optimization trials">
             <table className="optimization-trials-table">
-              <thead><tr><th>Pass</th><th>Ordinal</th><th>Verdict</th><th>Parameters</th><th>Receipt</th></tr></thead>
+              <caption className="table-caption-hidden">Optimization trials</caption>
+              <thead><tr><th scope="col">Pass</th><th scope="col">Ordinal</th><th scope="col">Verdict</th><th scope="col">Parameters</th><th scope="col">Receipt</th></tr></thead>
               <tbody>{visibleTrials.map((trial) => <tr key={`${trial.pass_number}-${trial.ordinal}`}>
                 <td>{trial.pass_number}</td><td>{trial.ordinal}</td><td>{trial.verdict}</td>
                 <td><code>{JSON.stringify(trial.parameters)}</code></td><td><code>{trial.tester_receipt_sha256}</code></td>

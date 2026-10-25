@@ -32,6 +32,17 @@ describe("MonteCarlo visualization contract", () => {
 });
 
 describe("MonteCarloFanChart", () => {
+  it("captions both value tables and scopes their headers", () => {
+    const { container } = render(<MonteCarloFanChart artifact={artifact} />);
+    const tables = container.querySelectorAll("table");
+    expect(tables).toHaveLength(2);
+    for (const table of tables) {
+      expect(table.querySelector("caption")).not.toBeNull();
+      for (const header of table.querySelectorAll("thead th")) expect(header).toHaveAttribute("scope", "col");
+    }
+    expect(screen.getByRole("table", { name: /Monte Carlo values by balance step/i })).toBeInTheDocument();
+  });
+
   it("renders the maximum bounded payload without overflowing argument limits", () => {
     const axis = Array.from({ length: 4096 }, (_, index) => index);
     const curve = axis.map((step) => 1000 + step / 10);

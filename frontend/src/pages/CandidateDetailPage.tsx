@@ -8,6 +8,8 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import { EvaluationDossier, MetricTable } from "../components/EvaluationDossier";
 import { Loading } from "../components/Loading";
 import { decideScreening, decideTickDivergence, driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
+import "../styles/table-captions.css";
+import "../styles/candidate-detail.css";
 
 function isOosConsentPause(job: OperatorJobResponse | null, candidateId: string): boolean {
   if (job?.kind !== "drive" || job.state !== "succeeded" || job.exit_code !== 0 || !job.stdout) return false;
@@ -220,7 +222,8 @@ export function CandidateDetailPage() {
     };
   });
   return (
-    <div>
+    <div className="page-stack candidate-detail">
+      <p className="eyebrow">Candidate</p>
       <EvaluationDossier dossier={dossier} />
       <section><h3>Candidate parameters</h3><MetricTable metrics={parameters} /></section>
       {dossier.screening?.state === "pending" && <section aria-labelledby="screening-heading">
@@ -316,12 +319,13 @@ export function CandidateDetailPage() {
                 <ol>{readiness.preview.requested.windows.map((window, index) =>
                   <li key={`${window.start_utc}:${window.end_exclusive_utc}:${index}`}>{window.start_utc} → {window.end_exclusive_utc} (end exclusive)</li>)}</ol>
               </>}
-            {readiness.preview.tick_coverage.windows.length > 0 && <table>
-              <thead><tr><th>Coverage start</th><th>Coverage end (exclusive)</th><th>Covered minutes</th></tr></thead>
+            {readiness.preview.tick_coverage.windows.length > 0 && <div className="candidate-table-wrap" role="region" tabIndex={0} aria-label="Tick coverage windows"><table>
+              <caption className="table-caption-hidden">Tick coverage windows</caption>
+              <thead><tr><th scope="col">Coverage start</th><th scope="col">Coverage end (exclusive)</th><th scope="col">Covered minutes</th></tr></thead>
               <tbody>{readiness.preview.tick_coverage.windows.map((window, index) => <tr key={`${window.start_utc}:${window.end_exclusive_utc}:${index}`}>
                 <td>{window.start_utc}</td><td>{window.end_exclusive_utc}</td><td>Covered minutes: {window.covered_minutes} / {window.tradable_minutes} tradable minutes</td>
               </tr>)}</tbody>
-            </table>}
+            </table></div>}
             <p>Predeclared policy: {readiness.preview.predeclared.real_tick_admission_policy ?? "unknown"}; immutable robustness-config pin: {String(readiness.preview.predeclared.immutable_robustness_config_pin)}.</p>
             {unattended && <section aria-labelledby="unattended-prerequisites-heading">
               <h5 id="unattended-prerequisites-heading">Unattended prerequisites</h5>
@@ -334,12 +338,14 @@ export function CandidateDetailPage() {
             </section>}
             <p>Preview only. Dispatch rechecks authoritative conditions.</p>
           </section>}
-          {readiness.processes.length > 0 && <table><thead><tr>
-            <th>PID</th><th>Executable</th><th>Command line</th><th>Launch guard</th>
+          {readiness.processes.length > 0 && <div className="candidate-table-wrap" role="region" tabIndex={0} aria-label="Terminal processes"><table>
+            <caption className="table-caption-hidden">Terminal processes</caption>
+            <thead><tr>
+            <th scope="col">PID</th><th scope="col">Executable</th><th scope="col">Command line</th><th scope="col">Launch guard</th>
           </tr></thead><tbody>{readiness.processes.map((process) => <tr key={process.pid}>
             <td>{process.pid}</td><td>{process.executable_path}</td>
             <td>{process.command_line || "Unavailable"}</td><td>{process.guard_classification}</td>
-          </tr>)}</tbody></table>}
+          </tr>)}</tbody></table></div>}
           {readiness.powershell_command && <pre>{readiness.powershell_command}</pre>}
           {awaitingOosConsent && <p>Pre-OOS work completed. Review the evidence before authorizing the campaign's single OOS look.</p>}
           <button disabled={!readiness.ready || driveBusy || readinessBusy || (!!job && ["queued", "running"].includes(job.state))} aria-busy={driveBusy} onClick={async () => {

@@ -389,6 +389,51 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText("foreign terminal")).toBeInTheDocument();
   });
 
+  it("contains every table: captions, column scope and named focusable readiness regions", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.endsWith("/reports") ? []
+        : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.includes("/readiness?")
+            ? { candidate_state: "GENERATED", next_stage: "COMPILED", binding_matches: true,
+                ready: false, blockers: [], powershell_command: "python -m rtb.orchestrator --period H1",
+                processes: [{ pid: 4242, executable_path: "C:/MT5/Research-01/terminal64.exe", command_line: "terminal64.exe /portable", blocks_selected_terminal: true, registered_terminal_id: null, guard_classification: "FOREIGN" }],
+                preview: {
+                  complexity: { observed: 49, limit: 50, status: "below" },
+                  tick_coverage: { status: "covered", windows: [
+                    { start_utc: "2025-01-01T00:00:00Z", end_exclusive_utc: "2025-02-01T00:00:00Z", tradable_minutes: 120, covered_minutes: 120, missing_ranges: [] },
+                  ], reason: null },
+                  requested: { status: "unknown", terminal_id: "research_01", profile: null, symbol: "EURUSD", period: "H1", windows: [] },
+                  predeclared: { immutable_robustness_config_pin: true, real_tick_admission_policy: "real-ticks-only", screening_opt_in: false },
+                } }
+            : { ...dossier, optimization_trials: [{ pass_number: 1, ordinal: 1, parameters: {}, metrics: {}, verdict: "observed", tester_receipt_sha256: "receipt-1" }] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const user = userEvent.setup();
+    const { container } = render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await screen.findByText("Covered minutes: 120 / 120 tradable minutes");
+
+    const root = container.querySelector(".candidate-detail")!;
+    expect(within(root as HTMLElement).getByText("Candidate", { selector: ".eyebrow" })).toBeInTheDocument();
+    for (const [name, caption] of [["Tick coverage windows", "Tick coverage windows"], ["Terminal processes", "Terminal processes"]]) {
+      const region = screen.getByRole("region", { name });
+      expect(region).toHaveAttribute("tabindex", "0");
+      expect(within(region).getByRole("table").querySelector("caption")).toHaveTextContent(caption);
+    }
+    const tables = container.querySelectorAll("table");
+    expect(tables.length).toBeGreaterThanOrEqual(4);
+    for (const table of tables) {
+      expect(table.querySelector("caption"), table.outerHTML.slice(0, 80)).not.toBeNull();
+      for (const header of table.querySelectorAll("thead th")) expect(header).toHaveAttribute("scope", "col");
+      for (const header of table.querySelectorAll("tbody th")) expect(header).toHaveAttribute("scope", "row");
+    }
+  });
+
   it("does not describe an unknown requested scope as zero windows", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
