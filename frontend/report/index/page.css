@@ -1,0 +1,55 @@
+/* Index-only controls: the stage/origin filter and the visible column key. */
+#index-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  margin: var(--s2) 0;
+}
+
+#index-filters select,
+#index-body button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--rule-strong);
+  border-radius: 4px;
+  padding: 0.25rem 0.5rem;
+}
+
+#index-body button {
+  cursor: pointer;
+  margin-top: var(--s1);
+}
+
+#index-filters select:focus-visible,
+#index-body button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+#metric-definitions {
+  margin: var(--s1) 0 var(--s2);
+  color: var(--ink-2);
+}
+
+#metric-definitions summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+#metric-definitions dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem var(--s2);
+  margin: var(--s1) 0 0;
+}
+
+#metric-definitions dt {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+#metric-definitions dd {
+  margin: 0;
+}

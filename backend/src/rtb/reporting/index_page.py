@@ -186,7 +186,12 @@ def render_index_page(
     assets = load_page_assets(_PAGE)
     payload = embed_json(
         {
-            "copy": {**COPY, **MONTE_CARLO_DISTRIBUTION_COPY, **MONTE_CARLO_COST_COPY},
+            "copy": {
+                **COPY,
+                **MONTE_CARLO_DISTRIBUTION_COPY,
+                **MONTE_CARLO_COST_COPY,
+                **_INDEX_ACCESSIBILITY_COPY,
+            },
             "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
             "root": root_label,
             "api_path": api_path,
@@ -200,6 +205,32 @@ def render_index_page(
         foot_note=escape_html(_label("index_foot_note")),
     )
     return inject_assets(document, css=assets.css, js=assets.js, payload=payload)
+
+
+# Visible column key and stage/origin filter. The legend replaces the
+# hover-only wording of `copy_es` and keeps its disclosure about optimization
+# rows verbatim.
+_INDEX_ACCESSIBILITY_COPY = {
+    "index_metric_legend": (
+        "Las columnas de métricas van abreviadas para que la tabla entre en "
+        "pantalla. Cada cabecera se explica en «Qué mide cada columna», aquí "
+        "debajo, y también al pasar el cursor por encima. "
+        "En una fila de optimización las métricas son las del PUNTO ELEGIDO —el "
+        "que pasa a las etapas siguientes—, no las de la grilla entera; una guión "
+        "quiere decir que esa corrida no conservó esa medición."
+    ),
+    "index_defs_title": "Qué mide cada columna",
+    "index_filter_label": "Filtrar",
+    "index_filter_stage": "Etapa",
+    "index_filter_kind": "Origen",
+    "index_filter_all": "Todas",
+    "index_filter_summary": "Mostrando {shown} de {total} informes.",
+    "index_filter_empty": (
+        "Ningún informe coincide con el filtro actual. No faltan informes: hay "
+        "{total} en total, ocultos por este filtro."
+    ),
+    "index_filter_clear": "Limpiar filtros",
+}
 
 
 _SKELETON = """<!doctype html>

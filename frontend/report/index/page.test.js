@@ -89,7 +89,17 @@ const COPY = {
     "Confianza sin ajustar {undeflated}%; ajustada por b\u00fasqueda {deflated}%.",
   index_search_approximation:
     "Aproximaci\u00f3n basada en intentos comparables; no es una garant\u00eda.",
-  index_metric_legend: "Pasá el cursor por cada cabecera para ver qué mide.",
+  index_metric_legend:
+    "Cada cabecera se explica en «Qué mide cada columna»; también al pasar el cursor.",
+  index_defs_title: "Qué mide cada columna",
+  index_filter_label: "Filtrar",
+  index_filter_stage: "Etapa",
+  index_filter_kind: "Origen",
+  index_filter_all: "Todas",
+  index_filter_summary: "Mostrando {shown} de {total} informes.",
+  index_filter_empty:
+    "Ningún informe coincide con el filtro actual; hay {total} en total, ocultos por este filtro.",
+  index_filter_clear: "Limpiar filtros",
   index_col_profit_factor_full: "Factor de ganancia: bruto ganado / bruto perdido",
   index_col_return_dd_full: "Retorno sobre drawdown máximo",
   index_col_drawdown_full: "Drawdown máximo, como porcentaje de la cuenta",
@@ -479,10 +489,10 @@ describe("the metric legend", () => {
     expect(document.querySelectorAll("#index-body .panel h2")).toHaveLength(3);
     const legend = document.getElementById("metric-legend");
     expect(legend.hidden).toBe(false);
-    expect(legend.textContent).toContain("Pasá el cursor");
+    expect(legend.textContent).toContain("Qué mide cada columna");
     // And nowhere inside the groups.
     expect(document.getElementById("index-body").textContent).not.toContain(
-      "Pasá el cursor",
+      "Qué mide cada columna",
     );
   });
 
@@ -1101,5 +1111,94 @@ describe("the retained cost record in the catalogue is readable", () => {
     const { details, facts } = costFacts(costRecord());
     expect(details.querySelector("img")).toBeNull();
     expect(facts.Fuente).toBe("<img src=x onerror=alert(1)>");
+  });
+});
+
+
+describe("column explanations are visible and accessible (S6)", () => {
+  const measured = (o = {}) => report({ profit_factor: 1.2, trade_count: 40, ...o });
+
+  it("lists every metric definition from the same copy keys the heads use", () => {
+    renderPage([measured()]);
+    const defs = document.getElementById("metric-definitions");
+    expect(defs.hidden).toBe(false);
+    expect(defs.textContent).toContain("Qué mide cada columna");
+    const terms = Array.from(defs.querySelectorAll("dt")).map((n) => n.textContent);
+    const meanings = Array.from(defs.querySelectorAll("dd")).map((n) => n.textContent);
+    expect(terms).toEqual(["F. ganancia", "RR/DD máx", "DD máx %", "Estancam.", "Ops."]);
+    expect(meanings).toContain("Estancamiento: días sin nuevo máximo de BALANCE");
+    expect(meanings).toContain("Operaciones cerradas, no deals");
+  });
+
+  it("ties each abbreviated head to its definition and keeps the title", () => {
+    renderPage([measured()]);
+    const th = Array.from(document.querySelectorAll("#index-body thead th")).find(
+      (n) => n.textContent === "Ops.",
+    );
+    expect(th.getAttribute("title")).toBe("Operaciones cerradas, no deals");
+    const target = document.getElementById(th.getAttribute("aria-describedby"));
+    expect(target.textContent).toBe("Operaciones cerradas, no deals");
+    expect(document.getElementById("metric-definitions").contains(target)).toBe(true);
+  });
+
+  it("hides the definitions when no run carries metrics", () => {
+    renderPage([report({ slug: "grid-only" })]);
+    expect(document.getElementById("metric-definitions").hidden).toBe(true);
+  });
+});
+
+describe("the stage and origin filter (S6)", () => {
+  const rows = () => [
+    report({ slug: "a", stage: "in-sample", stage_base: "in-sample", kind: "pipeline" }),
+    report({ slug: "a", name: "m.html", stage: "monte-carlo", stage_base: "monte-carlo", kind: "pipeline" }),
+    report({ slug: "b", name: "x.html", stage: "tanteo", stage_base: "tanteo", kind: "exploratory" }),
+  ];
+  const pick = (id, value) => {
+    const select = document.getElementById(id);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const links = () =>
+    Array.from(document.querySelectorAll("#index-body tbody tr a")).map((a) => a.textContent);
+
+  it("offers only the values present, with Todas selected by default", () => {
+    renderPage(rows());
+    const options = Array.from(document.getElementById("filter-stage").options);
+    expect(options.map((o) => o.textContent)).toEqual(["Todas", "in-sample", "monte-carlo", "tanteo"]);
+    expect(document.getElementById("filter-stage").value).toBe("");
+    expect(links()).toHaveLength(3);
+  });
+
+  it("filters by stage and states how many are shown", () => {
+    renderPage(rows());
+    pick("filter-stage", "monte-carlo");
+    expect(links()).toEqual(["monte-carlo"]);
+    expect(document.getElementById("filter-summary").textContent).toBe("Mostrando 1 de 3 informes.");
+    expect(document.getElementById("index-count").textContent).toBe("3 informes");
+  });
+
+  it("filters by origin", () => {
+    renderPage(rows());
+    pick("filter-kind", "exploratory");
+    expect(links()).toEqual(["tanteo"]);
+  });
+
+  it("says an empty result is a filter result and clears it on request", () => {
+    renderPage(rows());
+    pick("filter-stage", "tanteo");
+    pick("filter-kind", "pipeline");
+    const absent = document.querySelector("#index-body .absent");
+    expect(absent.textContent).toContain("ocultos por este filtro");
+    expect(absent.textContent).not.toBe("sin informes");
+    const clear = document.querySelector("#index-body button");
+    expect(clear.textContent).toBe("Limpiar filtros");
+    clear.click();
+    expect(links()).toHaveLength(3);
+    expect(document.getElementById("filter-stage").value).toBe("");
+  });
+
+  it("draws no filter for an empty directory", () => {
+    renderPage([]);
+    expect(document.getElementById("filter-stage")).toBeNull();
   });
 });

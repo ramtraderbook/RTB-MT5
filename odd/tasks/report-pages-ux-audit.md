@@ -81,9 +81,9 @@ no new npm dependencies.
 | T1 | S1, S8 | inline | done | 41a29a20 |
 | T2 | S2, S8 | inline | done | a8bef00c |
 | T3 | S4 | inline | done | 06cc787f |
-| T4 | S3, S8 | delegated (worker) + inline fix | done | see git log |
+| T4 | S3, S8 | delegated (worker) + inline fix | done | b9dac84b |
 | T5 | S5 | inline | pending | |
-| T6 | S6 | inline | pending | |
+| T6 | S6 | delegated (worker) | done | see git log |
 | T7 | S7 | inline | pending | |
 | T8 | all | inline | pending | (closure: full suites, browser acceptance) |
 
@@ -100,3 +100,4 @@ L7: Leftovers from 01a169a7 reviewed: kept the uncommitted strategyTitle RED tes
 L8: T3 RED: strategyTitle edge separators -> TypeError (reading toUpperCase); new charts.test.mjs 300k-sample mini chart -> RangeError: Maximum call stack size exceeded. Fix: drop empty words; minOf/maxOf reduce helpers in helpers.mjs replace every production Math.min/max spread (charts.mjs, helpers.mjs, presentation.mjs). GREEN 394 passed, 3 skipped; lint clean.
 L9: T4 (worker mvn3hi3d): RED 7/7 in new heatmap.test.mjs (no :hover rule; 6 tab stops; bindHeatmapNavigation missing; legend "★ Configuración elegida"; no --magnitude). Implemented hover+focus evidence, roving tabindex (selected else first) with arrows/Home/End/Ctrl+Home/End bound from page.js, legend "★ Seleccionada: configuración elegida por el objetivo" + keyboard hint, scored-only single-hue tint 8%-28% via --magnitude (worst text contrast 7.44:1 dark, 7.89:1 light). Parent review RED 2 more: pointer focus did not move the tab stop; a duplicated configuration sharing a grid square was unreachable by keyboard (previously every cell was a tab stop). Fixed with focusin sync and per-square cell lists. GREEN final-results 354 passed, 3 skipped; lint clean.
 L10: Incident 19:37:43: T6 worker ran git stash / pytest / git stash pop in the shared worktree for a baseline comparison; a parent test run inside that window saw a clean tree. Verified no loss: working tree byte-identical to dangling stash 789dea34 (all six files). Local ref backup/report-pages-ux-wip-1937 kept until closure. Workers told never to stash/reset; baselines via git show into a temp dir.
+L11: T6 (worker mvn3hiia/mvn3plp4): RED 7 in index/page.test.js (TypeError null: no #metric-definitions, no #filter-stage). Implemented visible "Qué mide cada columna" definition list from the same copy keys as the heads, aria-describedby on heads (title kept), legend no longer hover-only (optimization disclosure verbatim, incl. its original "una guión" pinned by fixtures); stage/origin filter selects ("Todas" default, summary line, empty result says it is a filter result + "Limpiar filtros"); no verdict filter because index rows carry no verdict field. New frontend/report/index/page.css via the existing optional per-page hook (assets.py _PAGE_STYLE); copy in index_page.py _INDEX_ACCESSIBILITY_COPY. GREEN vitest final-results+index 411 passed, 3 skipped (with T5 WIP present); lint clean; ruff check clean; Python index modules 262 passed, 2 failed — both (test_reporting_variant_wiring row_and_the_response_agree_field_for_field, test_report_metrics_sidecar embedded_row_has_the_api_response_shape, extra monte_carlo key) fail identically on a git-archive copy of base 06cc787f: pre-existing, not from this branch.

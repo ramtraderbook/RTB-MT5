@@ -93,6 +93,13 @@
     "ruin_max_frequency_pct"
   ];
 
+  /* The filter state, DECLARED BEFORE THE FIRST RENDER for the hoisting reason
+   * above. `allReports` is what the last render was handed, so a filter change
+   * re-renders from the full listing rather than the already-narrowed one. */
+  var allReports = [];
+  var filterState = { stage: "", kind: "" };
+  var filterSignature = "";
+
   F.applyCopy(D.copy);
 
   function text(id, value) {
@@ -147,6 +154,7 @@
   function render(reports, live) {
     var host = document.getElementById("index-body");
     host.textContent = "";
+    allReports = reports;
 
     var node = document.getElementById("freshness");
     if (live && node) {
@@ -170,8 +178,32 @@
        * telling the reader to hover over column headers that no longer
        * existed. Every exit path sets it; none inherits it. */
       applyLegend(false);
+      buildFilters([]);
       return;
     }
+
+    buildFilters(reports);
+    var shown = reports.filter(matchesFilter);
+    text(
+      "filter-summary",
+      F.label("index_filter_summary")
+        .replace("{shown}", String(shown.length))
+        .replace("{total}", String(reports.length))
+    );
+    if (!shown.length) {
+      /* A FILTER RESULT, NOT AN EMPTY DIRECTORY: the copy says the reports
+       * exist and are hidden, and the way out is one click away. */
+      var hidden = F.html("p", "absent", host);
+      hidden.textContent = F.label("index_filter_empty")
+        .replace("{total}", String(reports.length));
+      var clear = F.html("button", null, host);
+      clear.type = "button";
+      clear.textContent = F.label("index_filter_clear");
+      clear.addEventListener("click", clearFilters);
+      applyLegend(false);
+      return;
+    }
+    reports = shown;
 
     /* Grouped by candidate, because that is the unit an operator
      * compares across: two attempts of the SAME candidate sitting next
@@ -282,6 +314,89 @@
     });
 
     applyLegend(anyMetrics);
+  }
+
+  function stageOf(report) {
+    return report.stage_base || report.stage || "";
+  }
+
+  function matchesFilter(report) {
+    if (filterState.stage && stageOf(report) !== filterState.stage) return false;
+    if (filterState.kind) {
+      return (isPipeline(report) ? "pipeline" : "exploratory") === filterState.kind;
+    }
+    return true;
+  }
+
+  function clearFilters() {
+    filterState.stage = "";
+    filterState.kind = "";
+    render(allReports, false);
+  }
+
+  /* Select controls built from the values PRESENT in the listing, "Todas"
+   * first. They are rebuilt only when their option set changes, so choosing
+   * a value (which re-renders) does not replace the focused element. */
+  function buildFilters(reports) {
+    var host = document.getElementById("index-filters");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "index-filters";
+      var body = document.getElementById("index-body");
+      body.parentNode.insertBefore(host, body);
+    }
+    if (!reports.length) {
+      host.textContent = "";
+      host.hidden = true;
+      filterSignature = "";
+      return;
+    }
+    host.hidden = false;
+    var stages = [];
+    var kinds = [];
+    reports.forEach(function (report) {
+      var stage = stageOf(report);
+      if (stage && stages.indexOf(stage) === -1) stages.push(stage);
+      var kind = isPipeline(report) ? "pipeline" : "exploratory";
+      if (kinds.indexOf(kind) === -1) kinds.push(kind);
+    });
+    stages.sort();
+    kinds.sort();
+    if (stages.indexOf(filterState.stage) === -1) filterState.stage = "";
+    if (kinds.indexOf(filterState.kind) === -1) filterState.kind = "";
+    var signature = JSON.stringify([stages, kinds]);
+    if (signature !== filterSignature) {
+      filterSignature = signature;
+      host.textContent = "";
+      F.html("span", "note tight", host).textContent = F.label("index_filter_label") + " ";
+      addSelect(host, "filter-stage", "index_filter_stage", "stage",
+        stages.map(function (stage) { return [stage, stage]; }));
+      addSelect(host, "filter-kind", "index_filter_kind", "kind",
+        kinds.map(function (kind) { return [kind, F.label("index_block_" + kind)]; }));
+      F.html("span", "note tight", host).id = "filter-summary";
+    }
+    document.getElementById("filter-stage").value = filterState.stage;
+    document.getElementById("filter-kind").value = filterState.kind;
+  }
+
+  function addSelect(host, id, labelKey, stateKey, options) {
+    var label = F.html("label", "note tight", host);
+    label.setAttribute("for", id);
+    label.textContent = F.label(labelKey) + " ";
+    var select = F.html("select", null, host);
+    select.id = id;
+    var all = F.html("option", null, select);
+    all.value = "";
+    all.textContent = F.label("index_filter_all");
+    options.forEach(function (option) {
+      var node = F.html("option", null, select);
+      node.value = option[0];
+      node.textContent = option[1];
+    });
+    select.addEventListener("change", function () {
+      filterState[stateKey] = select.value;
+      render(allReports, false);
+    });
   }
 
   function isPipeline(report) {
@@ -441,6 +556,15 @@
         return { cells: cells };
       })
     );
+
+    /* The visible definition list (see `applyDefinitions`) is the accessible
+     * description of every abbreviated head; `title` stays for hover. */
+    METRIC_COLUMNS.forEach(function (column) {
+      var head = Array.prototype.filter.call(table.querySelectorAll("thead th"), function (th) {
+        return th.textContent === F.label("index_col_" + column.copy);
+      })[0];
+      if (head) head.setAttribute("aria-describedby", "metric-def-" + column.copy);
+    });
 
     /* `F.table` renders text cells; the stage cell needs a real anchor,
      * so it is filled here rather than teaching the shared table helper
@@ -711,6 +835,31 @@
     if (!legend) return;
     legend.textContent = F.label("index_metric_legend");
     legend.hidden = !anyMetrics;
+    applyDefinitions(legend, anyMetrics);
+  }
+
+  /* THE COLUMN KEY, VISIBLE. Built from the same `METRIC_COLUMNS` and copy
+   * keys as the heads, so a head and its definition cannot drift; the
+   * heads point at these `dd` ids through `aria-describedby`. Hidden under
+   * the same rule as the legend. */
+  function applyDefinitions(legend, anyMetrics) {
+    var box = document.getElementById("metric-definitions");
+    if (!box) {
+      box = document.createElement("details");
+      box.id = "metric-definitions";
+      legend.parentNode.insertBefore(box, legend.nextSibling);
+    }
+    box.textContent = "";
+    box.hidden = !anyMetrics;
+    if (!anyMetrics) return;
+    F.html("summary", null, box).textContent = F.label("index_defs_title");
+    var list = F.html("dl", null, box);
+    METRIC_COLUMNS.forEach(function (column) {
+      F.html("dt", null, list).textContent = F.label("index_col_" + column.copy);
+      var meaning = F.html("dd", null, list);
+      meaning.id = "metric-def-" + column.copy;
+      meaning.textContent = F.label("index_col_" + column.copy + "_full");
+    });
   }
 
   /* The newest stamp in a group, or "" when none of its reports carry
