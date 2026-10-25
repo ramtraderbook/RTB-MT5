@@ -1557,7 +1557,7 @@ describe("final-results visual DOM contracts", () => {
 
     const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
     expect(css).toContain("--section-index: #bcc7d2");
-    expect(css).toContain("--balance: #9ce5d3");
+    expect(css).toContain("--balance: #00a8a8");
     expect(css).toContain("--serif: \"Segoe UI\", \"Helvetica Neue\", sans-serif");
     expect(css).toMatch(/\.structured-value span\s*\{[^}]*overflow-wrap:\s*anywhere\s*;/);
     // The page may not acquire a fixed width that would push a 390px viewport into

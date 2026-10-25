@@ -17,6 +17,16 @@ const contrast = (a, b) => {
   const [x, y] = [luminance(a), luminance(b)];
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
+// OKLab (Ottosson) for perceptual separation of the categorical chart roles.
+const oklab = (channels) => {
+  const [r, g, b] = channels.map((x) => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+};
+const deltaE = (a, b) => Math.hypot(...oklab(rgb(a)).map((value, index) => value - oklab(rgb(b))[index])) * 100;
+const chroma = (hex) => Math.hypot(oklab(rgb(hex))[1], oklab(rgb(hex))[2]);
 const samples = [
   { time_utc: "2024-01-01T00:00:00Z", balance: 100, drawdown: 0 },
   { time_utc: "2024-01-02T00:00:00Z", balance: 90, drawdown: -10 },
@@ -46,6 +56,14 @@ describe("coherent report foreground palette", () => {
       const scored = rgb(theme.paper).map((channel, index) => channel * 0.87 + scoreBase[index] * 0.13);
       expect(contrast(rgb(theme.text), scored)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(rgb(theme.selected), scored)).toBeGreaterThanOrEqual(3);
+    });
+  }
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    it(`${name}: separates IS, OOS and drawdown as distinct, saturated hues`, () => {
+      for (const [a, b] of [["balance", "comparison"], ["balance", "drawdown"], ["comparison", "drawdown"]]) {
+        expect(deltaE(theme[a], theme[b]), `${a}/${b}`).toBeGreaterThanOrEqual(15);
+      }
+      for (const role of ["balance", "comparison", "drawdown"]) expect(chroma(theme[role]), role).toBeGreaterThanOrEqual(0.1);
     });
   }
   it("uses phase rather than verdict for mini/main paths and synchronized markers", () => {

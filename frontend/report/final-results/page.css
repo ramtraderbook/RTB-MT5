@@ -3,7 +3,7 @@
   color-scheme: dark;
   --ground: #0c1520; --paper: #142131; --surface: #1a2b3e; --navy: #e2edf8;
   --heading: #f1f4f8; --text: #e3ebf3; --muted: #bcc7d2; --line: #46505b;
-  --balance: #9ce5d3; --comparison: #bddce7; --drawdown: #f2b0a4;
+  --balance: #00a8a8; --comparison: #9c72de; --drawdown: #da6f54;
   --green: #a8ceae; --red: #f0a999; --warning: #e5ae62;
   --positive-ground: #18372d; --negative-ground: #392d27;
   --scored-ground: color-mix(in srgb, #79b7ff 13%, var(--paper)); --score: #d3cbbf;
@@ -17,7 +17,7 @@
   color-scheme: light;
   --ground: #eef0f2; --paper: #fff; --surface: #f4f7fa; --navy: #142c42;
   --heading: #142c42; --text: #303b48; --muted: #506070; --line: #c8c8c3;
-  --balance: #176d63; --comparison: #246c87; --drawdown: #a33e38;
+  --balance: #00866e; --comparison: #7a4aba; --drawdown: #c13e2e;
   --green: #326643; --red: #a33e38; --warning: #915410;
   --positive-ground: #e9f3ec; --negative-ground: #f9ebea;
   --scored-ground: color-mix(in srgb, #2a78d6 13%, var(--paper)); --score: #625550;
@@ -484,7 +484,7 @@ a { text-underline-offset: 4px; }
 form { grid-template-columns: minmax(190px, 2fr) repeat(3, minmax(105px, 1fr)) auto auto; gap: 10px; padding: 15px; border-color: var(--grid); }
 form label { min-width: 0; font-size: 13px; }
 form label input, form label select { min-width: 0; }
-form button:not([type="reset"]) { border-color: var(--balance); background: var(--balance); color: var(--ground); font-weight: 600; }
+form button:not([type="reset"]) { border-color: var(--link); background: var(--link); color: var(--ground); font-weight: 600; }
 form button:not([type="reset"]):hover { border-color: var(--heading); background: var(--heading); color: var(--ground); }
 #status { margin: 13px 0 10px; }
 #more { margin: 15px 0 28px; }
