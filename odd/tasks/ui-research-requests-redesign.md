@@ -103,6 +103,32 @@ S10 (must stay green, brief section 6, verbatim):
 > - Whole frontend suite: `npm test`, `npm run lint`, `npm run build` (tsc -b + vite build) all clean.
 > - Any other page that shares `EmptyState`, `ErrorMessage` or `Loading` keeps its tests green.
 
+S11 (slice 2, brief section 9, verbatim):
+> ## 9. Slice 2 specification: `/operator-jobs`
+> 
+> Source: `frontend/src/pages/OperatorJobsPage.tsx` (294 lines). Tests: `OperatorJobsPage.test.tsx` (~21 tests:
+> polling every 5 s while active, cursor pagination `Load more`, filters, retry, a focusable NAMED table region).
+> Audit (live): filter card, summary as plain `<p>` lines, 10-12 column table ~50 rows where the candidate id wraps
+> fragment by fragment (rows 100-200 px tall), zero links, table 1983 px wide inside the focusable wrapper (contained),
+> axe incomplete `aria-prohibited-attr` on `.job-table-wrap` (`aria-label` on a `div` without role).
+> 
+> J1. Summary (lines 232-242): the seven `<p>` become one `<dl>` of KPI tiles (term + value), same values, same order.
+> J2. Candidate column (line 278): `<code>` becomes a link to `/candidates/:candidateId`, monospace, `white-space: nowrap`
+>     (the id must not break per fragment); the table keeps horizontal scroll inside the wrapper.
+> J3. Add a job id column (monospace) as the first column; it is the only identity of a row today missing from the table.
+> J4. `.job-table-wrap`: add `role="region"` (keeps `aria-label` legal and the existing "focusable named region" test
+>     green; verify the test's query, it may use `getByRole("region", { name })` already).
+> J5. Filter toolbar (`.monitor-toolbar` div, line 200): same dark panel styling as slice 1, three selects and two
+>     `datetime-local` inputs aligned on one row at >= 768, stacked below. Error with retry stays (this page may keep
+>     its retry button; the `/retry/i` ban applies only to research-requests). `EmptyState` styled as in slice 1.
+> J6. Visual idiom: root class `.operator-jobs`, `frontend/src/styles/operator-jobs.css`, prefix `jobs-*`, local tokens
+>     copied from the slice-1 file (do not import across pages), eyebrow "Operations" kept, no overflow at the four widths
+>     (the table scrolls inside its wrapper; the document must not).
+> J7. New e2e `frontend/e2e/operator-jobs.spec.ts`: mock GET `/api/operator-jobs*`, four widths, document
+>     `scrollWidth <= clientWidth`, wrapper focusable by keyboard, axe scoped to `main` zero violations (the previous
+>     incomplete must be gone), screenshots.
+> 
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -111,7 +137,11 @@ S10 (must stay green, brief section 6, verbatim):
 | T2 | S8, S10 | inline | done | 4a958a31 |
 | T3 | S9, S10 | inline | done | f42dc5e9 |
 | T4 | all | inline | done | closure (this document) |
-| P2 | slice 2 `/operator-jobs` | — | planned, NOT authorized | |
+| T5 | S11 J1 (as decided in L10) | inline | done | d3d6ff70 |
+| T6 | S11 J2-J4 | inline | done | d3d6ff70 |
+| T7 | S11 J5-J6 (CSS) | inline | done | b651b54f, 0e2e8159 |
+| T8 | S11 J7 (e2e) | inline | done | f98d611a |
+| T9 | S11 | inline | done | closure slice 2 (this document) |
 | P3 | slice 3 `/campaigns/:id` + `/designs/:id` | — | planned, NOT authorized | |
 | P4 | slice 4 `/candidates/:id` | — | planned, NOT authorized | |
 
@@ -125,3 +155,10 @@ L4: T2 (CSS) has no meaningful unit RED: a stylesheet's effect is layout and con
 L5: T3 `e2e/research-requests.spec.ts` (`PLAYWRIGHT_VITE_PORT=5184`): 5/5 passed (320/390/768/1440 with no overflow before and after opening both `Assumptions (4)` disclosures by keyboard, axe scoped to `main` zero violations, lineage links visible unexpanded, GET only; plus error/empty states). `professional-workflow.spec.ts`: 2 passed (including the required `:10` monitor test), 1 skipped, 1 failed at `:43` (`Evidence lineage` not found): that test routes with a regex bound to `127.0.0.1:5183` (`:77`), so on the brief-mandated 5184 its mock never applies. Environmental, outside this slice; not changed.
 L6: Live acceptance (own vite on 5184 proxying read-only GETs to the operator API on 8010; stopped afterwards by PID after confirming its command line; operator `[::1]:5183` and `127.0.0.1:8010` untouched). Campaign `20260827-gbpjpy-h1-r2-breakout-006`, 3 requests: list height 1091 px at 1440 (was 2319), 1683 px at 390 (was 4722); scrollWidth equals the viewport at both; 9 links in `main`; dark background `rgb(23, 27, 32)`. Unknown id `20991231-unknown-campaign-000`: amber alert "Not found: campaign not found", typed id preserved, no "Reload page". No zero-request campaign was identified live; the empty state is covered by the mocked e2e. Observation for the orchestrator: as R5 requires, a failed load keeps the previous cards, including when the failed id is a different campaign, so stale cards from campaign A sit under an error about campaign B.
 L7: Final: vitest 63 files, 1321 passed, 7 skipped; `oxlint` exit 0 (only pre-existing warning `report/shared/snapshot-renderer.js:283`, untouched by this branch); `npm run build` exit 0. Slice boundary: three code commits total about 590 authored lines, above the advisory 400; kept as three reviewable units (logic+tests, CSS, e2e) for the orchestrator's review.
+L8 (user, verbatim): "Recibido el entregable de la entrega 1; lo estoy verificando aparte y sigue en revisión. Queda autorizada la entrega 2 (/operator-jobs). Releé la sección 9 del brief C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/ui-research-requests-redesign/brief.md, que ahora tiene J1-J7 detallados (y las secciones 10 y 11 con las entregas 3 y 4, todavía no autorizadas). Mismo worktree, misma rama, mismo documento ODD con nuevas filas T, mismas restricciones: tokens locales propios en frontend/src/styles/operator-jobs.css (no importes el CSS de research-requests), los ~21 tests de OperatorJobsPage.test.tsx deben seguir verdes con sus textos exactos, e2e nuevo frontend/e2e/operator-jobs.spec.ts con Playwright en 5184, aceptación en vivo con tu propio vite y servidores del operador intactos. Commits por unidad de trabajo, sin push ni merge. Al cerrar, mismo entregable de la sección 8."
+L9: Conflict found before any change: J1 (term/value `<dl>`) cannot coexist with the pinned exact strings `getByText("Execution jobs: 7")` etc. (`OperatorJobsPage.test.tsx:153-159`): testing-library matches an element by its own text nodes, so a split `<dt>`/`<dd>` matches nothing, and a `<dt>OOS passed</dt>` would also make the pinned `getByText("OOS passed")` (`:160`) ambiguous. T5 is blocked on an operator decision; J2-J6 proceed. J3 avoids the analogous risk by making the job id a `<th scope="row">`, so the `getAllByRole("cell")` indices at `:135-136`, `:202-203` stay unchanged.
+L10 (user decision, verbatim): "Decisión sobre J1: no cambies los strings de los tests. Usá la opción de tiles como lista (ul/li con el texto completo de cada KPI en un único nodo de texto, por ejemplo OOS passed 3), estilizada como tiles con el CSS; aceptamos perder el énfasis tipográfico del número. No dupliques texto con sr-only ni aria-hidden. Registrá la decisión en el log del ODD y seguí." Applied as: one `<ul>` of seven `<li>` tiles, each carrying the existing exact sentence (e.g. "OOS passed: 1 (N/A)") as its own text, same values and order; no `<dl>`, no sr-only/aria-hidden duplication.
+L11: T5+T6 RED (3 new tests added; the 20 existing tests untouched and passing): no `listitem` in the summary, no region named "Operator job results" by role, root lacks `operator-jobs`. GREEN 23/23. J3 job id is a `<th scope="row">` so the pinned `getAllByRole("cell")` indices hold; a null candidate is plain muted "Unknown" (no code, no link). The error keeps "Retry request" (allowed on this page). Full vitest 63 files, 1324 passed, 7 skipped; oxlint exit 0 (same pre-existing warning); `tsc -b` exit 0. Committed with a CSS stub so that commit builds on its own.
+L12: T7/T8. The first e2e run failed for three reasons, all fixed: (a) my error-state mock failed only the first read, but dev StrictMode aborts that duplicate request, so the mock now fails until "Retry request" is pressed; (b) forward Tab from a Chromium `datetime-local` walks its internal date segments, so keyboard reachability is proven with Shift+Tab from the region's first link; (c) a real axe finding: the new row header inherited the global `.job-table th { color: #52667a }` = 2.57:1 on the panel, fixed with `--jobs-text`. Final e2e: operator-jobs 5/5 + research-requests 5/5; `professional-workflow.spec.ts` 2 passed, 1 skipped, 1 failed at `:43` (same environmental 5183-bound route as L5). `aria-prohibited-attr` absent from axe incomplete.
+L13: Live acceptance (own vite 5184, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 51 jobs, document scrollWidth == clientWidth at 1440 and 390, wrapper `role="region"` scrolls internally, 51 candidate links, first header "Job ID", seven KPI tiles with the live values. Screenshot review found word splitting ("Driv/e") from the root `overflow-wrap: anywhere` and rows up to 256 px; fixed in 0e2e8159 (table wraps at word boundaries; min widths on the reason, fingerprint and progress columns): max row 99 px, median 79 px. Rows carrying a 64-hex fingerprint wrap it to three lines inside 18rem by design; nowrap would add about 470 px of in-region scroll.
+L14: Final on HEAD 0e2e8159: vitest 63 files, 1324 passed, 7 skipped; oxlint exit 0 (pre-existing warning only); `npm run build` exit 0. Cumulative branch now about 870 authored lines in 8 commits across two slices; each slice stays split into reviewable units (logic+tests, CSS, e2e, fix).
