@@ -14,7 +14,9 @@ export function renderCatalogueCharts(host, items) {
 
 // Keep native links, text selection, disclosures, and chart inspection independent.
 export function bindCardNavigation(host, navigate = (href) => location.assign(href)) {
-  host.querySelectorAll(".card").forEach((card) => card.addEventListener("click", (event) => {
+  // `host` may itself be one card (a freshly appended one) or a container of cards.
+  const cards = host.matches?.(".card") ? [host] : host.querySelectorAll(".card");
+  cards.forEach((card) => card.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     if (event.target.closest("a,button,input,select,textarea,details,summary,svg,.mini-chart-host,[role=button]")) return;
     if (window.getSelection()?.toString()) return;

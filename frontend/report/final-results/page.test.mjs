@@ -870,6 +870,141 @@ describe("evidenced position-opening headlines", () => {
     },
   ));
 
+  /* Catalogue and loading ergonomics (S5): retry, append-only "Cargar más", the
+   * empty-state reset and the card's accessible name. */
+  const pagedItem = (id, symbol, title) => ({ candidate_id: id, result_key: `operational:${id}`, source: { id: "operational", label: "Operacional" },
+    strategy_id: title, display_name: title, symbol, timeframe: "H1", verdict: "approved", completed_at_utc: "2025-06-30T00:00:00Z",
+    metrics: { total_net_profit: 10 }, mini_series: { available: false } });
+  const jsonResponse = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  const pagedCatalogue = (items, total) => ({ ...EMPTY_CATALOGUE, items, total, groups: [{ symbol: "EURUSD", timeframe: "H1" }, { symbol: "XAUUSD", timeframe: "H1" }], counters: { total, approved: total, rejected: 0 } });
+
+  it("offers Reintentar after a catalogue failure and re-issues the same request", () => {
+    const urls = [];
+    return withShell(
+      () => vi.fn((url) => {
+        urls.push(String(url));
+        return urls.length === 1 ? Promise.reject(new Error("offline")) : Promise.resolve(jsonResponse(pagedCatalogue([pagedItem("c1", "EURUSD", "Estrategia uno")], 1)));
+      }),
+      async (document) => {
+        await vi.waitFor(() => expect(document.querySelector("#status").textContent).toBe("No fue posible cargar el catálogo; la evidencia permanece sin mostrar."));
+        const retry = document.querySelector("#retry");
+        expect(retry.textContent).toBe("Reintentar");
+        expect(retry.hidden).toBe(false);
+        retry.click();
+        await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+        expect(urls).toHaveLength(2);
+        expect(urls[1]).toBe(urls[0]);
+        expect(document.querySelector("#retry")?.hidden ?? true).toBe(true);
+      },
+    );
+  });
+
+  it("offers Reintentar after a detail failure and re-requests the same detail", () => {
+    const urls = [];
+    return withShell(
+      () => vi.fn((url) => {
+        urls.push(String(url));
+        return Promise.resolve(jsonResponse(EMPTY_CATALOGUE));
+      }),
+      async (document, window) => {
+        await vi.waitFor(() => expect(urls).toHaveLength(1));
+        let detailCalls = 0;
+        globalThis.fetch.mockImplementation((url) => {
+          urls.push(String(url));
+          detailCalls += 1;
+          return Promise.resolve(new Response("{}", { status: 500 }));
+        });
+        window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=cand-9");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector("#status").textContent).toBe("No fue posible cargar este informe; la evaluación solicitada no está disponible."));
+        const retry = document.querySelector("#retry");
+        expect(retry.textContent).toBe("Reintentar");
+        retry.click();
+        await vi.waitFor(() => expect(detailCalls).toBe(2));
+        expect(urls[urls.length - 1]).toBe(urls[urls.length - 2]);
+        // The second failure settles on the same surface and offers the retry again.
+        await vi.waitFor(() => expect(document.querySelector("#retry").hidden).toBe(false));
+      },
+    );
+  });
+
+  it("appends 'Cargar más' results without rebuilding the cards already on screen", () => withShell(
+    () => vi.fn((url) => {
+      const offset = new URL(String(url), "https://example.invalid").searchParams.get("offset");
+      return Promise.resolve(jsonResponse(offset === "0"
+        ? pagedCatalogue([pagedItem("c1", "EURUSD", "Estrategia uno"), pagedItem("c2", "XAUUSD", "Estrategia dos")], 3)
+        : pagedCatalogue([pagedItem("c3", "EURUSD", "Estrategia tres")], 3)));
+    }),
+    async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(2));
+      const firstCard = document.querySelector("#cards .card");
+      const firstChart = firstCard.querySelector(".mini-chart-host");
+      firstChart.dataset.probe = "kept";
+      const eurSection = document.querySelector("#cards .group");
+      document.querySelector("#more").click();
+      await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(3));
+      expect(document.querySelector("#cards .card")).toBe(firstCard);
+      expect(firstCard.querySelector(".mini-chart-host")).toBe(firstChart);
+      expect(firstChart.dataset.probe).toBe("kept");
+      expect(document.querySelector("#cards .group")).toBe(eurSection);
+      // The new EURUSD card merges into the existing EURUSD section, not a duplicate one.
+      expect(document.querySelectorAll("#cards .group")).toHaveLength(2);
+      expect(eurSection.querySelectorAll(".card")).toHaveLength(2);
+      expect(eurSection.querySelector(".group-heading").textContent).toContain("2 mostradas");
+      const newCard = eurSection.querySelectorAll(".card")[1];
+      expect(document.activeElement).toBe(newCard.querySelector("h3 a"));
+      expect(document.querySelector("#more").hidden).toBe(true);
+    },
+  ));
+
+  it("still re-renders the whole catalogue on a new filter query", () => withShell(
+    () => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue([pagedItem("c1", "EURUSD", "Estrategia uno")], 1)))),
+    async (document, window) => {
+      await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+      const firstCard = document.querySelector("#cards .card");
+      document.querySelector("#filters").dispatchEvent(new window.Event("submit", { cancelable: true }));
+      await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBe(firstCard));
+      expect(document.querySelectorAll("#cards .card")).toHaveLength(1);
+    },
+  ));
+
+  it("offers Limpiar filtros in the empty state and reloads like the reset button", () => {
+    const urls = [];
+    return withShell(
+      () => vi.fn((url) => { urls.push(String(url)); return Promise.resolve(jsonResponse(EMPTY_CATALOGUE)); }),
+      async (document, window) => {
+        window.history.pushState(null, "", "/reports/final-results.html?search=ema");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector("#cards .catalogue-empty")).not.toBeNull());
+        expect(urls[urls.length - 1]).toContain("search=ema");
+        const button = [...document.querySelectorAll("#cards button")].find((node) => node.textContent === "Limpiar filtros");
+        expect(button).not.toBeUndefined();
+        expect(button.type).toBe("button");
+        document.querySelector("#filters").elements.search.value = "ema";
+        button.click();
+        await vi.waitFor(() => expect(urls[urls.length - 1]).not.toContain("search="));
+        expect(document.querySelector("#filters").elements.search.value).toBe("");
+        expect(window.location.search).toBe("");
+      },
+    );
+  });
+
+  it("names each catalogue card by its visible title through aria-labelledby", () => withShell(
+    () => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue([pagedItem("c1", "EURUSD", "Estrategia uno"), pagedItem("c2", "EURUSD", "Estrategia dos")], 2)))),
+    async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(2));
+      const ids = new Set();
+      document.querySelectorAll("#cards .card").forEach((card) => {
+        expect(card.hasAttribute("aria-label")).toBe(false);
+        const heading = document.getElementById(card.getAttribute("aria-labelledby"));
+        expect(heading).toBe(card.querySelector("h3"));
+        expect(heading.textContent).toMatch(/Estrategia/);
+        ids.add(heading.id);
+      });
+      expect(ids.size).toBe(2);
+    },
+  ));
+
   it("keeps a detail-to-detail wait visible and hands the surface to the newest route", () => {
     const detailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
     const releases = [];

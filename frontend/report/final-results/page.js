@@ -959,6 +959,25 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     if (main && catalogue && status.parentElement !== main) main.insertBefore(status, catalogue);
     status.textContent = text;
   }
+  // One "Reintentar" control beside the live region: it re-issues exactly the request
+  // that failed (catalogue page or detail) and disappears as soon as a new load starts.
+  function showRetry(action) {
+    const status = byId("status");
+    let button = byId("retry");
+    if (!button) {
+      button = document.createElement("button");
+      button.id = "retry";
+      button.type = "button";
+      button.textContent = "Reintentar";
+      status.after(button);
+    }
+    button.hidden = false;
+    button.onclick = () => { hideRetry(); action(); };
+  }
+  function hideRetry() {
+    const button = byId("retry");
+    if (button) button.hidden = true;
+  }
   function setBusy(regionId, busy) {
     const region = byId(regionId);
     if (busy) region.setAttribute("aria-busy", "true");
@@ -1004,14 +1023,22 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<span class="badge ${escape(verdict)}">${verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"}</span>`;
   }
 
+  // Stable, unique heading ids so each card is named by its visible title.
+  const cardHeadingIds = new Map();
+  function cardHeadingId(item) {
+    const key = item.result_key || item.candidate_id;
+    if (!cardHeadingIds.has(key)) cardHeadingIds.set(key, `card-title-${cardHeadingIds.size + 1}`);
+    return cardHeadingIds.get(key);
+  }
+
   function card(item) {
     const metrics = item.metrics || {};
     const runDate = item.completed_at_utc || item.recorded_at_utc || item.final_oos_recorded_at_utc;
     const title = strategyTitle(item);
     const detailHref = `?${new URLSearchParams({ ...Object.fromEntries(state.query), source: item.source?.id || "operational", candidate: item.candidate_id })}`;
-    return `<article class="card" aria-label="Informe de ${escape(item.strategy_id)}">
+    return `<article class="card" aria-labelledby="${cardHeadingId(item)}">
       <div class="card-identity"><div class="card-top"><span class="kicker">${escape(sourceLabel(item.source))} · ${escape(item.symbol)} / ${escape(item.timeframe)}</span></div>
-      <h3><a href="${escape(detailHref)}">${escape(title)}</a></h3>
+      <h3 id="${cardHeadingId(item)}"><a href="${escape(detailHref)}">${escape(title)}</a></h3>
       <p class="card-sub">${escape(`${item.symbol} · ${item.timeframe}`)} · Evaluada ${escape(humanDate(runDate))}</p></div>
       <div class="card-verdict">${badge(item.verdict)}</div>
       <div class="card-middle"><div><span class="metric-label">Beneficio neto · OOS final</span><p class="metric">${money(metrics.total_net_profit, runCurrency(item))}</p></div>
@@ -1022,23 +1049,60 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     </article>`;
   }
 
-  function renderCards() {
-    const host = byId("cards");
+  function groupItems(items) {
     const grouped = new Map();
-    state.items.forEach((item) => {
+    items.forEach((item) => {
       const key = `${assetName(item.symbol)} · ${item.symbol}`;
       grouped.set(key, [...(grouped.get(key) || []), item]);
     });
-    host.innerHTML = grouped.size
-      ? `<div class="catalogue-columns" aria-hidden="true"><span>Estrategia</span><span>Veredicto</span><span>Neto · OOS</span><span>Retorno/DD · DD asociado · Recuento MT5</span><span>Informe</span></div>${[...grouped].map(([key, items]) => `<section class="group"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span>${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("")}`
-      : '<p class="catalogue-empty">No hay estrategias para estos filtros.</p>';
+    return grouped;
+  }
+
+  function settleCatalogueView() {
     setBusy("cards", false);
     // The catalogue's own count belongs to the catalogue route: while a detail route
     // is the requested one, a late catalogue settle must not overwrite its state.
     if (catalogueIsRequested()) announce(catalogueStatusText());
     byId("more").hidden = state.items.length >= state.total;
+  }
+
+  function renderCards() {
+    const host = byId("cards");
+    const grouped = groupItems(state.items);
+    host.innerHTML = grouped.size
+      ? `<div class="catalogue-columns" aria-hidden="true"><span>Estrategia</span><span>Veredicto</span><span>Neto · OOS</span><span>Retorno/DD · DD asociado · Recuento MT5</span><span>Informe</span></div>${[...grouped].map(([key, items]) => `<section class="group" data-group="${escape(key)}"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span class="group-count">${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("")}`
+      : '<p class="catalogue-empty">No hay estrategias para estos filtros. <button type="button" id="clear-filters">Limpiar filtros</button></p>';
+    const clear = host.querySelector("#clear-filters");
+    if (clear) clear.onclick = () => byId("filters").reset();
+    settleCatalogueView();
     renderCatalogueCharts(host, state.items);
     bindCardNavigation(host);
+  }
+
+  // "Cargar más": only the new items are added. Cards, charts and listeners already on
+  // screen stay the same DOM nodes; a group that exists gets the new cards merged in.
+  function appendCards(newItems) {
+    const host = byId("cards");
+    if (!host.querySelector(".group")) { renderCards(); return; }
+    const added = [];
+    groupItems(newItems).forEach((items, key) => {
+      let section = [...host.querySelectorAll(".group")].find((node) => node.dataset.group === key);
+      if (!section) {
+        section = document.createElement("section");
+        section.className = "group";
+        section.dataset.group = key;
+        section.innerHTML = `<div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span class="group-count"></span></div><div class="cards"></div>`;
+        host.append(section);
+      }
+      const before = new Set(section.querySelectorAll(".card"));
+      section.querySelector(".cards").insertAdjacentHTML("beforeend", items.map(card).join(""));
+      section.querySelectorAll(".card").forEach((node) => { if (!before.has(node)) added.push(node); });
+      section.querySelector(".group-count").textContent = `${section.querySelectorAll(".card").length} mostradas`;
+    });
+    settleCatalogueView();
+    added.forEach((node) => { renderCatalogueCharts(node, newItems); bindCardNavigation(node); });
+    // The button that was pressed may have just hidden; focus moves to the first new card.
+    added[0]?.querySelector("h3 a")?.focus({ preventScroll: true });
   }
 
   function loadCatalogue(append = false) {
@@ -1050,18 +1114,21 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     query.set("limit", pageSize);
     query.set("offset", append ? state.items.length : 0);
     const generation = (catalogueGeneration += 1);
+    hideRetry();
     setBusy("cards", true); announce(WAITING_CATALOGUE);
     return api(null, query).then((catalogue) => {
       if (generation !== catalogueGeneration || !catalogueIsRequested()) return;
+      const previousCount = state.items.length;
       state.items = append ? mergePage(state.items, catalogue.items) : catalogue.items;
       state.total = catalogue.total;
       counters(catalogue);
       restoreForm(catalogue.groups);
-      renderCards();
+      if (append && previousCount) appendCards(state.items.slice(previousCount)); else renderCards();
     }).catch(() => {
       if (generation !== catalogueGeneration || !catalogueIsRequested()) return;
       setBusy("cards", false);
       announce("No fue posible cargar el catálogo; la evidencia permanece sin mostrar.");
+      showRetry(() => loadCatalogue(append));
     });
   }
 
@@ -1406,6 +1473,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     // detail generation is captured once and used by that route's own handlers.
     catalogueGeneration += 1;
     const generation = (detailGeneration += 1);
+    hideRetry();
     if (!candidateId) {
       requestedRoute = { view: "catalogue", detailRoute: null };
       state.visibleDetailRoute = null;
@@ -1432,7 +1500,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");
-    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
+    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
   }
 
   byId("filters").addEventListener("submit", (event) => { event.preventDefault(); state.query = catalogueQuery(new FormData(event.currentTarget)); state.items = []; updateUrl(); showRoute(); });

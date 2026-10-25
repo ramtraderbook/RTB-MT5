@@ -639,3 +639,7 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
   .chart-stack .drawdown-panel .result-chart { height: 132px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Catalogue retry and empty-state actions. */
+#retry, .catalogue-empty button { margin: 6px 0 10px; }
+.catalogue-empty button { margin: 12px 0 0; display: block; margin-inline: auto; }
