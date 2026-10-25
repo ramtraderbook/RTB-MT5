@@ -105,7 +105,9 @@ function optimization(row, currency) {
     // Roving tabindex: one tab stop per grid (the selected cell, else the first rendered one).
     const scoredValues = indexed.filter((item) => item.state === "scored").map((item) => item.score);
     const scoreLow = minOf(scoredValues), scoreHigh = maxOf(scoredValues);
-    const magnitudeStyle = (item) => item.state === "scored" ? ` style="--magnitude:${scoreHigh === scoreLow ? 1 : Number(((item.score - scoreLow) / (scoreHigh - scoreLow)).toFixed(2))}"` : "";
+    // Data, not a style attribute: the page CSP (style-src 'self') drops inline styles;
+    // bindHeatmapNavigation() applies it through CSSOM.
+    const magnitudeStyle = (item) => item.state === "scored" ? ` data-magnitude="${scoreHigh === scoreLow ? 1 : Number(((item.score - scoreLow) / (scoreHigh - scoreLow)).toFixed(2))}"` : "";
     const hasSelected = indexed.some((item) => item.selected);
     let tabStopTaken = hasSelected;
     const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`; };
@@ -402,6 +404,8 @@ export function strategyPresentation(payload) {
 // Roving-tabindex keyboard model for the optimization heatmap; binding twice is a no-op.
 export function bindHeatmapNavigation(root) {
   root.querySelectorAll(".optimization-heatmap").forEach((table) => {
+    // CSSOM is not blocked by the CSP that drops inline style attributes.
+    table.querySelectorAll(".heatmap-cell[data-magnitude]").forEach((cell) => cell.style.setProperty("--magnitude", cell.dataset.magnitude));
     if (table.dataset.keyboardBound === "true") return;
     table.dataset.keyboardBound = "true";
     const makeStop = (target) => {

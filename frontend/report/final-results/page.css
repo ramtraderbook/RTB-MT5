@@ -250,8 +250,9 @@ main.wrap { padding-bottom: 64px; }
 .optimization-heatmap thead th:first-child { max-width: 85px; font-size: 10px; }
 .heatmap-cell { padding: 8px 5px; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; min-width: 49px; }
 .heatmap-cell[data-state="scored"] { border-color: var(--score); background: var(--scored-ground); }
-/* Single-hue sequential tint: 8%..28% of one hue by normalized score (--magnitude 0..1). */
-.heatmap-cell[data-state="scored"][style*="--magnitude"] { background: color-mix(in srgb, var(--scored-hue) calc(8% + var(--magnitude) * 20%), var(--paper)); }
+/* Single-hue sequential tint: 8%..28% of one hue by normalized score (--magnitude 0..1,
+   set through CSSOM). Without it the .25 fallback is the plain 13% scored ground. */
+.heatmap-cell[data-state="scored"] { background: color-mix(in srgb, var(--scored-hue) calc(8% + var(--magnitude, .25) * 20%), var(--paper)); }
 .heatmap-cell[data-state="excluded"] { background: var(--negative-ground); color: var(--warning); }
 .heatmap-cell[data-selected="true"] { outline: 2px solid var(--selected); outline-offset: 1px; }
 .heatmap-cell strong { display: block; font-size: 13px; font-weight: 600; }

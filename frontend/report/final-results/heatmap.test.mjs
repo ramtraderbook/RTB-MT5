@@ -81,6 +81,7 @@ describe("optimization heatmap accessibility and magnitude", () => {
   });
   it("tints scored cells by normalized score and leaves other cells untouched", () => {
     const host = mount([1, 2, 3, 1.5, 2, null]);
+    bindHeatmapNavigation(host);
     const magnitude = (i) => host.querySelector(`[data-grid-cell="${i}"]`).style.getPropertyValue("--magnitude");
     expect(magnitude(0)).toBe("0");
     expect(magnitude(2)).toBe("1");
@@ -90,7 +91,25 @@ describe("optimization heatmap accessibility and magnitude", () => {
   });
   it("uses full magnitude when every scored cell is equal", () => {
     const host = mount([2, 2, 2, 2, 2, 2]);
+    bindHeatmapNavigation(host);
     expect(host.querySelector('[data-grid-cell="0"]').style.getPropertyValue("--magnitude")).toBe("1");
+  });
+});
+
+describe("optimization heatmap under the final-results CSP", () => {
+  // backend/src/rtb/api/routes/reports.py serves final-results.html with style-src 'self'
+  // and no 'unsafe-inline': inline style attributes are dropped, so markup must carry none.
+  it("emits no inline style attribute and carries the magnitude as data", () => {
+    const html = journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [pass([1, 2, 3, 1.5, 2, null])] }]);
+    expect(html).not.toMatch(/\sstyle=/);
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    expect(host.querySelector('[data-grid-cell="1"]').dataset.magnitude).toBe("0.5");
+    expect(host.querySelector('[data-grid-cell="5"]').dataset.magnitude).toBeUndefined();
+  });
+  it("falls back to the plain scored ground when the binder never runs", () => {
+    expect(css).toMatch(/\.heatmap-cell\[data-state="scored"\]\s*\{[^}]*var\(--magnitude, \.25\)/);
+    expect(css).not.toContain('[style*="--magnitude"]');
   });
 });
 
