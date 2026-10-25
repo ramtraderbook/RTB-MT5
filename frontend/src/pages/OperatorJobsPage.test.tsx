@@ -471,4 +471,59 @@ describe("OperatorJobsPage", () => {
     expect(screen.getByText("No operator jobs recorded.")).toBeInTheDocument();
     expect(listOperatorJobs).toHaveBeenCalledTimes(2);
   });
+
+  it("summarizes outcomes as one tile list in the recorded order", async () => {
+    vi.mocked(listOperatorJobs).mockResolvedValue(ok([running], null, summary));
+    renderPage();
+
+    const region = await screen.findByRole("region", { name: "Outcome summary" });
+    const tiles = within(region).getAllByRole("listitem");
+    expect(tiles.map((tile) => tile.textContent)).toEqual([
+      "Execution jobs: 7",
+      "Verified database-local OOS evaluations: 2",
+      "OOS passed: 1 (50%)",
+      "OOS failed: 1 (50%)",
+      "Unknown jobs: 5",
+      "Distinct candidates: 3",
+      "Structural family fingerprints: 2; advisory only, not independent economic strategies.",
+    ]);
+    for (const tile of tiles) {
+      expect(tile).toHaveClass("jobs-kpi");
+      expect(tile.children).toHaveLength(0);
+    }
+  });
+
+  it("identifies each row by its job id and links the candidate without breaking its id", async () => {
+    vi.mocked(listOperatorJobs).mockResolvedValue(ok([running, { ...running, job_id: "job-orphan", candidate_public_id: null }]));
+    renderPage();
+
+    const results = await screen.findByRole("region", { name: "Operator job results" });
+    expect(results).toHaveAttribute("tabindex", "0");
+    expect(within(results).getAllByRole("columnheader")[0]).toHaveTextContent("Job ID");
+    const header = within(results).getByRole("rowheader", { name: "job-running" });
+    expect(header.querySelector("code")).toHaveTextContent("job-running");
+    const link = within(results).getByRole("link", { name: "candidate-1" });
+    expect(link).toHaveAttribute("href", "/candidates/candidate-1");
+    expect(link).toHaveClass("jobs-candidate");
+    const orphan = within(results).getByRole("rowheader", { name: "job-orphan" }).closest("tr")!;
+    const unknown = within(orphan).getByText("Unknown", { selector: ".jobs-absent" });
+    expect(unknown.closest("a, code")).toBeNull();
+  });
+
+  it("styles the page, its empty state and its retryable error locally", async () => {
+    vi.mocked(listOperatorJobs)
+      .mockResolvedValueOnce({ kind: "backendError", status: 0, message: "Network error" })
+      .mockResolvedValueOnce(ok([]));
+    const { container } = renderPage();
+
+    expect(container.querySelector(".page-stack")).toHaveClass("operator-jobs");
+    expect(screen.getByText("State").closest(".jobs-toolbar")).not.toBeNull();
+    await flushInitialLoad();
+    expect(screen.getByRole("alert")).toHaveClass("jobs-alert");
+    fireEvent.click(screen.getByRole("button", { name: "Retry request" }));
+    await flushInitialLoad();
+    const empty = screen.getByText("No operator jobs recorded.");
+    expect(empty).toHaveClass("jobs-empty");
+    expect(empty).toHaveAttribute("role", "status");
+  });
 });

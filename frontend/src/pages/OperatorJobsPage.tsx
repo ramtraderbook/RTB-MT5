@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import type { ApiResult } from "../api/client";
 import {
   listOperatorJobs,
@@ -11,6 +12,7 @@ import {
 } from "../api/workflow";
 import { EmptyState } from "../components/EmptyState";
 import { ErrorMessage } from "../components/ErrorMessage";
+import "../styles/operator-jobs.css";
 
 const POLL_INTERVAL_MS = 5_000;
 const ACTIVE_STATES = new Set<OperatorJobState>(["queued", "running"]);
@@ -187,17 +189,17 @@ export function OperatorJobsPage() {
   }
 
   return (
-    <div className="page-stack">
-      <header>
+    <div className="page-stack operator-jobs">
+      <header className="jobs-heading">
         <p className="eyebrow">Operations</p>
         <h2>Operator jobs</h2>
-        <p>
+        <p className="jobs-intro">
           Read-only progress from the job list. Recent progress distinguishes active work from a
           stalled process without reconciling or mutating job state.
         </p>
       </header>
 
-      <div className="monitor-toolbar">
+      <div className="monitor-toolbar jobs-toolbar">
         <label>
           State
           <select value={stateFilter} onChange={(event) => setStateFilter(event.target.value as OperatorJobState | "")}>
@@ -230,25 +232,29 @@ export function OperatorJobsPage() {
       </div>
 
       {summary ? (
-        <section aria-label="Outcome summary">
-          <p>Execution jobs: {summary.execution_jobs_total}</p>
-          <p>Verified database-local OOS evaluations: {summary.verified_evaluations_total}</p>
-          <p>OOS passed: {summary.oos_passed} ({rate(summary.oos_pass_percent)})</p>
-          <p>OOS failed: {summary.oos_failed} ({rate(summary.oos_failed_percent)})</p>
-          <p>Unknown jobs: {summary.unknown_jobs}</p>
-          <p>Distinct candidates: {summary.distinct_candidates}</p>
-          <p>Structural family fingerprints: {summary.distinct_families}; advisory only, not independent economic strategies.</p>
+        <section className="jobs-summary" aria-label="Outcome summary">
+          {/* Each tile keeps its whole sentence as one text node: no split term/value. */}
+          <ul className="jobs-kpis">
+            <li className="jobs-kpi">Execution jobs: {summary.execution_jobs_total}</li>
+            <li className="jobs-kpi">Verified database-local OOS evaluations: {summary.verified_evaluations_total}</li>
+            <li className="jobs-kpi">OOS passed: {summary.oos_passed} ({rate(summary.oos_pass_percent)})</li>
+            <li className="jobs-kpi">OOS failed: {summary.oos_failed} ({rate(summary.oos_failed_percent)})</li>
+            <li className="jobs-kpi">Unknown jobs: {summary.unknown_jobs}</li>
+            <li className="jobs-kpi">Distinct candidates: {summary.distinct_candidates}</li>
+            <li className="jobs-kpi jobs-kpi-wide">Structural family fingerprints: {summary.distinct_families}; advisory only, not independent economic strategies.</li>
+          </ul>
         </section>
-      ) : jobs !== null && <p>Outcome summary unavailable from this server.</p>}
+      ) : jobs !== null && <p className="jobs-note">Outcome summary unavailable from this server.</p>}
 
-      {error && <ErrorMessage result={error} onRetry={() => setReload((value) => value + 1)} />}
-      {jobs !== null && jobs.length === 0 && <EmptyState message="No operator jobs recorded." />}
+      {error && <ErrorMessage result={error} onRetry={() => setReload((value) => value + 1)} className="jobs-alert" />}
+      {jobs !== null && jobs.length === 0 && <EmptyState message="No operator jobs recorded." className="jobs-empty" announce />}
       {jobs !== null && jobs.length > 0 && (
-        <div className="job-table-wrap" tabIndex={0} aria-label="Operator job results">
-          <table className="job-table">
+        <div className="job-table-wrap jobs-table-wrap" role="region" tabIndex={0} aria-label="Operator job results">
+          <table className="job-table jobs-table">
             <caption>Latest operator jobs and their recorded outcomes</caption>
             <thead>
               <tr>
+                <th scope="col">Job ID</th>
                 <th scope="col">Execution status</th>
                 <th scope="col">Execution outcome</th>
                 <th scope="col">OOS result</th>
@@ -266,6 +272,7 @@ export function OperatorJobsPage() {
             <tbody>
               {jobs.map((job) => (
                 <tr key={job.job_id}>
+                  <th scope="row"><code className="jobs-id">{job.job_id}</code></th>
                   <td><span className="status-badge">{label(job.state)}</span></td>
                   <td>{job.execution_outcome ? label(job.execution_outcome) : "Unknown"}</td>
                   <td>{researchOutcome(job)}</td>
@@ -275,7 +282,11 @@ export function OperatorJobsPage() {
                       : <time dateTime={job.recorded_at_utc}>{elapsedSince(job.recorded_at_utc)}</time>}
                   </td>
                   <td>{label(job.kind)}</td>
-                  <td><code>{job.candidate_public_id ?? "Unknown"}</code></td>
+                  <td>
+                    {job.candidate_public_id === null
+                      ? <span className="jobs-absent">Unknown</span>
+                      : <Link className="jobs-candidate" to={`/candidates/${encodeURIComponent(job.candidate_public_id)}`}><code>{job.candidate_public_id}</code></Link>}
+                  </td>
                   <td>{job.research_stage ? `${label(job.research_stage)}: ${job.research_reason ?? "Not recorded"}` : "Not recorded"}</td>
                   <td>{job.family_fingerprint ?? "Unknown"}</td>
                   <td>{job.evaluation_identity ? `OOS evaluation #${job.evaluation_identity.id}` : "Not recorded"}</td>
@@ -288,7 +299,7 @@ export function OperatorJobsPage() {
           </table>
         </div>
       )}
-      {nextCursor !== null && <button type="button" onClick={() => void loadMore()} disabled={isLoadingMore}>Load more</button>}
+      {nextCursor !== null && <button type="button" className="jobs-more" onClick={() => void loadMore()} disabled={isLoadingMore}>Load more</button>}
     </div>
   );
 }
