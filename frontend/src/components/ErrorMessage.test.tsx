@@ -33,6 +33,20 @@ describe("ErrorMessage", () => {
     expect(screen.getByRole("button", { name: "Reload page" })).toBeInTheDocument();
   });
 
+  it("omits the page reload when the caller keeps its own refresh control", () => {
+    render(
+      <ErrorMessage
+        result={{ kind: "backendError", status: 0, message: "Network error" }}
+        offerReload={false}
+        className="custom-alert"
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The backend could not be reached");
+    expect(screen.getByRole("alert")).toHaveClass("custom-alert");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("invokes an operation-specific retry when one is supplied", async () => {
     const onRetry = vi.fn();
     const user = userEvent.setup();

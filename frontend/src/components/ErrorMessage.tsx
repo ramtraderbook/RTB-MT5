@@ -8,16 +8,21 @@ type ErrorResult<T> = Exclude<ApiResult<T>, { kind: "ok" }>;
 export function ErrorMessage<T>({
   result,
   onRetry,
+  offerReload = true,
+  className,
 }: {
   result: ErrorResult<T>;
   onRetry?: () => void;
+  /** False when the page keeps its own refresh control and typed input. */
+  offerReload?: boolean;
+  className?: string;
 }) {
   switch (result.kind) {
     case "notFound":
-      return <p role="alert">Not found: {result.detail}</p>;
+      return <p role="alert" className={className}>Not found: {result.detail}</p>;
     case "validationError":
       return (
-        <div role="alert">
+        <div role="alert" className={className}>
           <p>Validation error</p>
           <ul>
             {result.fieldErrors.map((fieldError, index) => (
@@ -32,18 +37,18 @@ export function ErrorMessage<T>({
       const operationRetryAllowed =
         onRetry !== undefined && (result.status === 0 || result.status >= 500);
       return (
-        <div role="alert">
+        <div role="alert" className={className}>
           <p>{result.message}</p>
           <p>
             {result.message === "Network error"
               ? "The backend could not be reached. Check that it is running and try again."
               : "The backend could not complete this request. No successful result was recorded."}
           </p>
-          {onRetry === undefined ? (
+          {onRetry === undefined ? (offerReload ? (
             <button type="button" onClick={() => window.location.reload()}>
               Reload page
             </button>
-          ) : operationRetryAllowed ? (
+          ) : null) : operationRetryAllowed ? (
             <button type="button" onClick={onRetry}>
               Retry request
             </button>
