@@ -1,2 +1,93 @@
-/* Campaign detail: page-local tokens (filled in the next commit). */
-.campaign-detail { min-width: 0; }
+/* Campaign detail: page-local tokens copied from the /strategies idiom; tables scroll inside their regions, never the document. */
+.campaign-detail {
+  --campaign-bg: #171b20;
+  --campaign-panel: #20262c;
+  --campaign-line: #3c474f;
+  --campaign-text: #edf1f2;
+  --campaign-muted: #b3bec4;
+  --campaign-accent: #83ded0;
+  --campaign-amber: #efc781;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(1rem, 3vw, 2rem);
+  color: var(--campaign-text);
+  background: var(--campaign-bg);
+  border: 1px solid var(--campaign-line);
+  border-radius: .25rem;
+  overflow-wrap: anywhere;
+  color-scheme: dark;
+}
+.campaign-detail section, .campaign-detail header, .campaign-detail div,
+.campaign-detail details, .campaign-detail li { min-width: 0; }
+.campaign-detail p, .campaign-detail h2, .campaign-detail h3 { margin: 0; }
+.campaign-detail a { color: var(--campaign-accent); text-underline-offset: .2em; }
+.campaign-detail a:hover { color: #bcf3e9; }
+.campaign-detail a:focus-visible, .campaign-detail summary:focus-visible, .campaign-detail button:focus-visible,
+.campaign-detail select:focus-visible, .campaign-detail input:focus-visible, .campaign-detail [role="region"]:focus-visible {
+  outline: 2px solid var(--campaign-amber); outline-offset: 3px;
+}
+.campaign-detail code, .campaign-detail pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8rem; }
+
+.campaign-detail .campaign-heading { display: grid; gap: .6rem; }
+.campaign-detail .eyebrow { color: var(--campaign-accent); font-size: .7rem; letter-spacing: .12em; }
+.campaign-detail h2 { font-size: clamp(1.3rem, 3.5vw, 2rem); line-height: 1.25; letter-spacing: -.02em; }
+.campaign-detail h2 code { font-size: inherit; }
+.campaign-detail h3 { font-size: 1rem; }
+
+.campaign-detail .campaign-record, .campaign-detail .campaign-checklist, .campaign-detail .campaign-actions {
+  display: grid; gap: .75rem; padding: 1rem; background: var(--campaign-panel);
+  border: 1px solid var(--campaign-line); border-radius: .2rem;
+}
+.campaign-detail .campaign-record table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.campaign-detail .campaign-record th, .campaign-detail .campaign-record td {
+  padding: .45rem .6rem; border-top: 1px solid var(--campaign-line); text-align: left; vertical-align: top;
+}
+.campaign-detail .campaign-record th { width: 14rem; color: var(--campaign-muted); font-weight: 500; }
+.campaign-detail .campaign-record tr:first-child > * { border-top: 0; }
+.campaign-detail summary { width: fit-content; max-width: 100%; padding: .25rem 0; color: var(--campaign-muted); cursor: pointer; }
+.campaign-detail summary:hover { color: var(--campaign-text); }
+
+/* Declared JSON and the MCP brief: scroll or wrap inside the box. */
+.campaign-detail .campaign-json { max-width: 100%; overflow-x: auto; }
+.campaign-detail .campaign-json pre {
+  margin: .4rem 0 0; padding: .75rem; white-space: pre-wrap; word-break: break-word;
+  color: var(--campaign-text); background: var(--campaign-bg); border: 1px solid var(--campaign-line); border-radius: .2rem;
+}
+
+.campaign-detail button {
+  color: #10201d; background: var(--campaign-accent); border-color: var(--campaign-accent);
+}
+.campaign-detail button:disabled { opacity: .55; }
+.campaign-detail label { display: grid; gap: .35rem; color: var(--campaign-text); font-size: .85rem; font-weight: 600; }
+.campaign-detail select, .campaign-detail input {
+  min-width: 0; max-width: 100%; color: var(--campaign-text); background: var(--campaign-bg); border-color: var(--campaign-line);
+}
+.campaign-detail .campaign-note { color: var(--campaign-accent); font-size: .85rem; }
+.campaign-detail .campaign-alert {
+  display: grid; gap: .35rem; padding: .75rem 1rem; border-left: 3px solid var(--campaign-amber);
+  background: #302a20; color: #f5d9a8; font-size: .85rem;
+}
+.campaign-detail .campaign-alert button { color: #10201d; background: var(--campaign-amber); border-color: var(--campaign-amber); }
+
+/* Comparison (shared component, restyled locally). */
+.campaign-detail .campaign-comparison { display: grid; gap: .75rem; }
+.campaign-detail .comparison-toolbar { background: var(--campaign-panel); border-color: var(--campaign-line); border-radius: .2rem; }
+.campaign-detail .comparison-toolbar label { min-width: 0; flex-basis: 14rem; }
+.campaign-detail .comparison-table-wrap {
+  max-width: 100%; background: var(--campaign-panel); border-color: var(--campaign-line); border-radius: .2rem; box-shadow: none;
+}
+.campaign-detail .comparison-table { font-size: .82rem; overflow-wrap: normal; }
+.campaign-detail .comparison-table caption { color: var(--campaign-text); font-size: .85rem; }
+.campaign-detail .comparison-table th, .campaign-detail .comparison-table td { border-top-color: var(--campaign-line); }
+.campaign-detail .comparison-table thead th { color: var(--campaign-muted); font-size: .72rem; }
+.campaign-detail .comparison-table tbody th { font-weight: 400; overflow-wrap: normal; }
+.campaign-detail .comparison-table tbody th a { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; white-space: nowrap; }
+.campaign-detail .comparison-table td { overflow-wrap: normal; }
+.campaign-detail .comparison-table td small, .campaign-detail .comparison-catalogue-status { color: var(--campaign-muted); }
+.campaign-detail .comparison-table .campaign-reason { min-width: 18rem; }
+
+@media (max-width: 600px) {
+  .campaign-detail .campaign-record th { width: auto; }
+  .campaign-detail .campaign-record tr { display: grid; }
+  .campaign-detail .campaign-record td { border-top: 0; padding-top: 0; }
+}
