@@ -72,7 +72,7 @@
 /* Comparison (shared component, restyled locally). */
 .campaign-detail .campaign-comparison { display: grid; gap: .75rem; }
 .campaign-detail .comparison-toolbar { background: var(--campaign-panel); border-color: var(--campaign-line); border-radius: .2rem; }
-.campaign-detail .comparison-toolbar label { min-width: 0; flex-basis: 14rem; }
+.campaign-detail .comparison-toolbar label { min-width: 0; }
 .campaign-detail .comparison-table-wrap {
   max-width: 100%; background: var(--campaign-panel); border-color: var(--campaign-line); border-radius: .2rem; box-shadow: none;
 }
@@ -85,6 +85,9 @@
 .campaign-detail .comparison-table td { overflow-wrap: normal; }
 .campaign-detail .comparison-table td small, .campaign-detail .comparison-catalogue-status { color: var(--campaign-muted); }
 .campaign-detail .comparison-table .campaign-reason { min-width: 18rem; }
+/* Reports are the last column: one link per line, wide enough not to stack words. */
+.campaign-detail .comparison-table td:last-child { min-width: 24rem; }
+.campaign-detail .comparison-table td:last-child a { display: block; padding: .1rem 0; }
 
 @media (max-width: 600px) {
   .campaign-detail .campaign-record th { width: auto; }
