@@ -7,7 +7,7 @@ import { JsonBlock } from "./JsonBlock";
 export function KeyValueTable<T extends object>({ data }: { data: T }) {
   const entries = Object.entries(data);
   return (
-    <table>
+    <table className="key-value-table">
       <tbody>
         {entries.map(([key, value]) => (
           <tr key={key}>

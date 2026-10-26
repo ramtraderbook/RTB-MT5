@@ -101,4 +101,11 @@ describe("MonteCarloDrawdownChart", () => {
     expect(screen.getByText(/mixed units and cannot share one truthful scale/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
+
+  it("draws projection and observed markers with themed classes, not inline colors", () => {
+    const { container } = render(<MonteCarloDrawdownChart stage={stage("passed", [...currentMetrics, metric("monte_carlo_results.real_max_drawdown", 25)])} />);
+    expect(container.querySelectorAll("line.monte-carlo-drawdown-projection").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("line.monte-carlo-drawdown-observed")).toHaveLength(1);
+    expect(container.querySelector("[stroke^=\"#\"]")).toBeNull();
+  });
 });

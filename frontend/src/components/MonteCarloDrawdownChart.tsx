@@ -102,7 +102,7 @@ export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
           const labelY = index % 2 === 0 ? 48 : 34;
           return (
             <g key={group.map((point) => point.percentile).join("-")}>
-              <line x1={markerX} x2={markerX} y1="64" y2="84" stroke="#2563eb" strokeWidth="3" />
+              <line className="monte-carlo-drawdown-projection" x1={markerX} x2={markerX} y1="64" y2="84" strokeWidth="3" />
               <text x={markerX} y={labelY} textAnchor={labelAnchor(markerX)}>{group.map((point) => `p${point.percentile}`).join(" / ")}</text>
               <text x={markerX} y="104" textAnchor={labelAnchor(markerX)}>{[...new Set(group.map((point) => point.value))].join(" / ")}</text>
             </g>
@@ -110,7 +110,7 @@ export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
         })}
         {observed !== null && (
           <g>
-            <line x1={x(observed)} x2={x(observed)} y1="56" y2="92" stroke="#b45309" strokeWidth="3" />
+            <line className="monte-carlo-drawdown-observed" x1={x(observed)} x2={x(observed)} y1="56" y2="92" strokeWidth="3" />
             <text x={x(observed)} y="124" textAnchor={labelAnchor(x(observed))}>Observed {observed}</text>
           </g>
         )}

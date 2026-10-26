@@ -14,4 +14,9 @@ describe("KeyValueTable", () => {
     expect(screen.getByText("1")).toBeInTheDocument();
     expect(screen.getByText(/"sharpe": 1.1/)).toBeInTheDocument();
   });
+
+  it("marks its table for the shared key-value styling", () => {
+    const { container } = render(<KeyValueTable data={{ id: 1 }} />);
+    expect(container.querySelector("table")).toHaveClass("key-value-table");
+  });
 });
