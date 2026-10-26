@@ -187,7 +187,7 @@ describe("run chart composition through the injected factory", () => {
     const { localization, timeScale } = fake.charts[0].options;
     expect(localization.priceFormatter(1234.5)).toBe("1234,5");
     expect(localization.timeFormatter(2)).toBe("02/01/2024 · 2024-01-02T00:00:00Z reloj no documentado");
-    expect(timeScale.tickMarkFormatter(2)).toBe("02/01/2024");
+    expect(timeScale.tickMarkFormatter(2)).toBe("02/01/2024 00:00");
     expect(timeScale.tickMarkFormatter(99)).toBe("");
   }));
 
@@ -198,7 +198,7 @@ describe("run chart composition through the injected factory", () => {
     renderRunChart(host, sampleRun("IS"), { dateFormatter, clockLabel: "UTC" });
     const { localization, timeScale } = fake.charts[0].options;
     seen.length = 0; // The summary text also formats dates; only the axis callbacks are under test.
-    expect(timeScale.tickMarkFormatter(1)).toBe("fecha(2024-01-01)");
+    expect(timeScale.tickMarkFormatter(1)).toBe("fecha(2024-01-01) 00:00");
     expect(localization.timeFormatter(2)).toBe("fecha(2024-01-02) · 2024-01-02T00:00:00Z UTC");
     expect(seen).toEqual(["2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"]);
   }));
@@ -328,9 +328,33 @@ describe("page constraints measured in a real browser", () => {
 });
 
 describe("axis legibility measured in a real browser", () => {
-  it("reserves room for the longest date label so ticks do not overlap", () => withFake((document, window, fake) => {
+  it("reserves room for the longest date and time label so ticks are not truncated", () => withFake((document, window, fake) => {
     renderRunChart(document.getElementById("host"), sampleRun("IS"));
-    expect(fake.charts[0].options.timeScale.tickMarkMaxCharacterLength).toBeGreaterThanOrEqual(11);
+    const { timeScale } = fake.charts[0].options;
+    expect(timeScale.tickMarkMaxCharacterLength).toBeGreaterThanOrEqual(timeScale.tickMarkFormatter(1).length);
+    expect(timeScale.tickMarkMaxCharacterLength).toBeGreaterThanOrEqual("30/06/2025 23:59".length);
+  }));
+
+  it("labels ticks with the sample's own date and HH:MM for a UTC clock and for the reported calendar", () => withFake((document, window, fake) => {
+    const run = (samples) => ({ label: "IS", capital: { initial: 100 }, balance: { available: true, samples } });
+    const utc = document.getElementById("host");
+    renderRunChart(utc, run([
+      { time_utc: "2024-03-05T13:45:30Z", balance: 100, drawdown: 0 },
+      { time_utc: "2024-03-05T23:59:59.900Z", balance: 101, drawdown: 0 },
+    ]), { clockLabel: "UTC", reportedCalendar: false, dateFormatter: (value) => `d:${value.slice(0, 10)}` });
+    const utcScale = fake.charts[0].options.timeScale;
+    expect(utcScale.tickMarkFormatter(1)).toBe("d:2024-03-05 13:45");
+    expect(utcScale.tickMarkFormatter(2)).toBe("d:2024-03-05 23:59");
+    expect(utcScale.tickMarkFormatter(99)).toBe("");
+    const reported = document.createElement("div"); document.body.append(reported);
+    renderRunChart(reported, run([
+      { time_utc: "2026-08-03 23:58:59", balance: 100, drawdown: 0 },
+      { time_utc: "2026-08-04 00:05:00", balance: 101, drawdown: 0 },
+    ]), { clockLabel: "reloj original; huso horario desconocido", reportedCalendar: true });
+    const reportedScale = fake.charts[1].options.timeScale;
+    expect(reportedScale.tickMarkFormatter(1)).toBe("03/08/2026 23:58");
+    expect(reportedScale.tickMarkFormatter(2)).toBe("04/08/2026 00:05");
+    expect(reportedScale.tickMarkFormatter(1)).not.toContain("reloj");
   }));
 
   it("keeps zero near the top edge of the drawdown pane instead of under the default margin", () => withFake((document, window, fake) => {
@@ -431,7 +455,7 @@ describe("combined chart composition", () => {
     expect(isDrawdown.data.map((point) => point.time)).toEqual([1, 2]);
     expect(oosDrawdown.data.map((point) => point.time)).toEqual([3, 4]);
     const { localization, timeScale } = chart.options;
-    expect([2, 3].map((value) => timeScale.tickMarkFormatter(value))).toEqual(["02/01/2020", "30/06/2025"]);
+    expect([2, 3].map((value) => timeScale.tickMarkFormatter(value))).toEqual(["02/01/2020 00:00", "30/06/2025 00:00"]);
     expect(localization.timeFormatter(2)).toContain("2020-01-02T00:00:00Z");
     expect(localization.timeFormatter(3)).toContain("2025-06-30T00:00:00Z");
     expect(oosBalance.markers).toEqual([expect.objectContaining({ time: 3, text: "Inicio OOS" })]);

@@ -1253,7 +1253,7 @@ describe("evidenced position-opening headlines", () => {
     renderRunChart(host, run, { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido", dateFormatter: reportedCalendarDate, reportedCalendar: true });
     host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(host.querySelector("output").textContent).toContain("2026-08-04 00:00:00");
-    expect(fake.charts[0].options.timeScale.tickMarkFormatter(2)).toBe("04/08/2026");
+    expect(fake.charts[0].options.timeScale.tickMarkFormatter(2)).toBe("04/08/2026 00:00");
     expect(host.querySelector("output").textContent).not.toContain("UTC");
   }));
 

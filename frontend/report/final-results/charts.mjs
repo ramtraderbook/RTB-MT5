@@ -365,7 +365,9 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
 
   const state = { chart: null, series: [], lines: [], markers: null, markerTime: null, boundaries: [], observer: null };
   // The chart's "time" is the ordinal; both labels map it back to that sample's real timestamp.
-  const tickLabel = (value) => { const entry = byOrdinal.get(value); return entry ? dateFormatter(entry.point.time_utc) : ""; };
+  // HH:MM is read from the sample's own timestamp text, the same reading the readout prints; no timezone conversion.
+  const clockMinutes = (value) => { const match = typeof value === "string" && value.match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/); return match ? `${match[1]}:${match[2]}` : ""; };
+  const tickLabel = (value) => { const entry = byOrdinal.get(value); if (!entry) return ""; const minutes = clockMinutes(entry.point.time_utc); return minutes ? `${dateFormatter(entry.point.time_utc)} ${minutes}` : dateFormatter(entry.point.time_utc); };
   const crosshairLabel = (value) => { const entry = byOrdinal.get(value); return entry ? `${dateFormatter(entry.point.time_utc)} · ${entry.point.time_utc} ${clockLabel}` : ""; };
   const colorsNow = () => readColors(doc);
   const markerColor = (colors) => colors.heading ?? colors.text ?? colors.axis;
@@ -383,7 +385,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
       // The library's logo injects a <style> element that the page's style-src policy
       // blocks, so attribution is a plain link under the chart instead (see below).
       layout: { ...theme.layout, attributionLogo: false },
-      timeScale: { ...theme.timeScale, timeVisible: false, secondsVisible: false, fixLeftEdge: true, fixRightEdge: true, rightOffset: 0, tickMarkMaxCharacterLength: 11, tickMarkFormatter: (value) => tickLabel(value) },
+      timeScale: { ...theme.timeScale, timeVisible: false, secondsVisible: false, fixLeftEdge: true, fixRightEdge: true, rightOffset: 0, tickMarkMaxCharacterLength: 16, tickMarkFormatter: (value) => tickLabel(value) },
       localization: { locale: "es-ES", priceFormatter: (value) => formatSpanishNumber(value), timeFormatter: (value) => crosshairLabel(value) },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
