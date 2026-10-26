@@ -59,3 +59,127 @@
 #metric-definitions dd {
   margin: 0;
 }
+
+/* ---------- width containment (the page used to measure 1030px at 320, 390 and 768) ----------
+ *
+ * MEASURED, not guessed: the overflow was the retained cost record under a
+ * Monte Carlo run. Its `<dd>` values (a 64-character hash, a one-line JSON
+ * string) offer no break opportunity, and a box that fits while its text does
+ * not paints OUTSIDE it, so the box looked fine and the document still scrolled.
+ * Identity data is wrapped at the character as a last resort; the text itself
+ * is untouched. The listing tables already scroll inside their own `.scroll`. */
+.mc-distribution dt,
+.mc-distribution dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- masthead tiles (counts only) ---------- */
+
+#index-kpis {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+#index-kpis[hidden] {
+  display: none;
+}
+
+@media (min-width: 560px) {
+  #index-kpis {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+@media (max-width: 350px) {
+  #index-kpis {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The shared tile refuses to wrap its value, which is right for a number and
+ * wrong for the generation time at 320px: let it shrink and break instead of
+ * setting a floor wider than the page. */
+#index-kpis .kpi {
+  min-width: 0;
+}
+
+#index-kpis .kpi .v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 1.15rem;
+}
+
+/* ---------- block tables: one idiom ----------
+ *
+ * Tabular numerals, a sticky head inside the `.scroll` wrapper (shared
+ * base.css owns the wrapper, the sticky head and the numeric alignment), zebra
+ * rows and a soft sign tint. The wrapper keeps the table inside the panel, so
+ * a wide table scrolls there and never widens the page.
+ *
+ * SIGN TINT RULE. Only a column whose sign means ONE thing is tinted, and the
+ * script decides which (`tint` in METRIC_COLUMNS): the return/drawdown ratio
+ * (positive / negative) and the profit factor (above / below its break-even of
+ * 1). Drawdown, stagnation, trade count and size are magnitudes and stay
+ * neutral, and so does an absent value. A tint reads a recorded value; it is
+ * not a verdict, and a row carries none. */
+/* `--crit` alone is 4.35:1 on `--crit-wash` in the light theme, below the
+ * 4.5:1 text floor, so the ink is `--crit` pulled toward `--ink` -- derived
+ * from the two existing tokens, no new colour. The dark theme's `--red` clears
+ * the floor on its own. */
+:root {
+  --sign-negative-ink: color-mix(in srgb, var(--crit) 85%, var(--ink));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    --sign-negative-ink: var(--red);
+  }
+}
+
+:root[data-theme="dark"] {
+  --sign-negative-ink: var(--red);
+}
+
+#index-body table.data-table {
+  font-variant-numeric: tabular-nums;
+}
+
+#index-body .data-table .num {
+  text-align: right;
+}
+
+#index-body .data-table tbody tr:nth-child(even) td {
+  background: var(--panel-2);
+}
+
+#index-body .data-table tbody tr:hover td {
+  background: var(--ground);
+}
+
+#index-body .data-table tbody tr td.cell-null {
+  color: var(--ink-3);
+}
+
+#index-body .data-table tbody tr td.sign-positive,
+#index-body .data-table tbody tr:hover td.sign-positive {
+  background: var(--good-wash);
+  color: var(--good-ink);
+}
+
+#index-body .data-table tbody tr td.sign-negative,
+#index-body .data-table tbody tr:hover td.sign-negative {
+  background: var(--crit-wash);
+  color: var(--sign-negative-ink);
+}
+
+/* ---------- provenance chip ---------- */
+
+#index-body .tag.prov-pipeline {
+  margin-left: var(--s1);
+  color: var(--blue-ink);
+}
+
+#index-body .tag.prov-exploratory {
+  margin-left: var(--s1);
+  color: var(--ink-2);
+}

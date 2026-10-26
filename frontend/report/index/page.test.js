@@ -1211,3 +1211,297 @@ describe("the stage and origin filter (S6)", () => {
     expect(document.getElementById("filter-stage")).toBeNull();
   });
 });
+
+/* ---------- slice 3 unit U1: masthead tiles, provenance chip, table idiom (I1, I2, S31) ---------- */
+
+const TOKENS_CSS = readFileSync(join(REPORT, "shared", "tokens.css"), "utf-8");
+const BASE_CSS = readFileSync(join(REPORT, "shared", "base.css"), "utf-8");
+const PAGE_CSS = readFileSync(join(REPORT, "index", "page.css"), "utf-8");
+
+function tiles() {
+  return Array.from(document.querySelectorAll("#index-kpis .kpi")).map((tile) => [
+    tile.querySelector(".k").textContent,
+    tile.querySelector(".v").textContent,
+  ]);
+}
+
+function tileRows() {
+  return [
+    report({ slug: "a-001", name: "a1.html", stage: "in-sample", generated_at: "2026-08-03 12:00:00" }),
+    report({ slug: "a-001", name: "a2.html", stage: "smoke", generated_at: "2026-08-04 09:30:00" }),
+    report({ slug: "b-001", name: "b1.html", stage: "out-of-sample", generated_at: "2026-08-01 08:00:00" }),
+    report({ slug: "a-001", name: "a3.html", stage: "tanteo", kind: "exploratory", generated_at: "2026-08-02 10:00:00" }),
+    report({ slug: "b-001", name: "b2.html", stage: "tanteo-2", kind: "exploratory", generated_at: "2026-08-03 18:45:10" }),
+  ];
+}
+
+describe("the masthead tiles are counts of the rows the page holds (I1)", () => {
+  it("states the totals with labels taken from the existing copy", () => {
+    renderPage(tileRows());
+    expect(tiles()).toEqual([
+      ["informes", "5"],
+      ["Del pipeline", "3"],
+      ["Exploración", "2"],
+      ["Generado", "2026-08-04 09:30:00"],
+    ]);
+  });
+
+  it("uses the singular count label for one report", () => {
+    renderPage([report()]);
+    expect(tiles()[0]).toEqual(["informe", "1"]);
+  });
+
+  it("counts the whole listing, not the filtered one", () => {
+    renderPage(tileRows());
+    const select = document.getElementById("filter-kind");
+    select.value = "exploratory";
+    select.dispatchEvent(new Event("change"));
+    expect(tiles()[0]).toEqual(["informes", "5"]);
+    expect(tiles()[1]).toEqual(["Del pipeline", "3"]);
+  });
+
+  it("falls back to the name rule for a row without a kind", () => {
+    renderPage([
+      report({ kind: undefined, stage: "in-sample" }),
+      report({ kind: undefined, stage: "sig-long-only", name: "x.html" }),
+    ]);
+    expect(tiles().slice(1, 3)).toEqual([["Del pipeline", "1"], ["Exploración", "1"]]);
+  });
+
+  it("shows a dash for the latest time when no row is stamped", () => {
+    renderPage([report({ generated_at: "" })]);
+    expect(tiles()[3]).toEqual(["Generado", "—"]);
+  });
+
+  it("invents no verdict", () => {
+    renderPage(tileRows());
+    const text = document.getElementById("index-kpis").textContent;
+    expect(text).not.toMatch(/aprobad|rechazad|veredicto|pasa|falla/i);
+  });
+
+  it("draws nothing for an empty directory", () => {
+    renderPage([]);
+    const host = document.getElementById("index-kpis");
+    expect(host === null || host.hidden || host.children.length === 0).toBe(true);
+  });
+
+  it("is redrawn from a live refresh", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(tileRows()) })),
+    );
+    renderPage([report()]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(tiles()[0]).toEqual(["informes", "5"]);
+  });
+
+  it("renders a hostile timestamp as text", () => {
+    renderPage([report({ generated_at: '<img src=x onerror="alert(1)">' })]);
+    expect(document.querySelector("#index-kpis img")).toBeNull();
+    expect(document.getElementById("index-kpis").textContent).toContain("<img");
+  });
+});
+
+describe("every row carries its provenance as a visible chip (I2)", () => {
+  it("labels pipeline and exploratory rows with the existing block labels", () => {
+    renderPage(tileRows());
+    const chips = Array.from(document.querySelectorAll("#index-body tbody .tag"))
+      .map((chip) => [
+        chip.textContent,
+        chip.classList.contains("prov-pipeline"),
+        chip.classList.contains("prov-exploratory"),
+      ])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    expect(chips).toEqual([
+      ["Del pipeline", true, false],
+      ["Del pipeline", true, false],
+      ["Del pipeline", true, false],
+      ["Exploración", false, true],
+      ["Exploración", false, true],
+    ]);
+  });
+
+  it("sits in the stage cell after the link and adds no column", () => {
+    renderPage([report({ trade_count: 5 })]);
+    const cell = document.querySelector("#index-body tbody tr").children[0];
+    expect(cell.firstElementChild.tagName).toBe("A");
+    expect(cell.firstElementChild.textContent).toBe("in-sample");
+    expect(cell.querySelector(".tag")).not.toBeNull();
+    expect(headsOf()).not.toContain("Origen");
+  });
+
+  it("follows the name rule when the payload carries no kind", () => {
+    renderPage([report({ kind: undefined, stage: "sig-long-only" })]);
+    expect(document.querySelector("#index-body tbody .tag").textContent).toBe("Exploración");
+  });
+
+  it("renders a hostile stage as text beside the chip", () => {
+    renderPage([report({ stage: "<script>alert(1)</script>", kind: "exploratory" })]);
+    expect(document.querySelector("#index-body script")).toBeNull();
+    expect(document.querySelector("#index-body tbody td").textContent).toContain("<script>");
+  });
+});
+
+describe("the block tables use one idiom (I2)", () => {
+  function table() {
+    return document.querySelector("#index-body .scroll > table");
+  }
+
+  it("keeps each table inside its own scroll wrapper with the idiom class", () => {
+    renderPage([report({ trade_count: 5, profit_factor: 1.2 })]);
+    expect(table().classList.contains("data-table")).toBe(true);
+  });
+
+  it("marks numeric cells and leaves identity cells alone", () => {
+    renderPage([report({ trade_count: 5, profit_factor: 1.2 })]);
+    const cells = Object.fromEntries(
+      headsOf().map((head, i) => [head, table().querySelector("tbody tr").children[i]]),
+    );
+    expect(cells["Ops."].classList.contains("num")).toBe(true);
+    expect(cells["F. ganancia"].classList.contains("num")).toBe(true);
+    expect(cells["Tamaño"].classList.contains("num")).toBe(true);
+    expect(cells["Etapa"].classList.contains("num")).toBe(false);
+    expect(cells["Generado"].classList.contains("num")).toBe(false);
+  });
+
+  it("marks an absent measurement as a neutral cell", () => {
+    renderPage([report({ trade_count: 5, profit_factor: null })]);
+    const index = headsOf().indexOf("F. ganancia");
+    const cell = table().querySelector("tbody tr").children[index];
+    expect(cell.textContent).toBe("—");
+    expect(cell.classList.contains("cell-null")).toBe(true);
+    expect(cell.classList.contains("sign-positive") || cell.classList.contains("sign-negative")).toBe(false);
+  });
+
+  it("styles zebra rows, a sticky head and tabular numerals inside the wrapper", () => {
+    expect(PAGE_CSS).toMatch(/\.data-table\s+tbody\s+tr:nth-child\(even\)/);
+    expect(BASE_CSS).toMatch(/\.scroll\s*\{[^}]*overflow-x:\s*auto[^}]*max-height/);
+    expect(BASE_CSS).toMatch(/thead th\s*\{[^}]*position:\s*sticky/);
+    expect(PAGE_CSS).toMatch(/font-variant-numeric:\s*tabular-nums/);
+  });
+});
+
+describe("sign tint only where the sign has one meaning (I2)", () => {
+  function tintOf(row, head) {
+    renderPage([report({ trade_count: 5, ...row })]);
+    const cell = document.querySelector("#index-body tbody tr").children[headsOf().indexOf(head)];
+    return ["sign-positive", "sign-negative"].filter((name) => cell.classList.contains(name));
+  }
+
+  it("reads the return/drawdown ratio by its sign", () => {
+    expect(tintOf({ return_to_max_drawdown: 2.5 }, "RR/DD máx")).toEqual(["sign-positive"]);
+    expect(tintOf({ return_to_max_drawdown: -0.4 }, "RR/DD máx")).toEqual(["sign-negative"]);
+    expect(tintOf({ return_to_max_drawdown: 0 }, "RR/DD máx")).toEqual([]);
+    expect(tintOf({ return_to_max_drawdown: null }, "RR/DD máx")).toEqual([]);
+  });
+
+  it("reads the profit factor around its break-even of 1", () => {
+    expect(tintOf({ profit_factor: 1.4 }, "F. ganancia")).toEqual(["sign-positive"]);
+    expect(tintOf({ profit_factor: 0.7 }, "F. ganancia")).toEqual(["sign-negative"]);
+    expect(tintOf({ profit_factor: 1 }, "F. ganancia")).toEqual([]);
+    expect(tintOf({ profit_factor: null }, "F. ganancia")).toEqual([]);
+  });
+
+  it("never tints a magnitude column", () => {
+    const row = { max_drawdown_percent: 12, max_stagnation_days: 40, profit_factor: 2 };
+    expect(tintOf(row, "DD máx %")).toEqual([]);
+    expect(tintOf(row, "Estancam.")).toEqual([]);
+    expect(tintOf(row, "Ops.")).toEqual([]);
+  });
+});
+
+describe("the index page stays inside the viewport (S31)", () => {
+  it("breaks identity tokens inside the Monte Carlo and cost lists", () => {
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+d[dt][^{]*\{[^}]*overflow-wrap:\s*anywhere/);
+  });
+
+  it("lets the masthead tiles shrink and wrap instead of setting a floor", () => {
+    expect(PAGE_CSS).toMatch(/#index-kpis\s+\.kpi\s*\{[^}]*min-width:\s*0/);
+    expect(PAGE_CSS).toMatch(/#index-kpis\s+\.kpi\s+\.v\s*\{[^}]*white-space:\s*normal/);
+  });
+});
+
+/* ---------- contrast of everything the idiom paints, both themes ---------- */
+
+function declarations(block) {
+  const out = {};
+  for (const match of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) out[match[1]] = match[2].trim();
+  return out;
+}
+
+function blockOf(source, opener, optional = false) {
+  const start = source.indexOf(opener);
+  if (start < 0 && optional) return "";
+  if (start < 0) throw new Error(`no block ${opener}`);
+  const open = source.indexOf("{", start);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}" && --depth === 0) return source.slice(open + 1, i);
+  }
+  throw new Error("unbalanced");
+}
+
+/* The tokens a theme resolves: tokens.css `:root`, overlaid by that theme's
+ * block, then the page's own `:root` (and dark) declarations, which only
+ * ever alias an existing token. */
+function themeTokens(theme) {
+  const root = declarations(blockOf(TOKENS_CSS, "\n:root {"));
+  const themed = declarations(blockOf(TOKENS_CSS, `:root[data-theme="${theme}"]`));
+  const page = declarations(blockOf(PAGE_CSS, "\n:root {", true));
+  const pageThemed =
+    theme === "dark" ? declarations(blockOf(PAGE_CSS, ':root[data-theme="dark"]', true)) : {};
+  return { ...root, ...themed, ...page, ...pageThemed };
+}
+
+function resolve(tokens, name) {
+  let value = tokens[name];
+  while (value && value.startsWith("var(")) value = tokens[value.slice(4, -1).trim()];
+  const mix = value && value.match(/^color-mix\(in srgb,\s*var\((--[a-z0-9-]+)\)\s+(\d+)%,\s*var\((--[a-z0-9-]+)\)\)$/);
+  if (mix) {
+    const a = resolve(tokens, mix[1]);
+    const b = resolve(tokens, mix[3]);
+    const share = Number(mix[2]) / 100;
+    const channel = (i) =>
+      Math.round(parseInt(a.slice(i, i + 2), 16) * share + parseInt(b.slice(i, i + 2), 16) * (1 - share));
+    return "#" + [1, 3, 5].map((i) => channel(i).toString(16).padStart(2, "0")).join("");
+  }
+  return value;
+}
+
+function luminance(hex) {
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe.each(["light", "dark"])("text contrast on the idiom surfaces, %s theme", (theme) => {
+  const t = themeTokens(theme);
+  const pairs = [
+    ["--good-ink", "--good-wash"],
+    ["--sign-negative-ink", "--crit-wash"],
+    ["--ink-2", "--panel"],
+    ["--ink-2", "--panel-2"],
+    ["--ink-2", "--ground"],
+    ["--ink-3", "--panel"],
+    ["--ink-3", "--panel-2"],
+    ["--ink-3", "--ground"],
+    ["--blue-ink", "--panel"],
+    ["--blue-ink", "--panel-2"],
+    ["--blue-ink", "--ground"],
+    ["--ink", "--panel"],
+    ["--ink", "--panel-2"],
+  ];
+  it.each(pairs)("%s on %s is at least 4.5:1", (ink, ground) => {
+    const fg = resolve(t, ink);
+    const bg = resolve(t, ground);
+    expect(fg, ink).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(bg, ground).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+  });
+});

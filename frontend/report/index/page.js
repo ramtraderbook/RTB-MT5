@@ -62,12 +62,18 @@
    * that head, and the decimals its cells carry. Those used to be three
    * separate lists in three places with nothing forcing them to agree,
    * so a sixth metric could arrive with a head and no expansion, or a
-   * cell and no head. Note the return ratio's copy key (`return_dd`) is
+   * cell and no head. `tint` is the value at which the sign of the
+   * column changes meaning, and only a column whose sign means ONE thing
+   * has it: a profit factor above 1 is a gross win larger than the gross
+   * loss, and a return/drawdown ratio takes the sign of the net result.
+   * Drawdown, stagnation and trade count are magnitudes -- a larger one is
+   * not "positive" -- so they carry no `tint` and are never coloured.
+   * Note the return ratio's copy key (`return_dd`) is
    * deliberately shorter than its field (`return_to_max_drawdown`) --
    * exactly the kind of mismatch a reader would "fix" into a bug. */
   var METRIC_COLUMNS = [
-    { field: "profit_factor", copy: "profit_factor", digits: 2 },
-    { field: "return_to_max_drawdown", copy: "return_dd", digits: 2 },
+    { field: "profit_factor", copy: "profit_factor", digits: 2, tint: 1 },
+    { field: "return_to_max_drawdown", copy: "return_dd", digits: 2, tint: 0 },
     { field: "max_drawdown_percent", copy: "drawdown", digits: 2 },
     { field: "max_stagnation_days", copy: "stagnation", digits: 1 },
     { field: "trade_count", copy: "trades", digits: 0 }
@@ -121,6 +127,41 @@
   render(D.reports, false);
   refresh();
 
+  /* The masthead tiles: COUNTS OF THE ROWS THIS PAGE HOLDS, nothing else.
+   * Rows carry no verdict, so none is shown or implied. The labels are the
+   * existing copy: the count template with its placeholder removed, the two
+   * block headings and the "Generado" column head. Whole listing, not the
+   * filtered one -- a filter narrows the tables, it does not change what the
+   * directory holds. */
+  function renderTiles(reports) {
+    var host = document.getElementById("index-kpis");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "index-kpis";
+      host.className = "kpis";
+      var strip = document.querySelector(".idstrip");
+      strip.parentNode.insertBefore(host, strip.nextSibling);
+    }
+    if (!reports.length) {
+      host.textContent = "";
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    var pipeline = reports.filter(isPipeline).length;
+    var newest = newestStamp(reports);
+    F.kpis(host, [
+      [
+        F.label(reports.length === 1 ? "index_count_one" : "index_count_many")
+          .replace("{n}", "").trim(),
+        String(reports.length)
+      ],
+      [F.label("index_block_pipeline"), String(pipeline)],
+      [F.label("index_block_exploratory"), String(reports.length - pipeline)],
+      [F.label("index_col_generated"), newest || F.DASH]
+    ]);
+  }
+
   /* The live list, when there is a server to ask. `D.api_path` is the
    * route `rtb.api` serves; a relative URL keeps this working behind any
    * host or port without the generator needing to know either. */
@@ -167,6 +208,7 @@
       F.label(reports.length === 1 ? "index_count_one" : "index_count_many")
         .replace("{n}", String(reports.length))
     );
+    renderTiles(reports);
 
     if (!reports.length) {
       var empty = F.html("p", "absent", host);
@@ -314,6 +356,18 @@
     });
 
     applyLegend(anyMetrics);
+  }
+
+  /* The classes of one metric cell: `num` for every number, `cell-null` for
+   * an absent one, and a sign tint only for a column that declares a `tint`
+   * and a finite value off that point. Equal to the point stays neutral, and
+   * so does anything unmeasured -- an absent value is never read as zero. */
+  function metricClass(column, value) {
+    if (value === null || value === undefined || !isFinite(value)) {
+      return "num cell-null";
+    }
+    if (typeof column.tint !== "number" || value === column.tint) return "num";
+    return value > column.tint ? "num sign-positive" : "num sign-negative";
   }
 
   function stageOf(report) {
@@ -526,7 +580,7 @@
     columns.push({ label: F.label("index_col_size") });
 
     var scroll = F.html("div", "scroll", section);
-    var table = F.html("table", null, scroll);
+    var table = F.html("table", "data-table", scroll);
     F.table(
       table,
       columns,
@@ -540,14 +594,18 @@
         cells.push({ text: report.generated_at || F.DASH, className: "l" });
         if (withMetrics) {
           METRIC_COLUMNS.forEach(function (column) {
-            cells.push({ text: F.nf(report[column.field], column.digits) });
+            cells.push({
+              text: F.nf(report[column.field], column.digits),
+              className: metricClass(column, report[column.field])
+            });
           });
         }
         if (withSearchCost) {
           cells.push({ text: indexedSearchCostText(report), className: "l" });
         }
         cells.push({
-          text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
+          text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit"),
+          className: "num"
         });
         /* `l` so the link lines up under its own heading. Without it the
          * cell inherited the numeric right alignment while the `Abrir`
@@ -580,6 +638,14 @@
       anchor.textContent = report.stage_base || report.stage || F.DASH;
       anchor.setAttribute("target", "_blank");
       anchor.setAttribute("rel", "noopener");
+      /* THE PROVENANCE, ON THE ROW. The block heading says it once per
+       * block; a row copied, filtered or screenshotted out of its block
+       * loses that, so each carries its own chip. The text is the block
+       * label, and the tone class never encodes a verdict. */
+      var kind = isPipeline(report) ? "pipeline" : "exploratory";
+      cell.appendChild(document.createTextNode(" "));
+      var chip = F.html("span", "tag prov-" + kind, cell);
+      chip.textContent = F.label("index_block_" + kind);
     });
     renderMonteCarloDistributions(section, reports);
     return withMetrics;
