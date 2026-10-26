@@ -145,14 +145,13 @@ _VENDOR_SHA256 = "1bb1ee79f9d4dd17261b53d930f7a8995748276f80e7ba0e24412b5068062f
 _VENDOR_BUILD = "lightweight-charts.standalone.production.mjs"
 
 
-def _lf_sha256(path: Path) -> str:
-    """sha256 of the file with CRLF folded to LF.
+def _raw_sha256(path: Path) -> str:
+    """sha256 of the file's raw bytes.
 
-    The build contains no carriage return, so this equals the byte hash of the
-    published file; folding only keeps a Windows `autocrlf` checkout from reading as a
-    silent edit, the same universal-newline rule the asset route itself serves under.
+    `.gitattributes` keeps the vendored build `-text`, so no checkout rewrites its line
+    endings: a CRLF-rewritten copy is a byte drift and must fail, not be folded away.
     """
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_vendored_lightweight_charts_matches_the_pinned_published_build() -> None:
@@ -160,7 +159,7 @@ def test_vendored_lightweight_charts_matches_the_pinned_published_build() -> Non
     vendored = source if source.is_file() else packaged
     assert vendored.is_file(), "the vendored chart library is missing"
     assert _VENDOR_NAME in final_results_report.FINAL_RESULTS_ASSETS
-    assert _lf_sha256(vendored) == _VENDOR_SHA256
+    assert _raw_sha256(vendored) == _VENDOR_SHA256
 
     # When the dependency is installed, the vendored copy must also equal the build
     # npm resolved, and that build must still be the pinned version. Absent
@@ -171,7 +170,7 @@ def test_vendored_lightweight_charts_matches_the_pinned_published_build() -> Non
         return
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
     assert manifest["version"] == _VENDOR_VERSION
-    assert _lf_sha256(build) == _lf_sha256(vendored)
+    assert _raw_sha256(build) == _raw_sha256(vendored)
 
 
 def test_the_closed_asset_route_refuses_names_it_does_not_own(tmp_path: Path) -> None:
@@ -1907,3 +1906,14 @@ def test_detail_keeps_an_older_result_not_recorded_and_a_corrupted_one_malformed
     stored["distribution"]["version"] = 7
     row = _detail_with_monte_carlo(tmp_path / "bad", json.dumps(stored), None)
     assert row["distribution"] == {"status": "malformed", "value": None}
+def test_vendor_integrity_guard_rejects_crlf_byte_drift(tmp_path, monkeypatch) -> None:
+    source, packaged = final_results_report._asset_paths(_VENDOR_NAME)
+    original = source if source.is_file() else packaged
+    raw = original.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == _VENDOR_SHA256
+    altered = tmp_path / "frontend" / "report" / "final-results" / _VENDOR_NAME
+    altered.parent.mkdir(parents=True)
+    altered.write_bytes(raw.replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(final_results_report, "_asset_paths", lambda name: (altered, tmp_path / "missing"))
+    with pytest.raises(AssertionError):
+        test_vendored_lightweight_charts_matches_the_pinned_published_build()
