@@ -140,7 +140,6 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
   const low = minOf(domain), span = maxOf(domain) - low;
   const at = (value) => round2(span === 0 ? 50 : (value - low) / span * 100);
   const track = (row) => {
-    if (!finite.length) return '<rect x="0" y="0" width="100" height="10" class="bar-ground"/>';
     const sign = barSign(row.value);
     const fill = sign === "none" ? "" : `<rect class="bar-fill ${sign}" x="${Math.min(at(0), at(row.value))}" y="0" width="${span === 0 ? 0 : round2(Math.abs(row.value) / span * 100)}" height="10"/>`;
     return `<rect x="0" y="0" width="100" height="10" class="bar-ground"/>${fill}<line class="bar-zero-line" x1="${at(0)}" x2="${at(0)}" y1="0" y2="10"/>${marker === null ? "" : `<line class="bar-baseline" x1="${at(marker)}" x2="${at(marker)}" y1="0" y2="10"/>`}`;
