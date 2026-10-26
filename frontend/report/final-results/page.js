@@ -1032,11 +1032,11 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     byId("coverage-note").textContent = unavailable.length ? `Cobertura parcial: ${unavailable.length} fuente${unavailable.length === 1 ? "" : "s"} no disponible${unavailable.length === 1 ? "" : "s"}.` : "Cobertura completa de las fuentes registradas.";
   }
 
+  // A header shows only the verdict its data carries; a missing or unknown one is stated, never derived.
   function badge(verdict) {
-    return `<span class="badge ${escape(verdict)}">${verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"}</span>`;
+    if (verdict !== "approved" && verdict !== "rejected") return '<span class="badge">Veredicto no documentado</span>';
+    return `<span class="badge ${verdict}">${verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"}</span>`;
   }
-  // A card shows only the verdict its data carries; a missing one is stated, never derived.
-  const cardBadge = (verdict) => (verdict === "approved" || verdict === "rejected" ? badge(verdict) : '<span class="badge">Veredicto no documentado</span>');
 
   // Stable, unique heading ids so each card is named by its visible title.
   const cardHeadingIds = new Map();
@@ -1056,7 +1056,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="card-head"><div class="card-identity"><p class="kicker card-eyebrow">${escape(item.symbol)} · ${escape(item.timeframe)}</p>
       <h3 id="${cardHeadingId(item)}"><a href="${escape(detailHref)}">${escape(title)}</a></h3>
       <p class="card-sub">Evaluada ${escape(humanDate(runDate))}</p></div>
-      <div class="card-verdict">${cardBadge(item.verdict)}</div></div>
+      <div class="card-verdict">${badge(item.verdict)}</div></div>
       <dl class="card-stats"><div><dt>Beneficio neto · OOS final</dt><dd class="metric">${money(metrics.total_net_profit, currency)}</dd></div><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, currency)}</small></dd></div><div><dt>Operaciones abiertas</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div></dl>
       <div class="card-middle"><div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
       <div class="card-bottom"><span class="card-phase">OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><span class="card-source">Fuente: ${escape(sourceLabel(item.source))}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>

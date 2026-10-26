@@ -1192,6 +1192,40 @@ describe("evidenced position-opening headlines", () => {
     ));
   });
 
+  describe("F4 verdict badge: detail and catalogue share one rule", () => {
+    const detailFor = (verdict) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source: OPERATIONAL_SOURCE, ...(verdict === undefined ? {} : { verdict }), recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
+    const catalogueBadge = (verdict) => withShell(
+      () => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue([{ ...pagedItem("c1", "EURUSD", "Una"), verdict }], 1)))),
+      async (document) => {
+        await vi.waitFor(() => expect(document.querySelector("#cards .card-verdict .badge")).not.toBeNull());
+        const node = document.querySelector("#cards .card-verdict .badge");
+        return { text: node.textContent, className: node.className };
+      },
+    );
+    const detailBadge = (verdict) => withShell(
+      () => vi.fn((url) => Promise.resolve(jsonResponse(String(url).includes("/sources/") ? detailFor(verdict) : EMPTY_CATALOGUE))),
+      async (document, window) => {
+        window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=cand-1");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector("#detail .detail-head .badge")).not.toBeNull());
+        const node = document.querySelector("#detail .detail-head .badge");
+        return { text: node.textContent, className: node.className };
+      },
+    );
+
+    it.each([
+      ["approved", "Aprobada para demo", "badge approved"],
+      ["rejected", "Rechazada para demo", "badge rejected"],
+      [undefined, "Veredicto no documentado", "badge"],
+      [null, "Veredicto no documentado", "badge"],
+      ["pending", "Veredicto no documentado", "badge"],
+    ])("S42: verdict %s reads the same in the detail header and the catalogue card", async (verdict, text, className) => {
+      const detail = await detailBadge(verdict);
+      expect(detail).toEqual({ text, className });
+      expect(await catalogueBadge(verdict)).toEqual(detail);
+    });
+  });
+
   it("keeps a detail-to-detail wait visible and hands the surface to the newest route", () => {
     const detailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
     const releases = [];
