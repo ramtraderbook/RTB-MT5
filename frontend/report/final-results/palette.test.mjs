@@ -210,3 +210,26 @@ describe("coherent report foreground palette", () => {
     expect(target.querySelectorAll('.ladder-plot[data-measure="drawdown"] [data-quantile]')).toHaveLength(2);
   });
 });
+
+// T9: the palette keeps its validated tokens; unit D adds no color, and the evidence-bar fills are
+// graphics, so they are held to the 3:1 non-text threshold on both surfaces they can sit on.
+describe("slice 2 palette closure", () => {
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    it(`${name}: draws the evidence-bar fills at 3:1 or more on the surface and the paper`, () => {
+      for (const fill of ["green", "red"]) {
+        for (const ground of ["surface", "paper"]) expect(contrast(rgb(theme[fill]), rgb(theme[ground])), `${fill}/${ground}`).toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
+  it("binds the bar fills to those tokens and keeps hex literals inside the two token blocks", () => {
+    expect(css).toMatch(/\.bar-track \.positive \{ fill: var\(--green\); \}/);
+    expect(css).toMatch(/\.bar-track \.negative \{ fill: var\(--red\); \}/);
+    expect(css).toMatch(/\.bar-track \.bar-ground \{ fill: var\(--surface\); \}/);
+    const afterTokens = css.slice(css.indexOf('[data-theme="light"]'));
+    expect(afterTokens.slice(afterTokens.indexOf("}"))).not.toMatch(/#[\da-f]{3,8}\b/i);
+  });
+  it("keeps every color token a parseable hex literal in both themes", () => {
+    const colorTokens = ["ground", "paper", "surface", "navy", "heading", "text", "muted", "line", "balance", "comparison", "drawdown", "green", "red", "warning", "positive-ground", "negative-ground", "scored-hue", "score", "section-index", "link", "focus", "selected", "control-line", "grid", "axis", "on-accent"];
+    for (const theme of [dark, light]) for (const token of colorTokens) expect(() => rgb(theme[token]), token).not.toThrow();
+  });
+});
