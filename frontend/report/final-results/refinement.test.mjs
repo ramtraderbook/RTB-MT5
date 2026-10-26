@@ -149,3 +149,79 @@ describe("native navigation and persisted appearance", () => {
     expect(translatedRules(entry + " Changed logic.", exit)).toBeNull();
   });
 });
+
+// Slice 2 unit D (T7, T8): the layout rules live in one marked block at the end of the
+// stylesheet, so each assertion reads the final cascade for its selector.
+describe("catalogue and detail layout rules", () => {
+  const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+  const start = css.indexOf("/* Slice 2 unit D");
+  const block = start < 0 ? "" : css.slice(start);
+  const rule = (source, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, (character) => `\\${character}`);
+    const match = source.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+    expect(match, selector).not.toBeNull();
+    return match[1];
+  };
+  const mediaBlock = (query) => {
+    const at = block.indexOf(`@media ${query}`);
+    expect(at, query).toBeGreaterThanOrEqual(0);
+    let depth = 0, end = at;
+    for (let index = block.indexOf("{", at); index < block.length; index += 1) {
+      if (block[index] === "{") depth += 1;
+      if (block[index] === "}" && (depth -= 1) === 0) { end = index; break; }
+    }
+    return block.slice(at, end + 1);
+  };
+
+  it("declares the unit D block and keeps it free of fixed widths and inline styling hooks", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(block).not.toMatch(/(?:^|[;{\s])(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/);
+    expect(block).not.toMatch(/#[\da-f]{3,8}\b/i);
+  });
+  it("keeps catalogue group headers sticky within their own group", () => {
+    const heading = rule(block, ".group-heading");
+    expect(heading).toMatch(/position:\s*sticky/);
+    expect(heading).toMatch(/top:\s*0/);
+    expect(heading).toMatch(/z-index:\s*\d/);
+    expect(heading).toMatch(/background:\s*var\(--paper\)/);
+    expect(rule(block, ".group")).not.toMatch(/overflow:\s*(?:hidden|auto|clip)/);
+  });
+  it("styles the filter form as a compact toolbar, the counters as tiles and the cards as a grid", () => {
+    expect(rule(block, "#filters")).toMatch(/display:\s*flex/);
+    expect(rule(block, "#filters")).toMatch(/flex-wrap:\s*wrap/);
+    expect(rule(block, "#filters label")).toMatch(/flex:\s*1 1/);
+    expect(rule(block, ".counters")).toMatch(/gap:\s*var\(--space-3\)/);
+    expect(rule(block, ".counters .kpi-tile")).toMatch(/background:\s*var\(--paper\)/);
+    expect(rule(block, ".counters .kpi-tile")).toMatch(/border-radius/);
+    expect(rule(block, ".cards")).toMatch(/grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,/);
+    expect(rule(block, ".card")).toMatch(/display:\s*flex/);
+    expect(rule(block, ".card")).toMatch(/flex-direction:\s*column/);
+    expect(rule(block, ".card-stats")).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+    expect(rule(block, ".coverage-item.callout")).toMatch(/border-left-color:\s*var\(--warning\)/);
+  });
+  it("makes the section nav sticky only from 1024 px", () => {
+    const wide = mediaBlock("(min-width: 1024px)");
+    expect(wide).toMatch(/\.section-nav\s*\{[^}]*position:\s*sticky/);
+    expect(wide).toMatch(/\.section-nav\s*\{[^}]*top:\s*0/);
+    expect(wide).toMatch(/\.section-nav\s*\{[^}]*background:\s*var\(--ground\)/);
+    expect(block.replace(wide, "")).not.toMatch(/\.section-nav\s*\{[^}]*position:\s*sticky/);
+  });
+  it("defines one ascending spacing scale and a prose measure, and uses them", () => {
+    const rootBlock = css.match(/:root\s*\{([^}]+)\}/)[1];
+    const scale = [1, 2, 3, 4, 5, 6].map((step) => Number(rootBlock.match(new RegExp(`--space-${step}:\\s*(\\d+)px`))?.[1]));
+    expect(scale.every(Number.isFinite)).toBe(true);
+    expect([...scale].sort((a, b) => a - b)).toEqual(scale);
+    expect(new Set(scale).size).toBe(6);
+    expect(rootBlock).toMatch(/--prose-width:\s*\d+ch/);
+    expect(block.match(/var\(--space-\d\)/g).length).toBeGreaterThanOrEqual(12);
+    expect(rule(block, ".section-intro, .strategy-description, .detail-meta, .notice > span")).toMatch(/max-width:\s*var\(--prose-width\)/);
+    expect(rule(block, ".section")).toMatch(/margin-top:\s*var\(--space-6\)/);
+  });
+  it("draws the phase selector as one segmented control with a clear pressed state", () => {
+    const control = rule(block, ".selector.segmented");
+    expect(control).toMatch(/display:\s*inline-flex/);
+    expect(control).toMatch(/max-width:\s*100%/);
+    expect(rule(block, '.selector.segmented button[aria-pressed="true"]')).toMatch(/background:\s*var\(--heading\)/);
+    expect(rule(block, ".selector.segmented button + button")).toMatch(/border-left:\s*1px solid var\(--line\)/);
+  });
+});

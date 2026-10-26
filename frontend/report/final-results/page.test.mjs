@@ -627,6 +627,45 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  describe("T8 detail layout", () => {
+    const openDetail = (run) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto()), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${capturedApiDto().candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      return run(document, window);
+    });
+
+    it("renders the phase selector as a segmented control whose buttons keep data-view and a single pressed state", () => openDetail(async (document) => {
+      const control = document.querySelector("#detail .selector");
+      expect(control.classList.contains("segmented")).toBe(true);
+      expect(control.getAttribute("role")).toBe("group");
+      expect(control.getAttribute("aria-label")).toBe("Seleccionar fase");
+      const buttons = [...control.querySelectorAll("button")];
+      expect(buttons.map((button) => button.dataset.view)).toEqual(["oos", "is", "combined"]);
+      expect(buttons.every((button) => button.type === "button")).toBe(true);
+      const pressed = () => buttons.map((button) => button.getAttribute("aria-pressed"));
+      expect(pressed()).toEqual(["true", "false", "false"]);
+      buttons[2].click();
+      expect(pressed()).toEqual(["false", "false", "true"]);
+      buttons[1].click();
+      expect(pressed()).toEqual(["false", "true", "false"]);
+    }));
+
+    it("keeps the section nav pointing at real sections and each section titled by an h2 with h3 panels", () => openDetail(async (document) => {
+      const nav = document.querySelector("#detail .section-nav");
+      expect(nav.getAttribute("aria-label")).toBe("Secciones del informe");
+      for (const link of nav.querySelectorAll("a")) expect(document.getElementById(link.getAttribute("href").slice(1)), link.getAttribute("href")).not.toBeNull();
+      const sections = [...document.querySelectorAll("#detail section.section")];
+      expect(sections.length).toBeGreaterThan(0);
+      for (const section of sections) {
+        expect(section.querySelector(":scope > .section-heading h2"), section.id).not.toBeNull();
+        expect(section.querySelectorAll(":scope > .section-heading h1, :scope > .section-heading h3")).toHaveLength(0);
+      }
+      expect(document.querySelectorAll("#detail h1")).toHaveLength(1);
+      expect(document.querySelectorAll("#detail .section-nav h2, #detail .selector h2, #detail .selector h3")).toHaveLength(0);
+    }));
+  });
+
   it("keeps native and historical opening counts separate in summaries, phases and comparison", async () => {
     const payload = structuredClone(capturedApiDto());
     for (const [key, role, value, id] of [["exploratory_is", "initial_is", 109, 1],
@@ -722,7 +761,7 @@ describe("evidenced position-opening headlines", () => {
     },
     async (document, window) => {
       await vi.waitFor(() => expect(document.querySelector(".card")).not.toBeNull());
-      expect(document.querySelector(".card-middle .metric").textContent).not.toMatch(/USD|GBP/);
+      expect(document.querySelector(".card-stats .metric").textContent).not.toMatch(/USD|GBP/);
       const mini = document.querySelector(".mini-chart");
       mini.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       expect(document.querySelector(".mini-chart-host output").textContent).toContain("divisa no documentada");
@@ -1060,6 +1099,98 @@ describe("evidenced position-opening headlines", () => {
       expect(ids.size).toBe(2);
     },
   ));
+
+  describe("T7 catalogue cards, toolbar, tiles and coverage callout", () => {
+    const opening = (value) => ({ status: "available", value, role: "final_oos", candidate_id: "c1", run_identity: "synthetic-run", count_basis: "opening_position_lifecycles" });
+    const richItem = () => ({ ...pagedItem("c1", "EURUSD", "Estrategia uno"), metrics: { total_net_profit: 10, return_to_max_drawdown: 2.5, max_drawdown_percent: 3.2, max_drawdown: 40 }, opened_operations: opening(7) });
+    const serve = (items, extra = {}) => () => vi.fn(() => Promise.resolve(jsonResponse({ ...pagedCatalogue(items, items.length), ...extra })));
+
+    it("gives each card the stored verdict badge, asset eyebrow, four KPIs, mini chart, source and date", () => withShell(serve([richItem()]), async (document) => {
+      await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+      const card = document.querySelector("#cards .card");
+      expect(card.querySelector(".card-eyebrow").textContent).toBe("EURUSD · H1");
+      expect(card.querySelector(".card-verdict .badge.approved").textContent).toBe("Aprobada para demo");
+      expect([...card.querySelectorAll(".card-stats > div dt")].map((node) => node.textContent)).toEqual([
+        "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Operaciones abiertas"]);
+      const values = [...card.querySelectorAll(".card-stats > div dd")].map((node) => node.textContent);
+      expect(values[0]).toBe(formatSpanishNumber(10));
+      expect(values[1]).toBe(`${formatSpanishNumber(2.5)} ×`);
+      expect(values[2]).toContain(`${formatSpanishNumber(3.2)} %`);
+      expect(values[3]).toBe("7");
+      expect(card.querySelector(".card-stats .metric").textContent).toBe(formatSpanishNumber(10));
+      expect(card.querySelector(".card-middle .mini-chart-host")).not.toBeNull();
+      expect(card.querySelector(".card-source").textContent).toBe("Fuente: Base operativa");
+      expect(card.querySelector(".card-sub").textContent).toBe("Evaluada 30 jun 2025");
+      expect(card.querySelector(".card-bottom .card-link").textContent).toContain("Ver informe");
+      expect(card.outerHTML).not.toMatch(/\sstyle=/);
+    }));
+
+    it("keeps the catalogue's missing values on their existing wording", () => withShell(serve([{ ...pagedItem("c2", "EURUSD", "Sin datos"), metrics: {} }]), async (document) => {
+      await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+      const values = [...document.querySelectorAll("#cards .card-stats > div dd")].map((node) => node.textContent);
+      expect(values[0]).toBe("No disponible");
+      expect(values[1]).toBe("No disponible");
+      expect(values[3]).toBe("No documentado");
+    }));
+
+    it("shows a verdict only when the card data carries one", () => withShell(serve([{ ...pagedItem("c3", "EURUSD", "Sin veredicto"), verdict: undefined }, { ...pagedItem("c4", "EURUSD", "Rechazada"), verdict: "rejected" }]), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(2));
+      const badges = [...document.querySelectorAll("#cards .card-verdict .badge")];
+      expect(badges.map((node) => node.textContent)).toEqual(["Veredicto no documentado", "Rechazada para demo"]);
+      expect(badges[0].classList.contains("approved") || badges[0].classList.contains("rejected")).toBe(false);
+    }));
+
+    it("renders hostile display names, assets and sources as text in the card", () => withShell(
+      serve([{ ...pagedItem("c5", "<img src=x onerror=alert(1)>", "<script>window.pwned=1</script>"), source: { id: "custom", label: "<b>origen</b>" } }]),
+      async (document, window) => {
+        await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+        const card = document.querySelector("#cards .card");
+        expect(card.querySelector("script, img, b")).toBeNull();
+        expect(card.querySelector("h3 a").textContent).toBe("<script>window.pwned=1</script>");
+        expect(card.querySelector(".card-eyebrow").textContent).toContain("<img src=x onerror=alert(1)>");
+        expect(card.querySelector(".card-source").textContent).toBe("Fuente: <b>origen</b>");
+        expect(window.pwned).toBeUndefined();
+      },
+    ));
+
+    it("renders the counters as KPI tiles and unavailable sources as callouts", () => withShell(
+      serve([richItem()], { counters: { total: 3, approved: 2, rejected: 1 }, source_coverage: [
+        { source_id: "operational", label: "Operacional", available: true, count: 3, schema: 64, cause: null },
+        { source_id: "pilot-9", label: "Piloto 9", available: false, count: 0, schema: null, cause: "missing" }] }),
+      async (document) => {
+        await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+        const tiles = [...document.querySelectorAll("#counters .kpi-tile")];
+        expect(tiles.map((tile) => [tile.querySelector("b").textContent, tile.querySelector("span").textContent])).toEqual([
+          ["3", "evaluaciones"], ["2", "aprobadas para demo"], ["1", "rechazadas para demo"]]);
+        const warning = document.querySelector("#coverage .coverage-item.unavailable");
+        expect(warning.classList.contains("callout")).toBe(true);
+        expect(warning.getAttribute("role")).toBe("note");
+        expect(warning.textContent).toContain("No disponible · missing");
+        expect(document.querySelector("#coverage .coverage-item.available").classList.contains("callout")).toBe(false);
+        expect(document.querySelector("#coverage-note").textContent).toContain("Cobertura parcial");
+      },
+    ));
+
+    it("labels the toolbar reset like the empty-state action in the served markup and keeps it a reset button", () => {
+      const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");
+      const button = new JSDOM(html).window.document.querySelector('#filters button[type="reset"]');
+      expect(button.textContent).toBe("Limpiar filtros");
+    });
+
+    it("adds the same card structure to cards appended by Cargar más", () => withShell(
+      () => vi.fn((url) => Promise.resolve(jsonResponse(new URL(String(url), "https://example.invalid").searchParams.get("offset") === "0"
+        ? pagedCatalogue([richItem()], 2) : pagedCatalogue([{ ...richItem(), candidate_id: "c9", result_key: "operational:c9", display_name: "Nueva" }], 2)))),
+      async (document) => {
+        await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(1));
+        document.querySelector("#more").click();
+        await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(2));
+        const added = document.querySelectorAll("#cards .card")[1];
+        expect(added.querySelector(".card-eyebrow").textContent).toBe("EURUSD · H1");
+        expect(added.querySelectorAll(".card-stats > div")).toHaveLength(4);
+        expect(added.querySelector(".card-source")).not.toBeNull();
+      },
+    ));
+  });
 
   it("keeps a detail-to-detail wait visible and hands the surface to the newest route", () => {
     const detailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
@@ -1539,9 +1670,9 @@ describe("final-results visual DOM contracts", () => {
     window.history.pushState(null, "", "/reports/final-results.html");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector(".card-middle")).not.toBeNull());
-    const financialColumns = document.querySelector("#cards .catalogue-columns");
-    expect(financialColumns).not.toBeNull();
-    expect([...financialColumns.children].map((cell) => cell.textContent)).toEqual(["Estrategia", "Veredicto", "Neto · OOS", "Retorno/DD · DD asociado · Recuento MT5", "Informe"]);
+    // The column header row is gone: every KPI now names itself with its own label.
+    expect(document.querySelector("#cards .catalogue-columns")).toBeNull();
+    expect([...document.querySelector("#cards .card-stats").children].map((cell) => cell.querySelector("dt").textContent)).toEqual(["Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Operaciones abiertas"]);
     expect(document.querySelectorAll("#cards .card-identity")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-verdict .badge")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-middle .mini-chart-host")).toHaveLength(2);

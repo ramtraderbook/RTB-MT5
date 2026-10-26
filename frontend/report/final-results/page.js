@@ -1025,16 +1025,18 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   function counters(catalogue) {
     const values = catalogue.counters;
     byId("counters").innerHTML = [[values.total, "evaluaciones"], [values.approved, "aprobadas para demo"], [values.rejected, "rechazadas para demo"]]
-      .map(([value, label]) => `<div><b>${escape(value)}</b><span>${escape(label)}</span></div>`).join("");
+      .map(([value, label]) => `<div class="kpi-tile"><b>${escape(value)}</b><span>${escape(label)}</span></div>`).join("");
     const coverage = catalogue.source_coverage || [];
     const unavailable = coverage.filter((source) => !source.available);
-    byId("coverage").innerHTML = coverage.map((source) => `<div class="coverage-item ${source.available ? "available" : "unavailable"}"><strong>${escape(sourceLabel(source))}</strong><span>${source.available ? `${escape(source.count)} resultados · esquema ${escape(source.schema)}` : `No disponible · ${escape(source.cause || "causa no disponible")}`}</span></div>`).join("");
+    byId("coverage").innerHTML = coverage.map((source) => `<div class="coverage-item ${source.available ? "available" : "unavailable callout"}"${source.available ? "" : ' role="note"'}><strong>${escape(sourceLabel(source))}</strong><span>${source.available ? `${escape(source.count)} resultados · esquema ${escape(source.schema)}` : `No disponible · ${escape(source.cause || "causa no disponible")}`}</span></div>`).join("");
     byId("coverage-note").textContent = unavailable.length ? `Cobertura parcial: ${unavailable.length} fuente${unavailable.length === 1 ? "" : "s"} no disponible${unavailable.length === 1 ? "" : "s"}.` : "Cobertura completa de las fuentes registradas.";
   }
 
   function badge(verdict) {
     return `<span class="badge ${escape(verdict)}">${verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"}</span>`;
   }
+  // A card shows only the verdict its data carries; a missing one is stated, never derived.
+  const cardBadge = (verdict) => (verdict === "approved" || verdict === "rejected" ? badge(verdict) : '<span class="badge">Veredicto no documentado</span>');
 
   // Stable, unique heading ids so each card is named by its visible title.
   const cardHeadingIds = new Map();
@@ -1049,15 +1051,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const runDate = item.completed_at_utc || item.recorded_at_utc || item.final_oos_recorded_at_utc;
     const title = strategyTitle(item);
     const detailHref = `?${new URLSearchParams({ ...Object.fromEntries(state.query), source: item.source?.id || "operational", candidate: item.candidate_id })}`;
+    const currency = runCurrency(item);
     return `<article class="card" aria-labelledby="${cardHeadingId(item)}">
-      <div class="card-identity"><div class="card-top"><span class="kicker">${escape(sourceLabel(item.source))} · ${escape(item.symbol)} / ${escape(item.timeframe)}</span></div>
+      <div class="card-head"><div class="card-identity"><p class="kicker card-eyebrow">${escape(item.symbol)} · ${escape(item.timeframe)}</p>
       <h3 id="${cardHeadingId(item)}"><a href="${escape(detailHref)}">${escape(title)}</a></h3>
-      <p class="card-sub">${escape(`${item.symbol} · ${item.timeframe}`)} · Evaluada ${escape(humanDate(runDate))}</p></div>
-      <div class="card-verdict">${badge(item.verdict)}</div>
-      <div class="card-middle"><div><span class="metric-label">Beneficio neto · OOS final</span><p class="metric">${money(metrics.total_net_profit, runCurrency(item))}</p></div>
-        <div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
-      <dl class="card-stats"><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, runCurrency(item))}</small></dd></div><div><dt>Operaciones abiertas</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div></dl>
-      <div class="card-bottom"><span>OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>
+      <p class="card-sub">Evaluada ${escape(humanDate(runDate))}</p></div>
+      <div class="card-verdict">${cardBadge(item.verdict)}</div></div>
+      <dl class="card-stats"><div><dt>Beneficio neto · OOS final</dt><dd class="metric">${money(metrics.total_net_profit, currency)}</dd></div><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, currency)}</small></dd></div><div><dt>Operaciones abiertas</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div></dl>
+      <div class="card-middle"><div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
+      <div class="card-bottom"><span class="card-phase">OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><span class="card-source">Fuente: ${escape(sourceLabel(item.source))}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>
       ${rawDisclosure("Identidad de la evaluación", { strategy_id: item.strategy_id, candidate_id: item.candidate_id, source: item.source })}
     </article>`;
   }
@@ -1083,7 +1085,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const host = byId("cards");
     const grouped = groupItems(state.items);
     host.innerHTML = grouped.size
-      ? `<div class="catalogue-columns" aria-hidden="true"><span>Estrategia</span><span>Veredicto</span><span>Neto · OOS</span><span>Retorno/DD · DD asociado · Recuento MT5</span><span>Informe</span></div>${[...grouped].map(([key, items]) => `<section class="group" data-group="${escape(key)}"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span class="group-count">${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("")}`
+      ? `${[...grouped].map(([key, items]) => `<section class="group" data-group="${escape(key)}"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span class="group-count">${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("")}`
       : '<p class="catalogue-empty">No hay estrategias para estos filtros. <button type="button" id="clear-filters">Limpiar filtros</button></p>';
     const clear = host.querySelector("#clear-filters");
     if (clear) clear.onclick = () => byId("filters").reset();
@@ -1451,7 +1453,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="notice ${escape(payload.verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
       <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
-      <div class="selector" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
+      <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;

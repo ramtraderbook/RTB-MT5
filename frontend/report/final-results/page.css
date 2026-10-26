@@ -10,6 +10,7 @@
   --section-index: #bcc7d2; --link: #9ce5d3; --focus: #f1f4f8; --selected: #f1f4f8;
   --control-line: #aab9c6; --grid: #354658; --axis: #aebccc;
   --on-accent: #1c1b19; --shadow: #0002;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --prose-width: 68ch;
   --serif: "Segoe UI", "Helvetica Neue", sans-serif;
   font-family: "Segoe UI", "Helvetica Neue", sans-serif;
 }
@@ -732,3 +733,50 @@ table.data-table {
 .ladder-worst { fill: var(--text); }
 .ladder-label { fill: var(--text); font: 10px "Segoe UI", sans-serif; }
 .percentile-row .cell-null strong { color: var(--muted); font-size: 13px; }
+
+/* Slice 2 unit D: catalogue cards, toolbar, tiles and detail layout. Tokens only (colors and --space-n); no new color. */
+#filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-3); padding: var(--space-3); border-radius: 8px; }
+#filters label { flex: 1 1 150px; min-width: 0; }
+#filters label:first-child { flex: 2 1 220px; }
+#filters button { flex: 0 0 auto; }
+.counters { gap: var(--space-3); border: 0; border-radius: 0; background: transparent; }
+.counters .kpi-tile { padding: var(--space-4) var(--space-5); border: 1px solid var(--grid); border-radius: 8px; background: var(--paper); }
+.counters div.kpi-tile:last-child { border-right: 1px solid var(--grid); }
+.coverage-item.callout { margin: 0; border-color: var(--grid); border-left-color: var(--warning); border-radius: 0 4px 4px 0; background: var(--surface); }
+.group { margin: 0 0 var(--space-4); }
+.group-heading { position: sticky; top: 0; z-index: 2; padding: var(--space-2) var(--space-3); border: 1px solid var(--grid); border-radius: 8px 8px 0 0; background: var(--paper); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--grid); border-top: 0; border-radius: 0 0 8px 8px; }
+.card { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); min-width: 0; padding: var(--space-4); border: 1px solid var(--grid); border-radius: 8px; background: var(--paper); }
+.card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.card-head .card-identity { flex: 1 1 160px; }
+.card-head .card-verdict { flex: 0 0 auto; max-width: 100%; }
+.card-eyebrow { color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; overflow-wrap: anywhere; }
+.card-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--grid); }
+.card-stats dd { margin: 0; }
+.card-middle { display: block; min-width: 0; margin: 0; }
+.card-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); margin-top: auto; padding-top: var(--space-2); border-top: 1px solid var(--grid); }
+.card-source { color: var(--muted); overflow-wrap: anywhere; }
+.card-bottom .card-link { margin-left: auto; }
+.section { margin-top: var(--space-6); }
+.section-heading { margin-bottom: var(--space-4); }
+.primary-summary { margin: var(--space-4) 0 var(--space-5); }
+.chart-panel { margin-bottom: var(--space-3); }
+.phase-grid { gap: var(--space-3); }
+.strategy-grid, .evidence-grid { gap: var(--space-4); }
+.section-intro, .strategy-description, .detail-meta, .notice > span { max-width: var(--prose-width); }
+.selector.segmented { display: inline-flex; flex-wrap: nowrap; gap: 0; max-width: 100%; padding: 2px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.selector.segmented button { flex: 0 1 auto; min-width: 0; border-radius: 6px; }
+.selector.segmented button + button { border-left: 1px solid var(--line); }
+.selector.segmented button[aria-pressed="true"] { background: var(--heading); color: var(--ground); }
+@media (min-width: 1024px) {
+  .section-nav { position: sticky; top: 0; z-index: 5; background: var(--ground); }
+}
+@media (max-width: 600px) {
+  .counters { gap: var(--space-2); }
+  .counters .kpi-tile { padding: var(--space-3) var(--space-2); }
+}
+@media (max-width: 480px) {
+  .cards { padding: var(--space-2); }
+  .selector.segmented { display: flex; width: 100%; }
+  .selector.segmented button { flex: 1 1 0; padding-inline: var(--space-1); font-size: 12px; }
+}
