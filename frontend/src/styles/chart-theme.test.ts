@@ -82,6 +82,12 @@ describe("chart and candidate theme", () => {
     expect(candidate).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
 
+  it("bounds the final-result dossier grid so wide sections scroll inside, not the page", () => {
+    expect(rule(css, ".final-result-detail")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+    expect(rule(css, ".final-result-detail")).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(rule(css, ".final-result-detail > *")).toMatch(/min-width:\s*0/);
+  });
+
   it("keeps the drawdown chart free of inline color literals", () => {
     const source = frontendFile("src", "components", "MonteCarloDrawdownChart.tsx");
     expect(source).not.toMatch(/stroke="#/);

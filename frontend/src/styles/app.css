@@ -214,6 +214,10 @@ button:disabled { opacity: .6; cursor: wait; }
 .final-result-kpis strong { display: block; font-size: 1.35rem; }
 .final-results { grid-template-columns: minmax(0, 1fr); }
 .final-results > section { min-width: 0; }
+/* The detail page is a grid too: its implicit auto track grew to the widest dossier table
+ * (measured 680-732px at 390px). Bounding it lets those tables scroll in their own wrappers. */
+.final-result-detail { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.final-result-detail > * { min-width: 0; }
 .final-results-table { min-width: 74rem; }
 .final-results-table small { color: var(--rtb-muted); }
 @media (max-width: 720px) {
