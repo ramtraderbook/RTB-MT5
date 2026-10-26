@@ -346,7 +346,7 @@ S38. ODD document, order and deliverable (brief section 9) (verbatim):
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| D1-D2 | S1, S3, S4, S5 | gentle-ai-worker | pending | - |
+| D1-D2 | S1, S3, S4, S5 | gentle-ai-worker | done | 106ec929 |
 | C1 | S1, S7, S36 | gentle-ai-worker | pending | - |
 | C2-C12 | S1, S2, S6, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S36 | gentle-ai-worker | pending | - |
 | V1 | S36, S37, S38 | gentle-ai-verify | pending | - |
@@ -362,3 +362,7 @@ L1. User request (verbatim):
 > Trabajá con ODD el encargo descripto en C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/report-pages-charts/brief.md. Leelo completo primero: contiene la especificación textual del operador, las decisiones tomadas, los anclajes archivo:línea, las restricciones (CSP, sin estilos inline, sin AG Grid ni Plotly, solo Lightweight Charts 5.2.1 vendorizado), la receta de verificación y la aceptación en navegador. Es OBLIGATORIO usar ODD con los agentes y modelos asignados: explorer para mapear, worker para implementar, verify para verificar; no hagas inline lo que corresponde a esos roles. Trabajá exclusivamente en el worktree C:/Users/Administrator/Desktop/RTB-MT5-report-charts (rama feat/report-pages-charts, creado desde main 1d2014d6); no toques el checkout principal ni los servidores del operador (8010, 5183). Primero D1-D2 (dependencias), después la slice 1 (C1-C12, Lightweight Charts) y frená ahí: reportame commits, conteos de tests, lint, validador de paleta en ambos temas, axe/CSP y la ruta de screenshots antes de empezar la slice 2. Creá odd/tasks/report-pages-charts.md antes del primer cambio de código. Commits por unidad de trabajo, sin push ni merge.
 
 L2. Document created before any code change; specs generated mechanically from the brief text so every S# is verbatim.
+
+L3. D1-D2 (worker mvpg965g-2-0y18, parent recheck): package.json sha256 db1d3a5c... and package-lock.json d070f1da... byte-identical to the main checkout; `npm ci` exit 0, lock unchanged (5 audit vulnerabilities reported, not acted on); lightweight-charts 5.2.1, `dist/lightweight-charts.standalone.production.mjs` 197,827 bytes sha256 1bb1ee79f9d4dd17261b53d930f7a8995748276f80e7ba0e24412b5068062f5f; `npm run build` exit 0. No RED/GREEN: dependency record, not behaviour. Committed 106ec929.
+
+L4. Explore (explorer mvpg965d-1-6pmm): run/combined charts at `charts.mjs:239-241`, `inspection()` `:87-147`, ResizeObserver `watchSize()` `:151-161` (replaced by autoSize), callers `page.js:1424-1447`, combined decision `page.js:1310-1324`, legend HTML `page.js:1306,1325`. Pins to rewrite: `charts.test.mjs:29-248` run-chart cases, `page.test.mjs:1191-1326`, `palette.test.mjs:69-113`. No separate "dataviz validator" script exists: the palette validator is `palette.test.mjs` (contrast >= 4.5 text, >= 3 marks, OKLab dE >= 15, chroma >= 0.1, both themes). Closure walk (`test_api_final_results_report.py:98-136`) follows import-shaped regex matches; a minified bundle with relative `.js/.mjs` import-like literals could trip it. Playwright + @axe-core/playwright are frontend devDependencies.
