@@ -161,6 +161,35 @@ S14 (ODD and deliverable, brief section 8, verbatim):
 > `fix(...)` when live acceptance finds something. Report back to the orchestrator with: commits,
 > test counts, axe result, screenshots path, and anything you could not verify.
 
+S15 (slice 2, brief section 9, verbatim):
+> ## 9. Slice 2 spec: collapse the islands (I1-I7)
+> 
+> I1. In each of `strategy-library.css`, `research-requests.css`, `operator-jobs.css`,
+>     `campaign-detail.css`, `design-detail.css`: the local token block is replaced by aliases to the
+>     global ones (`--library-bg: var(--rtb-bg)` etc., or the local names are dropped and every
+>     `var(--library-*)` becomes `var(--rtb-*)`; choose one approach and apply it to all five).
+>     The root rule loses `background`, `border`, `border-radius`, `padding` and `color-scheme`;
+>     the page sits directly on the themed shell like every other page. Keep `min-width: 0`,
+>     `overflow-wrap: anywhere` and the grid track.
+> I2. Loose literals `#bcf3e9`, `#302a20`, `#f5d9a8`, `#10201d` are replaced by the global tokens in
+>     all five sheets. Warning blocks (`.library-warning`, `.requests-alert`, `.jobs-alert`,
+>     `.campaign-alert` or equivalents) reuse `.app-alert` semantics: either add the global class in
+>     the TSX beside the existing local class, or make the local rule read the same tokens. The local
+>     class names stay because tests pin them.
+> I3. Focus rings in the five sheets match the global rule (`2px solid var(--rtb-focus)`,
+>     `outline-offset: 3px`).
+> I4. Island overrides of `.eyebrow`, `.status-badge`, `.last-progress`, `.campaign-list`,
+>     `.comparison-*`, `.campaign-comparison` are removed when the global rule now produces the same
+>     result, and kept only where the island genuinely differs in layout (not color).
+> I5. StrategyLibraryPage, CampaignDetailPage and DesignDetailPage no longer return `<Loading />` or
+>     `<ErrorMessage />` outside their root: wrap those early returns in the same root element and
+>     class (`page-stack <root>`), so the state is themed and announced inside the page region.
+>     ResearchRequestsPage and OperatorJobsPage already do this; keep them as they are.
+> I6. Page-local `h2`/heading sizes, monospace identities, the 600 px breakpoints and every layout
+>     rule stay unchanged. This slice changes colors and the root frame, nothing else.
+> I7. All five existing page e2e specs and unit tests pass unchanged, except assertions that
+>     explicitly measured the removed border/padding (adjust only those, and say so in the ODD log).
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -170,7 +199,10 @@ S14 (ODD and deliverable, brief section 8, verbatim):
 | T3 | S10 (theme-color meta) | inline | done | 4c520432 |
 | T4 | S12-S13 (e2e, axe, live acceptance) | inline | done | adab8fcf |
 | T5 | S14 closure | inline | done | (this commit) |
-| P2 | slice 2 collapse the islands | — | planned, NOT authorized | |
+| T6 | S15 I5 (early returns inside the page root) | inline | done | 8f7cec08 |
+| T7 | S15 I1-I4, I6 (collapse five island sheets) | inline | done | c8dbd0ea |
+| T8 | S15 I7 + S12-S13 (e2e, axe, live acceptance) | inline | done | (verification only) |
+| T9 | S15 closure | inline | done | (this commit) |
 | P3 | slice 3 candidate, dossier, charts | — | planned, NOT authorized | |
 | P4 | slice 4 remaining pages and closure | — | planned, NOT authorized | |
 
@@ -184,3 +216,7 @@ L5: Section 6 e2e at 5184 (output `.acceptance-screenshots/slice-1/e2e/`): campa
 L6: Live acceptance at 5185 (own vite proxying GET-only to the operator API; stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched). 13 routes x 320/390/768/1440 = 52 combinations, screenshots in `.acceptance-screenshots/slice-1/live/`: `html` background `rgb(23, 27, 32)` everywhere, axe on the whole document zero violations everywhere, only GET requests. Two overflows, both measured identical with the base `app.css` swapped in (then restored byte-identical), so pre-existing and not caused by the theme: `/create-campaign` at all widths (scrollWidth 7323-7483; the brief already flags it, P2 scope) and `/final-results` at 320 (346; the "4 rejected" KPI tile, P4 scope). Not fixed here.
 L7: Process notes: the first live script failed on my side (AxeBuilder requires `browser.newContext()`), fixed and rerun; the island sheets still draw their own bordered dark box on the dark page (double frame), expected until slice 2.
 L8: Final on HEAD adab8fcf: vitest 65 files, 1339 passed, 7 skipped (base 1329 + 10 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. Slices 2-4 not started (planned, not authorized).
+L9 (user, verbatim): "Recibido el cierre de la slice 1; la verifico en paralelo por mi cuenta. Autorizo la slice 2: seccion 9 del brief, I1-I7, mismas reglas de secciones 1, 6, 7 y 8. Colapsa las cinco islas sobre los tokens globales, unifica literales sueltos y focos, elimina overrides redundantes, y envuelve los early returns de Loading y ErrorMessage dentro de la raiz en StrategyLibrary, CampaignDetail y DesignDetail. Verifica igual que en la slice 1 (vitest, lint, build, e2e de seccion 6 en 5184, aceptacion en vivo en 5185 solo GET a cuatro anchos con capturas) y cierra con docs(odd). Reportame commits, conteos, axe y capturas. Sin push ni merge; no arranques la slice 3."
+L10: T6/T7 RED: 3 page tests (loading status and error alert must sit inside `.page-stack.<root>` for StrategyLibrary, CampaignDetail, DesignDetail) and 21 source tests in `src/styles/islands.test.ts` (per sheet: no local token prefix, no color literal, root without background/border/border-radius/padding/color-scheme, focus rings `2px solid var(--rtb-focus)` + `3px`, no duplicate eyebrow color; operator-jobs without badge/progress color overrides) all failed: 24 failed, 18 passed. I1 approach: local token names dropped in all five sheets and every `var(--<prefix>-x)` rewritten to `var(--rtb-x)` (same suffixes). I2: `#bcf3e9`, `#302a20`, `#f5d9a8`, `#10201d` replaced by `--rtb-accent-hover`, `--rtb-warning-bg`, `--rtb-warning-text`, `--rtb-on-accent`. Decision: `.requests-alert`, `.jobs-alert`, `.campaign-alert` only ever wrap `ErrorMessage`, which since slice 1 renders `app-alert app-alert-danger`; their local warning colors (higher specificity) were overriding the global danger pair, so they now keep layout only and errors read as danger everywhere; `.library-warning` is a real warning (partial catalogue) and keeps the warning tokens. I4: removed color-only duplicates of global rules (operator-jobs toolbar/input/table-wrap/caption/header colors, `.last-progress`, badge colors keeping `font-size`, `.jobs-more`, alert buttons; campaign-detail buttons, inputs, `.comparison-toolbar`, comparison wrap/caption/th/td/small colors; research-requests toolbar/input/button colors); kept layout overrides (`.campaign-list` grid, `.campaign-comparison` gap, comparison font sizes and widths, eyebrow size/letter-spacing, tbody `th` text color in the jobs table because the global `.job-table th` muted color targets column labels). Unit tests needed no adjustment (I7: no test measured the removed frame). GREEN: styles + five page suites 79 passed.
+L11: Slice 2 verification on HEAD c8dbd0ea: vitest 66 files, 1363 passed, 7 skipped (1339 + 24 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. Section 6 e2e at 5184 (`.acceptance-screenshots/slice-2/e2e/`): 35 passed, 1 skipped (`professional-workflow.spec.ts:96`, expected), axe zero violations in every spec; no e2e or unit assertion needed adjusting (I7).
+L12: Live acceptance at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 13 routes x 320/390/768/1440 = 52 combinations in `.acceptance-screenshots/slice-2/live/`; axe on the whole document zero violations everywhere; `html` background `rgb(23, 27, 32)` everywhere; the double frame from slice 1 is gone (the five pages sit directly on the shell). Only the two pre-existing overflows from L6 remain, unchanged (`/create-campaign` 7323-7483, `/final-results` 346 at 320). No fix commit was needed. Slices 3-4 not started.
