@@ -1,83 +1,71 @@
-/* Catalogue-only tokens and bounded tracks; never mask document overflow. */
+/* Strategy library on the global theme: bounded tracks; never mask document overflow. */
 .strategy-library {
-  --library-bg: #171b20;
-  --library-panel: #20262c;
-  --library-line: #3c474f;
-  --library-text: #edf1f2;
-  --library-muted: #b3bec4;
-  --library-accent: #83ded0;
-  --library-amber: #efc781;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  padding: clamp(1rem, 3vw, 2rem);
-  color: var(--library-text);
-  background: var(--library-bg);
-  border: 1px solid var(--library-line);
-  border-radius: .25rem;
+  color: var(--rtb-text);
   overflow-wrap: anywhere;
-  color-scheme: dark;
 }
 .strategy-library section, .strategy-library header, .strategy-library li,
 .strategy-library div, .strategy-library details, .strategy-library dd { min-width: 0; }
 .strategy-library p, .strategy-library h2, .strategy-library h3,
 .strategy-library h4, .strategy-library dl { margin: 0; }
-.strategy-library a { color: var(--library-accent); text-underline-offset: .2em; }
-.strategy-library a:hover { color: #bcf3e9; }
+.strategy-library a { color: var(--rtb-accent); text-underline-offset: .2em; }
+.strategy-library a:hover { color: var(--rtb-accent-hover); }
 .strategy-library a:focus-visible, .strategy-library summary:focus-visible {
-  outline: 2px solid var(--library-amber); outline-offset: 4px;
+  outline: 2px solid var(--rtb-focus); outline-offset: 3px;
 }
 .strategy-library code, .strategy-library time {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: .8rem;
 }
 .strategy-library .library-heading { display: grid; gap: .6rem; padding-bottom: 1.4rem; }
-.strategy-library .eyebrow { color: var(--library-accent); font-size: .7rem; letter-spacing: .12em; }
+.strategy-library .eyebrow { font-size: .7rem; letter-spacing: .12em; }
 .strategy-library h2 { font-size: clamp(1.7rem, 4vw, 2.2rem); line-height: 1.2; letter-spacing: -.03em; }
-.strategy-library .library-intro { max-width: 70ch; color: var(--library-muted); font-size: .9rem; }
+.strategy-library .library-intro { max-width: 70ch; color: var(--rtb-muted); font-size: .9rem; }
 .strategy-library .library-warning {
-  margin-bottom: 1rem; padding: .75rem 1rem; border-left: 3px solid var(--library-amber);
-  background: #302a20; color: #f5d9a8; font-size: .85rem;
+  margin-bottom: 1rem; padding: .75rem 1rem; border-left: 3px solid var(--rtb-amber);
+  background: var(--rtb-warning-bg); color: var(--rtb-warning-text); font-size: .85rem;
 }
 .strategy-library .library-inventory {
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap;
-  gap: .5rem 1rem; padding: .9rem 0; border-top: 1px solid var(--library-line);
+  gap: .5rem 1rem; padding: .9rem 0; border-top: 1px solid var(--rtb-line);
 }
 .strategy-library .library-inventory h3 { font-size: .85rem; font-weight: 600; }
-.strategy-library .library-inventory span { margin-left: .5rem; color: var(--library-accent); font-variant-numeric: tabular-nums; }
-.strategy-library .library-inventory p { color: var(--library-muted); font-size: .8rem; }
+.strategy-library .library-inventory span { margin-left: .5rem; color: var(--rtb-accent); font-variant-numeric: tabular-nums; }
+.strategy-library .library-inventory p { color: var(--rtb-muted); font-size: .8rem; }
 .strategy-library .campaign-list { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .strategy-library .library-entry {
   grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 1.15rem;
-  border: 1px solid var(--library-line); border-radius: .2rem; box-shadow: none;
-  background: var(--library-panel);
+  border: 1px solid var(--rtb-line); border-radius: .2rem; box-shadow: none;
+  background: var(--rtb-panel);
 }
 .strategy-library .library-entry-heading { display: grid; gap: .5rem; }
-.strategy-library .library-source { color: var(--library-muted); font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; }
+.strategy-library .library-source { color: var(--rtb-muted); font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; }
 .strategy-library .library-entry h3 { font-size: 1.2rem; line-height: 1.35; letter-spacing: -.015em; }
-.strategy-library .library-description { max-width: 85ch; color: var(--library-muted); font-size: .88rem; }
+.strategy-library .library-description { max-width: 85ch; color: var(--rtb-muted); font-size: .88rem; }
 .strategy-library .library-identity, .strategy-library .library-provenance { display: grid; gap: .5rem; }
-.strategy-library dt { color: var(--library-muted); font-size: .72rem; }
+.strategy-library dt { color: var(--rtb-muted); font-size: .72rem; }
 .strategy-library dd { margin: .15rem 0 0; }
 .strategy-library ul { list-style: none; padding: 0; margin: 0; }
-.strategy-library .library-version { padding: .85rem 0; border-top: 1px solid var(--library-line); }
+.strategy-library .library-version { padding: .85rem 0; border-top: 1px solid var(--rtb-line); }
 .strategy-library .library-version:last-child { padding-bottom: 0; }
 .strategy-library .library-version-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; align-items: baseline; }
 .strategy-library .library-version-heading a { font-weight: 600; font-size: .9rem; }
-.strategy-library time { color: var(--library-muted); }
-.strategy-library .library-qualification { color: var(--library-accent); font-size: .76rem; margin-top: .4rem; }
-.strategy-library .library-qualification-pending { color: var(--library-amber); }
-.strategy-library .library-evidence { margin-top: .6rem; color: var(--library-muted); font-size: .8rem; }
+.strategy-library time { color: var(--rtb-muted); }
+.strategy-library .library-qualification { color: var(--rtb-accent); font-size: .76rem; margin-top: .4rem; }
+.strategy-library .library-qualification-pending { color: var(--rtb-amber); }
+.strategy-library .library-evidence { margin-top: .6rem; color: var(--rtb-muted); font-size: .8rem; }
 .strategy-library summary { width: fit-content; max-width: 100%; padding: .25rem 0; cursor: pointer; }
-.strategy-library summary:hover { color: var(--library-text); }
+.strategy-library summary:hover { color: var(--rtb-text); }
 .strategy-library .library-evidence p { padding: .5rem 0; }
-.strategy-library .library-evidence code { display: block; margin-top: .25rem; color: var(--library-text); }
-.strategy-library .library-pending { border-top: 1px solid var(--library-line); padding-top: .85rem; }
-.strategy-library .library-pending h4 { color: var(--library-amber); font-size: .85rem; margin-bottom: .6rem; }
-.strategy-library .library-pending li { display: grid; gap: .4rem; font-size: .8rem; color: var(--library-muted); }
-.strategy-library .library-pending li + li { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--library-line); }
-.strategy-library .library-pending strong { color: var(--library-text); font-weight: 600; }
+.strategy-library .library-evidence code { display: block; margin-top: .25rem; color: var(--rtb-text); }
+.strategy-library .library-pending { border-top: 1px solid var(--rtb-line); padding-top: .85rem; }
+.strategy-library .library-pending h4 { color: var(--rtb-amber); font-size: .85rem; margin-bottom: .6rem; }
+.strategy-library .library-pending li { display: grid; gap: .4rem; font-size: .8rem; color: var(--rtb-muted); }
+.strategy-library .library-pending li + li { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--rtb-line); }
+.strategy-library .library-pending strong { color: var(--rtb-text); font-weight: 600; }
 .strategy-library .library-provenance { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: .35rem; }
-.strategy-library .library-empty, .strategy-library .library-no-version { padding: .85rem 0; color: var(--library-muted); font-size: .85rem; }
+.strategy-library .library-empty, .strategy-library .library-no-version { padding: .85rem 0; color: var(--rtb-muted); font-size: .85rem; }
 @media (max-width: 600px) {
   .strategy-library .library-version-heading, .strategy-library .library-provenance { grid-template-columns: minmax(0, 1fr); }
   .strategy-library .library-entry { padding: .9rem; }
