@@ -1,9 +1,13 @@
 import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, bindHeatmapNavigation, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
-import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
+import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
+import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, snapshotMetric, windowOverlap } from "./comparability.mjs";
+
+// The vendored library is injected once; charts.mjs never imports it (see its header).
+configureCharts(lightweightCharts);
 
 const STRUCTURED_MAX_DEPTH = 6;
 const STRUCTURED_NODE_BUDGET = 96;

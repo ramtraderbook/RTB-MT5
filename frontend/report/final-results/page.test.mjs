@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
-import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate, reportedCalendarInstant } from "./charts.mjs";
+import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate, reportedCalendarInstant } from "./charts.mjs";
+import { applyFakeTokens, createFakeCharts } from "./chart-fake.mjs";
 import { formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 
@@ -19,6 +20,24 @@ function withDom(run) {
   globalThis.window = dom.window;
   try { return run(dom.window.document, dom.window); }
   finally { globalThis.document = previous.document; globalThis.window = previous.window; }
+}
+
+// The recording fake the page under test receives in place of the vendored library;
+// the page-level cases assert on what the page asked of it.
+let shellFake = null;
+function mockVendor() {
+  shellFake = createFakeCharts();
+  vi.doMock("./vendor-lightweight-charts.mjs", () => shellFake.api);
+  return shellFake;
+}
+
+function withFakeDom(run) {
+  return withDom((document, window) => {
+    const fake = createFakeCharts();
+    configureCharts(fake.api);
+    applyFakeTokens(document, "dark");
+    try { return run(document, window, fake); } finally { configureCharts(null); }
+  });
 }
 
 function chartRun(label = "OOS final M4") {
@@ -262,8 +281,8 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector("#runview .historical-run-card")).toBeNull();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
       expect(document.querySelector("#runview .run-chart-host").closest("details")).toBeNull();
-      expect(document.querySelectorAll("#runview .run-chart-host .balance-path")).toHaveLength(1);
-      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .run-chart-host .chart-frame")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(1);
       expect(document.querySelector("#runview").textContent).toContain("reloj original conservado");
       expect(document.querySelector("[data-field='deal_count']").textContent).toContain("330");
       expect(document.querySelector("[data-metric='significance.crosses_breakeven']").textContent).toContain("Sí");
@@ -322,12 +341,12 @@ describe("final-results routes and chart inspection", () => {
       roundtripNotice.click();
       expect(document.activeElement).toBe(roundtripTarget);
       expect(roundtripTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
-      expect(document.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(0);
-      expect(document.querySelectorAll("#historical-oos-panel .historical-run-chart-host .balance-path")).toHaveLength(1);
-      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll(".run-chart-host .chart-frame")).toHaveLength(0);
+      expect(document.querySelectorAll("#historical-oos-panel .historical-run-chart-host .chart-frame")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(1);
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
-      expect(document.querySelectorAll("#runview .run-chart-host .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .run-chart-host .chart-frame")).toHaveLength(1);
       expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
     });
   });
@@ -461,17 +480,17 @@ describe("final-results routes and chart inspection", () => {
       expect(primarySummary.compareDocumentPosition(primaryCurve) & follows).toBeTruthy();
       expect(primaryCurve.compareDocumentPosition(supportingGroups) & follows).toBeTruthy();
       expect([...supportingGroups.children].map((group) => group.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
-      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
-      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .balance-path")).not.toBeNull();
+      expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(1);
+      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .chart-frame")).not.toBeNull();
       const disclosure = document.querySelector("#runview .registered-curve-disclosure");
       expect(disclosure).not.toBeNull();
       expect(disclosure.open).toBe(false);
       expect(disclosure.querySelector("summary").textContent).toContain("ejecución autenticada separada");
-      expect(disclosure.querySelector(".run-chart-host svg")).toBeNull();
+      expect(disclosure.querySelector(".run-chart-host .chart-frame")).toBeNull();
       disclosure.open = true;
       disclosure.dispatchEvent(new Event("toggle"));
-      expect(disclosure.querySelector(".run-chart-host .balance-path")).not.toBeNull();
-      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
+      expect(disclosure.querySelector(".run-chart-host .chart-frame")).not.toBeNull();
+      expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(2);
       // The captured fixture is STILL the tracked one after this render: its count was never
       // rewritten, the archived panel showed that captured 75, and the authenticated label
       // belongs to the separate mock -- which the page states in its own visible terms, since
@@ -483,7 +502,7 @@ describe("final-results routes and chart inspection", () => {
       expect(registeredContext.textContent).not.toContain("XAUUSD");
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
-      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(1);
       // ...and the payload's registered run is the MOCK, never the captured run relabelled.
       expect(payload.final_oos.authentication.status).toBe("authenticated");
       expect(payload.final_oos.receipt_context.receipt_reference.value).toMatch(/^mock-/);
@@ -510,11 +529,11 @@ describe("final-results routes and chart inspection", () => {
       expect(registeredCurve).not.toBeNull();
       expect(registeredCurve.open).toBe(false);
       expect(registeredCurve.querySelector("summary").textContent).toContain("sin autenticación");
-      expect(registeredCurve.querySelector(".run-chart-host svg")).toBeNull();
+      expect(registeredCurve.querySelector(".run-chart-host .chart-frame")).toBeNull();
       registeredCurve.open = true;
       registeredCurve.dispatchEvent(new Event("toggle"));
-      expect(registeredCurve.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(1);
-      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .balance-path")).not.toBeNull();
+      expect(registeredCurve.querySelectorAll(".run-chart-host .chart-frame")).toHaveLength(1);
+      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .chart-frame")).not.toBeNull();
       expect(document.querySelector("#runview .selected-context").textContent).toContain("Divisa no documentada");
       expect(document.querySelector("#runview .chart-panel").textContent).not.toContain("3.038,87");
       expect(document.querySelector("#runview").textContent).toContain("3.038,87");
@@ -539,8 +558,8 @@ describe("final-results routes and chart inspection", () => {
       expect(view.querySelector(".historical-run-card")).toBeNull();
       expect(view.querySelector(".registered-curve-disclosure")).toBeNull();
       expect(view.querySelector(".run-chart-host").closest("details")).toBeNull();
-      expect(view.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(1);
-      expect(view.querySelectorAll(".balance-path")).toHaveLength(1);
+      expect(view.querySelectorAll(".run-chart-host .chart-frame")).toHaveLength(1);
+      expect(view.querySelectorAll(".chart-frame")).toHaveLength(1);
       expect(view.querySelector(".historical-metrics").compareDocumentPosition(view.querySelector(".run-chart-host")) & document.defaultView.Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     });
   });
@@ -637,6 +656,8 @@ describe("evidenced position-opening headlines", () => {
     vi.stubGlobal("fetch", fetchStub());
     try {
       vi.resetModules();
+      mockVendor();
+      applyFakeTokens(dom.window.document, "dark");
       await import("./page.js");
       return await run(dom.window.document, dom.window);
     } finally {
@@ -644,6 +665,7 @@ describe("evidenced position-opening headlines", () => {
       // was imported: drop it again so a LATER test re-imports it against its own DOM
       // instead of inheriting this test's dead window and detached nodes.
       vi.resetModules();
+      vi.doUnmock("./vendor-lightweight-charts.mjs");
       globalThis.document = previous.document;
       globalThis.window = previous.window;
       vi.unstubAllGlobals();
@@ -685,7 +707,7 @@ describe("evidenced position-opening headlines", () => {
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dt').textContent).toContain("DD monetario máximo");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9 %");
       expect(document.querySelector('#runview [data-summary-table-field="balance_drawdown_relative_percent"]').textContent).toContain("14 %");
-      const chart = document.querySelector("#runview svg.result-chart");
+      const chart = document.querySelector("#runview .chart-frame");
       chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       const output = document.querySelector("#runview output").textContent;
       expect(output).toContain("GBP");
@@ -709,8 +731,8 @@ describe("evidenced position-opening headlines", () => {
     async (document, window) => {
       window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=unknown-clock");
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelector("#runview svg.result-chart")).not.toBeNull());
-      const chart = document.querySelector("#runview svg.result-chart");
+      await vi.waitFor(() => expect(document.querySelector("#runview .chart-frame")).not.toBeNull());
+      const chart = document.querySelector("#runview .chart-frame");
       chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       const output = document.querySelector("#runview output").textContent;
       expect(output).toContain("divisa no documentada");
@@ -808,9 +830,9 @@ describe("evidenced position-opening headlines", () => {
       expect(document.querySelectorAll(".independent-chart")).toHaveLength(2);
       const panels = [...document.querySelectorAll(".combined-run-chart-host")];
       expect(panels).toHaveLength(2);
-      expect(panels.map((panel) => panel.querySelectorAll(".balance-path").length)).toEqual([1, 1]);
+      expect(panels.map((panel) => panel.querySelectorAll(".chart-frame").length)).toEqual([1, 1]);
       for (const [index, panel] of panels.entries()) {
-        panel.querySelector("svg.result-chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+        panel.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
         const output = panel.querySelector("output").textContent;
         expect(output).toContain(index ? oosCurrency : isCurrency || "divisa no documentada");
         expect(output).toContain(index && oosClock === "UTC" || !index && isClock === "UTC" ? "UTC" : "reloj del servidor del bróker; desfase desconocido");
@@ -829,10 +851,14 @@ describe("evidenced position-opening headlines", () => {
       await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
       document.querySelector("[data-view='combined']").click();
       expect(document.querySelectorAll(".independent-chart")).toHaveLength(0);
-      expect(document.querySelectorAll(".combined-chart-host .balance-path")).toHaveLength(2);
+      expect(document.querySelectorAll(".combined-chart-host .chart-frame")).toHaveLength(1);
+      const combinedChart = shellFake.charts.at(-1);
+      expect(combinedChart.series.filter((series) => series.paneIndex === 0)).toHaveLength(2);
+      expect(combinedChart.series.filter((series) => series.paneIndex === 1)).toHaveLength(2);
+      expect(shellFake.markers.at(-1).list).toEqual([expect.objectContaining({ text: "Inicio OOS" })]);
       expect([...document.querySelectorAll("#resultado .chart-legend span")].slice(-2).map((node) => node.textContent)).toEqual(["Línea base de cada prueba", "Inicio OOS"]);
       expect(document.querySelector(".combined-chart-host .chart-pane-title").textContent).toContain("GBP");
-      expect(document.querySelector(".combined-chart-host svg.result-chart").getAttribute("aria-label")).toContain("UTC");
+      expect(document.querySelector(".combined-chart-host .chart-frame").getAttribute("aria-label")).toContain("UTC");
     },
   ));
 
@@ -1188,138 +1214,117 @@ describe("evidenced position-opening headlines", () => {
     expect(link.getAttribute("href")).toBe("#candidate");
   }));
 
-  it("uses reported calendar components for historical labels independent of host timezone", () => withDom((document, window) => {
+  it("uses reported calendar components for historical labels independent of host timezone", () => withFakeDom((document, window, fake) => {
     const raw = "2026-08-03 23:58:59";
     expect(reportedCalendarDate(raw)).toBe("03/08/2026");
     expect(reportedCalendarInstant(raw)).toBe(Date.UTC(2026, 7, 3, 23, 58, 59));
     const host = document.getElementById("host");
     const run = { kind: "historical_reported_oos", label: "OOS histórico", balance: { available: true, samples: [{ time_utc: "2026-08-03 23:58:59", balance: 100, drawdown: 0 }, { time_utc: "2026-08-04 00:00:00", balance: 101, drawdown: 0 }] } };
     renderRunChart(host, run, { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido", dateFormatter: reportedCalendarDate, reportedCalendar: true });
-    const chart = host.querySelector("svg");
-    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(host.querySelector("output").textContent).toContain("2026-08-04 00:00:00");
-    expect([...host.querySelectorAll("[data-axis-label='date']")].map((node) => node.textContent)).toContain("04/08/2026");
+    expect(fake.charts[0].options.timeScale.tickMarkFormatter(Date.UTC(2026, 7, 4) / 1000)).toBe("04/08/2026");
     expect(host.querySelector("output").textContent).not.toContain("UTC");
   }));
 
-  it("keeps historical chart labels unknown instead of inventing USD or UTC", () => withDom((document, window) => {
+  it("keeps historical chart labels unknown instead of inventing USD or UTC", () => withFakeDom((document, window) => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun(), { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido" });
-    const chart = host.querySelector("svg");
-    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(host.querySelector("output").textContent).toContain("divisa no declarada");
     expect(host.querySelector("output").textContent).toContain("huso horario desconocido");
     expect(host.querySelector("output").textContent).not.toContain(" USD");
   }));
 
-  it("renders synchronized balance and drawdown inspection with keyboard and Escape", () => withDom((document, window) => {
+  it("renders synchronized balance and drawdown inspection with keyboard and Escape", () => withFakeDom((document, window, fake) => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun());
-    const [balance, drawdown] = host.querySelectorAll("svg");
+    const frame = host.querySelector(".chart-frame");
+    const [chart] = fake.charts;
     expect(host.querySelector("output").hidden).toBe(true);
-    balance.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    const markers = host.querySelectorAll(".chart-marker");
-    expect(markers[0].getAttribute("cx")).toBe(markers[1].getAttribute("cx"));
+    frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 110, time: Date.UTC(2024, 0, 5) / 1000 });
     expect(host.querySelector("output").textContent).toMatch(/Drawdown monetario: -10 divisa no documentada/);
-    balance.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
-    expect(drawdown.getAttribute("role")).toBe("img");
-    expect(drawdown.getAttribute("aria-label")).toMatch(/Drawdown monetario/);
-    expect(drawdown.getAttribute("tabindex")).toBe("0");
-    expect(balance.getAttribute("aria-label")).toMatch(/balance realizado/);
-    expect(host.querySelectorAll(".chart-tick").length).toBeGreaterThan(2);
-    expect(drawdown.classList.contains("drawdown-chart")).toBe(true);
-    expect(host.querySelector(".balance-panel .chart-pane-title").textContent).toContain("capital inicial");
-    expect(host.querySelector(".drawdown-panel .chart-pane-title").textContent).toContain("cero: línea fina continua");
-    expect(host.querySelector(".drawdown-zero")).not.toBeNull();
-    expect(balance.getAttribute("height")).toBe("300");
-    expect(drawdown.getAttribute("height")).toBe("150");
-    const plotLeft = Number(balance.getAttribute("data-plot-left"));
-    const yLabels = balance.querySelectorAll(".chart-y-tick");
-    expect(plotLeft).toBeGreaterThan(60);
-    expect([...yLabels].every((label) => label.getAttribute("text-anchor") === "end" && Number(label.getAttribute("x")) < plotLeft)).toBe(true);
-    expect(balance.querySelector(".balance-path").getAttribute("d")).toMatch(new RegExp(`^M${plotLeft}\\.`));
+    expect(frame.getAttribute("role")).toBe("img");
+    expect(frame.getAttribute("tabindex")).toBe("0");
+    expect(frame.getAttribute("aria-label")).toMatch(/balance realizado/);
+    expect(chart.series.map((series) => series.paneIndex)).toEqual([0, 1]);
+    expect(host.querySelector(".chart-pane-title").textContent).toContain("capital inicial");
+    expect(host.querySelector(".drawdown-label").textContent).toContain("cero: línea fina continua");
+    expect(chart.series[1].priceLines[0].options.price).toBe(0);
+    expect(chart.paneList.map((pane) => pane.stretch)).toEqual([320, 150]);
   }));
 
-  it("maps pointer coordinates within the visible plot and keeps run markers synchronized", () => withDom((document, window) => {
+  it("keeps the readout in step with the crosshair across both panes", () => withFakeDom((document, window, fake) => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun());
-    const [balance, drawdown] = host.querySelectorAll("svg");
-    Object.defineProperty(balance, "getBoundingClientRect", { value: () => ({ left: 10, width: 700 }) });
-    const left = Number(balance.dataset.plotLeft);
-    const right = Number(balance.dataset.plotRight);
-    balance.dispatchEvent(new window.MouseEvent("pointerdown", { clientX: 10 + left, bubbles: true }));
+    const [chart] = fake.charts;
+    chart.moveCrosshair(Date.UTC(2024, 0, 1) / 1000);
     expect(host.querySelector("output").textContent).toContain("01/01/2024");
-    balance.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 10 + 700 - right, bubbles: true }));
+    chart.moveCrosshair(Date.UTC(2024, 0, 5) / 1000);
     expect(host.querySelector("output").textContent).toContain("05/01/2024");
-    expect(balance.querySelector(".chart-marker").getAttribute("cx")).toBe(drawdown.querySelector(".chart-marker").getAttribute("cx"));
-    expect(balance.getAttribute("viewBox").split(" ").slice(0, 3).join(" ")).toBe(drawdown.getAttribute("viewBox").split(" ").slice(0, 3).join(" "));
+    expect(host.querySelectorAll("output")).toHaveLength(1);
   }));
 
-  it("keeps combined paths disconnected and annotates the inter-run reset", () => withDom((document, window) => {
+  it("draws IS and OOS as separate series and annotates the OOS start", () => withFakeDom((document, window, fake) => {
     const host = document.getElementById("host");
     const oos = { label: "OOS final M4", balance: { available: true, samples: [{ time_utc: "2024-02-01T00:00:00Z", balance: 200, drawdown: 0 }] } };
     renderCombinedChart(host, chartRun("IS revalidado M4"), oos);
-    expect(host.querySelectorAll(".balance-path")).toHaveLength(2);
-    expect(host.querySelector(".reset-marker")).not.toBeNull();
+    const [chart] = fake.charts;
+    expect(chart.series.filter((series) => series.paneIndex === 0)).toHaveLength(2);
+    expect(fake.markers[0].list).toEqual([expect.objectContaining({ text: "Inicio OOS", time: Date.UTC(2024, 1, 1) / 1000 })]);
     expect(host.querySelector("output").hidden).toBe(true);
-    const chart = host.querySelector("svg");
-    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     expect(host.querySelector("output").textContent).toMatch(/IS revalidado/);
   }));
 
-  it("maps nonuniform timestamps at the actual viewport width and hides gap markers", () => withDom((document, window) => {
+  it("selects only observed samples on nonuniform timestamps and hides the readout in gaps", () => withFakeDom((document, window, fake) => {
     const host = document.getElementById("host");
-    Object.defineProperty(host, "clientWidth", { value: 1000 });
     const irregular = { label: "IS seleccionado", balance: { available: true, samples: [
       { time_utc: "2024-01-01T00:00:00", balance: 100, drawdown: 0 },
       { time_utc: "2024-01-02T00:00:00", balance: 130, drawdown: 0 },
       { time_utc: "2024-01-11T00:00:00", balance: 110, drawdown: -20 },
     ] } };
     renderRunChart(host, irregular);
-    const chart = host.querySelector("svg");
-    Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 30, width: 1000 }) });
-    expect(chart.getAttribute("viewBox")).toMatch(/^0 0 1000 /);
-    chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 30 + 104 + (1000 - 104 - 18) * 0.1 }));
+    const [chart] = fake.charts;
+    chart.moveCrosshair(Date.UTC(2024, 0, 2) / 1000);
     expect(host.querySelector("output").dataset.sampleTime).toBe("2024-01-02T00:00:00");
     expect(host.querySelector("output").textContent).toContain("130 divisa no documentada");
-    chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 31 }));
-    expect([...host.querySelectorAll(".chart-marker")].every((marker) => marker.getAttribute("visibility") === "hidden")).toBe(true);
+    chart.moveCrosshair(Date.UTC(2024, 0, 6) / 1000);
+    expect(host.querySelector("output").hidden).toBe(true);
 
     const final = { label: "OOS final", balance: { available: true, samples: [
       { time_utc: "2024-01-21T00:00:00", balance: 200, drawdown: 0 },
       { time_utc: "2024-01-31T00:00:00", balance: 220, drawdown: 0 },
     ] } };
     renderCombinedChart(host, irregular, final);
-    const combined = host.querySelector("svg");
-    Object.defineProperty(combined, "getBoundingClientRect", { value: () => ({ left: 30, width: 1000 }) });
-    combined.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 30 + 104 + (1000 - 104 - 18) / 2 }));
+    fake.charts.at(-1).moveCrosshair(Date.UTC(2024, 0, 16) / 1000);
     expect(host.querySelector("output").hidden).toBe(true);
-    expect([...host.querySelectorAll(".chart-marker")].every((marker) => marker.getAttribute("visibility") === "hidden")).toBe(true);
   }));
 
-  it("keeps a touch selection after pointerup and pointerleave, but clears intentional mouse leave and Escape", () => withDom((document, window) => {
+  it("keeps a touch selection when the finger lifts, but clears intentional mouse leave and Escape", () => withFakeDom((document, window, fake) => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun());
-    const chart = host.querySelector("svg");
-    Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 10, width: 700 }) });
-    const dispatch = (type, pointerType, clientX = 10 + 394) => {
-      const event = new window.MouseEvent(type, { clientX, bubbles: true });
+    const [chart] = fake.charts;
+    const frame = host.querySelector(".chart-frame");
+    const pointerdown = (pointerType) => {
+      const event = new window.MouseEvent("pointerdown", { bubbles: true });
       Object.defineProperty(event, "pointerType", { value: pointerType });
-      chart.dispatchEvent(event);
+      frame.dispatchEvent(event);
     };
-    dispatch("pointerdown", "touch");
+    pointerdown("touch");
+    chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
     expect(host.querySelector("output").dataset.sampleTime).toBe("2024-01-03T00:00:00Z");
-    dispatch("pointerup", "touch");
-    dispatch("pointerout", "touch");
-    dispatch("pointerleave", "touch");
+    chart.moveCrosshair(undefined);
     expect(host.querySelector("output").hidden).toBe(false);
-    expect([...host.querySelectorAll(".chart-marker")].every((marker) => marker.getAttribute("visibility") === "visible")).toBe(true);
-    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
-    dispatch("pointermove", "mouse");
+    pointerdown("mouse");
+    chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
     expect(host.querySelector("output").hidden).toBe(false);
-    dispatch("pointerleave", "mouse");
+    chart.moveCrosshair(undefined);
     expect(host.querySelector("output").hidden).toBe(true);
   }));
 
@@ -1379,10 +1384,11 @@ describe("final-results visual DOM contracts", () => {
     };
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(location.search.includes("candidate=20260804-xauusd-h4-macd-rsi-c001") ? rejectedDetail : location.search.includes("source=pilot") ? pilotDetail : location.search.includes("candidate=candidate-1") ? detail : catalogue) })));
     window.history.replaceState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001");
+    mockVendor();
     await import("./page.js");
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("MACD RSI"));
     expect(document.querySelector("#catalogue").hidden).toBe(true);
-    expect(document.querySelector("#runview svg")).toBeNull();
+    expect(document.querySelector("#runview .chart-frame")).toBeNull();
     const requestsBeforeAnchorNavigation = fetch.mock.calls.length;
     window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001#recorrido");
     window.dispatchEvent(new PopStateEvent("popstate"));
@@ -1768,7 +1774,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".recorded-summary").textContent).toContain("-25");
     expect(document.querySelector(".recorded-summary").textContent).not.toContain("-25 USD");
     expect(document.querySelector("#runview .unavailable").textContent).toContain("La evidencia ampliada no está disponible para esta ejecución");
-    expect(document.querySelector("#runview svg")).toBeNull();
+    expect(document.querySelector("#runview .chart-frame")).toBeNull();
     expect(document.querySelector("[data-view='oos']").textContent).toContain("autenticación no disponible");
     expect(document.querySelector("[data-view='oos']").textContent).not.toContain("M4");
     // The phase selector is a named container of the three buttons, not an unnamed
@@ -1779,7 +1785,7 @@ describe("final-results visual DOM contracts", () => {
     document.querySelector("[data-view='is']").click();
     expect(document.querySelector("[data-view='is']").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector("[data-view='oos']").getAttribute("aria-pressed")).toBe("false");
-    expect(document.querySelector("#runview svg")).toBeNull();
+    expect(document.querySelector("#runview .chart-frame")).toBeNull();
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelector("[data-view='combined']").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector(".combined-chart-host .unavailable").textContent).toContain("no se fabrica una curva combinada");
@@ -1809,9 +1815,9 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector("#runview .snapshot-block").textContent).toContain("extensión no registrada");
     expect(document.querySelectorAll("#runview .snapshot-metric")).toHaveLength(0);
     document.querySelector("[data-view='combined']").click();
-    expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+    expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(1);
     expect(document.querySelectorAll("#runview .chart-legend span")).toHaveLength(1);
-    expect(document.querySelector("#runview .reset-marker")).toBeNull();
+    expect(shellFake.markers).toHaveLength(0);
     // Neither run retains its own extension here, so the grouped comparison computes
     // nothing and states that it does not fill the missing column from another run.
     expect(document.querySelector("#runview .comparison-panel").dataset.comparisonAvailable).toBe("false");
@@ -1821,10 +1827,10 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".quality-warning").textContent).toContain("no valida una ventaja");
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll(".combined-run-chart-host")).toHaveLength(2);
-    expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
+    expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(2);
     expect(document.querySelector("#runview .comparison-card").textContent).toContain("100.000");
     expect(document.querySelector("#runview .comparison-card").textContent).not.toContain("100.000 USD");
-    expect(document.querySelector("#runview .reset-marker")).toBeNull();
+    expect(shellFake.markers).toHaveLength(0);
     expect(document.querySelector("#runview .comparison-panel").dataset.comparisonAvailable).toBe("false");
   });
 });
@@ -3476,7 +3482,7 @@ describe("descriptive selected-IS versus final-OOS comparison", () => {
 
     // No fabricated curve affordance: the section neither draws nor labels a curve, and
     // neither joins the two runs nor pools them into a global account result.
-    expect(section.querySelector(".chart-legend, .reset-marker, .balance-path, .chart-tooltip")).toBeNull();
+    expect(section.querySelector(".chart-legend, .chart-frame, .chart-tooltip")).toBeNull();
     expect(section.textContent).not.toContain("Capital reiniciado");
 
     // Untrusted payload text stays text.

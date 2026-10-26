@@ -3,10 +3,18 @@ import { clampTooltip, maxOf, minOf, selectCombinedSegment } from "./helpers.mjs
 
 const NS = "http://www.w3.org/2000/svg";
 const DEFAULT_WIDTH = 700;
-const HEIGHT = 300;
-const DD_HEIGHT = 150;
 const MINI_HEIGHT = 112;
+const MINI_LEFT = 12;
 const RIGHT = 18;
+
+// Lightweight Charts renders the run and combined charts. The module never imports the
+// vendored library: `page.js` hands over its exports once through `configureCharts()`, so
+// unit tests can inject a recording fake (jsdom has no canvas) and an unconfigured page
+// degrades to the readout and data summary instead of throwing.
+let factory = null;
+export function configureCharts(api) {
+  factory = api && typeof api.createChart === "function" && api.AreaSeries && api.LineStyle ? api : null;
+}
 
 export function displayDomain(low, high, intervals = 4) {
   const span = high - low || Math.max(1, Math.abs(high) * 0.01);
@@ -50,97 +58,91 @@ function unavailable(container, reason) {
 function readSamples(run) {
   return run?.balance?.available && Array.isArray(run.balance.samples) ? run.balance.samples : [];
 }
-function chartSvg(host, width, height, left, label, drawdown = false) {
+const isDerived = (run) => run?.capital?.derived === true || run?.capital?.source === "first_recorded_curve_sample";
+function baselineLabelFor(runs) {
+  return runs.some(isDerived)
+    ? runs.every(isDerived)
+      ? "primer balance conservado (derivado)"
+      : "capital inicial y primer balance conservado (derivado), según cada ejecución"
+    : "capital inicial";
+}
+const measure = (value, currencyLabel) => Number.isFinite(value) ? `${formatSpanishNumber(value)} ${currencyLabel}` : "no disponible";
+
+/* ------------------------------------------------------------------ */
+/* Mini chart: catalogue cards keep the dependency-free SVG rendering. */
+/* ------------------------------------------------------------------ */
+
+function chartSvg(host, width, height, left, label) {
   const chart = svg("svg", {
     viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", role: "img",
     "data-plot-left": left, "data-plot-right": RIGHT,
   });
   chart.setAttribute("tabindex", "0"); chart.setAttribute("aria-label", label);
   chart.classList.add("result-chart");
-  if (drawdown) chart.classList.add("drawdown-chart");
   chart.setAttribute("height", String(height)); host.append(chart); return chart;
-}
-function axes(chart, width, height, left, ticks, y, start, end, x, drawdown, dateFormatter) {
-  for (const value of ticks) {
-    chart.append(svg("line", { x1: left, x2: width - RIGHT, y1: y(value), y2: y(value), class: "chart-grid" }));
-    text(chart, { x: left - 9, y: y(value) + 4, "text-anchor": "end", class: "chart-tick chart-y-tick", "data-axis-label": "y" }, formatSpanishNumber(value));
-  }
-  const dates = width < 480 ? 1 : drawdown ? 2 : 4;
-  for (let i = 0; i <= dates; i += 1) {
-    const instant = start + (end - start) * i / dates;
-    const date = new Date(instant).toISOString();
-    chart.append(svg("line", { x1: x(instant), x2: x(instant), y1: height - 27, y2: height - 22, class: "chart-axis" }));
-    text(chart, { x: x(instant), y: height - 6, "text-anchor": i === 0 ? "start" : i === dates ? "end" : "middle", class: "chart-tick", "data-axis-label": "date" }, dateFormatter(date));
-  }
 }
 function linePath(samples, x, y, field, timeValue) {
   return samples.map((sample, i) => `${i ? "L" : "M"}${x(timeValue(sample)).toFixed(2)} ${y(sample[field]).toFixed(2)}`).join(" ");
 }
-function seriesPath(chart, samples, x, y, field, bottom, classes, timeValue) {
-  const line = linePath(samples, x, y, field, timeValue);
-  chart.append(svg("path", { d: `${line} L${x(timeValue(samples.at(-1)))} ${bottom} L${x(timeValue(samples[0]))} ${bottom} Z`, class: `chart-area ${field === "drawdown" ? "drawdown-area" : "balance-area"} ${classes}` }));
-  chart.append(svg("path", { d: line, class: `${field === "balance" ? "balance-path" : "drawdown-path"} ${classes}` }));
+function seriesPath(chart, samples, x, y, bottom, classes, timeValue) {
+  const line = linePath(samples, x, y, "balance", timeValue);
+  chart.append(svg("path", { d: `${line} L${x(timeValue(samples.at(-1)))} ${bottom} L${x(timeValue(samples[0]))} ${bottom} Z`, class: `chart-area balance-area ${classes}` }));
+  chart.append(svg("path", { d: line, class: `balance-path ${classes}` }));
 }
-function tooltip(host) {
+function miniTooltip(host) {
   const node = document.createElement("output"); node.className = "chart-tooltip"; node.hidden = true; node.setAttribute("aria-live", "polite"); host.append(node); return node;
 }
-function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMarker, ddMarker, crosshairs, start, end, width, left, mini, currencyLabel, clockLabel, dateFormatter, timeValue) {
-  const ordered = segments.flatMap((segment) => segment.samples.map((point) => ({ segment, point }))).sort((a, b) => timeValue(a.point) - timeValue(b.point));
+function miniInspection(chart, host, output, segment, x, balanceY, balanceMarker, start, end, width, currencyLabel, clockLabel, dateFormatter, timeValue) {
+  const ordered = segment.samples.map((point) => ({ segment, point })).sort((a, b) => timeValue(a.point) - timeValue(b.point));
+  const segments = [segment];
   let position = -1;
   let selectedSegment = null;
   let handledTouchPointerDown = false;
   const update = (selection) => {
-    markerVisible(balanceMarker, !!selection); if (ddMarker) markerVisible(ddMarker, !!selection);
-    crosshairs.forEach((line) => markerVisible(line, !!selection));
+    markerVisible(balanceMarker, !!selection);
     output.hidden = !selection; if (!selection) { selectedSegment = null; return; }
-    const { point, segment } = selection;
-    selectedSegment = segment;
+    const { point } = selection;
+    selectedSegment = selection.segment;
     balanceMarker.classList.toggle("oos-marker", segment.phase === "oos");
-    if (ddMarker) ddMarker.classList.toggle("oos-marker", segment.phase === "oos");
-    position = ordered.findIndex((entry) => entry.point === point && entry.segment === segment);
+    position = ordered.findIndex((entry) => entry.point === point);
     const selectedX = x(timeValue(point));
-    crosshairs.forEach((line) => { line.setAttribute("x1", selectedX); line.setAttribute("x2", selectedX); });
     balanceMarker.setAttribute("cx", selectedX); balanceMarker.setAttribute("cy", balanceY(point.balance));
-    if (ddMarker) { ddMarker.setAttribute("cx", x(timeValue(point))); ddMarker.setAttribute("cy", ddY(point.drawdown)); }
     output.dataset.sampleTime = point.time_utc;
-    output.textContent = `${segment.label} · ${dateFormatter(point.time_utc)} · ${point.time_utc} ${clockLabel} · Balance realizado: ${formatSpanishNumber(point.balance)} ${currencyLabel}${mini ? "" : ` · Drawdown monetario: ${formatSpanishNumber(point.drawdown)} ${currencyLabel}`}`;
-    if (mini) {
-      const box = host.getBoundingClientRect();
-      const preferred = selectedX / width * box.width + 12;
-      output.style.left = `${clampTooltip(preferred, Math.min(260, box.width), box.width)}px`;
-      output.style.top = "8px";
-    }
+    output.textContent = `${segment.label} · ${dateFormatter(point.time_utc)} · ${point.time_utc} ${clockLabel} · Balance realizado: ${formatSpanishNumber(point.balance)} ${currencyLabel}`;
+    const box = host.getBoundingClientRect();
+    const preferred = selectedX / width * box.width + 12;
+    output.style.left = `${clampTooltip(preferred, Math.min(260, box.width), box.width)}px`;
+    output.style.top = "8px";
   };
   const pointer = (event) => {
     const clientX = event.touches?.[0]?.clientX ?? event.changedTouches?.[0]?.clientX ?? event.clientX;
     const box = event.currentTarget.getBoundingClientRect();
     const viewX = (clientX - box.left) * width / box.width;
-    if (viewX < left || viewX > width - RIGHT) { update(null); return; }
-    const instant = start + (end - start) * (viewX - left) / (width - left - RIGHT);
+    if (viewX < MINI_LEFT || viewX > width - RIGHT) { update(null); return; }
+    const instant = start + (end - start) * (viewX - MINI_LEFT) / (width - MINI_LEFT - RIGHT);
     update(selectCombinedSegment(segments, instant, timeValue,
       event.type === "pointerdown" || event.type === "touchstart" ? selectedSegment : null));
   };
-  charts.forEach((chart) => {
-    chart.addEventListener("pointermove", pointer);
-    chart.addEventListener("pointerdown", (event) => {
-      handledTouchPointerDown = event.pointerType === "touch";
-      pointer(event);
-    });
-    chart.addEventListener("touchstart", (event) => {
-      // One gesture emits both pointerdown and touchstart on modern browsers.
-      if (handledTouchPointerDown) { handledTouchPointerDown = false; return; }
-      pointer(event); // Touch-only fallback still works without Pointer Events.
-    }, { passive: true });
-    chart.addEventListener("touchmove", pointer, { passive: true });
-    chart.addEventListener("touchend", () => { handledTouchPointerDown = false; });
-    chart.addEventListener("pointerup", () => { handledTouchPointerDown = false; });
-    chart.addEventListener("pointercancel", () => { handledTouchPointerDown = false; });
-    chart.addEventListener("pointerleave", (event) => {
-      // Touch pointers leave on release; the tapped sample remains selected.
-      if (event.pointerType !== "touch") update(null);
-    });
-    chart.addEventListener("blur", () => update(null));
-    chart.addEventListener("keydown", (event) => {
+  chart.addEventListener("pointermove", pointer);
+  chart.addEventListener("pointerdown", (event) => {
+    handledTouchPointerDown = event.pointerType === "touch";
+    pointer(event);
+  });
+  chart.addEventListener("touchstart", (event) => {
+    // One gesture emits both pointerdown and touchstart on modern browsers.
+    if (handledTouchPointerDown) { handledTouchPointerDown = false; return; }
+    pointer(event); // Touch-only fallback still works without Pointer Events.
+  }, { passive: true });
+  chart.addEventListener("touchmove", pointer, { passive: true });
+  chart.addEventListener("touchend", () => { handledTouchPointerDown = false; });
+  chart.addEventListener("pointerup", () => { handledTouchPointerDown = false; });
+  chart.addEventListener("pointercancel", () => { handledTouchPointerDown = false; });
+  chart.addEventListener("pointerleave", (event) => {
+    // Touch pointers leave on release; the tapped sample remains selected.
+    if (event.pointerType !== "touch") update(null);
+  });
+  chart.addEventListener("blur", () => update(null));
+  chart.addEventListener("keydown", (event) => {
     if (event.key === "Escape") { update(null); return; }
     if (event.key === "Home") position = 0;
     else if (event.key === "End") position = ordered.length - 1;
@@ -148,7 +150,6 @@ function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMar
     else if (event.key === "ArrowLeft") position = Math.max(0, position - 1);
     else return;
     event.preventDefault(); update(ordered[position]);
-    });
   });
   update(null);
 }
@@ -161,82 +162,398 @@ function watchSize(container, render, width) {
   });
   container._chartObserver = observer; observer.observe(container);
 }
-function render(container, runs, { mini = false, combined = false, phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
+function render(container, run, { phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
   if (!container) return null;
+  container._chartDispose?.();
   const timeValue = (sample) => time(sample, reportedCalendar);
-  const segments = runs.map((run, index) => ({ run, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) }));
-  const isDerived = (run) => run?.capital?.derived === true || run?.capital?.source === "first_recorded_curve_sample";
-  const baselineLabel = runs.some(isDerived)
-    ? runs.every(isDerived)
-      ? "primer balance conservado (derivado)"
-      : "capital inicial y primer balance conservado (derivado), según cada ejecución"
-    : "capital inicial";
+  const segment = { run, phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) };
+  const baselineLabel = baselineLabelFor([run]);
+  if (!segment.samples.length) { unavailable(container, run?.balance?.unavailable_reason); return null; }
+  container.innerHTML = ""; container.classList.remove("chart-stack");
+  const width = container.clientWidth || DEFAULT_WIDTH;
+  const height = MINI_HEIGHT;
+  const times = segment.samples.map(timeValue); const start = minOf(times); const end = maxOf(times);
+  const values = segment.samples.map((point) => point.balance).concat([run.capital?.initial].filter(Number.isFinite));
+  const { high, low } = displayDomain(minOf(values), maxOf(values));
+  const x = (instant) => MINI_LEFT + ((instant - start) / Math.max(1, end - start)) * (width - MINI_LEFT - RIGHT);
+  const y = (value) => 19 + (high - value) / (high - low) * (height - 51);
+  const balanceHost = document.createElement("div"); balanceHost.className = "balance-panel"; container.append(balanceHost);
+  const chart = chartSvg(balanceHost, width, height, MINI_LEFT, `${segment.label}: mini curva de balance realizado; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}`);
+  chart.classList.add("mini-chart");
+  const classes = phase === "oos" ? "oos-path" : "is-path";
+  if (Number.isFinite(run.capital?.initial)) chart.append(svg("line", { x1: x(timeValue(segment.samples[0])), x2: x(timeValue(segment.samples.at(-1))), y1: y(run.capital.initial), y2: y(run.capital.initial), class: "capital-baseline" }));
+  seriesPath(chart, segment.samples, x, y, height - 28, classes, timeValue);
+  text(chart, { x: MINI_LEFT, y: height - 5, class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(start).toISOString()));
+  text(chart, { x: width - RIGHT, y: height - 5, "text-anchor": "end", class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(end).toISOString()));
+  const balanceMarker = svg("circle", { r: 5, class: "chart-marker" }); chart.append(balanceMarker);
+  const output = miniTooltip(container);
+  miniInspection(chart, container, output, segment, x, y, balanceMarker, start, end, width, currencyLabel, clockLabel, dateFormatter, timeValue);
+  watchSize(container, () => render(container, run, { phase, currencyLabel, clockLabel, dateFormatter, reportedCalendar }), width);
+  return { chart, balanceChart: chart, drawdownChart: null, tooltip: output };
+}
+
+/* ------------------------------------------------------------------ */
+/* Run and combined charts on Lightweight Charts.                      */
+/* ------------------------------------------------------------------ */
+
+const TOKENS = {
+  balance: "--balance", comparison: "--comparison", drawdown: "--drawdown", axis: "--axis", heading: "--heading",
+  grid: "--grid", muted: "--muted", text: "--text", paper: "--paper",
+};
+const PLAIN_HEX = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+const HEIGHTS = { regular: { balance: 320, drawdown: 150 }, compact: { balance: 240, drawdown: 120 } };
+const COMPACT_BELOW = 480;
+// Time axis (28) + pane separator (1) + the frame's own 1 px borders (2), measured in Chromium.
+const FRAME_CHROME = 31;
+
+// Only plain hex literals feed the canvas: a token that is a color-mix() or var() chain
+// is left out so the library keeps its own default instead of failing to parse it.
+function readColors(doc) {
+  const style = doc.defaultView?.getComputedStyle?.(doc.documentElement);
+  const colors = {};
+  if (!style) return colors;
+  for (const [role, name] of Object.entries(TOKENS)) {
+    const value = style.getPropertyValue(name).trim();
+    if (PLAIN_HEX.test(value)) colors[role] = value;
+  }
+  return colors;
+}
+function withAlpha(hex, alpha) {
+  const digits = hex.slice(1);
+  const full = digits.length <= 4 ? [...digits].map((digit) => digit + digit).join("") : digits;
+  const [r, g, b] = [0, 2, 4].map((index) => parseInt(full.slice(index, index + 2), 16));
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
+const isoOf = (value) => typeof value === "number" ? new Date(value * 1000).toISOString() : String(value);
+
+function themeOptions(colors, fontFamily) {
+  const line = compact({ color: colors.grid });
+  const crosshair = compact({ color: colors.heading, labelBackgroundColor: colors.axis });
+  return {
+    layout: compact({
+      background: colors.paper ? { type: "solid", color: colors.paper } : undefined,
+      textColor: colors.text, fontFamily: fontFamily || undefined, fontSize: 12,
+      panes: compact({ separatorColor: colors.axis, separatorHoverColor: colors.heading }),
+    }),
+    grid: { vertLines: line, horzLines: line },
+    crosshair: { vertLine: crosshair, horzLine: crosshair },
+    rightPriceScale: compact({ borderColor: colors.grid }),
+    timeScale: compact({ borderColor: colors.grid }),
+  };
+}
+function seriesColors(role, phase, colors, LineStyle) {
+  const color = role === "drawdown" ? colors.drawdown : phase === "oos" ? colors.comparison : colors.balance;
+  return compact({
+    lineColor: color,
+    topColor: color && withAlpha(color, role === "drawdown" ? 0.2 : 0.18),
+    bottomColor: color && withAlpha(color, 0.02),
+    lineStyle: phase === "oos" ? LineStyle.Dashed : LineStyle.Solid,
+    crosshairMarkerBackgroundColor: color,
+    crosshairMarkerBorderColor: colors.paper,
+  });
+}
+// Axis range only: the extra values widen what the scale shows and are never plotted.
+const rangeIncluding = (values) => (original) => {
+  const info = original();
+  // A pane with nothing in view reports no range; there is nothing to widen then.
+  if (!info?.priceRange) return info;
+  return { ...info, priceRange: { minValue: Math.min(info.priceRange.minValue, ...values), maxValue: Math.max(info.priceRange.maxValue, ...values) } };
+};
+
+// Vertical reference for the OOS start, drawn as a series primitive so it follows pan
+// and zoom. It takes its color from the same token as the marker and is re-colored on a
+// theme change.
+class BoundaryLine {
+  constructor(seconds, color) {
+    this.seconds = seconds; this.color = color; this.chart = null; this.request = null;
+    this.views = [{ renderer: () => ({ draw: (target) => this.draw(target) }) }];
+  }
+  attached({ chart, requestUpdate }) { this.chart = chart; this.request = requestUpdate; }
+  detached() { this.chart = null; this.request = null; }
+  paneViews() { return this.views; }
+  updateAllViews() {}
+  setColor(color) { this.color = color; this.request?.(); }
+  draw(target) {
+    if (!this.chart || !this.color) return;
+    const x = this.chart.timeScale().timeToCoordinate(this.seconds);
+    if (x === null || x === undefined) return;
+    target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+      context.save();
+      context.strokeStyle = this.color; context.globalAlpha = 0.75; context.lineWidth = 2;
+      context.beginPath(); context.moveTo(x, 0); context.lineTo(x, mediaSize.height); context.stroke();
+      context.restore();
+    });
+  }
+}
+
+function element(name, className, attributes = {}) {
+  const node = document.createElement(name);
+  if (className) node.className = className;
+  Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, String(value)));
+  return node;
+}
+
+function buildSegments(runs, combined, phase, timeValue) {
+  return runs.map((run, index) => {
+    const segment = { run, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run), entries: [], byTime: new Map() };
+    segment.entries = segment.samples.map((point) => ({ segment, point, ms: timeValue(point) }))
+      .filter((entry) => Number.isFinite(entry.ms))
+      .sort((a, b) => a.ms - b.ms)
+      .map((entry) => ({ ...entry, seconds: Math.floor(entry.ms / 1000) }));
+    // The canvas needs one point per second; the last sample of a repeated second is the
+    // one plotted, while every sample stays reachable from the keyboard and the readout.
+    segment.entries.forEach((entry) => segment.byTime.set(entry.seconds, entry));
+    segment.plotted = [...segment.byTime.values()];
+    return segment;
+  });
+}
+const seriesData = (segment, field) => segment.plotted.map((entry) => Number.isFinite(entry.point[field]) ? { time: entry.seconds, value: entry.point[field] } : { time: entry.seconds });
+
+function renderLightweight(container, runs, { combined = false, phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
+  if (!container) return null;
+  container._chartDispose?.();
+  container._chartObserver?.disconnect();
+  const timeValue = (sample) => time(sample, reportedCalendar);
+  const segments = buildSegments(runs, combined, phase, timeValue);
   if (segments.some((segment) => !segment.samples.length)) {
     unavailable(container, combined ? "La comparación requiere ambas series persistidas; no se fabrica una curva combinada." : runs[0]?.balance?.unavailable_reason); return null;
   }
-  container.innerHTML = ""; container.classList.toggle("chart-stack", !mini);
-  const width = container.clientWidth || DEFAULT_WIDTH;
-  const height = mini ? MINI_HEIGHT : width < 480 ? 250 : HEIGHT;
-  const ddHeight = width < 480 ? 132 : DD_HEIGHT;
-  const all = segments.flatMap((segment) => segment.samples);
-  const times = all.map(timeValue); const start = minOf(times); const end = maxOf(times);
-  const values = all.map((point) => point.balance).concat(runs.map((run) => run.capital?.initial).filter(Number.isFinite));
-  const balanceDomain = displayDomain(minOf(values), maxOf(values));
-  const { high, low } = balanceDomain;
-  const ddDomain = displayDomain(minOf(all.map((point) => point.drawdown), -1), 0, 2);
-  // Both panes share an axis gutter sized for the longest actual monetary tick.
-  const tickLabels = [...balanceDomain.ticks, ...ddDomain.ticks].map(formatSpanishNumber);
-  const left = mini ? 12 : Math.max(70, Math.min(width * .42, maxOf(tickLabels.map((label) => label.length)) * 8 + 19));
-  const x = (instant) => left + ((instant - start) / Math.max(1, end - start)) * (width - left - RIGHT);
-  const y = (value) => 19 + (high - value) / (high - low) * (height - 51);
-  const minDD = ddDomain.low;
-  const ddY = (value) => 17 + -value / (Math.abs(minDD) || 1) * (ddHeight - 42);
-  const balanceHost = document.createElement("div"); balanceHost.className = "balance-panel"; container.append(balanceHost);
-  if (!mini) {
-    const title = document.createElement("p"); title.className = "chart-pane-title";
-    title.textContent = `Balance realizado · ${currencyLabel} · línea fina continua: ${baselineLabel}${combined ? " · barra vertical: inicio OOS" : ""}`; balanceHost.append(title);
-  }
-  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}`);
-  if (mini) balanceChart.classList.add("mini-chart");
-  let drawdownChart = null;
-  if (!mini) {
-    const host = document.createElement("div"); host.className = "drawdown-panel";
-    const label = document.createElement("p"); label.className = "chart-pane-title drawdown-label"; label.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`; host.append(label); container.append(host);
-    drawdownChart = chartSvg(host, width, ddHeight, left, `Drawdown monetario; ${currencyLabel}; ${clockLabel}; flechas para inspeccionar las mismas muestras`, true);
-    axes(balanceChart, width, height, left, balanceDomain.ticks, y, start, end, x, false, dateFormatter);
-    axes(drawdownChart, width, ddHeight, left, ddDomain.ticks, ddY, start, end, x, true, dateFormatter);
-    drawdownChart.append(svg("line", { x1: left, x2: width - RIGHT, y1: ddY(0), y2: ddY(0), class: "drawdown-zero" }));
-  }
-  segments.forEach(({ samples, run, phase: segmentPhase }) => {
-    const classes = segmentPhase === "oos" ? "oos-path" : "is-path";
-    if (Number.isFinite(run.capital?.initial)) balanceChart.append(svg("line", { x1: x(timeValue(samples[0])), x2: x(timeValue(samples.at(-1))), y1: y(run.capital.initial), y2: y(run.capital.initial), class: "capital-baseline" }));
-    seriesPath(balanceChart, samples, x, y, "balance", height - 28, classes, timeValue);
-    if (drawdownChart) seriesPath(drawdownChart, samples, x, ddY, "drawdown", ddY(0), classes, timeValue);
+  if (segments.some((segment) => !segment.entries.length)) { unavailable(container); return null; }
+  const baselineLabel = baselineLabelFor(runs);
+  const doc = container.ownerDocument;
+  const total = segments.reduce((sum, segment) => sum + segment.samples.length, 0);
+  const ordered = segments.flatMap((segment) => segment.entries).sort((a, b) => a.ms - b.ms);
+
+  container.replaceChildren(); container.classList.add("chart-stack");
+  const heading = element("div", "chart-heading");
+  const titles = element("div", "chart-pane-titles");
+  const balanceTitle = element("p", "chart-pane-title");
+  balanceTitle.textContent = `Balance realizado · ${currencyLabel} · línea fina continua: ${baselineLabel}${combined ? " · barra vertical: inicio OOS" : ""}`;
+  const drawdownTitle = element("p", "chart-pane-title drawdown-label");
+  drawdownTitle.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`;
+  titles.append(balanceTitle, drawdownTitle);
+  const reset = element("button", "chart-reset", { type: "button" });
+  reset.textContent = "Restablecer zoom";
+  heading.append(titles, reset);
+  const frame = element("div", "chart-frame", {
+    role: "img", tabindex: 0, "data-phase": segments.map((segment) => segment.phase).join(" "),
+    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; ${total} muestras`,
   });
-  if (combined) {
-    const reset = x(timeValue(segments[1].samples[0]));
-    balanceChart.append(svg("line", { x1: reset, x2: reset, y1: 13, y2: height - 28, class: "reset-marker" }));
-    // Direct label: the solid bar is the OOS start, never a capital transfer.
-    const flip = reset > width * 0.75;
-    text(balanceChart, { x: flip ? reset - 5 : reset + 5, y: 12, class: "reset-label", "text-anchor": flip ? "end" : "start" }, "Inicio OOS");
+  const tip = element("div", "chart-floating-tip", { "aria-hidden": "true" }); tip.hidden = true;
+  const output = element("output", "chart-tooltip chart-readout", { "aria-live": "polite" }); output.hidden = true;
+  const summary = element("p", "visually-hidden chart-data-summary");
+  summary.textContent = segments.map((segment) => {
+    const first = segment.entries[0].point; const last = segment.entries.at(-1).point;
+    const deepest = minOf(segment.entries.map((entry) => entry.point.drawdown).filter(Number.isFinite));
+    return `${segment.label}: primera muestra ${dateFormatter(first.time_utc)}, última muestra ${dateFormatter(last.time_utc)}; último balance conservado ${measure(last.balance, currencyLabel)}; drawdown monetario más profundo entre las muestras ${Number.isFinite(deepest) ? measure(deepest, currencyLabel) : "no disponible"}.`;
+  }).join(" ");
+  // The library's license asks for its notice plus a link to tradingview.com; the notice
+  // keeps the wording of the vendored file's header, only the lead-in is Spanish.
+  const attribution = element("p", "chart-attribution");
+  const attributionLink = element("a", "", { href: "https://www.tradingview.com/", target: "_blank", rel: "noopener noreferrer" });
+  attributionLink.textContent = "TradingView Lightweight Charts™";
+  attribution.append("Gráficos: ", attributionLink, " Copyright (c) 2026 TradingView, Inc.");
+  container.append(heading, frame, output, attribution, summary);
+
+  const state = { chart: null, series: [], lines: [], markers: null, markerTime: null, boundaries: [], observer: null };
+  const colorsNow = () => readColors(doc);
+  const markerColor = (colors) => colors.heading ?? colors.text ?? colors.axis;
+  const markerList = (colors) => markerColor(colors) && state.markerTime !== null
+    ? [{ time: state.markerTime, position: "aboveBar", shape: "arrowDown", color: markerColor(colors), text: "Inicio OOS" }] : [];
+  const fontFamily = doc.defaultView?.getComputedStyle?.(container)?.fontFamily;
+
+  function compose() {
+    const { LineStyle, AreaSeries } = factory;
+    const colors = colorsNow();
+    const theme = themeOptions(colors, fontFamily);
+    const chart = factory.createChart(frame, {
+      autoSize: true,
+      ...theme,
+      // The library's logo injects a <style> element that the page's style-src policy
+      // blocks, so attribution is a plain link under the chart instead (see below).
+      layout: { ...theme.layout, attributionLogo: false },
+      timeScale: { ...theme.timeScale, timeVisible: false, secondsVisible: false, fixLeftEdge: true, fixRightEdge: true, rightOffset: 0, tickMarkMaxCharacterLength: 11, tickMarkFormatter: (value) => dateFormatter(isoOf(value)) },
+      localization: { locale: "es-ES", priceFormatter: (value) => formatSpanishNumber(value), timeFormatter: (value) => dateFormatter(isoOf(value)) },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      kineticScroll: { mouse: false, touch: false },
+    });
+    state.chart = chart;
+    const base = { priceLineVisible: false, lastValueVisible: false, lineWidth: 3, crosshairMarkerRadius: 5, priceFormat: { type: "custom", minMove: 0.01, formatter: (value) => formatSpanishNumber(value) } };
+    const addSeries = (segment, role, paneIndex, extra) => {
+      const entry = { segment, role, build: (palette) => seriesColors(role, segment.phase, palette, LineStyle) };
+      entry.series = chart.addSeries(AreaSeries, { ...base, ...extra, ...entry.build(colors) }, paneIndex);
+      entry.series.setData(seriesData(segment, role));
+      state.series.push(entry);
+      return entry;
+    };
+    segments.forEach((segment, index) => {
+      const capital = segment.run.capital?.initial;
+      const entry = addSeries(segment, "balance", 0, { autoscaleInfoProvider: Number.isFinite(capital) ? rangeIncluding([capital]) : undefined });
+      if (Number.isFinite(capital)) {
+        // Two phases that share a capital draw one label; the second line stays as the reference.
+        const repeated = index > 0 && capital === segments[0].run.capital?.initial && isDerived(segment.run) === isDerived(segments[0].run);
+        const line = entry.series.createPriceLine(compact({ price: capital, color: colors.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: !repeated, title: repeated ? "" : isDerived(segment.run) ? "Primer balance conservado (derivado)" : "Capital inicial" }));
+        state.lines.push(line);
+      }
+    });
+    segments.forEach((segment, index) => {
+      const entry = addSeries(segment, "drawdown", 1, { invertFilledArea: true, lineWidth: 2, autoscaleInfoProvider: rangeIncluding([-1, 0]) });
+      if (!index) state.lines.push(entry.series.createPriceLine(compact({ price: 0, color: colors.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false, title: "" })));
+    });
+    // Zero is the top of the drawdown pane, so it should sit at the top edge, not under the default margin.
+    chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.04, bottom: 0.08 } });
+    if (combined) {
+      const oosEntries = state.series.filter((entry) => entry.segment === segments[1]);
+      state.markerTime = segments[1].plotted[0].seconds;
+      const balanceEntry = oosEntries.find((entry) => entry.role === "balance");
+      if (factory.createSeriesMarkers) state.markers = factory.createSeriesMarkers(balanceEntry.series, markerList(colors));
+      oosEntries.forEach((entry) => {
+        const boundary = new BoundaryLine(state.markerTime, markerColor(colors));
+        entry.series.attachPrimitive(boundary);
+        state.boundaries.push(boundary);
+      });
+    }
+    chart.timeScale().fitContent();
+    return chart;
   }
-  if (mini) {
-    text(balanceChart, { x: left, y: height - 5, class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(start).toISOString()));
-    text(balanceChart, { x: width - RIGHT, y: height - 5, "text-anchor": "end", class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(end).toISOString()));
+
+  let mode = null;
+  function applyHeights(force = false) {
+    const width = frame.clientWidth || container.clientWidth;
+    const next = width > 0 && width < COMPACT_BELOW ? "compact" : "regular";
+    if (!force && next === mode) return;
+    mode = next;
+    const heights = HEIGHTS[next];
+    frame.style.setProperty("--chart-height", `${heights.balance + heights.drawdown + FRAME_CHROME}px`);
+    // Stretch factors, not setHeight(): they are relative weights, so the 320:150 split holds
+    // whatever the frame measures when the call happens (setHeight before the first layout
+    // pass measured as an even split in a real browser).
+    const panes = state.chart.panes();
+    panes[0]?.setStretchFactor(heights.balance); panes[1]?.setStretchFactor(heights.drawdown);
   }
-  const crosshairs = mini ? [] : [balanceChart, drawdownChart].map((chart, index) => {
-    const line = svg("line", { y1: 17, y2: (index ? ddHeight : height) - (index ? 25 : 32), class: "chart-crosshair" });
-    chart.append(line); return line;
+
+  let chart = null;
+  try {
+    if (factory) {
+      chart = compose();
+      applyHeights(true);
+    }
+  } catch {
+    // A canvas-less or failing environment must still leave the data readable.
+    try { state.chart?.remove(); } catch { /* the partial chart is discarded either way */ }
+    chart = null; frame.replaceChildren(); frame.style.removeProperty("--chart-height");
+    Object.assign(state, { chart: null, series: [], lines: [], markers: null, markerTime: null, boundaries: [] });
+  }
+  frame.append(tip);
+  if (!chart) {
+    const fallback = element("p", "unavailable chart-fallback");
+    fallback.textContent = "Gráfico interactivo no disponible; se conservan la lectura por teclado y el resumen de datos.";
+    container.insertBefore(fallback, frame);
+    frame.dataset.chart = "unavailable"; reset.disabled = true;
+  }
+
+  // Inspection: one selection model for the crosshair, the click and the keyboard.
+  let selected = null;
+  let position = -1;
+  let lastPointerType = "mouse";
+  let pristine = true;
+  const hide = () => { selected = null; output.hidden = true; tip.hidden = true; };
+  const placeTip = (point, entry) => {
+    let x = point?.x; let y = point?.y;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      const own = state.series.find((candidate) => candidate.segment === entry.segment && candidate.role === "balance");
+      x = chart?.timeScale().timeToCoordinate(entry.seconds); y = own?.series.priceToCoordinate?.(entry.point.balance);
+    }
+    const width = frame.clientWidth || container.clientWidth || DEFAULT_WIDTH;
+    tip.style.setProperty("--tip-x", `${clampTooltip((Number.isFinite(x) ? x : 0) + 14, Math.min(220, width), width)}px`);
+    tip.style.setProperty("--tip-y", `${Math.max(0, (Number.isFinite(y) ? y : 0) - 8)}px`);
+  };
+  const update = (entry, point = null) => {
+    if (!entry) { hide(); return; }
+    selected = entry; position = ordered.indexOf(entry);
+    const { point: sample, segment } = entry;
+    output.dataset.sampleTime = sample.time_utc;
+    output.textContent = `${segment.label} · ${dateFormatter(sample.time_utc)} · ${sample.time_utc} ${clockLabel} · Balance realizado: ${measure(sample.balance, currencyLabel)} · Drawdown monetario: ${measure(sample.drawdown, currencyLabel)}`;
+    output.hidden = false;
+    tip.replaceChildren(...[segment.label, dateFormatter(sample.time_utc), `Balance realizado: ${measure(sample.balance, currencyLabel)}`, `Drawdown monetario: ${measure(sample.drawdown, currencyLabel)}`].map((line) => {
+      const row = element("span"); row.textContent = line; return row;
+    }));
+    tip.hidden = !chart; if (chart) placeTip(point, entry);
+  };
+  const pick = (seconds, cycle) => {
+    const candidates = segments.map((segment) => segment.byTime.get(seconds)).filter(Boolean);
+    if (!candidates.length) return null;
+    return cycle
+      ? candidates.find((entry) => entry.segment !== selected?.segment) ?? candidates[0]
+      : candidates.find((entry) => entry.segment === selected?.segment) ?? candidates[0];
+  };
+  const moveCrosshairTo = (entry) => {
+    const own = state.series.find((candidate) => candidate.segment === entry.segment && candidate.role === "balance");
+    if (chart && own && Number.isFinite(entry.point.balance)) chart.setCrosshairPosition(entry.point.balance, entry.seconds, own.series);
+  };
+  if (chart) {
+    chart.subscribeCrosshairMove((param) => {
+      if (typeof param.time !== "number") {
+        // A touch selection survives the finger lifting, as it did on the SVG chart.
+        if (lastPointerType !== "touch") hide();
+        return;
+      }
+      update(pick(param.time, false), param.point);
+    });
+    chart.subscribeClick((param) => {
+      if (typeof param.time === "number") update(pick(param.time, true), param.point);
+    });
+    // The first layout pass settles the real width; until the reader zooms or pans, keep fitting.
+    chart.timeScale().subscribeSizeChange(() => { applyHeights(); if (pristine) chart.timeScale().fitContent(); });
+    frame.addEventListener("wheel", () => { pristine = false; }, { passive: true });
+    reset.addEventListener("click", () => {
+      pristine = true;
+      chart.timeScale().fitContent();
+      state.series.forEach((entry) => entry.series.priceScale().applyOptions({ autoScale: true }));
+    });
+  }
+  frame.addEventListener("pointerdown", (event) => { lastPointerType = event.pointerType || "mouse"; pristine = false; }, true);
+  frame.addEventListener("blur", () => { chart?.clearCrosshairPosition(); hide(); });
+  frame.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { chart?.clearCrosshairPosition(); hide(); return; }
+    let next;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = ordered.length - 1;
+    else if (event.key === "ArrowRight") next = Math.min(ordered.length - 1, position + 1);
+    else if (event.key === "ArrowLeft") next = Math.max(0, position - 1);
+    else return;
+    event.preventDefault();
+    update(ordered[next]); moveCrosshairTo(ordered[next]);
   });
-  const balanceMarker = svg("circle", { r: 5, class: "chart-marker" }); balanceChart.append(balanceMarker);
-  const ddMarker = drawdownChart ? svg("circle", { r: 5, class: "chart-marker drawdown-marker" }) : null; if (ddMarker) drawdownChart.append(ddMarker);
-  const output = tooltip(container);
-  if (!mini) output.classList.add("chart-readout");
-  inspection([balanceChart, ...(drawdownChart ? [drawdownChart] : [])], container, output, segments, x, y, ddY, balanceMarker, ddMarker, crosshairs, start, end, width, left, mini, currencyLabel, clockLabel, dateFormatter, timeValue);
-  watchSize(container, () => render(container, runs, { mini, combined, phase, currencyLabel, clockLabel, dateFormatter, reportedCalendar }), width);
-  return { chart: balanceChart, balanceChart, drawdownChart, tooltip: output };
+
+  // Theme: re-apply colors when html[data-theme] flips; the data is never set again.
+  const dispose = () => {
+    state.observer?.disconnect(); state.observer = null;
+    try { state.chart?.remove(); } catch { /* already gone */ }
+    if (container._chartDispose === dispose) container._chartDispose = null;
+  };
+  if (chart) {
+    const Observer = doc.defaultView?.MutationObserver;
+    const applyTheme = () => {
+      const colors = colorsNow();
+      chart.applyOptions(themeOptions(colors, fontFamily));
+      state.series.forEach((entry) => entry.series.applyOptions(entry.build(colors)));
+      state.lines.forEach((line) => line.applyOptions(compact({ color: colors.axis })));
+      state.markers?.setMarkers(markerList(colors));
+      state.boundaries.forEach((boundary) => boundary.setColor(markerColor(colors)));
+    };
+    if (Observer) {
+      state.observer = new Observer(() => { if (!container.isConnected) { dispose(); return; } applyTheme(); });
+      state.observer.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    }
+    container._chartDispose = dispose;
+  }
+  return { chart, frame, tooltip: output, reset };
 }
-export function renderRunChart(container, run, options = {}) { return render(container, [run], options); }
-export function renderMiniChart(container, run, options = {}) { return render(container, [run], { ...options, mini: true }); }
-export function renderCombinedChart(container, selected, final, options = {}) { return render(container, [selected, final], { ...options, combined: true }); }
+
+export function renderRunChart(container, run, options = {}) { return renderLightweight(container, [run], options); }
+export function renderMiniChart(container, run, options = {}) { return render(container, run, options); }
+export function renderCombinedChart(container, selected, final, options = {}) { return renderLightweight(container, [selected, final], { ...options, combined: true }); }
 export { reportedCalendarDate, reportedCalendarInstant };

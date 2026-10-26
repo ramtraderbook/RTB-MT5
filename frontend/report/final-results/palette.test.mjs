@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { JSDOM } from "jsdom";
+import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { createFakeCharts } from "./chart-fake.mjs";
 import { journeyPresentation } from "./presentation.mjs";
 
 const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
@@ -33,6 +35,17 @@ const samples = [
 ];
 const run = (verdict) => ({ verdict, capital: { initial: 100 }, balance: { available: true, samples } });
 const host = () => document.createElement("div");
+const laterRun = (verdict) => {
+  const later = run(verdict);
+  later.balance.samples = samples.map((sample) => ({ ...sample, time_utc: sample.time_utc.replace("2024", "2025") }));
+  return later;
+};
+// The real stylesheet, applied to a document whose theme attribute is set, so the chart
+// reads the same plain-hex tokens a browser would resolve.
+const themedDocument = (theme) => {
+  const dom = new JSDOM(`<!doctype html><html data-theme="${theme}"><head><style>${css}</style></head><body><div id="host"></div></body></html>`);
+  return dom.window.document;
+};
 
 describe("coherent report foreground palette", () => {
   it("preserves every established dark surface, including control and status backgrounds", () => {
@@ -66,33 +79,64 @@ describe("coherent report foreground palette", () => {
       for (const role of ["balance", "comparison", "drawdown"]) expect(chroma(theme[role]), role).toBeGreaterThanOrEqual(0.1);
     });
   }
-  it("uses phase rather than verdict for mini/main paths and synchronized markers", () => {
-    for (const render of [renderMiniChart, renderRunChart]) {
-      for (const verdict of ["approved", "rejected"]) {
-        const target = host();
-        render(target, run(verdict), { phase: "oos" });
-        expect(target.querySelector(".balance-path.oos-path")).not.toBeNull();
-        target.querySelector("svg[tabindex]").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
-        expect(target.querySelector(".chart-marker.oos-marker")).not.toBeNull();
-        expect(target.querySelector("output").dataset.sampleTime).toBe(samples[1].time_utc);
-        render(target, run(verdict), { phase: "is" });
-        expect(target.querySelector(".balance-path.is-path")).not.toBeNull();
-        expect(target.querySelector(".balance-path.oos-path")).toBeNull();
-      }
+  it("uses phase rather than verdict for mini and main charts", () => {
+    for (const verdict of ["approved", "rejected"]) {
+      const target = host();
+      renderMiniChart(target, run(verdict), { phase: "oos" });
+      expect(target.querySelector(".balance-path.oos-path")).not.toBeNull();
+      target.querySelector("svg[tabindex]").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+      expect(target.querySelector(".chart-marker.oos-marker")).not.toBeNull();
+      expect(target.querySelector("output").dataset.sampleTime).toBe(samples[1].time_utc);
+      renderMiniChart(target, run(verdict), { phase: "is" });
+      expect(target.querySelector(".balance-path.is-path")).not.toBeNull();
+      expect(target.querySelector(".balance-path.oos-path")).toBeNull();
+
+      const fake = createFakeCharts();
+      configureCharts(fake.api);
+      const main = host();
+      renderRunChart(main, run(verdict), { phase: "oos" });
+      expect(fake.charts[0].series[0].options.lineStyle).toBe(fake.LineStyle.Dashed);
+      main.querySelector(".chart-frame").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+      expect(main.querySelector("output").dataset.sampleTime).toBe(samples[1].time_utc);
+      renderRunChart(main, run(verdict), { phase: "is" });
+      expect(fake.charts.at(-1).series[0].options.lineStyle).toBe(fake.LineStyle.Solid);
     }
+    configureCharts(null);
   });
-  it("keeps drawdown distinct from balance and comparison paths without changing samples", () => {
+  for (const theme of ["dark", "light"]) {
+    it(`${theme}: paints IS, OOS and drawdown with the stylesheet's own tokens, distinct from one another`, () => {
+      const fake = createFakeCharts();
+      configureCharts(fake.api);
+      const document = themedDocument(theme);
+      const target = document.getElementById("host");
+      renderCombinedChart(target, run("rejected"), laterRun("approved"));
+      const [isBalance, oosBalance, isDrawdown, oosDrawdown] = fake.charts[0].series;
+      const tokens = theme === "dark" ? dark : light;
+      expect(isBalance.options.lineColor).toBe(tokens.balance);
+      expect(oosBalance.options.lineColor).toBe(tokens.comparison);
+      expect(isDrawdown.options.lineColor).toBe(tokens.drawdown);
+      expect(oosDrawdown.options.lineColor).toBe(tokens.drawdown);
+      expect(new Set([isBalance, oosBalance, isDrawdown].map((series) => series.options.lineColor)).size).toBe(3);
+      expect(fake.charts[0].options.layout.background.color).toBe(tokens.paper);
+      expect(fake.markers[0].list[0].color).toBe(tokens.heading);
+      expect(fake.charts[0].series[0].priceLines[0].options.color).toBe(tokens.axis);
+      configureCharts(null);
+    });
+  }
+  it("keeps drawdown distinct from balance and comparison series without changing samples", () => {
+    const fake = createFakeCharts();
+    configureCharts(fake.api);
     const target = host();
-    const later = run("approved");
-    later.balance.samples = samples.map((sample) => ({ ...sample, time_utc: sample.time_utc.replace("2024", "2025") }));
-    renderCombinedChart(target, run("rejected"), later);
-    expect(target.querySelectorAll(".balance-path")).toHaveLength(2);
-    expect(target.querySelectorAll(".drawdown-area")).toHaveLength(2);
-    target.querySelector("svg[tabindex]").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
-    expect(target.querySelector(".chart-marker.oos-marker")).not.toBeNull();
-    expect(target.querySelector(".drawdown-marker.oos-marker")).not.toBeNull();
+    renderCombinedChart(target, run("rejected"), laterRun("approved"));
+    const [isBalance, oosBalance, isDrawdown, oosDrawdown] = fake.charts[0].series;
+    expect(isBalance.data.map((point) => point.value)).toEqual(samples.map((sample) => sample.balance));
+    expect(oosBalance.data.map((point) => point.value)).toEqual(samples.map((sample) => sample.balance));
+    expect(isDrawdown.data.map((point) => point.value)).toEqual(samples.map((sample) => sample.drawdown));
+    expect(oosDrawdown.data).toHaveLength(2);
+    target.querySelector(".chart-frame").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+    expect(target.querySelector("output").textContent).toContain("Balance realizado: 90");
     expect(css).toMatch(/\.balance-path\.oos-path[^}]*stroke-dasharray/);
-    expect(css).toMatch(/\.drawdown-path[^}]*var\(--drawdown\)/);
+    configureCharts(null);
   });
   it("reserves the dashed chart stroke for OOS and gives baseline/reset their own marks", () => {
     const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
@@ -101,16 +145,22 @@ describe("coherent report foreground palette", () => {
     for (const [selector] of dashed) expect(selector, selector).toMatch(/oos/);
     expect(css).toMatch(/\.legend-line\.capital\s*\{/);
     expect(css).toMatch(/\.legend-line\.reset-mark\s*\{/);
-    const target = host();
-    const later = run("approved");
-    later.balance.samples = samples.map((sample) => ({ ...sample, time_utc: sample.time_utc.replace("2024", "2025") }));
-    renderCombinedChart(target, run("rejected"), later);
-    expect(target.querySelector(".reset-label").textContent).toBe("Inicio OOS");
+    const fake = createFakeCharts();
+    configureCharts(fake.api);
+    const target = themedDocument("dark").getElementById("host");
+    renderCombinedChart(target, run("rejected"), laterRun("approved"));
+    const [isBalance, oosBalance, isDrawdown, oosDrawdown] = fake.charts[0].series;
+    // Dashes belong to the OOS series only; the capital and zero references are solid.
+    expect([isBalance, isDrawdown].map((series) => series.options.lineStyle)).toEqual([fake.LineStyle.Solid, fake.LineStyle.Solid]);
+    expect([oosBalance, oosDrawdown].map((series) => series.options.lineStyle)).toEqual([fake.LineStyle.Dashed, fake.LineStyle.Dashed]);
+    for (const series of fake.charts[0].series) for (const line of series.priceLines) expect(line.options.lineStyle).toBe(fake.LineStyle.Solid);
+    expect(fake.markers[0].list[0].text).toBe("Inicio OOS");
     const titles = [...target.querySelectorAll(".chart-pane-title")].map((node) => node.textContent).join(" | ");
     expect(titles).not.toMatch(/discontinu/);
     expect(titles).toContain("línea fina continua: capital inicial");
     expect(titles).toContain("cero: línea fina continua");
-    expect(target.querySelector("svg").getAttribute("aria-label")).not.toMatch(/discontinu/);
+    expect(target.querySelector(".chart-frame").getAttribute("aria-label")).not.toMatch(/discontinu/);
+    configureCharts(null);
   });
   it("uses the same monetary/risk roles for persisted Monte Carlo quantiles", () => {
     const target = host();
