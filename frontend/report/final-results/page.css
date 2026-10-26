@@ -286,6 +286,10 @@ main.wrap { padding-bottom: 64px; }
 .optimization-list { min-width: 0; }
 .optimization-point[data-state="scored"] { border-color: var(--score); background: color-mix(in srgb, var(--scored-hue) calc(8% + var(--magnitude, .25) * 20%), var(--paper)); }
 .optimization-point[data-state="excluded"] { background: var(--negative-ground); color: var(--warning); }
+/* Small labels on the scored tint use --text, which clears 4.5:1 on every tint step (8%-28%) in both
+   themes; --muted does not on the 28% step in the light theme. */
+.optimization-point[data-state="scored"] :is(span, small, p, dt) { color: var(--text); }
+.heatmap-cell[data-state="scored"] .cell-figures { color: var(--text); }
 @media (max-width: 767px) { .cell-figures { display: none; } }
 .stage-coverage { margin-top: 20px; padding: 16px 20px; }
 .stage-coverage > summary { font-size: 13px; }

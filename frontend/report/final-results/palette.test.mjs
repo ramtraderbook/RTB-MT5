@@ -233,3 +233,31 @@ describe("slice 2 palette closure", () => {
     for (const theme of [dark, light]) for (const token of colorTokens) expect(() => rgb(theme[token]), token).not.toThrow();
   });
 });
+
+// The label ink is read from the real stylesheet applied to the real markup (not assumed to be
+// --muted or --text), and held to 4.5:1 on the lightest (8 %), fallback (13 %) and maximum (28 %)
+// rendered score tint, for the heatmap cell figures and every small label of the points list.
+describe("score tint label ink", () => {
+  const tintShare = { minimum: 0.08, base: 0.13, maximum: 0.28 };
+  const inkOn = (theme, grid) => {
+    const points = Array.from({ length: 4 }, (_, index) => ({ index, params: grid ? { a: index % 2, b: Math.floor(index / 2) } : { a: index } }));
+    const html = journeyPresentation([{ kind: "optimization", available: true, passes: [{ best_index: 3, grid_points_json: { value: points }, grid_metrics_json: { value: points.map((point) => ({ index: point.index, net_profit: 10 })) }, scores_json: { value: [1, 2, 3, 4] } }] }]);
+    const { window } = new JSDOM(`<!doctype html><html data-theme="${theme}"><head><style>${css}</style></head><body>${html}</body></html>`);
+    const root = window.getComputedStyle(window.document.documentElement);
+    const resolve = (value) => value.replace(/var\((--[^)]+)\)/g, (_, token) => root.getPropertyValue(token).trim());
+    const labels = [...window.document.querySelectorAll(grid ? '.heatmap-cell[data-state="scored"] .cell-figures > span, .heatmap-cell[data-state="scored"] small' : '.optimization-point[data-state="scored"] > span, .optimization-point[data-state="scored"] > small, .optimization-point[data-state="scored"] > p, .optimization-point[data-state="scored"] dt')];
+    expect(labels.length, `${theme}/${grid ? "grid" : "list"} labels`).toBeGreaterThan(0);
+    return labels.map((label) => resolve(window.getComputedStyle(label).color));
+  };
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    for (const grid of [true, false]) {
+      it(`${name}: ${grid ? "heatmap cell figures" : "points list labels"} stay at 4.5:1 on every rendered score tint`, () => {
+        const hue = rgb(theme["scored-hue"]);
+        for (const [step, share] of Object.entries(tintShare)) {
+          const tint = rgb(theme.paper).map((channel, index) => channel * (1 - share) + hue[index] * share);
+          for (const ink of inkOn(name, grid)) expect(contrast(rgb(ink), tint), `${name}/${grid ? "grid" : "list"}/${step}`).toBeGreaterThanOrEqual(4.5);
+        }
+      });
+    }
+  }
+});
