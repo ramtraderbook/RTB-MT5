@@ -227,9 +227,9 @@ function withAlpha(hex, alpha) {
 const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 const isoOf = (value) => typeof value === "number" ? new Date(value * 1000).toISOString() : String(value);
 
-function themeOptions(colors, fontFamily) {
+function themeOptions(colors, fontFamily, LineStyle) {
   const line = compact({ color: colors.grid });
-  const crosshair = compact({ color: colors.heading, labelBackgroundColor: colors.axis });
+  const crosshair = compact({ color: colors.heading, labelBackgroundColor: colors.axis, style: LineStyle.Solid });
   return {
     layout: compact({
       background: colors.paper ? { type: "solid", color: colors.paper } : undefined,
@@ -366,7 +366,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   function compose() {
     const { LineStyle, AreaSeries } = factory;
     const colors = colorsNow();
-    const theme = themeOptions(colors, fontFamily);
+    const theme = themeOptions(colors, fontFamily, LineStyle);
     const chart = factory.createChart(frame, {
       autoSize: true,
       ...theme,
@@ -538,7 +538,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
     const Observer = doc.defaultView?.MutationObserver;
     const applyTheme = () => {
       const colors = colorsNow();
-      chart.applyOptions(themeOptions(colors, fontFamily));
+      chart.applyOptions(themeOptions(colors, fontFamily, factory.LineStyle));
       state.series.forEach((entry) => entry.series.applyOptions(entry.build(colors)));
       state.lines.forEach((line) => line.applyOptions(compact({ color: colors.axis })));
       state.markers?.setMarkers(markerList(colors));

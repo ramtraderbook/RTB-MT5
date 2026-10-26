@@ -93,6 +93,19 @@ describe("run chart composition through the injected factory", () => {
     expect(fake.charts[0].options.grid.horzLines.color).toBe(FAKE_TOKENS.dark["--grid"]);
   }));
 
+  it("reserves dashed strokes for OOS, not inspection crosshairs", () => withFakeAsync(async (document, window, fake) => {
+    const host = document.getElementById("host");
+    document.body.append(host);
+    renderRunChart(host, sampleRun("IS"));
+    const solid = { vertLine: { style: fake.LineStyle.Solid }, horzLine: { style: fake.LineStyle.Solid } };
+    expect(fake.LineStyle.Solid).not.toBe(fake.LineStyle.Dashed);
+    expect(fake.LineStyle.Solid).not.toBe(fake.LineStyle.LargeDashed);
+    expect(fake.charts[0].options.crosshair).toMatchObject(solid);
+    applyFakeTokens(document, "light");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.charts[0].optionCalls.at(-1).crosshair).toMatchObject(solid);
+  }));
+
   it("draws an OOS run dashed in the comparison token, by phase and never by verdict", () => withFake((document, window, fake) => {
     for (const verdict of ["approved", "rejected"]) {
       const host = document.getElementById("host");
