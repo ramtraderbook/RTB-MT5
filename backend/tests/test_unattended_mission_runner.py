@@ -7,9 +7,10 @@ import importlib.util
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,43 @@ def _runner():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+_OUTPUT_FIELDS = {"evidence_path": "evidence.json", "stderr_path": "stderr.log"}
+
+
+@contextmanager
+def _redirected_stream(stream_fd: int, target: Path, *, mode: str = "wb"):
+    """Point a real process stream fd at *target* for the duration of the block."""
+    saved = os.dup(stream_fd)
+    handle = target.open(mode)
+    try:
+        os.dup2(handle.fileno(), stream_fd)
+        yield handle
+    finally:
+        os.dup2(saved, stream_fd)
+        os.close(saved)
+        handle.close()
+
+
+def _forbid_mission_work(runner, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record (and forbid) every effect that may only happen after the guard passes."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        runner, "_run", lambda _config: calls.append("_run") or {"status": "success"}
+    )
+    monkeypatch.setattr(
+        runner.asyncio,
+        "run",
+        lambda _value: calls.append("asyncio.run") or {"status": "success"},
+    )
+    monkeypatch.setattr(
+        runner, "stdio_client", lambda *_args, **_kwargs: calls.append("stdio_client")
+    )
+    monkeypatch.setattr(
+        runner, "write_evidence", lambda *_args, **_kwargs: calls.append("write_evidence")
+    )
+    return calls
 
 
 _KERNEL_FILES = (
@@ -1337,3 +1375,319 @@ supervisor.launch_job = fake_launch
         ).fetchall() == [("DRIVE_ADMISSION", 1), ("MODEL1", 3)]
     finally:
         conn.close()
+
+
+def test_regular_file_identity_requires_a_positive_regular_file_identity(tmp_path: Path) -> None:
+    """RED: missing, non-regular and zero identities are non-aliases, never guesses."""
+    runner = _runner()
+    regular = stat.S_IFREG | 0o644
+    pipe = stat.S_IFIFO | 0o644
+
+    def result(mode: int, ino: int, dev: int) -> os.stat_result:
+        return os.stat_result((mode, ino, dev, 1, 0, 0, 0, 0, 0, 0))
+
+    assert runner._regular_file_identity(None) is None
+    assert runner._regular_file_identity(result(pipe, 0, 0)) is None
+    assert runner._regular_file_identity(result(regular, 0, 0)) is None
+    assert runner._regular_file_identity(result(regular, 0, 7)) is None
+    assert runner._regular_file_identity(result(regular, 9, 0)) is None
+    assert runner._regular_file_identity(result(regular, 34, 12)) == (12, 34)
+    assert runner._stream_identity(2**30) is None
+    assert runner._output_identity(tmp_path / "definitely-missing-runner-output.json") is None
+
+
+@pytest.mark.parametrize(
+    ("stream_fd", "stream_name", "field"),
+    (
+        (1, "stdout", "evidence_path"),
+        (1, "stdout", "stderr_path"),
+        (2, "stderr", "evidence_path"),
+        (2, "stderr", "stderr_path"),
+    ),
+)
+def test_main_refuses_process_stream_redirected_onto_a_runner_output_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stream_fd: int,
+    stream_name: str,
+    field: str,
+) -> None:
+    """RED: a process stream redirected onto a runner-owned output file must fail closed."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    calls = _forbid_mission_work(runner, monkeypatch)
+    output_path = tmp_path / _OUTPUT_FIELDS[field]
+
+    with _redirected_stream(stream_fd, output_path):
+        assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    assert output_path.read_bytes() == b""
+    assert not (tmp_path / "generation").exists()
+    assert not (tmp_path / "mission.sqlite3").exists()
+    assert not (tmp_path / "active-research.json").exists()
+    captured = capsys.readouterr()
+    assert stream_name in captured.err
+    assert f"output.{field}" in captured.err
+    assert str(output_path) in captured.err
+    assert "Do not redirect" in captured.err
+    assert "not started" in captured.err
+
+
+def test_refusal_happens_after_config_load_and_before_mission_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: the guard runs inside main after load_config and before _run/asyncio.run."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    evidence_path = tmp_path / "evidence.json"
+    loaded: list[str] = []
+    real_load_config = runner.load_config
+    monkeypatch.setattr(
+        runner,
+        "load_config",
+        lambda path: loaded.append("load_config") or real_load_config(path),
+    )
+    calls = _forbid_mission_work(runner, monkeypatch)
+
+    with _redirected_stream(1, evidence_path):
+        assert runner.main(["--config", str(config_path)]) == 1
+
+    assert loaded == ["load_config"]
+    assert calls == []
+    assert evidence_path.read_bytes() == b""
+    assert "not started" in capsys.readouterr().err
+
+
+def test_refusal_precedes_runner_truncation_and_output_directory_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: refusal must precede stderr truncation and any output-directory creation."""
+    runner = _runner()
+    body = _config()
+    body["output"] = {"evidence_path": "evidence.json", "stderr_path": "nested/deep/stderr.log"}
+    config_path = _write_config(tmp_path, body)
+    calls = _forbid_mission_work(runner, monkeypatch)
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_bytes(b"shell-sentinel\n")
+
+    with _redirected_stream(2, evidence_path, mode="ab"):
+        assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    assert evidence_path.read_bytes() == b"shell-sentinel\n"
+    assert not (tmp_path / "nested").exists()
+    captured = capsys.readouterr()
+    assert "stderr" in captured.err
+    assert "output.evidence_path" in captured.err
+
+
+def test_refusal_detects_a_hard_link_alias_of_a_runner_output_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: identity decides, not pathname — a hard link is the same output file."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    calls = _forbid_mission_work(runner, monkeypatch)
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_bytes(b"shell-sentinel\n")
+    alias = tmp_path / "shell-stdout.log"
+    try:
+        os.link(evidence_path, alias)
+    except OSError as exc:  # pragma: no cover - filesystem capability
+        pytest.skip(f"hard links unavailable here: {exc}")
+
+    with _redirected_stream(1, alias, mode="ab"):
+        assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    assert evidence_path.read_bytes() == b"shell-sentinel\n"
+    captured = capsys.readouterr()
+    assert "stdout" in captured.err
+    assert "output.evidence_path" in captured.err
+
+
+def test_refusal_follows_a_symlink_alias_of_a_runner_output_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: os.stat follows symlinks, so a symlinked target is the same output file."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    calls = _forbid_mission_work(runner, monkeypatch)
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_bytes(b"shell-sentinel\n")
+    link = tmp_path / "shell-stdout.log"
+    try:
+        os.symlink(evidence_path, link)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - capability
+        pytest.skip(f"symlinks unavailable here: {exc}")
+
+    with _redirected_stream(1, link, mode="ab"):
+        assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    assert evidence_path.read_bytes() == b"shell-sentinel\n"
+    captured = capsys.readouterr()
+    assert "stdout" in captured.err
+    assert "output.evidence_path" in captured.err
+
+
+def test_main_refuses_evidence_and_stderr_naming_the_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: two runner writers onto one file collide with no shell redirection at all."""
+    runner = _runner()
+    body = _config()
+    body["output"] = {
+        "evidence_path": "runner-output.json",
+        "stderr_path": "./runner-output.json",
+    }
+    config_path = _write_config(tmp_path, body)
+    calls = _forbid_mission_work(runner, monkeypatch)
+
+    assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    assert not (tmp_path / "runner-output.json").exists()
+    captured = capsys.readouterr()
+    assert "same file" in captured.err
+    assert "output.evidence_path" in captured.err
+    assert "output.stderr_path" in captured.err
+    assert "not started" in captured.err
+
+
+def test_main_refuses_evidence_and_stderr_hard_linked_to_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED: distinct names for one inode still give the two runner writers one file."""
+    runner = _runner()
+    body = _config()
+    body["output"] = {
+        "evidence_path": "runner-output.json",
+        "stderr_path": "runner-stderr.log",
+    }
+    config_path = _write_config(tmp_path, body)
+    calls = _forbid_mission_work(runner, monkeypatch)
+    (tmp_path / "runner-output.json").write_bytes(b"shell-sentinel\n")
+    try:
+        os.link(tmp_path / "runner-output.json", tmp_path / "runner-stderr.log")
+    except OSError as exc:  # pragma: no cover - filesystem capability
+        pytest.skip(f"hard links unavailable here: {exc}")
+
+    assert runner.main(["--config", str(config_path)]) == 1
+
+    assert calls == []
+    captured = capsys.readouterr()
+    assert "same file" in captured.err
+    assert "output.evidence_path" in captured.err
+    assert "output.stderr_path" in captured.err
+
+
+@pytest.mark.parametrize(("stream_fd", "stream_name"), ((1, "stdout"), (2, "stderr")))
+def test_unrelated_stream_redirection_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream_fd: int, stream_name: str
+) -> None:
+    """RED: only runner-owned targets are refused; unrelated redirection keeps working."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    sentinel = f"shell-{stream_name}\n".encode()
+    unrelated = tmp_path / f"shell-{stream_name}.log"
+    unrelated.write_bytes(sentinel)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        runner, "_run", lambda _config: calls.append("_run") or {"status": "success"}
+    )
+    monkeypatch.setattr(runner.asyncio, "run", lambda value: value)
+
+    with _redirected_stream(stream_fd, unrelated, mode="ab"):
+        assert runner.main(["--config", str(config_path)]) == 0
+        os.write(stream_fd, b"still-owned-by-the-caller\n")
+
+    assert calls == ["_run"]
+    assert unrelated.read_bytes() == sentinel + b"still-owned-by-the-caller\n"
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == {
+        "status": "success"
+    }
+
+
+def test_non_regular_process_stream_is_not_an_output_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RED: a pipe (harness-style non-regular stream) is never a regular-file alias."""
+    runner = _runner()
+    config_path = _write_config(tmp_path, _config())
+    (tmp_path / "evidence.json").write_bytes(b"")
+    calls: list[str] = []
+    monkeypatch.setattr(
+        runner, "_run", lambda _config: calls.append("_run") or {"status": "success"}
+    )
+    monkeypatch.setattr(runner.asyncio, "run", lambda value: value)
+    read_fd, write_fd = os.pipe()
+    saved = os.dup(1)
+    try:
+        os.dup2(read_fd, 1)
+        assert runner.main(["--config", str(config_path)]) == 0
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
+        os.close(read_fd)
+        os.close(write_fd)
+
+    assert calls == ["_run"]
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == {
+        "status": "success"
+    }
+
+
+@pytest.mark.parametrize(
+    ("stream_fd", "stream_name", "field"),
+    (
+        (1, "stdout", "evidence_path"),
+        (1, "stdout", "stderr_path"),
+        (2, "stderr", "evidence_path"),
+        (2, "stderr", "stderr_path"),
+    ),
+)
+def test_real_subprocess_redirection_onto_a_runner_output_file_is_refused(
+    tmp_path: Path, stream_fd: int, stream_name: str, field: str
+) -> None:
+    """RED: a real shell-style redirection of the process streams must fail closed."""
+    checkout = Path(__file__).resolve().parents[2]
+    config_path = _write_config(tmp_path, _config())
+    output_path = tmp_path / _OUTPUT_FIELDS[field]
+    handle = output_path.open("wb")
+    kwargs: dict[str, object] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    kwargs["stdout" if stream_fd == 1 else "stderr"] = handle
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(checkout / "scripts" / "run_unattended_mission.py"),
+                "--config",
+                str(config_path),
+            ],
+            cwd=checkout,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join(
+                    (str(checkout / "backend" / "src"), str(checkout / "backend"))
+                ),
+            },
+            text=True,
+            timeout=120,
+            **kwargs,
+        )
+    finally:
+        handle.close()
+
+    assert completed.returncode == 1
+    if stream_fd == 1:
+        message = completed.stderr
+    else:
+        message = output_path.read_text(encoding="utf-8", errors="replace")
+    assert stream_name in message
+    assert f"output.{field}" in message
+    assert "Do not redirect" in message
+    assert "not started" in message
+    assert not (tmp_path / "mission.sqlite3").exists()
