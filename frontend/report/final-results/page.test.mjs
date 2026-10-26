@@ -597,6 +597,36 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  it.each(["captured", "native"])("never skips a heading level in the %s detail, in any phase view", async (kind) => {
+    const payload = structuredClone(capturedApiDto());
+    if (kind === "native") {
+      for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
+        const run = mockRecordedRun(role, id, 100);
+        run.snapshot = roleFixture(role, 100);
+        run.snapshot.identity.candidate_id = payload.candidate_id;
+        payload[key] = run;
+      }
+      payload.selected_is = payload.selected_model4_is;
+    }
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      const skips = [];
+      for (const view of ["oos", "is", "combined"]) {
+        document.querySelector(`[data-view='${view}']`).click();
+        await vi.waitFor(() => expect(document.querySelector(`[data-view='${view}']`).getAttribute("aria-pressed")).toBe("true"));
+        let previous = 0;
+        for (const heading of document.querySelectorAll("#detail h1, #detail h2, #detail h3, #detail h4, #detail h5, #detail h6")) {
+          const level = Number(heading.tagName[1]);
+          if (level > previous + 1) skips.push(`${view}: h${level} "${heading.textContent.trim().slice(0, 40)}" after h${previous}`);
+          previous = level;
+        }
+      }
+      expect(skips).toEqual([]);
+    });
+  });
+
   it("keeps native and historical opening counts separate in summaries, phases and comparison", async () => {
     const payload = structuredClone(capturedApiDto());
     for (const [key, role, value, id] of [["exploratory_is", "initial_is", 109, 1],

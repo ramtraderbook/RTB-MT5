@@ -319,7 +319,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .snapshot-measure { margin-right: 6px; color: var(--text); font-size: 11px; }
 .snapshot-unit, .snapshot-measure, .snapshot-rows strong { overflow-wrap: anywhere; }
 .snapshot-summary { display: grid; gap: 6px; margin-top: 6px; }
-.snapshot-summary h6 { margin: 10px 0 4px; color: var(--heading); font-size: 11px; letter-spacing: .3px; text-transform: uppercase; }
+.snapshot-summary h5 { margin: 10px 0 4px; color: var(--heading); font-size: 11px; letter-spacing: .3px; text-transform: uppercase; }
 .snapshot-summary-values, .snapshot-summary-times, .snapshot-time-context { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 4px 0 0; }
 .snapshot-summary-row { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .snapshot-summary-row dt { color: var(--muted); font-size: 10px; }
@@ -329,7 +329,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .snapshot-time-context dt { color: var(--muted); font-size: 10px; }
 .snapshot-time-context dd { margin: 0; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
 .primary-summary { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
-.primary-summary .snapshot-head h3 { margin: 0; color: var(--heading); font-size: 15px; }
+.primary-summary .snapshot-head h2 { margin: 0; color: var(--heading); font-size: 15px; letter-spacing: normal; }
 .summary-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin: 10px 0 0; border: 1px solid var(--line); background: var(--line); }
 .summary-card { min-width: 0; padding: 11px 12px; background: var(--paper); }
 .summary-card dt { color: var(--muted); font-size: 10px; }
@@ -410,7 +410,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 
 /* Presentation-02 hierarchy: human-readable summary first; retained identifiers stay closed. */
 .primary-summary { margin-top: 24px; padding-top: 16px; }
-.primary-summary .snapshot-head h3 { font-size: 18px; }
+.primary-summary .snapshot-head h2 { font-size: 18px; }
 .summary-cards { gap: 1px; margin-top: 14px; }
 .summary-card { min-height: 108px; padding: 15px 16px; }
 .summary-card dt { color: var(--muted); font-size: 14px; line-height: 1.35; }
@@ -531,7 +531,7 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .selector button[aria-pressed="false"]:hover { color: var(--heading); background: var(--surface); }
 .selected-context { margin-bottom: 14px; font-size: 13px; }
 .primary-summary { margin: 18px 0 21px; padding: 0; border: 0; }
-.primary-summary .snapshot-head h3 { font-size: 16px; }
+.primary-summary .snapshot-head h2 { font-size: 16px; }
 .summary-cards { border-color: var(--grid); border-radius: 7px; overflow: hidden; }
 .summary-card { min-height: 120px; padding: 16px 19px; }
 .summary-card dt { font-size: 14px; }
