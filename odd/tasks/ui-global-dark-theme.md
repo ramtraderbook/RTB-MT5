@@ -190,6 +190,35 @@ S15 (slice 2, brief section 9, verbatim):
 > I7. All five existing page e2e specs and unit tests pass unchanged, except assertions that
 >     explicitly measured the removed border/padding (adjust only those, and say so in the ODD log).
 
+S16 (slice 3, brief section 10, verbatim):
+> ## 10. Slice 3 spec: candidate detail, dossier and charts (C1-C8)
+> 
+> C1. `candidate-detail.css` tokens become aliases of the global ones: accent to `--rtb-accent`,
+>     line to `--rtb-line`, focus to `--rtb-focus`. No light literal remains in that file.
+> C2. `EvaluationDossier`, `RoleSnapshot`, `KeyValueTable`, `JsonBlock`, `ResultsStageTimeline`,
+>     `MetricValue` render correctly on the themed shell: `pre`/`code` blocks get
+>     `var(--rtb-inset)` background and `var(--rtb-text)`; tables use `var(--rtb-line)` rules and
+>     `var(--rtb-muted)` headers. Add rules in `app.css` (flat, see section 6) rather than new
+>     sheets, unless a component already owns a sheet.
+> C3. Chart block in `app.css` (lines 98-129 on main) is re-expressed with chart tokens declared on
+>     `:root`: `--rtb-chart-axis` (muted), `--rtb-chart-band-outer`, `--rtb-chart-band-middle`,
+>     `--rtb-chart-band-inner` (three steps of one hue readable on `--rtb-panel`, lightest outer),
+>     `--rtb-chart-median` (accent), `--rtb-chart-observed` (amber), `--rtb-chart-path` (muted at
+>     `.6` opacity). Legend swatches use the same tokens so the legend and the SVG cannot disagree.
+> C4. `MonteCarloDrawdownChart.tsx:105` and `:113` stop hardcoding `stroke="#2563eb"` /
+>     `stroke="#b45309"`: give those elements classes (`monte-carlo-drawdown-projection`,
+>     `monte-carlo-drawdown-observed` or names consistent with the fan chart) styled from the chart
+>     tokens. Geometry, values and markers are untouched; a unit test asserts the classes exist and
+>     no `stroke="#` literal remains in the component.
+> C5. `MonteCarloFanChart.tsx` keeps its `currentColor` patterns; the band classes feed them the
+>     new tokens. The aggregate drawdown ladder stays visible; nothing is recomputed.
+> C6. `/candidates/:id` and `/final-results/:source/:candidate` (both render the dossier) pass axe
+>     at the four widths with no overflow. The candidate "Check readiness" live error is a backend
+>     shape issue (out of scope); verify that state only through the existing mocked e2e.
+> C7. `table-captions.css` stays as is (no colors).
+> C8. `e2e/candidate-detail.spec.ts` gains a check that the fan chart legend swatches and the SVG
+>     paths resolve to the same computed colors for median and observed.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -203,7 +232,11 @@ S15 (slice 2, brief section 9, verbatim):
 | T7 | S15 I1-I4, I6 (collapse five island sheets) | inline | done | c8dbd0ea |
 | T8 | S15 I7 + S12-S13 (e2e, axe, live acceptance) | inline | done | (verification only) |
 | T9 | S15 closure | inline | done | (this commit) |
-| P3 | slice 3 candidate, dossier, charts | — | planned, NOT authorized | |
+| T10 | S16 C4, C2 (drawdown classes, key-value table class) | inline | done | db1a15bd |
+| T11 | S16 C1-C3, C5, C7 + remnants (a) and (b) | inline | done | dd2211ed |
+| T12 | S16 C8 (legend and lines share colors) | inline | done | 09bdcb6e |
+| T13 | S16 C6 (final-result detail overflow) | inline | done | 09b21fa0 |
+| T14 | S16 closure | inline | done | (this commit) |
 | P4 | slice 4 remaining pages and closure | — | planned, NOT authorized | |
 
 ## Log
@@ -220,3 +253,8 @@ L9 (user, verbatim): "Recibido el cierre de la slice 1; la verifico en paralelo 
 L10: T6/T7 RED: 3 page tests (loading status and error alert must sit inside `.page-stack.<root>` for StrategyLibrary, CampaignDetail, DesignDetail) and 21 source tests in `src/styles/islands.test.ts` (per sheet: no local token prefix, no color literal, root without background/border/border-radius/padding/color-scheme, focus rings `2px solid var(--rtb-focus)` + `3px`, no duplicate eyebrow color; operator-jobs without badge/progress color overrides) all failed: 24 failed, 18 passed. I1 approach: local token names dropped in all five sheets and every `var(--<prefix>-x)` rewritten to `var(--rtb-x)` (same suffixes). I2: `#bcf3e9`, `#302a20`, `#f5d9a8`, `#10201d` replaced by `--rtb-accent-hover`, `--rtb-warning-bg`, `--rtb-warning-text`, `--rtb-on-accent`. Decision: `.requests-alert`, `.jobs-alert`, `.campaign-alert` only ever wrap `ErrorMessage`, which since slice 1 renders `app-alert app-alert-danger`; their local warning colors (higher specificity) were overriding the global danger pair, so they now keep layout only and errors read as danger everywhere; `.library-warning` is a real warning (partial catalogue) and keeps the warning tokens. I4: removed color-only duplicates of global rules (operator-jobs toolbar/input/table-wrap/caption/header colors, `.last-progress`, badge colors keeping `font-size`, `.jobs-more`, alert buttons; campaign-detail buttons, inputs, `.comparison-toolbar`, comparison wrap/caption/th/td/small colors; research-requests toolbar/input/button colors); kept layout overrides (`.campaign-list` grid, `.campaign-comparison` gap, comparison font sizes and widths, eyebrow size/letter-spacing, tbody `th` text color in the jobs table because the global `.job-table th` muted color targets column labels). Unit tests needed no adjustment (I7: no test measured the removed frame). GREEN: styles + five page suites 79 passed.
 L11: Slice 2 verification on HEAD c8dbd0ea: vitest 66 files, 1363 passed, 7 skipped (1339 + 24 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. Section 6 e2e at 5184 (`.acceptance-screenshots/slice-2/e2e/`): 35 passed, 1 skipped (`professional-workflow.spec.ts:96`, expected), axe zero violations in every spec; no e2e or unit assertion needed adjusting (I7).
 L12: Live acceptance at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 13 routes x 320/390/768/1440 = 52 combinations in `.acceptance-screenshots/slice-2/live/`; axe on the whole document zero violations everywhere; `html` background `rgb(23, 27, 32)` everywhere; the double frame from slice 1 is gone (the five pages sit directly on the shell). Only the two pre-existing overflows from L6 remain, unchanged (`/create-campaign` 7323-7483, `/final-results` 346 at 320). No fix commit was needed. Slices 3-4 not started.
+L13 (user, verbatim): "Recibido el cierre de la slice 2 en 8694e6f2; la verifico en paralelo. La slice 1 ya quedo verificada en verde por mi cuenta. Autorizo la slice 3: seccion 10 del brief, C1-C8, mismas reglas de secciones 1, 6, 7 y 8. Incluye dos restos detectados en mi verificacion de la slice 1: (a) los focus-visible del bloque .monte-carlo-* en app.css todavia usan 3px solid #fbbf24, pasalos a 2px solid var(--rtb-focus) con offset 3px; (b) candidate-detail.css conserva --candidate-line #d9e2ec y --candidate-focus #b45309 claros, que C1 debe convertir en alias de --rtb-line y --rtb-focus. Verifica igual que antes (vitest, lint, build, e2e de seccion 6 en 5184, aceptacion en vivo en 5185 solo GET a cuatro anchos con capturas, incluyendo un candidato real y un detalle de resultados finales reales) y cierra con docs(odd). Reportame commits, conteos, axe y capturas. Sin push ni merge; no arranques la slice 4."
+L14: RED: 8 new tests failed for the right reasons (`src/styles/chart-theme.test.ts`: chart tokens on :root, chart block without literals and with themed focus rings, legend swatches reading the same token as their SVG marks, dossier `pre` and `.key-value-table` rules, candidate-detail aliases and no literal, no `stroke="#` in the drawdown component; `MonteCarloDrawdownChart.test.tsx`: themed marker classes; `KeyValueTable.test.tsx`: `key-value-table` class). GREEN after implementation. Interpretation recorded: C3 says the three bands are "readable on --rtb-panel, lightest outer"; on a dark shell a light, full-width filled outer band would drown every line, so "lightest" is read as least emphasis: outer `#22364a`, middle `#4f86b6`, inner `#93c2ea`, one blue hue with emphasis rising toward the median band. Remnants: (a) both Monte Carlo `:focus-visible` rules are now `2px solid var(--rtb-focus)` + `3px`; (b) `--candidate-line` and `--candidate-focus` alias `--rtb-line`/`--rtb-focus`, and the candidate table focus ring went from 3px to 2px to match the global rule. SVG text in the drawdown chart painted black by default; it now reads `--rtb-text` (markers, values and geometry untouched). C8: the new e2e passes; on base its legend assertions would also have passed (the old literals were shared), the drawdown-versus-line assertions would not (`#2563eb` vs `#1d4ed8`).
+L15: C6 live finding: `/final-results/<candidate>` overflowed at 320/390 (680 and 732 px). Identical with the base `app.css` and `candidate-detail.css` swapped in (then restored byte-identical), so pre-existing, but C6 requires no overflow: the `.final-result-detail` grid's implicit auto track grew to the widest dossier table and long unbroken tokens in `dd`/`li` spilled. Fixed in 09b21fa0 with a flat rule (`grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere`, children `min-width: 0`), RED/GREEN via a source test (the first insertion lost its regex backslashes through `node -e`; corrected with the edit tool).
+L16: Live acceptance at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 17 routes x 4 widths = 68 combinations in `.acceptance-screenshots/slice-3/live/`, including two real candidates with a persisted fan chart (`20260928-xtiusd-h1-pivot-r2-c002`, `20260908-gbpjpy-h1-r2-corrected-reader-001-c001`) and their real final-result details. Axe on the whole document: zero violations in all 68; `html` background `rgb(23, 27, 32)` everywhere; legend swatch and SVG line computed colors equal for median and observed in all 16 combinations that render a fan chart. Remaining overflows: only the two pre-existing ones (`/create-campaign`, `/final-results` list at 320), P2/P4 scope.
+L17: Final on HEAD 09b21fa0: vitest 67 files, 1372 passed, 7 skipped (1363 + 9 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0; section 6 e2e at 5184 (`.acceptance-screenshots/slice-3/e2e/`, including the new fan-chart color test and element shots of both charts) 36 passed, 1 skipped (`professional-workflow.spec.ts:96`, expected), axe zero violations in every spec. Slice 4 not started.
