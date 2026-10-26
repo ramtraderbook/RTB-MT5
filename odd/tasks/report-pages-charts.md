@@ -1,0 +1,364 @@
+Professional charts and tables for the vanilla report pages
+(`frontend/report/final-results/`, `frontend/report/index/`). Worktree
+`C:/Users/Administrator/Desktop/RTB-MT5-report-charts`, branch `feat/report-pages-charts` from `main` @ `1d2014d6`.
+Brief: `.rtb-oos-visual-check/report-pages-charts/brief.md` (main checkout, read-only). Specs below quote it verbatim.
+
+## Specs
+
+S1. Where to work and the rules (brief section 1) (verbatim):
+> - Worktree: `C:/Users/Administrator/Desktop/RTB-MT5-report-charts`, branch `feat/report-pages-charts`,
+>   created from `main` at `1d2014d6`. Work ONLY there. Never touch the main checkout
+>   (`C:/Users/Administrator/Desktop/RTB-MT5`, other sessions are active in it) and never touch the
+>   operator's servers (vite on `[::1]:5183`, `rtb.api` on `127.0.0.1:8010`). Never kill processes by
+>   image name. No `git stash`, no `git reset`, no rebase (a worker stashing in a shared worktree
+>   caused incident L10 of `odd/tasks/report-pages-ux-audit.md`; baselines come from `git show` into a
+>   temp dir).
+> - Conventional commits only, no AI attribution, no `Co-Authored-By`. Do not push, do not merge: the
+>   orchestrator integrates.
+> - ODD is mandatory: explorer agents for mapping, worker agents for implementation, verify agents
+>   for verification, each with the model assigned in your configuration. Do not do inline what
+>   belongs to those roles. Create `odd/tasks/report-pages-charts.md` before the first code change.
+> - Every artifact (code, CSS, tests, commit messages, ODD document) is in English. The USER-FACING
+>   copy of both pages stays in Spanish, neutral register, exactly as today unless a spec below says
+>   otherwise.
+> - Scope: `frontend/report/final-results/`, `frontend/report/index/`, `frontend/report/shared/`
+>   (only if a shared primitive genuinely serves both pages), the asset allowlist in
+>   `backend/src/rtb/api/final_results_report.py`, its test
+>   `backend/tests/test_api_final_results_report.py`, `backend/src/rtb/reporting/index_page.py`
+>   (skeleton/styles only, never copy keys), `frontend/package.json` + `package-lock.json` (section
+>   3), and the ODD document. OUT of scope: `frontend/src/` (React shell), every other backend module,
+>   the API payloads, the database.
+> - No AG Grid, no Plotly, no other new runtime dependency on these pages. The ONLY library admitted
+>   is Lightweight Charts 5.2.1 (section 4). Reason: `/reports/final-results.html` is served with
+>   `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src
+>   'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+>   (`backend/src/rtb/api/routes/reports.py:230-234`). Libraries that inject `<style>` elements or
+>   inline `style=` attributes are silently broken by it. Lightweight Charts renders to canvas and
+>   injects no CSS, so it passes.
+> - No inline `style=` attributes anywhere in final-results markup (pinned by `heatmap.test.mjs`).
+>   Dynamic values go through classes, data attributes or CSSOM `style.setProperty`.
+> - No measured value is recomputed, interpolated or fabricated. Every number, caveat, provenance and
+>   honesty text rendered today must survive (section 7). Improve presentation; never remove
+>   information.
+
+S2. Operator request (brief section 2) (verbatim):
+> > Quiero gráficas, tablas más profesionales, más bonitas, más completas, sin perder o confundir la
+> > data que mostramos y que todo quede funcional, sea operativo, sea entendible, tenga mejor
+> > estética visual.
+> Priority: `http://127.0.0.1:8010/reports/final-results.html` first and foremost;
+> `http://127.0.0.1:8010/reports/index.html` second. The operator asked for Lightweight Charts
+> (interactive curves: zoom, pan, crosshair, tooltips, clear IS/OOS distinction, light and dark theme).
+
+S3. Dependencies context (brief section 3) (verbatim):
+> The main checkout carries UNCOMMITTED edits in `frontend/package.json` and `frontend/package-lock.json`
+> adding `ag-grid-community`, `ag-grid-react`, `lightweight-charts`, `plotly.js`, `react-plotly.js`.
+> A partial install of them broke vite's rolldown binary once; `npm ci` repaired it. Decision: record
+> them exactly as the operator left them, so the clean clone builds and the main checkout converges on
+> merge.
+
+S4. D1 (verbatim):
+> D1. Copy `C:/Users/Administrator/Desktop/RTB-MT5/frontend/package.json` and
+>     `.../frontend/package-lock.json` over the worktree's copies (read the main checkout, never write
+>     to it). Run `npm ci` in `<worktree>/frontend`; it must exit 0 with the lock unchanged.
+
+S5. D2 (verbatim):
+> D2. Commit as `chore(frontend): record charting and grid dependencies`. Nothing imports AG Grid or
+>     Plotly in this branch; they are kept for the React track that the orchestrator will brief later.
+
+S6. Slice 1 baseline facts (verbatim):
+> Baseline facts (`frontend/report/final-results/charts.mjs`, 242 lines): `renderRunChart` (`:239`,
+> balance pane + drawdown pane), `renderMiniChart` (`:240`, catalogue cards), `renderCombinedChart`
+> (`:241`, IS and OOS on one time axis with a `reset-marker` and "Inicio OOS" label). All SVG via
+> `createElementNS`. Samples: `run.balance.samples[] = {time_utc, balance, drawdown}`,
+> `run.capital.{initial, derived, source}`, options `currencyLabel`, `clockLabel`, `dateFormatter`,
+> `phase`. IS/OOS by phase (`is-path`/`oos-path`, `:211`), never by verdict. Colors only from CSS
+> tokens: IS `--balance`, OOS `--comparison`, drawdown `--drawdown`, capital `--axis`, reset/crosshair
+> `--heading`, grid `--grid`, ticks `--muted` (`page.css:2-26`). Interaction today: pointer/touch
+> nearest-sample, synced crosshair across panes, keyboard ←/→ Home/End Esc, `<output aria-live>`
+> readout with `dataset.sampleTime` (`inspection()` at `:87`).
+
+S7. C1 (verbatim):
+> C1. Vendor `frontend/node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.mjs`
+>     (198 KB, bundles `fancy-canvas`; the non-standalone `.mjs` imports `fancy-canvas` externally and
+>     is NOT usable) as `frontend/report/final-results/vendor-lightweight-charts.mjs`, byte-identical.
+>     Add a header-free copy (do not edit the file). Add `"vendor-lightweight-charts.mjs"` to
+>     `FINAL_RESULTS_ASSETS` (`backend/src/rtb/api/final_results_report.py:26-39`). The closure walk in
+>     `backend/tests/test_api_final_results_report.py:98-136` must keep passing (every reachable import
+>     allowlisted and byte-identical to disk). Add a test that the vendored file's sha256 equals the
+>     `node_modules` build's sha256 for version 5.2.1, so a silent edit or version drift is caught.
+
+S8. C2 (verbatim):
+> C2. `renderRunChart` and `renderCombinedChart` move to Lightweight Charts. `renderMiniChart` STAYS
+>     SVG (25+ cards per page, no interactivity needed; its tests in `charts.test.mjs` and
+>     `catalogue.mjs` wiring are unchanged).
+
+S9. C3 (verbatim):
+> C3. Dependency injection for testability: `charts.mjs` must not import the vendor module at top
+>     level. Export `configureCharts({ createChart, LineSeries, AreaSeries, LineStyle,
+>     createSeriesMarkers, ... })` (or an equivalent single setter) that `page.js` calls once with the
+>     real exports from `./vendor-lightweight-charts.mjs`. jsdom has no canvas: unit tests inject a
+>     fake that records `createChart` options, `addSeries` calls, `setData` payloads, `createPriceLine`,
+>     markers and `applyOptions`, and assert on the recorded calls. If the factory was never
+>     configured, render the existing "no se fabrica una curva combinada"/unavailable messages and the
+>     `<output>` readout from data, never throw.
+
+S10. C4 (verbatim):
+> C4. Chart composition (v5 API): one `createChart(container, {autoSize: true, layout, grid,
+>     crosshair, timeScale, rightPriceScale, localization})` per run chart; balance as `AreaSeries`
+>     (line + faint fill, IS color `--balance`) in pane 0; drawdown as `AreaSeries`/`LineSeries` in pane
+>     1 (`--drawdown`, inverted sense kept exactly as today: drawdown is a positive magnitude below the
+>     curve, negative values displayed as they are today). Capital initial as a `createPriceLine` on
+>     the balance series with the Spanish title used today ("Capital inicial"; keep "derivado" wording
+>     rules from `charts.mjs` when `capital.derived`). Time axis in UTC seconds from `time_utc`; when
+>     the run uses the wall-clock surrogate (`reportedCalendarInstant`, `:29`) keep the same rule and
+>     the same `clockLabel` disclosure.
+
+S11. C5 (verbatim):
+> C5. Combined view: IS and OOS are two series on the same chart. OOS uses `lineStyle: LineStyle.Dashed`
+>     and `--comparison`; IS solid `--balance`. The "Inicio OOS" boundary is a series marker on the
+>     first OOS sample (text "Inicio OOS") plus a vertical reference drawn by the v5 primitives API or
+>     an extra one-point series; it must be visible in both themes. `comparableCurveUnits`
+>     (`page.js:1310`) and the equal-initial-capital rule decide whether a combined chart is drawn;
+>     otherwise two separate charts, exactly as today. Dashes remain reserved for OOS only
+>     (`palette.test.mjs` rule).
+
+S12. C6 (verbatim):
+> C6. Theme: chart colors are read at render time with
+>     `getComputedStyle(document.documentElement).getPropertyValue(...)` from the existing tokens
+>     (`--balance`, `--comparison`, `--drawdown`, `--axis`, `--heading`, `--grid`, `--muted`,
+>     `--text`, `--paper`). Only tokens whose value is a plain hex literal may feed the chart (the
+>     palette test enforces hex for those). A `MutationObserver` on `html[data-theme]` re-applies
+>     chart options when the theme toggles, without re-fetching data. Never hardcode a hex in JS.
+
+S13. C7 (verbatim):
+> C7. Accessibility parity: canvas has no DOM text, so keep the `<output aria-live>` readout driven by
+>     `subscribeCrosshairMove`, keep keyboard ←/→ Home/End Esc moving the crosshair
+>     (`chart.setCrosshairPosition`/`clearCrosshairPosition`), keep focusable chart containers with
+>     `role="img"` + `aria-label` naming phase, currency and sample count, and keep the Spanish
+>     legend (IS solid / OOS dashed / capital / reset) as HTML next to the chart. Add a visually
+>     hidden data summary (first/last sample date, final balance, max drawdown) so screen readers
+>     get the facts the canvas hides.
+
+S14. C8 (verbatim):
+> C8. Interaction the operator asked for: wheel/pinch zoom, drag pan, `fitContent()` on load, a
+>     "Restablecer zoom" button, crosshair tooltip with date (via `dateFormatter`/`formatSpanishDate`),
+>     balance, drawdown and phase. `handleScale`/`handleScroll` enabled; `kineticScroll` off on touch
+>     to not fight page scroll.
+
+S15. C9 (verbatim):
+> C9. Sizing: `autoSize: true` replaces the manual `ResizeObserver` re-render. Heights: balance 320,
+>     drawdown 150; under 480 px 240/120. Pane separator visible. No horizontal page overflow at 320,
+>     390, 768, 1440 px.
+
+S16. C10 (verbatim):
+> C10. Tests. Rewrite the SVG-geometry pins that no longer apply (`charts.test.mjs` run-chart cases;
+>     `page.test.mjs:1235-1256,1282`; `palette.test.mjs` DOM checks for `.balance-path`,
+>     `.chart-marker`, `svg[tabindex]`) into fake-factory assertions: series count and order, IS/OOS
+>     colors resolved from the tokens, OOS dashed and IS solid, price line at `capital.initial`,
+>     marker text "Inicio OOS" on the first OOS sample, readout text after a simulated crosshair move
+>     and after keyboard navigation, theme re-apply on `data-theme` change, unavailable-data message
+>     unchanged. The palette validator (`palette.test.mjs`) keeps every contrast/ΔE rule; only its DOM
+>     selectors change. Do not delete a test without replacing the behaviour it pinned; record each
+>     replacement in the ODD log.
+
+S17. C11 (verbatim):
+> C11. `index.html` of final-results keeps `data-theme="dark"` pre-script default, `theme.js` before
+>     the stylesheet and no inline script (`refinement.test.mjs:82-85`). The vendor module is loaded
+>     only through `page.js` imports (module graph), never a second `<script>` tag.
+
+S18. C12 (verbatim):
+> C12. CSS consolidation: `page.css` restates chart rules at `:75`, `:128-133`, `:273`, `:552-553`,
+>     `:630-634`. Remove the SVG run-chart rules that no longer apply and keep the mini-chart rules;
+>     rerun the regex-based CSS tests after.
+
+S19. Slice 2 baseline anchors (verbatim):
+> Baseline anchors: detail render `renderDetail` (`page.js:1407`), `runCard` (`:1294`),
+> `primarySummaryCards` (`:1245`), `summaryTablesHtml` (`:1263`, three tables at `:1149`),
+> `phaseSnapshotHtml` (`:424`), `comparisonSectionHtml` (`:784`, IS/OOS comparison via
+> `comparability.mjs`), phase cards (`:1333`), strategy presentation (`presentation.mjs:386`), journey
+> (`presentation.mjs:370`): heatmap `optimization()` (`:84-123`, `bindHeatmapNavigation` `:405-441`,
+> CSSOM `--magnitude`), sensitivity `sensitivity()` (`:154`), walk-forward `walkForward()` (`:171`),
+> Monte Carlo `monteCarlo()` (`:176-366`, quantile strip `:180-192`, distribution table). Catalogue
+> `renderCards`/`card`/`appendCards` (`:1069/:1034/:1084`), mini charts via `catalogue.mjs`.
+
+S20. T1 (verbatim):
+> T1. Tables (summary tables, phase snapshot groups, IS/OOS comparison, sensitivity point table,
+>     historical records): one shared table idiom in `page.css`: `font-variant-numeric: tabular-nums`,
+>     right-aligned numerics, sticky `<thead>` inside an `overflow-x: auto` wrapper (tables may be
+>     wider than the viewport; the page body never scrolls horizontally), zebra rows, `<caption>` kept,
+>     units in the header not repeated per cell, soft sign tint for money/percent deltas using the
+>     existing `--positive-ground`/`--negative-ground` + `--green`/`--red` tokens (text contrast ≥ 4.5
+>     on the tint; validator-checked), and a neutral cell for `null`/unavailable with the current
+>     Spanish wording. Vanilla JS column sorting for the sensitivity point table and historical records
+>     only: header `<button>` with `aria-sort`, numeric-aware, stable, default order unchanged; the
+>     sort never reorders the IS/OOS comparison rows (their order is the comparison policy's).
+
+S21. T2 (verbatim):
+> T2. IS/OOS comparison section: the two columns side by side with a delta column that states
+>     direction with words and sign (more drawdown is worse); honesty rows from `comparability.mjs`
+>     (refusals, window overlap, "no equivale a pruebas fallidas", "no hay umbral ni veredicto")
+>     rendered as callouts, verbatim. No winner badge, no aggregate verdict.
+
+S22. T3 (verbatim):
+> T3. KPI cards (`primarySummaryCards`): 8 cards keep their fields; add unit, sign-aware tint and the
+>     source of the value (`snapshot.summary` vs `documented_metrics` vs scalar archive) as a small
+>     provenance label, consistent with the current disclosures.
+
+S23. T4 (verbatim):
+> T4. Optimization heatmap: keep the HTML table + CSSOM magnitude approach and the single-hue scored
+>     tint (`--scored-hue`, 13 % base, pinned). Add: a gradient legend bar with min/max score labels
+>     derived from the rendered cells, the cell's net/score shown as text at ≥ 768 px (no inline
+>     style), axis titles with parameter names, a distinct outlined marker for the selected cell, and
+>     the excluded/unscored/unmeasured legend. Hover and focus evidence card, roving tabindex and the
+>     `data-magnitude` contract stay (`heatmap.test.mjs`). The `.optimization-points` fallback for
+>     non-2D grids gets the same visual idiom as a list.
+
+S24. T5 (verbatim):
+> T5. Monte Carlo: there is NO fan, cone or path data in this payload (`result_json` percentiles and
+>     the `distribution` block only) — do not draw one and keep "Percentiles persistidos, no una
+>     distribución reconstruida." verbatim. Replace the 400x80 quantile strip by a per-metric SVG
+>     ladder: one row per `distribution.value.metrics[]` entry with its quantile levels as dots on a
+>     shared normalized axis, `original` as a distinct marker and `worst_observed` as the end marker,
+>     labelled; profit p10/p50/p90 and dd p50/p80/p90/p95 from `result_json` drawn the same way; the
+>     risk policy and cost stress tables keep every label (their Spanish labels are pinned verbatim
+>     against `copy_es.py` by `backend/tests/test_reporting_index_stages.py:173-191`, so do not reword
+>     them). Keep `defined/evaluated/unavailable` counts visible. Inline SVG strings are fine; use
+>     presentation attributes and classes, never `style=`.
+
+S25. T6 (verbatim):
+> T6. Evidence bars (sensitivity, walk-forward): explicit zero line, bars colored by sign
+>     (`--green`/`--red` tokens), value label on each bar, baseline marker and `robust_point_fraction`
+>     / `profitable_fold_fraction` as a headline next to the chart, fold windows as axis labels in
+>     Spanish dates. Bars with `null` metrics are drawn as an explicit "sin dato" slot, never as zero.
+
+S26. T7 (verbatim):
+> T7. Catalogue: card redesign with verdict badge, asset/timeframe eyebrow, 4-KPI row (net, return/DD,
+>     DD %, opened operations), the SVG mini chart, source label and recorded date; group headers
+>     sticky within the catalogue; filter bar as a compact toolbar with the existing selects, search
+>     and "Limpiar filtros"; counters as KPI tiles; coverage warnings as a callout. Behaviour pinned
+>     by `page.test.mjs` stays: `aria-labelledby` cards, `Reintentar`, `appendCards` merging without
+>     rebuilding existing cards, focus to the first new card, whole-card navigation.
+
+S27. T8 (verbatim):
+> T8. Detail page layout: section nav sticky at ≥ 1024 px, consistent spacing scale, headings
+>     hierarchy h2/h3 only, `max-width` for prose, phase selector as a segmented control
+>     (`data-view` buttons stay). Light and dark both verified.
+
+S28. T9 (verbatim):
+> T9. Palette: keep the validated tokens; any new color is added to `page.css` as a hex token, covered
+>     by `palette.test.mjs` rules (contrast, ΔE, chroma) and verified with the project's dataviz
+>     validator in both themes. Pinned dark surfaces (`--ground #0c1520`, `--paper #142131`,
+>     `--surface #1a2b3e`, `--navy`, `--positive-ground`, `--negative-ground`) stay as they are.
+
+S29. Slice 3 baseline (verbatim):
+> Baseline: generated by `backend/src/rtb/reporting/index_page.py:236-277` with inlined
+> `shared/tokens.css`, `shared/base.css`, `index/page.css`, `shared/format.js`, `charts.js`,
+> `criteria.js`, `snapshot-renderer.js`, `index/page.js` (930 lines, DOM APIs only, no innerHTML, no
+> charts). No CSP on this route, but the page must stay SELF-CONTAINED (works from `file://`) and keep
+> the load order of the shared globals; match the existing code style of `shared/*.js`. Copy comes
+> from `D.copy` via `F.applyCopy`/`F.label` and is pinned by `test_reporting_index_stages.py`; never
+> add or rename a copy key. Rows carry scalar metrics only (`profit_factor`,
+> `return_to_max_drawdown`, `max_drawdown_percent`, `max_stagnation_days`, `trade_count`,
+> `search_cost`, optional `monte_carlo`), so there is no series to chart.
+
+S30. I1 (verbatim):
+> I1. Masthead KPI tiles computed from the rows the page already holds: total reports, pipeline vs
+>     exploratory counts, candidates, latest generation time. Counts only; no verdict is invented
+>     (rows carry no verdict).
+
+S31. I2 (verbatim):
+> I2. Table idiom from T1 (tabular numerics, sticky header, zebra, sign tint on metric columns using
+>     `tokens.css` `--good-ink`/`--crit`/washes, `overflow-x` wrapper) applied to every block table.
+>     Provenance badge (pipeline/exploratory) as a visible chip, not only a block heading.
+
+S32. I3 (verbatim):
+> I3. Vanilla sorting on metric columns within a block (`aria-sort` buttons), default order
+>     unchanged (newest first).
+
+S33. I4 (verbatim):
+> I4. The stage/origin filters, "Qué mide cada columna" definitions, `aria-describedby`, legend and
+>     live refresh behaviour stay; restyle as a toolbar and a collapsible definitions panel.
+
+S34. I5 (verbatim):
+> I5. Monte Carlo distribution and cost tables (`page.js:584,631-830`) get the T1 idiom and, where a
+>     quantile ladder exists in the row, the same SVG ladder idiom as T5 (shared primitive in
+>     `shared/charts.js` is acceptable if both pages use it; otherwise keep it page-local).
+
+S35. I6 (verbatim):
+> I6. `frontend/report/index/page.test.js` and the Python index tests stay green; add tests for the
+>     KPI tiles and the sort.
+
+S36. Must stay green (brief section 7) (verbatim):
+> - Vitest from `<worktree>/frontend`:
+>   `RTB_U4B_REOPEN_PROOF_CORE=C:/Users/Administrator/Desktop/RTB-MT5-report-charts/backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json npm test`
+>   (that FILE PATH; `=1` fails 18 tests). Baseline on main: 1329 passed / 7 skipped (whole suite).
+>   `npm run lint` (one known warning at `report/shared/snapshot-renderer.js:283`). `npm run build`.
+> - Backend, with the MAIN checkout's interpreter run from the worktree root (the worktree has no
+>   `.venv`; `pyproject.toml` `pythonpath` puts the worktree's `backend/src` first):
+>   `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q
+>   backend/tests/test_api_final_results_report.py backend/tests/test_reporting_index_stages.py
+>   backend/tests/test_backtest_snapshot_read.py` and
+>   `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend`.
+>   Two failures are PRE-EXISTING on main (`test_report_metrics_sidecar
+>   embedded_row_has_the_api_response_shape`, `test_reporting_variant_wiring
+>   row_and_the_response_agree_field_for_field`, extra `monte_carlo` key); do not fix them, say so.
+> - Honesty strings verbatim (grep before and after): "Percentiles persistidos, no una distribución
+>   reconstruida.", "La comparación requiere ambas series persistidas; no se fabrica una curva
+>   combinada.", "Se conservan las métricas disponibles; no se fabrica una curva combinada.", "No hay
+>   muestras vinculadas; no se fabrica una curva combinada.", "Solo se muestra la serie disponible; no
+>   se reconstruye la fase ausente.", "Distribución no registrada", "Cada columna se resume por
+>   separado; una fila no es una simulación conjunta.", "Peor racha observada en las simulaciones
+>   registradas; no es un máximo garantizado.", "no equivale a pruebas fallidas", "no hay umbral ni
+>   veredicto", "Inicio OOS", "línea fina continua: capital inicial".
+> - `theme.js` meta `theme-color` literals `#ffffff`/`#142131` and first-visit `prefers-color-scheme`
+>   (`theme.test.mjs`) unchanged. `index_page.py` theme-color `#eef0f2`/`#0e1013` unchanged.
+> - Escaping: the page has innerHTML sinks (`page.js:999,1014,1018,1072,1094,1098,1413,1428,1503`;
+>   `charts.mjs:177`). Every interpolated string from the API goes through the existing escape
+>   helpers; add a test per new template that a `<script>` in `display_name` renders as text.
+> - After changing report JS, the operator's `rtb.api` must be restarted to serve it; you never
+>   restart it. Your acceptance uses your own API instance (section 8).
+
+S37. Browser acceptance (brief section 8) (verbatim):
+> Repeat the L17 recipe of `odd/tasks/report-pages-ux-audit.md`: copy `research.db` to a temp dir and
+> open it read-only, start `rtb.api` from the WORKTREE code on port `8011` (`--db <temp copy>
+> --registry config/terminals.yaml --reports-root C:/Users/Administrator/Desktop/RTB-MT5/backend/var/reports`,
+> read-only use; never the live DB, never port 8010), regenerate the index HTML with the branch code
+> into a temp dir and serve it via `route.fulfill` or a static file. Playwright (`PLAYWRIGHT_VITE_PORT`
+> not needed here): both themes, widths 320/390/768/1440, `document.documentElement.scrollWidth <=
+> clientWidth`, zero console errors and zero CSP violations (listen for `securitypolicyviolation`),
+> axe default rules `violations: []`, chart canvas present with non-zero size, wheel zoom changes the
+> visible range and "Restablecer zoom" restores it, keyboard navigation updates the readout, theme
+> toggle recolors the chart, heatmap 1 tab stop, catalogue "Cargar más" appends. Screenshots under
+> `<worktree>/.acceptance-screenshots/<slice>/` (untracked, do not commit). Stop your API and remove
+> the temp DB when done.
+
+S38. ODD document, order and deliverable (brief section 9) (verbatim):
+> `odd/tasks/report-pages-charts.md` with S-items quoting this brief's spec lines verbatim, the task
+> table (ID | specs | route | status | commit) and a log L1..Ln with RED/GREEN evidence per task.
+> Order: D1-D2, then slice 1 (C1-C12), then slice 2 (T1-T9), then slice 3 (I1-I6), then a closure
+> entry with the full verification of section 7 and 8. Report to the orchestrator after EACH slice
+> with: commits, test counts (vitest, backend), lint, palette validator output in both themes, axe
+> and CSP results, screenshots path, and anything you could not verify. Do not start slice 2 before
+> the orchestrator reviewed slice 1. Commit granularity: `chore(frontend)`, `feat(report)`,
+> `style(report)`, `test(report)`, `docs(odd)`, `fix(report)` when acceptance finds something.
+
+## Tasks
+
+| ID | Specs | Route | Status | Commit |
+|---|---|---|---|---|
+| D1-D2 | S1, S3, S4, S5 | gentle-ai-worker | pending | - |
+| C1 | S1, S7, S36 | gentle-ai-worker | pending | - |
+| C2-C12 | S1, S2, S6, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S36 | gentle-ai-worker | pending | - |
+| V1 | S36, S37, S38 | gentle-ai-verify | pending | - |
+| T1-T9 | S19-S28, S36 | gentle-ai-worker (blocked: orchestrator review of slice 1) | pending | - |
+| I1-I6 | S29-S35, S36 | gentle-ai-worker (blocked: slice 2) | pending | - |
+| V-close | S36, S37, S38 | gentle-ai-verify | pending | - |
+
+Delivery strategy: `ask-on-risk`; push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
+
+## Log
+
+L1. User request (verbatim):
+> Trabajá con ODD el encargo descripto en C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/report-pages-charts/brief.md. Leelo completo primero: contiene la especificación textual del operador, las decisiones tomadas, los anclajes archivo:línea, las restricciones (CSP, sin estilos inline, sin AG Grid ni Plotly, solo Lightweight Charts 5.2.1 vendorizado), la receta de verificación y la aceptación en navegador. Es OBLIGATORIO usar ODD con los agentes y modelos asignados: explorer para mapear, worker para implementar, verify para verificar; no hagas inline lo que corresponde a esos roles. Trabajá exclusivamente en el worktree C:/Users/Administrator/Desktop/RTB-MT5-report-charts (rama feat/report-pages-charts, creado desde main 1d2014d6); no toques el checkout principal ni los servidores del operador (8010, 5183). Primero D1-D2 (dependencias), después la slice 1 (C1-C12, Lightweight Charts) y frená ahí: reportame commits, conteos de tests, lint, validador de paleta en ambos temas, axe/CSP y la ruta de screenshots antes de empezar la slice 2. Creá odd/tasks/report-pages-charts.md antes del primer cambio de código. Commits por unidad de trabajo, sin push ni merge.
+
+L2. Document created before any code change; specs generated mechanically from the brief text so every S# is verbatim.
