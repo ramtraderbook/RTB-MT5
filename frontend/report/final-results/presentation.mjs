@@ -7,6 +7,51 @@ const e = escapeHtml;
 const n = (value, suffix = "") => Number.isFinite(value) ? `${formatSpanishNumber(value)}${suffix}` : "No disponible";
 const percentage = (value) => Number.isFinite(value) ? n(value * 100, " %") : "No disponible";
 const money = (value, currency) => n(value, currency ? ` ${currency}` : "");
+// Shared table idiom (T1). A sortable column keeps the EXACT underlying value in
+// `data-sort-value` (the number as the payload carries it, never the formatted text), so a
+// sort cannot re-round or re-parse a displayed figure. A cell without the attribute is
+// missing data: it sorts last and is never read as zero.
+const sortAttr = (raw) => (typeof raw === "number" ? Number.isFinite(raw) : typeof raw === "string" && raw !== "") ? ` data-sort-value="${e(String(raw))}"` : "";
+const numericCell = (raw) => `class="num${Number.isFinite(raw) ? "" : " cell-null"}"${sortAttr(raw)}`;
+export const sortHead = (label, attributes = "") => `<th scope="col" aria-sort="none"${attributes}><button type="button" class="sort-button">${label}</button>`;
+const SORT_BOUND = new WeakSet();
+const comparableValues = (cells) => {
+  const present = cells.filter(({ raw }) => raw !== undefined);
+  return present.length > 0 && present.every(({ raw }) => raw.trim() !== "" && Number.isFinite(Number(raw)));
+};
+function sortTable(table, head) {
+  const body = table.tBodies[0];
+  if (!body) return;
+  const rows = [...body.rows];
+  rows.forEach((row, index) => { if (row.dataset.sortOrigin === undefined) row.dataset.sortOrigin = String(index); });
+  const previous = head.getAttribute("aria-sort");
+  const next = previous === "ascending" ? "descending" : previous === "descending" ? "none" : "ascending";
+  table.querySelectorAll("thead th[aria-sort]").forEach((other) => other.setAttribute("aria-sort", "none"));
+  head.setAttribute("aria-sort", next);
+  const origin = (row) => Number(row.dataset.sortOrigin);
+  if (next === "none") { body.append(...rows.sort((a, b) => origin(a) - origin(b))); return; }
+  const column = head.cellIndex, direction = next === "ascending" ? 1 : -1;
+  const cells = rows.map((row) => ({ row, raw: row.cells[column]?.dataset.sortValue }));
+  const numeric = comparableValues(cells);
+  const compare = (a, b) => {
+    if (a.raw === undefined || b.raw === undefined) return a.raw === b.raw ? 0 : a.raw === undefined ? 1 : -1;
+    const order = numeric ? Number(a.raw) - Number(b.raw) : a.raw < b.raw ? -1 : a.raw > b.raw ? 1 : 0;
+    return order * direction || origin(a.row) - origin(b.row);
+  };
+  body.append(...cells.sort(compare).map(({ row }) => row));
+}
+/** One delegated click listener per root: header buttons of any `table[data-sortable]`
+ * inside it sort that table in place (ascending, descending, then the default order). */
+export function bindSortableTables(root) {
+  if (!root || SORT_BOUND.has(root)) return;
+  SORT_BOUND.add(root);
+  root.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("button.sort-button");
+    const table = button?.closest("table[data-sortable]");
+    if (!button || !table || !root.contains(table)) return;
+    sortTable(table, button.closest("th"));
+  });
+}
 // T8. The account currency retained with the bound profile's cost facts, read exactly
 // as the backend's `reporting.robustness._evidenced_currency` reads it: a non-blank
 // string or null. Never a default, a symbol guess or the profit currency.
@@ -149,7 +194,8 @@ function sensitivityParameterCell(point, key, base) {
   const present = params && Object.hasOwn(params, key) && params[key] !== undefined;
   const comparable = present && original && Object.hasOwn(original, key) && original[key] !== undefined;
   const changed = Boolean(comparable && !sameSensitivityValue(params[key], original[key]));
-  return `<td ${present ? "data-parameter" : "data-missing-parameter"}="${e(key)}" data-parameter-change="${changed}"><span class="sensitivity-parameter-value">${present ? e(sensitivityValue(params[key])) : "No disponible"}</span>${changed ? `<small class="sensitivity-change">≠ Base: ${e(sensitivityValue(original[key]))}</small>` : ""}</td>`;
+  const raw = present ? (typeof params[key] === "number" || typeof params[key] === "string" ? params[key] : sensitivityValue(params[key])) : undefined;
+  return `<td ${present ? "data-parameter" : "data-missing-parameter"}="${e(key)}" data-parameter-change="${changed}"${typeof params?.[key] === "number" ? ' class="num"' : !present ? ' class="cell-null"' : ""}${sortAttr(raw)}><span class="sensitivity-parameter-value">${present ? e(sensitivityValue(params[key])) : "No disponible"}</span>${changed ? `<small class="sensitivity-change">≠ Base: ${e(sensitivityValue(original[key]))}</small>` : ""}</td>`;
 }
 function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
@@ -165,7 +211,7 @@ function sensitivity(row, currency) {
     ? `<section class="sensitivity-common"><h4>Configuración común · todos los puntos</h4><p>Estos parámetros conservan el mismo valor en todos los puntos de la tabla.</p>${parameterTable(columns.common)}</section>`
     : '<p class="sensitivity-common-note">No hay parámetros comunes demostrados para todos los puntos; los valores disponibles se conservan en sus columnas.</p>';
   const legend = '<p class="sensitivity-evidence-legend"><strong>Base</strong>: Configuración base con offset cero · <strong>Vinculado</strong>: Registro vinculado por índice · <strong>Sin parámetros</strong>: Parámetros no disponibles · <strong>Sin métricas</strong>: Métricas no disponibles · <strong>Duplicado</strong>: Identidad duplicada; vínculo no disponible.</p>';
-  const table = `${common}${legend}<div class="sensitivity-table-region${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table"><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr><th scope="col">Índice y vínculo</th>${columns.varying.map((key) => `<th scope="col" data-parameter-column="${e(key)}">${e(parameterLabel(key))}<small>${e(key)}</small></th>`).join("")}<th scope="col">Desplazamiento</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row">${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset">${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}">${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const table = `${common}${legend}<div class="sensitivity-table-region data-table-wrap${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table data-table" data-sortable><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr>${sortHead("Índice y vínculo")}</th>${columns.varying.map((key) => `${sortHead(e(parameterLabel(key)), ` data-parameter-column="${e(key)}"`)}<small>${e(key)}</small></th>`).join("")}${sortHead("Desplazamiento", ' class="num"')}</th>${fields.map(([, label]) => `${sortHead(label, ' class="num"')}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row"${sortAttr(id)}>${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset" ${numericCell(point?.offset ?? metric?.offset)}>${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}" ${numericCell(key === "net_profit" ? net(metric) : metric?.[key])}>${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency)}</div><p class="muted">La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${table}`;
 }
 function walkForward(row, currency) {

@@ -162,6 +162,39 @@ describe("coherent report foreground palette", () => {
     expect(target.querySelector(".chart-frame").getAttribute("aria-label")).not.toMatch(/discontinu/);
     configureCharts(null);
   });
+  // T1: the shared table idiom is one set of classes; the sign tint is built only from the
+  // existing ground/ink tokens, so the text on it is validated in both themes.
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    it(`${name}: keeps every text role at 4.5:1 on the soft sign tints and the zebra row`, () => {
+      for (const [ink, ground] of [["green", "positive-ground"], ["red", "negative-ground"]]) {
+        expect(contrast(rgb(theme[ink]), rgb(theme[ground])), `${ink}/${ground}`).toBeGreaterThanOrEqual(4.5);
+        for (const text of ["heading", "text", "muted"]) expect(contrast(rgb(theme[text]), rgb(theme[ground])), `${text}/${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const text of ["heading", "text", "muted", "link"]) expect(contrast(rgb(theme[text]), rgb(theme.surface)), `${text}/zebra surface`).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+  it("defines the shared table idiom once, with tokens only", () => {
+    const rule = (selector) => {
+      const index = css.indexOf(`\n${selector} {`);
+      expect(index, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(index, css.indexOf("}", index));
+    };
+    expect(rule("table.data-table")).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(rule(".data-table-wrap")).toMatch(/overflow-x:\s*auto/);
+    expect(rule(".data-table-wrap")).toMatch(/max-width:\s*100%/);
+    expect(rule(".data-table thead th")).toMatch(/position:\s*sticky/);
+    expect(rule(".data-table .num")).toMatch(/text-align:\s*right/);
+    expect(css).toMatch(/\.data-table tbody tr:nth-child\(even\)/);
+    expect(rule(".data-table .sign-positive")).toMatch(/background:\s*var\(--positive-ground\)/);
+    expect(rule(".data-table .sign-positive")).toMatch(/color:\s*var\(--green\)/);
+    expect(rule(".data-table .sign-negative")).toMatch(/background:\s*var\(--negative-ground\)/);
+    expect(rule(".data-table .sign-negative")).toMatch(/color:\s*var\(--red\)/);
+    expect(rule(".data-table .cell-null")).toMatch(/color:\s*var\(--muted\)/);
+    // The idiom adds no color of its own: no hex outside the two token blocks.
+    const idiom = css.slice(css.indexOf("Shared table idiom"));
+    expect(idiom.length).toBeGreaterThan(0);
+    expect(idiom).not.toMatch(/#[\da-f]{3,8}\b/i);
+  });
   it("uses the same monetary/risk roles for persisted Monte Carlo quantiles", () => {
     const target = host();
     target.innerHTML = journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: { profit_p10: 10, profit_p50: 20, profit_p90: 30, dd_p50: 5, dd_p90: 15 } } }]);

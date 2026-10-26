@@ -3776,3 +3776,231 @@ describe("descriptive selected-IS versus final-OOS comparison", () => {
     expect(css.replace(/\.comparison-table\s*\{[^}]*\}/g, "")).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
   });
 });
+
+describe("shared table idiom on the comparison, summary and historical tables", () => {
+  async function comparisonHost(options = {}) {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml, comparisonDeltaCell } = await import("./page.js");
+    const payload = comparisonPair({
+      left: { netProfit: 4200, factor: 1.5, rate: 100, netRate: 58.5, days: 60, summary: comparisonSummarySection("2024-01-01", "2024-03-01") },
+      right: { netProfit: 4333.5, factor: 2, rate: 38.5, netRate: 44.5, days: 60, summary: comparisonSummarySection("2025-01-01", "2025-03-01") },
+      ...options,
+    });
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, { left: "IS revalidado M4", right: "OOS final M4" });
+    return { host, comparisonDeltaCell };
+  }
+
+  it("uses the shared wrapper, table class and numeric classes without making the comparison sortable", async () => {
+    const { host } = await comparisonHost();
+    const region = host.querySelector(".comparison-table-region");
+    const table = region.querySelector("table.comparison-table");
+    expect(region.classList.contains("data-table-wrap")).toBe(true);
+    expect(table.classList.contains("data-table")).toBe(true);
+    expect(table.querySelector("caption").textContent).toContain("OOS final − IS seleccionado");
+    expect(table.hasAttribute("data-sortable")).toBe(false);
+    expect(table.querySelector("button")).toBeNull();
+    expect(table.querySelector("thead th[aria-sort]")).toBeNull();
+    // The row order is the comparison policy's: group order, then the summary.
+    expect([...table.querySelectorAll("tr.comparison-group-row > th small")].slice(0, 3).map((node) => node.textContent)).toEqual(["economy", "risk", "trades"]);
+    expect(table.querySelector("tr[data-comparison-metric='profit_factor'] td.comparison-delta").classList.contains("num")).toBe(true);
+  });
+
+  it("states each delta's sign and direction in words only from the declared direction table", async () => {
+    const { host } = await comparisonHost();
+    const delta = (identifier) => host.querySelector(`tr[data-comparison-metric='${identifier}'] td.comparison-delta`);
+    const factor = delta("profit_factor");
+    expect(factor.querySelector(".comparison-value").textContent).toBe("+" + formatSpanishNumber(0.5));
+    expect(factor.querySelector(".comparison-direction").textContent).toBe("OOS mayor que IS · mejor para este indicador");
+    expect(factor.classList.contains("sign-positive")).toBe(true);
+    const gross = delta("win_rate_percent");
+    expect(gross.querySelector(".comparison-value").textContent).toBe(formatSpanishNumber(-61.5) + " pp");
+    expect(gross.querySelector(".comparison-direction").textContent).toBe("OOS menor que IS · peor para este indicador");
+    expect(gross.classList.contains("sign-negative")).toBe(true);
+    // The existing difference label and unit stay.
+    expect(gross.textContent).toContain("OOS final − IS seleccionado");
+    expect(gross.textContent).toContain("Puntos porcentuales");
+    // A refused difference states no direction and no tint, and keeps its reason.
+    const refused = delta("net_profit");
+    expect(refused.querySelector(".comparison-direction")).toBeNull();
+    expect(refused.className).not.toMatch(/sign-/);
+    expect(refused.querySelector(".comparison-value").textContent).toBe("—");
+    expect(refused.classList.contains("cell-null")).toBe(true);
+    expect(refused.textContent).toContain("observation_basis_not_proven");
+  });
+
+  it("gives the signed difference and no judgment word where the direction is undeclared, and the zero case no direction", async () => {
+    const { comparisonDeltaCell } = await comparisonHost();
+    const cell = (row) => { const tr = document.createElement("table"); tr.innerHTML = "<tbody><tr>" + comparisonDeltaCell(row) + "</tr></tbody>"; return tr.querySelector("td"); };
+    const undeclared = cell({ identifier: "unlisted_metric", status: "comparable", delta: 1.5, deltaUnit: "ratio" });
+    expect(undeclared.querySelector(".comparison-value").textContent).toBe("+" + formatSpanishNumber(1.5));
+    expect(undeclared.querySelector(".comparison-direction").textContent).toBe("OOS mayor que IS");
+    expect(undeclared.textContent).not.toMatch(/mejor|peor/);
+    expect(undeclared.className).not.toMatch(/sign-/);
+    const negative = cell({ identifier: "unlisted_metric", status: "comparable", delta: -2, deltaUnit: "ratio" });
+    expect(negative.querySelector(".comparison-value").textContent).toBe(formatSpanishNumber(-2));
+    expect(negative.querySelector(".comparison-direction").textContent).toBe("OOS menor que IS");
+    const zero = cell({ identifier: "profit_factor", status: "comparable", delta: 0, deltaUnit: "ratio" });
+    expect(zero.querySelector(".comparison-value").textContent).toBe("0");
+    expect(zero.querySelector(".comparison-direction").textContent).toBe("Sin diferencia");
+    expect(zero.className).not.toMatch(/sign-/);
+  });
+
+  it("renders every existing caveat verbatim as a callout note and adds no winner or verdict", async () => {
+    const { host } = await comparisonHost({ campaignSpec: { what: "x" } });
+    const notes = [...host.querySelectorAll(".comparison-caveats > p.comparison-note")];
+    expect(notes.length).toBeGreaterThanOrEqual(6);
+    for (const note of notes) {
+      expect(note.classList.contains("callout"), note.textContent).toBe(true);
+      expect(note.getAttribute("role")).toBe("note");
+    }
+    const text = notes.map((note) => note.textContent).join("\n");
+    expect(text).toContain("no hay umbral, mejora, ventaja ni veredicto, y una diferencia positiva de riesgo no significa una mejora.");
+    expect(text).toContain("Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.");
+    expect(text).toContain("no se calcula ninguna diferencia y se conservan ambos valores originales");
+    expect(host.querySelector(".comparison-panel .chart-unit").textContent).toBe("Descriptivo · sin veredicto");
+    expect(host.querySelector("[data-winner], .winner, .verdict-badge")).toBeNull();
+  });
+
+  it("escapes hostile titles in the comparison headers", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(comparisonPair({}), { left: "<script>alert(1)</script>", right: "<img src=x onerror=alert(2)>" });
+    expect(host.querySelector("script")).toBeNull();
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("thead").textContent).toContain("<script>alert(1)</script>");
+  });
+});
+
+describe("shared table idiom on the captured historical report", () => {
+  // Same shell harness as the position-opening suite: the real index.html, the real
+  // module imported against this DOM, and every global restored afterwards.
+  async function openShell(fetchStub, run) {
+    const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");
+    const dom = new JSDOM(html, { pretendToBeVisual: true, url: "https://example.invalid/reports/final-results.html" });
+    const previous = { document: globalThis.document, window: globalThis.window };
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    vi.stubGlobal("location", dom.window.location);
+    vi.stubGlobal("history", dom.window.history);
+    vi.stubGlobal("fetch", fetchStub());
+    try {
+      vi.resetModules();
+      mockVendor();
+      applyFakeTokens(dom.window.document, "dark");
+      await import("./page.js");
+      return await run(dom.window.document, dom.window);
+    } finally {
+      vi.resetModules();
+      vi.doUnmock("./vendor-lightweight-charts.mjs");
+      globalThis.document = previous.document;
+      globalThis.window = previous.window;
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  }
+
+  async function openHistorical(check, mutate = () => {}) {
+    const payload = capturedApiDto();
+    mutate(payload);
+    await openShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#historical-oos-panel")).not.toBeNull());
+      await check(document, payload.historical_reported_oos.documented_metrics.records);
+    });
+  }
+
+  it("gives the summary tables a header, numeric cells and a sign tint that follows the existing tone", async () => {
+    await openHistorical((document) => {
+      const groups = [...document.querySelectorAll("#historical-oos-panel .summary-table-group")];
+      expect(groups.map((group) => group.querySelector("h3").textContent)).toEqual(["Rentabilidad", "Riesgo", "Operaciones y duración"]);
+      for (const group of groups) {
+        const table = group.querySelector("table");
+        expect(table.classList.contains("data-table")).toBe(true);
+        expect(table.querySelector("caption").textContent).toBe(group.querySelector("h3").textContent);
+        expect([...table.querySelectorAll("thead th")].map((th) => [th.textContent, th.getAttribute("scope")])).toEqual([["Métrica", "col"], ["Valor", "col"]]);
+        expect(table.hasAttribute("data-sortable")).toBe(false);
+      }
+      const rows = [...document.querySelectorAll("#historical-oos-panel .summary-table-row")];
+      const tinted = rows.filter((row) => row.classList.contains("tone-positive") || row.classList.contains("tone-negative"));
+      expect(tinted.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        const cell = row.querySelector("td");
+        expect(cell.classList.contains("num")).toBe(true);
+        expect(cell.classList.contains("sign-positive")).toBe(row.classList.contains("tone-positive"));
+        expect(cell.classList.contains("sign-negative")).toBe(row.classList.contains("tone-negative"));
+        expect(cell.classList.contains("cell-null"), row.dataset.summaryTableField).toBe(cell.querySelector("strong").textContent === "—");
+      }
+    });
+  });
+
+  it("sorts the documented trades by their exact number, with the default order one click cycle away", async () => {
+    await openHistorical((document, records) => {
+      const details = [...document.querySelectorAll("#historical-oos-panel details.historical-records")].find((node) => node.querySelector("summary").textContent.startsWith("Operaciones documentadas"));
+      const wrap = details.querySelector(".historical-records-scroll");
+      const table = wrap.querySelector("table");
+      expect(wrap.classList.contains("data-table-wrap")).toBe(true);
+      expect(table.classList.contains("data-table")).toBe(true);
+      expect(table.hasAttribute("data-sortable")).toBe(true);
+      const heads = [...table.querySelectorAll("thead th")];
+      expect(heads.map((th) => th.querySelector("button").textContent)).toEqual(["number", "side", "entry time", "exit time", "hold days", "gross", "net", "commission", "swap", "volume", "is orphan"]);
+      expect(heads.every((th) => th.getAttribute("aria-sort") === "none")).toBe(true);
+      const net = heads.find((th) => th.textContent === "net");
+      const first = () => table.querySelector("tbody tr").querySelectorAll("td")[heads.indexOf(net)];
+      const defaultOrder = [...table.querySelectorAll("tbody tr")].map((row) => row.cells[0].textContent);
+      expect(defaultOrder).toEqual(records.trades.map((trade) => String(trade.number)));
+      net.querySelector("button").click();
+      expect(net.getAttribute("aria-sort")).toBe("ascending");
+      expect(first().dataset.sortValue).toBe(String(Math.min(...records.trades.map((trade) => trade.net))));
+      expect(first().textContent).toBe(first().dataset.sortValue);
+      net.querySelector("button").click();
+      expect(net.getAttribute("aria-sort")).toBe("descending");
+      expect(first().dataset.sortValue).toBe(String(Math.max(...records.trades.map((trade) => trade.net))));
+      net.querySelector("button").click();
+      expect(net.getAttribute("aria-sort")).toBe("none");
+      expect([...table.querySelectorAll("tbody tr")].map((row) => row.cells[0].textContent)).toEqual(defaultOrder);
+      expect(table.querySelectorAll("tbody tr")).toHaveLength(records.trades.length);
+      expect(table.querySelector("tbody td:not(.num)")).not.toBeNull();
+    });
+  });
+
+  it("applies the idiom to the breakdown tables without making them sortable", async () => {
+    await openHistorical((document) => {
+      const tables = [...document.querySelectorAll("#historical-oos-panel .historical-breakdown-table")];
+      expect(tables.length).toBeGreaterThanOrEqual(5);
+      for (const table of tables) {
+        expect(table.classList.contains("data-table")).toBe(true);
+        expect(table.closest(".historical-records-scroll").classList.contains("data-table-wrap")).toBe(true);
+        expect(table.hasAttribute("data-sortable")).toBe(false);
+        expect(table.querySelector("button")).toBeNull();
+      }
+    });
+  });
+
+  it("renders hostile record values, headers and display names as text in every new template", async () => {
+    const hostile = "<script>alert(1)</script>";
+    await openHistorical((document) => {
+      const root = document.querySelector("#detail");
+      expect(root.querySelector("script")).toBeNull();
+      const trades = [...document.querySelectorAll("#historical-oos-panel details.historical-records")].find((node) => node.querySelector("summary").textContent.startsWith("Operaciones documentadas"));
+      expect(trades.querySelector("tbody td:nth-child(2)").textContent).toBe(hostile);
+      expect(trades.querySelector("tbody td:nth-child(2)").dataset.sortValue).toBe(hostile);
+      const breakdown = document.querySelector("#historical-oos-panel .historical-breakdown-table");
+      expect(breakdown.querySelector("script")).toBeNull();
+      expect(breakdown.textContent).toContain(hostile);
+      expect(root.textContent).toContain(hostile);
+    }, (payload) => {
+      const records = payload.historical_reported_oos.documented_metrics.records;
+      records.trades[0].side = hostile;
+      const [key] = Object.keys(records.breakdowns);
+      const rows = Array.isArray(records.breakdowns[key]) ? records.breakdowns[key] : [records.breakdowns[key]];
+      const first = rows.find((row) => row && typeof row === "object");
+      first[Object.keys(first)[0]] = hostile;
+      payload.identity.display_name = hostile;
+    });
+  });
+});

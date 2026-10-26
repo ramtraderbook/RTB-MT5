@@ -632,3 +632,52 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 /* Catalogue retry and empty-state actions. */
 #retry, .catalogue-empty button { margin: 6px 0 10px; }
 .catalogue-empty button { margin: 12px 0 0; display: block; margin-inline: auto; }
+
+/* Shared table idiom (slice 2, T1). Every data table on this page opts in with the same
+ * classes: `data-table-wrap` (the overflow-x:auto region, so a wide table scrolls inside
+ * its own panel and never pushes the page sideways), `data-table` (tabular numerals,
+ * sticky header, zebra rows), `num` (right-aligned numeric cell), `sign-positive` /
+ * `sign-negative` (soft tint from the existing ground/ink tokens) and `cell-null` (a
+ * neutral cell for an unavailable value, which keeps its own Spanish wording).
+ * `sort-button` is the header control of the two sortable tables. No color is defined
+ * here: palette.test.mjs validates the token pairs this idiom uses in both themes. */
+.data-table-wrap {
+  min-width: 0; max-width: 100%; overflow-x: auto; max-height: min(70vh, 720px);
+}
+table.data-table {
+  width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums;
+}
+.data-table caption { text-align: left; color: var(--muted); }
+.data-table thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--heading);
+  box-shadow: 0 1px 0 var(--line); text-align: left;
+}
+.data-table thead th.num { text-align: right; }
+:where(.data-table tbody tr:nth-child(even)) > * { background: var(--surface); }
+.data-table .num {
+  text-align: right;
+}
+.data-table .sign-positive {
+  background: var(--positive-ground); color: var(--green);
+}
+.data-table .sign-negative {
+  background: var(--negative-ground); color: var(--red);
+}
+.data-table .sign-positive strong, .data-table .sign-positive .comparison-value { color: var(--green); }
+.data-table .sign-negative strong, .data-table .sign-negative .comparison-value { color: var(--red); }
+.data-table .sign-positive small, .data-table .sign-negative small { color: var(--text); }
+.data-table .cell-null {
+  color: var(--muted);
+}
+.data-table .sort-button {
+  min-height: 28px; padding: 2px 4px; border: 0; border-radius: 3px; background: transparent;
+  color: inherit; font: inherit; text-align: inherit;
+}
+.data-table .sort-button:hover { background: var(--ground); }
+.data-table th[aria-sort="ascending"] .sort-button::after { content: " \25B2"; }
+.data-table th[aria-sort="descending"] .sort-button::after { content: " \25BC"; }
+.comparison-direction { display: block; color: var(--text); font-size: 11px; }
+.callout {
+  margin: 10px 0 0; padding: 9px 12px; border-left: 3px solid var(--link); border-radius: 0 4px 4px 0;
+  background: var(--surface); color: var(--text); font-size: 12px; overflow-wrap: anywhere;
+}

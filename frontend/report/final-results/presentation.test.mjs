@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from "vitest";
-import { fieldValue, journeyPresentation, parameterDisclosure, rawDisclosure, strategyPresentation, strategyTitle } from "./presentation.mjs";
+import { bindSortableTables, fieldValue, journeyPresentation, parameterDisclosure, rawDisclosure, strategyPresentation, strategyTitle } from "./presentation.mjs";
 import { displayDomain } from "./charts.mjs";
 import { formatSpanishDate, parseUtcTime } from "./format.mjs";
 import { nearestInRange } from "./helpers.mjs";
@@ -582,5 +582,111 @@ describe("T4.4 the retained cost record in the journey is readable", () => {
     expect(pairs["Dato registrado sin etiqueta · future_field"]).toBe("kept");
     expect(node.querySelector("b")).toBeNull();
     expect(pairs.Fuente).toBe("<b>hostil</b>");
+  });
+});
+
+describe("sensitivity point table: shared table idiom and column sorting", () => {
+  const point = (index, offset, params) => ({ index, offset, params });
+  const metric = (index, values) => ({ index, net_profit: 1, profit_factor: 1.25, expected_payoff: 2, max_drawdown: 3, max_drawdown_percent: 4, total_trades: 10, ...values });
+  function row(overrides = {}) {
+    return { key: "sensitivity", available: true, baseline_net_profit: 10, robust_point_fraction: 1,
+      grid_points_json: { value: [point(1, -1, { lookback: 9 }), point(2, 0, { lookback: 10 }), point(3, 1, { lookback: 100 }), point(4, 2, { lookback: 8 })] },
+      grid_metrics_json: { value: [
+        metric(1, { net_profit: 5 }), metric(2, { net_profit: -3 }), metric(3, { net_profit: 12 }), metric(4, { net_profit: 0.1 + 0.2 }),
+      ] }, ...overrides };
+  }
+  const mount = (data = row()) => {
+    const node = host(journeyPresentation([data]));
+    bindSortableTables(node);
+    return node;
+  };
+  const order = (node) => [...node.querySelectorAll(".sensitivity-point-table tbody tr")].map((tr) => tr.dataset.pointIndex);
+  const header = (node, label) => [...node.querySelectorAll(".sensitivity-point-table thead th")].find((th) => th.textContent.startsWith(label));
+  const press = (node, label) => header(node, label).querySelector("button.sort-button").click();
+
+  it("wraps the table in the shared region and marks the numeric cells", () => {
+    const node = mount();
+    const region = node.querySelector(".sensitivity-table-region");
+    const table = region.querySelector("table");
+    expect(region.classList.contains("data-table-wrap")).toBe(true);
+    expect(table.classList.contains("data-table")).toBe(true);
+    expect(table.querySelector("caption").textContent).toContain("Sensibilidad · valores conservados por punto.");
+    expect(table.querySelectorAll("thead")).toHaveLength(1);
+    for (const field of ["offset", "net_profit", "profit_factor", "max_drawdown_percent", "total_trades"]) {
+      expect(table.querySelector(`td[data-field="${field}"]`).classList.contains("num"), field).toBe(true);
+    }
+    expect(node.querySelector('[data-comparison-table], .comparison-table')).toBeNull();
+  });
+
+  it("puts one aria-sort button in every column header, unsorted by default and in the original order", () => {
+    const node = mount();
+    const heads = [...node.querySelectorAll(".sensitivity-point-table thead th")];
+    expect(heads.length).toBeGreaterThan(8);
+    for (const th of heads) {
+      expect(th.getAttribute("aria-sort")).toBe("none");
+      expect(th.querySelectorAll("button.sort-button")).toHaveLength(1);
+      expect(th.querySelector("button").getAttribute("type")).toBe("button");
+    }
+    expect(header(node, "Beneficio neto").querySelector("button").textContent).toBe("Beneficio neto");
+    expect(order(node)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("cycles ascending, descending and back to the default order, one active column at a time", () => {
+    const node = mount();
+    press(node, "Beneficio neto");
+    expect(header(node, "Beneficio neto").getAttribute("aria-sort")).toBe("ascending");
+    expect(order(node)).toEqual(["2", "4", "1", "3"]);
+    press(node, "Beneficio neto");
+    expect(header(node, "Beneficio neto").getAttribute("aria-sort")).toBe("descending");
+    expect(order(node)).toEqual(["3", "1", "4", "2"]);
+    press(node, "Factor de beneficio");
+    expect(header(node, "Beneficio neto").getAttribute("aria-sort")).toBe("none");
+    expect(header(node, "Factor de beneficio").getAttribute("aria-sort")).toBe("ascending");
+    press(node, "Factor de beneficio"); press(node, "Factor de beneficio");
+    expect(header(node, "Factor de beneficio").getAttribute("aria-sort")).toBe("none");
+    expect(order(node)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("sorts by the underlying number, never by the formatted text, and keeps ties stable", () => {
+    const node = mount();
+    press(node, "Índice y vínculo");
+    expect(order(node)).toEqual(["1", "2", "3", "4"]);
+    // lookback 8, 9, 10, 100 sorts as numbers (a text sort would put 10 and 100 before 8).
+    press(node, "lookback");
+    expect(order(node)).toEqual(["4", "1", "2", "3"]);
+    press(node, "Factor de beneficio");
+    expect(order(node)).toEqual(["1", "2", "3", "4"]);
+    press(node, "Factor de beneficio");
+    expect(order(node)).toEqual(["1", "2", "3", "4"]);
+    const cell = node.querySelector('tr[data-point-index="4"] td[data-field="net_profit"]');
+    expect(cell.dataset.sortValue).toBe(String(0.1 + 0.2));
+    expect(cell.textContent).toBe("0,3");
+  });
+
+  it("places missing values last in both directions and never turns them into zero", () => {
+    const data = row({ grid_metrics_json: { value: [metric(1, { net_profit: 5 }), metric(2, { net_profit: -3 }), metric(3, { net_profit: 12 }), metric(4, { net_profit: 7, profit_factor: null })] } });
+    const node = mount(data);
+    expect(node.querySelector('tr[data-point-index="4"] td[data-field="profit_factor"]').hasAttribute("data-sort-value")).toBe(false);
+    press(node, "Factor de beneficio");
+    expect(order(node).at(-1)).toBe("4");
+    press(node, "Factor de beneficio");
+    expect(order(node).at(-1)).toBe("4");
+  });
+
+  it("escapes hostile parameter names in the headers and cells", () => {
+    const hostile = "<script>alert(1)</script>";
+    const data = row({ grid_points_json: { value: [point(1, -1, { [hostile]: "a" }), point(2, 0, { [hostile]: "b" }), point(3, 1, { [hostile]: "c" }), point(4, 2, { [hostile]: "d" })] } });
+    const node = mount(data);
+    expect(node.querySelector("script")).toBeNull();
+    expect(node.querySelector(".sensitivity-point-table").textContent).toContain(hostile);
+    press(node, "Índice y vínculo");
+    expect(node.querySelector("script")).toBeNull();
+  });
+
+  it("binds once per root, so a re-render cannot double-toggle a header", () => {
+    const node = mount();
+    bindSortableTables(node);
+    press(node, "Beneficio neto");
+    expect(header(node, "Beneficio neto").getAttribute("aria-sort")).toBe("ascending");
   });
 });
