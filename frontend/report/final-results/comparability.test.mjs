@@ -4,11 +4,13 @@ import {
   COMPARISON_GROUP_LABELS,
   COMPARISON_GROUP_ORDER,
   METRIC_COMPARABILITY_REGISTRY,
+  METRIC_DIRECTION,
   OBSERVATION_BASIS_NOT_PROVEN,
   compareMetricPair,
   comparisonGroups,
   comparisonSummary,
   declaredWindow,
+  deltaReading,
   metricCurrency,
   registeredMetric,
   snapshotMetric,
@@ -1465,5 +1467,37 @@ describe("descriptive selected-IS versus final-OOS comparability policy", () => 
     expect(metricCurrency(unknown.snapshot, unknown.item)).toBeNull();
     const sentinel = side("net_profit", { value: 10, currency: "unknown" });
     expect(metricCurrency(sentinel.snapshot, sentinel.item)).toBe("USD");
+  });
+});
+
+describe("declared per-metric delta direction", () => {
+  it("declares a direction for every metric whose difference can be shown, and for no other", () => {
+    const comparable = Object.entries(METRIC_COMPARABILITY_REGISTRY).filter(([, definition]) => !definition.cumulative).map(([identifier]) => identifier);
+    expect(Object.keys(METRIC_DIRECTION).sort()).toEqual(comparable.sort());
+    for (const direction of Object.values(METRIC_DIRECTION)) expect(["higher_is_better", "lower_is_better"]).toContain(direction);
+    expect(Object.isFrozen(METRIC_DIRECTION)).toBe(true);
+  });
+
+  it("reads sign from the delta and judgment only from the declared direction", () => {
+    expect(deltaReading("profit_factor", 0.5)).toEqual({ sign: "positive", judgment: "better" });
+    expect(deltaReading("profit_factor", -0.5)).toEqual({ sign: "negative", judgment: "worse" });
+    expect(deltaReading("win_rate_percent", -61.5)).toEqual({ sign: "negative", judgment: "worse" });
+    expect(deltaReading("profit_factor", 0)).toEqual({ sign: "zero", judgment: null });
+  });
+
+  it("states more drawdown as worse only through an explicit lower-is-better declaration", () => {
+    const directions = { max_drawdown_percent: "lower_is_better" };
+    expect(deltaReading("max_drawdown_percent", 2, directions)).toEqual({ sign: "positive", judgment: "worse" });
+    expect(deltaReading("max_drawdown_percent", -2, directions)).toEqual({ sign: "negative", judgment: "better" });
+    // The same sign on the SAME identifier with no declaration carries no judgment word.
+    expect(deltaReading("max_drawdown_percent", 2)).toEqual({ sign: "positive", judgment: null });
+  });
+
+  it("gives no judgment for an undeclared, malformed or inherited direction and no reading for a non-finite delta", () => {
+    expect(deltaReading("unlisted_metric", 3)).toEqual({ sign: "positive", judgment: null });
+    expect(deltaReading("x", 3, { x: "sideways" })).toEqual({ sign: "positive", judgment: null });
+    expect(deltaReading("toString", 3)).toEqual({ sign: "positive", judgment: null });
+    expect(deltaReading("profit_factor", Number.NaN)).toBeNull();
+    expect(deltaReading("profit_factor", null)).toBeNull();
   });
 });

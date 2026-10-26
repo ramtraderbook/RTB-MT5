@@ -189,6 +189,30 @@ export const DELTA_UNIT_BY_KIND = Object.freeze({
   duration: "days",
 });
 
+/** The sense in which a larger value of each metric is better, declared once per
+ * metric whose difference can be shown. This table is the ONLY source of a "better" or
+ * "worse" reading: a sign alone never implies one (more drawdown is worse while more
+ * profit factor is better), and an identifier absent here gets the signed difference
+ * and no judgment. It judges one metric in isolation and never aggregates into a
+ * verdict. */
+export const METRIC_DIRECTION = Object.freeze({
+  profit_factor: "higher_is_better",
+  win_rate_percent: "higher_is_better",
+  net_win_rate_percent: "higher_is_better",
+});
+
+/** The sign of an already-computed difference and, only where `directions` declares the
+ * metric, whether that sign is better or worse for it. Pure formatting policy: the
+ * delta is never recomputed, and a non-finite one has no reading. */
+export function deltaReading(identifier, delta, directions = METRIC_DIRECTION) {
+  if (typeof delta !== "number" || !Number.isFinite(delta)) return null;
+  const sign = delta > 0 ? "positive" : delta < 0 ? "negative" : "zero";
+  const direction = Object.hasOwn(directions, identifier) ? directions[identifier] : null;
+  if (sign === "zero" || (direction !== "higher_is_better" && direction !== "lower_is_better")) return { sign, judgment: null };
+  const raised = sign === "positive";
+  return { sign, judgment: raised === (direction === "higher_is_better") ? "better" : "worse" };
+}
+
 /** The value domains the emitted contract enforces per basis
  * (`require_rich_metric_value` / `require_metric_value`), so a payload value outside
  * its own declared domain is refused here instead of producing an impossible delta. */
