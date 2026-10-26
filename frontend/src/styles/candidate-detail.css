@@ -1,6 +1,6 @@
 /* Candidate detail: containment only. Light page-local tokens; dossier sections keep their own styling. */
 .candidate-detail {
-  --candidate-accent: #0f766e;
+  --candidate-accent: var(--rtb-accent);
   --candidate-line: #d9e2ec;
   --candidate-focus: #b45309;
   min-width: 0;
