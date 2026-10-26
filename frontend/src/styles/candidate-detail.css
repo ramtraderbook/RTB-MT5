@@ -1,8 +1,8 @@
-/* Candidate detail: containment only. Light page-local tokens; dossier sections keep their own styling. */
+/* Candidate detail: containment only. Local names alias the global theme tokens. */
 .candidate-detail {
   --candidate-accent: var(--rtb-accent);
-  --candidate-line: #d9e2ec;
-  --candidate-focus: #b45309;
+  --candidate-line: var(--rtb-line);
+  --candidate-focus: var(--rtb-focus);
   min-width: 0;
   /* The track must not grow with the widest table: tables scroll inside their wrappers. */
   grid-template-columns: minmax(0, 1fr);
@@ -21,7 +21,7 @@
   padding: .5rem .75rem; border-top: 1px solid var(--candidate-line); text-align: left; vertical-align: top;
 }
 .candidate-detail .candidate-table-wrap thead th { border-top: 0; white-space: nowrap; }
-.candidate-detail .candidate-table-wrap:focus-visible { outline: 3px solid var(--candidate-focus); outline-offset: 3px; }
+.candidate-detail .candidate-table-wrap:focus-visible { outline: 2px solid var(--candidate-focus); outline-offset: 3px; }
 
 /* Identities stay whole inside a scrolling wrapper instead of breaking per fragment. */
 .candidate-detail .metric-table td:last-child, .candidate-detail .candidate-table-wrap td:first-child { white-space: nowrap; }

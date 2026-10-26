@@ -1,4 +1,5 @@
-/* One dark theme for the whole shell; pages read these tokens instead of local literals. */
+/* One dark theme for the whole shell; pages read these tokens instead of local literals.
+ * The chart bands are one blue hue whose emphasis rises toward the median band. */
 :root {
   color-scheme: dark;
   --rtb-bg: #171b20;
@@ -17,6 +18,13 @@
   --rtb-danger-text: #f5b5b5;
   --rtb-on-accent: #10201d;
   --rtb-focus: var(--rtb-amber);
+  --rtb-chart-axis: var(--rtb-muted);
+  --rtb-chart-band-outer: #22364a;
+  --rtb-chart-band-middle: #4f86b6;
+  --rtb-chart-band-inner: #93c2ea;
+  --rtb-chart-median: var(--rtb-accent);
+  --rtb-chart-observed: var(--rtb-amber);
+  --rtb-chart-path: var(--rtb-muted);
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   color: var(--rtb-text);
   background: var(--rtb-bg);
@@ -114,6 +122,13 @@ button:disabled { opacity: .6; cursor: wait; }
 .technical-evidence summary:focus-visible { outline: 2px solid var(--rtb-focus); outline-offset: 3px; }
 .technical-evidence > section { display: grid; gap: .75rem; margin-top: 1rem; }
 .technical-evidence code { overflow-wrap: anywhere; }
+/* Code blocks and key-value tables in the dossier and its shared components read the theme. */
+.candidate-dossier pre { padding: .75rem; overflow-x: auto; color: var(--rtb-text); background: var(--rtb-inset); border: 1px solid var(--rtb-line); border-radius: .25rem; }
+.candidate-dossier code { color: var(--rtb-text); }
+.key-value-table { border-collapse: collapse; }
+.key-value-table th, .key-value-table td { padding: .45rem .6rem; border-top: 1px solid var(--rtb-line); text-align: left; vertical-align: top; }
+.key-value-table th { color: var(--rtb-muted); font-weight: 500; }
+.key-value-table pre { margin: 0; padding: .6rem; overflow-x: auto; color: var(--rtb-text); background: var(--rtb-inset); border-radius: .25rem; }
 /* The authenticated-attempt and checkpoint lists print their own identifiers as
  * plain text, and those are long and unbroken too -- the `code` rule above only
  * covers the digests beside them. */
@@ -129,36 +144,41 @@ button:disabled { opacity: .6; cursor: wait; }
 .role-availability { overflow-wrap: anywhere; }
 
 .monte-carlo-fan-chart { margin: 0; }
-.monte-carlo-fan-chart svg { display: block; min-width: 38rem; color: #52667a; }
+.monte-carlo-fan-chart svg { display: block; min-width: 38rem; color: var(--rtb-chart-axis); }
 .monte-carlo-fan-chart { overflow-x: auto; }
 /* The retained drawdown percentile chart keeps its own readable width and scrolls
  * locally, exactly as the fan chart above already does: at 390px the chart would
  * otherwise be scaled down with its container and its label text shrinks with it.
  * Values, marker positions and the projection are untouched. */
 .monte-carlo-drawdown-scroll { overflow-x: auto; max-width: 100%; }
-.monte-carlo-drawdown-scroll svg { display: block; min-width: 38rem; }
-.monte-carlo-drawdown-scroll:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
-.monte-carlo-fan-chart:focus-visible, .monte-carlo-values-wrap:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
+.monte-carlo-drawdown-scroll svg { display: block; min-width: 38rem; color: var(--rtb-chart-axis); }
+/* SVG text paints black by default; on the dark shell its labels read the text token. */
+.monte-carlo-drawdown-scroll svg text { fill: var(--rtb-text); }
+.monte-carlo-drawdown-projection { stroke: var(--rtb-chart-median); }
+.monte-carlo-drawdown-observed { stroke: var(--rtb-chart-observed); }
+.monte-carlo-drawdown-scroll:focus-visible { outline: 2px solid var(--rtb-focus); outline-offset: 3px; }
+.monte-carlo-fan-chart:focus-visible, .monte-carlo-values-wrap:focus-visible { outline: 2px solid var(--rtb-focus); outline-offset: 3px; }
 .monte-carlo-values-wrap { overflow-x: auto; max-width: 100%; }
 .monte-carlo-values-wrap table { min-width: 38rem; }
-.monte-carlo-axis { stroke: #52667a; stroke-width: 1; fill: #52667a; font-size: 11px; }
+.monte-carlo-axis { stroke: var(--rtb-chart-axis); stroke-width: 1; fill: var(--rtb-chart-axis); font-size: 11px; }
 .monte-carlo-axis text { stroke: none; }
-.monte-carlo-band { stroke: #52667a; stroke-width: 1; }
-.monte-carlo-band-outer { fill: #dbeafe; }
-.monte-carlo-band-middle { color: #075985; }
-.monte-carlo-band-inner { color: #1d4ed8; }
-.monte-carlo-path { stroke: #52667a; stroke-width: 1; opacity: .6; }
-.monte-carlo-median { stroke: #1d4ed8; stroke-width: 3; stroke-dasharray: 8 4; }
-.monte-carlo-observed { stroke: #b45309; stroke-width: 4; }
+.monte-carlo-band { stroke: var(--rtb-chart-axis); stroke-width: 1; }
+.monte-carlo-band-outer { fill: var(--rtb-chart-band-outer); }
+.monte-carlo-band-middle { color: var(--rtb-chart-band-middle); }
+.monte-carlo-band-inner { color: var(--rtb-chart-band-inner); }
+.monte-carlo-path { stroke: var(--rtb-chart-path); stroke-width: 1; opacity: .6; }
+.monte-carlo-median { stroke: var(--rtb-chart-median); stroke-width: 3; stroke-dasharray: 8 4; }
+.monte-carlo-observed { stroke: var(--rtb-chart-observed); stroke-width: 4; }
 .monte-carlo-legend { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 0; margin: .75rem 0 0; list-style: none; }
 .monte-carlo-legend li { display: flex; align-items: center; gap: .35rem; }
-.monte-carlo-legend span { display: inline-block; width: 2rem; height: 1rem; border: 1px solid #52667a; }
-.monte-carlo-legend-observed { border-width: 0 0 4px !important; border-color: #b45309 !important; }
-.monte-carlo-legend-median { border-width: 0 0 3px !important; border-color: #1d4ed8 !important; border-style: dashed !important; }
-.monte-carlo-legend-outer { background: #dbeafe; outline: 2px solid #52667a; outline-offset: -3px; }
-.monte-carlo-legend-middle { background: repeating-linear-gradient(45deg, #bfdbfe, #bfdbfe 3px, #075985 3px, #075985 4px); }
-.monte-carlo-legend-inner { background: radial-gradient(#1d4ed8 1px, #93c5fd 1px); background-size: 5px 5px; }
-.monte-carlo-legend-path { border-width: 0 0 1px !important; border-color: #52667a !important; }
+.monte-carlo-legend span { display: inline-block; width: 2rem; height: 1rem; border: 1px solid var(--rtb-chart-axis); }
+/* Each swatch reads the same token as the SVG mark it names, so legend and chart cannot disagree. */
+.monte-carlo-legend-observed { border-width: 0 0 4px !important; border-color: var(--rtb-chart-observed) !important; }
+.monte-carlo-legend-median { border-width: 0 0 3px !important; border-color: var(--rtb-chart-median) !important; border-style: dashed !important; }
+.monte-carlo-legend-outer { background: var(--rtb-chart-band-outer); outline: 2px solid var(--rtb-chart-axis); outline-offset: -3px; }
+.monte-carlo-legend-middle { background: repeating-linear-gradient(45deg, var(--rtb-chart-band-outer), var(--rtb-chart-band-outer) 3px, var(--rtb-chart-band-middle) 3px, var(--rtb-chart-band-middle) 4px); }
+.monte-carlo-legend-inner { background: radial-gradient(var(--rtb-chart-band-inner) 1px, var(--rtb-chart-band-outer) 1px); background-size: 5px 5px; }
+.monte-carlo-legend-path { border-width: 0 0 1px !important; border-color: var(--rtb-chart-path) !important; }
 @media (max-width: 720px) { .monte-carlo-fan-chart svg { min-width: 38rem; } }
 
 .campaign-comparison { display: grid; gap: 1rem; }
