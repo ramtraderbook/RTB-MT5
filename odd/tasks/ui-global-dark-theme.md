@@ -298,3 +298,25 @@ L19: Decision recorded (C3, accepted by the operator in L18): on the dark shell 
 L20: Overflow causes, measured on the live API before any change. `/create-campaign` (7323-7483 px at every width): (1) at <=720 px `.form-grid` used `grid-template-columns: 1fr` and the guided-configuration `<fieldset>` keeps the browser default `min-inline-size: min-content`, so a one-line JSON `<pre>` (~7290 px) widened the whole grid; (2) after bounding that, each `.form-grid label` grid track grew to its input's intrinsic width (291-459 px at 320) and a one-line `dataset_snapshot_json` in a `<dd>` of the stored execution profile spilled the form at 1440 (1606 px). Both causes sit in the form layout and are bounded, so they are fixed (fieldset `min-width: 0`, `.form-grid` tracks `minmax(0, 1fr)` and `overflow-wrap: anywhere`, label tracks `minmax(0, 1fr)`, inputs `max-width: 100%`). `/final-results` at 320 (346 px): the three KPI tiles in `repeat(3, 1fr)` with padding and the word "rejected" needed 346 px; now `repeat(auto-fit, minmax(min(100%, 6rem), 1fr))`. New finding from the theme-shell spec: `/audit-results` overflowed at 320/390/768 (854 px) because `KeyValueTable` cells held 64-hex hashes and JSON `<pre>`; values now wrap (`overflow-wrap: anywhere`, `pre-wrap`) while keys stay whole (a first attempt let keys break mid-word, e.g. "approve/d_packa/ge_id"; corrected by keeping `overflow-wrap: normal` on the key column).
 L21: T15-T17 RED/GREEN: `e2e/theme-shell.spec.ts` (10 routes x 320/390/768/1440, GET-only mocks from the repo fixtures, `html` background equals the token, `theme-color` meta equals `#171b20`, no document overflow, axe on the whole document) first failed 5/40 (create-campaign 320: 373; audit-results 320/390/768: 854; final-results 320: 346). `src/styles/bare-elements.test.ts` (flat rules for `th, td`, `thead th`, `pre`, `hr`, `fieldset`, `legend`; form, key-value and KPI containment) failed 4/4 before the CSS. A second e2e run then exposed a regression of my own: the new global `pre { overflow-x: auto }` made a non-focusable `<pre>` scrollable (axe `scrollable-region-focusable`); code blocks now wrap (`pre-wrap`, no horizontal scroll) in the global, dossier and key-value rules, pinned by the source test. GREEN: theme-shell 40/40. `src/styles/theme.test.ts` (P7 gate: no baseline light literal in any `src/styles` sheet, no white background, no `stroke="#`/`fill="#` in a component) passed on first run because slices 1-3 had already removed every literal: it is a guard with no RED, by design.
 L22: Slice 4 verification on HEAD a57bd324: vitest 69 files, 1396 passed, 7 skipped (1372 + 24 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. P8 e2e at 5184, every spec in `frontend/e2e` except the pre-existing `final-results-report.spec.ts` (campaign-detail, candidate-detail, final-results-layout, operator-jobs, professional-workflow, research-requests, results-interpretation, strategy-library, theme-shell): 78 passed, 1 skipped (`professional-workflow.spec.ts:96`, needs `RTB_CONTROLLED_PROOF_CANDIDATE_ID`, expected); output `.acceptance-screenshots/branch-e2e/` and `slice-4/theme-shell/`. Live sweep at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 17 routes x 4 widths = 68 combinations in `.acceptance-screenshots/slice-4/live/`: zero overflow (both pre-existing overflows are gone), zero axe violations on the whole document, `html` background `rgb(23, 27, 32)` everywhere, legend and line colors equal in all 16 fan-chart combinations. P5: `index.html` `theme-color` equals `--rtb-bg`, asserted by both `app-tokens.test.ts` and the theme-shell spec.
+
+## Branch closure
+
+L23: Whole-branch closure for `feat/ui-global-dark-theme` (base `main` @ `af75dd5f`), four slices, all authorized by the orchestrator and closed. Final evidence on HEAD a0ce4f20 (CSS/TS unchanged since a57bd324): vitest 69 files, 1396 passed, 7 skipped (base 1329 + 67 new); lint exit 0 with only the pre-existing `report/shared/snapshot-renderer.js:283` warning; build exit 0; every e2e in `frontend/e2e` except the pre-existing `final-results-report.spec.ts`: 78 passed, 1 skipped (`professional-workflow.spec.ts:96`, env-gated); live sweep 17 routes x 4 widths with zero overflow and zero axe violations. Out of scope and unchanged: `frontend/report/`, backend, the readiness `screening_opt_in` integer/boolean mismatch. Commits (oldest first):
+
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- `%h` %s
+- (this commit) docs(odd): close the global dark theme branch
