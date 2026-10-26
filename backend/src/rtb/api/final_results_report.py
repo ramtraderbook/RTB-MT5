@@ -35,6 +35,7 @@ FINAL_RESULTS_ASSETS = frozenset(
         "theme.js",
         "narrative.mjs",
         "comparability.mjs",
+        "vendor-lightweight-charts.mjs",
     }
 )
 

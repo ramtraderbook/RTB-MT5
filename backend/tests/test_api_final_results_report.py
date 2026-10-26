@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # ruff: noqa: E501
+import hashlib
 import json
 import os
 import re
@@ -134,6 +135,43 @@ def test_every_script_the_served_report_entry_reaches_is_registered_and_servable
     assert "comparability.mjs" in reachable
     unregistered = sorted(reachable - final_results_report.FINAL_RESULTS_ASSETS)
     assert unregistered == [], unregistered
+
+
+#: Lightweight Charts 5.2.1, standalone production ESM (bundles fancy-canvas). The
+#: vendored copy must stay byte-identical to the published build.
+_VENDOR_NAME = "vendor-lightweight-charts.mjs"
+_VENDOR_VERSION = "5.2.1"
+_VENDOR_SHA256 = "1bb1ee79f9d4dd17261b53d930f7a8995748276f80e7ba0e24412b5068062f5f"
+_VENDOR_BUILD = "lightweight-charts.standalone.production.mjs"
+
+
+def _lf_sha256(path: Path) -> str:
+    """sha256 of the file with CRLF folded to LF.
+
+    The build contains no carriage return, so this equals the byte hash of the
+    published file; folding only keeps a Windows `autocrlf` checkout from reading as a
+    silent edit, the same universal-newline rule the asset route itself serves under.
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def test_vendored_lightweight_charts_matches_the_pinned_published_build() -> None:
+    source, packaged = final_results_report._asset_paths(_VENDOR_NAME)
+    vendored = source if source.is_file() else packaged
+    assert vendored.is_file(), "the vendored chart library is missing"
+    assert _VENDOR_NAME in final_results_report.FINAL_RESULTS_ASSETS
+    assert _lf_sha256(vendored) == _VENDOR_SHA256
+
+    # When the dependency is installed, the vendored copy must also equal the build
+    # npm resolved, and that build must still be the pinned version. Absent
+    # node_modules (a clean clone or a wheel), the pinned digest above is the guard.
+    package = source.parents[2] / "node_modules" / "lightweight-charts"
+    build = package / "dist" / _VENDOR_BUILD
+    if not build.is_file():
+        return
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == _VENDOR_VERSION
+    assert _lf_sha256(build) == _lf_sha256(vendored)
 
 
 def test_the_closed_asset_route_refuses_names_it_does_not_own(tmp_path: Path) -> None:
