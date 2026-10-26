@@ -219,6 +219,38 @@ S16 (slice 3, brief section 10, verbatim):
 > C8. `e2e/candidate-detail.spec.ts` gains a check that the fan chart legend swatches and the SVG
 >     paths resolve to the same computed colors for median and observed.
 
+S17 (slice 4, brief section 11, verbatim):
+> ## 11. Slice 4 spec: remaining pages and closure (P1-P8)
+> 
+> P1. CampaignsListPage: toolbar, table, pagination read the tokens (they already use global
+>     classes; verify and add only what is missing). Table header row `var(--rtb-muted)`, row rules
+>     `var(--rtb-line)`.
+> P2. CampaignCreatePage and AuditRunPage forms: `.form-grid`, labels, inputs, selects, textareas,
+>     fieldsets/legends of `CampaignGuidedConfig`, helper text and validation messages are legible on
+>     dark; the submit button uses the global button style. The pre-existing create-page mobile
+>     overflow is NOT in scope unless it is caused by this theme work.
+> P3. StrategyVersionDetailPage, ApprovedPackagesPage, AuditResultsPage, PackageAuditsPage,
+>     NotFoundPage: every bare element (`table`, `pre`, `dl`, `p`) is legible; add minimal flat rules in
+>     `app.css` for bare `table`, `th`, `td`, `pre`, `hr`, `fieldset`, `legend` so a page with no classes
+>     still reads as the theme.
+> P4. FinalResultsPage and FinalResultDetailPage: KPI tiles (`.final-result-kpis div`,
+>     `.asset-counts li`), the responsive card table at 720 px (`.final-results-table tr` border and
+>     `td::before` label color) use the tokens.
+> P5. `index.html` `theme-color` equals `--rtb-bg` (verify, set in slice 1).
+> P6. New `e2e/theme-shell.spec.ts`: for each route `/`, `/create-campaign`, `/research-requests`,
+>     `/operator-jobs`, `/strategies`, `/packages`, `/audit-results`, `/audits/run`, `/final-results`,
+>     `/does-not-exist`, with GET-only mocks like the other specs, at 320/390/768/1440: computed
+>     `background-color` of `html` equals the token value, `scrollWidth <= clientWidth`, axe on the
+>     whole document returns no violations, and a screenshot is saved.
+> P7. Grep gate as a unit test (`src/styles/theme.test.ts`): no file under `src/styles/` contains a
+>     light literal from the baseline list (`#f4f7fb`, `#162234`, `#102a43`, `#9fb3c8`, `#e0f2fe`,
+>     `#d9e2ec`, `#52667a`, `#075985`, `#0369a1`, `#0c4a6e`, `#fbbf24`, `white` as a background,
+>     `#dbeafe`, `#bfdbfe`, `#93c5fd`, `#1d4ed8`, `#2563eb`, `#b45309`), and no `.tsx` under `src/`
+>     contains `stroke="#` or `fill="#`.
+> P8. Whole-branch closure in the ODD log: vitest, lint, build, every e2e spec in `frontend/e2e`
+>     except the pre-existing `final-results-report.spec.ts`, and the live route sweep with
+>     screenshots.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -237,7 +269,10 @@ S16 (slice 3, brief section 10, verbatim):
 | T12 | S16 C8 (legend and lines share colors) | inline | done | 09bdcb6e |
 | T13 | S16 C6 (final-result detail overflow) | inline | done | 09b21fa0 |
 | T14 | S16 closure | inline | done | (this commit) |
-| P4 | slice 4 remaining pages and closure | — | planned, NOT authorized | |
+| T15 | S17 P1-P4 (bare elements, forms, KPI tiles, key-value tables, overflows) | inline | done | 08d82c5f |
+| T16 | S17 P7 (light literal gate) | inline | done | 868ee512 |
+| T17 | S17 P5-P6 (theme-color verified, theme-shell e2e) | inline | done | a57bd324 |
+| T18 | S17 P8 + slice 4 closure | inline | done | (this commit) |
 
 ## Log
 
@@ -258,3 +293,8 @@ L14: RED: 8 new tests failed for the right reasons (`src/styles/chart-theme.test
 L15: C6 live finding: `/final-results/<candidate>` overflowed at 320/390 (680 and 732 px). Identical with the base `app.css` and `candidate-detail.css` swapped in (then restored byte-identical), so pre-existing, but C6 requires no overflow: the `.final-result-detail` grid's implicit auto track grew to the widest dossier table and long unbroken tokens in `dd`/`li` spilled. Fixed in 09b21fa0 with a flat rule (`grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere`, children `min-width: 0`), RED/GREEN via a source test (the first insertion lost its regex backslashes through `node -e`; corrected with the edit tool).
 L16: Live acceptance at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 17 routes x 4 widths = 68 combinations in `.acceptance-screenshots/slice-3/live/`, including two real candidates with a persisted fan chart (`20260928-xtiusd-h1-pivot-r2-c002`, `20260908-gbpjpy-h1-r2-corrected-reader-001-c001`) and their real final-result details. Axe on the whole document: zero violations in all 68; `html` background `rgb(23, 27, 32)` everywhere; legend swatch and SVG line computed colors equal for median and observed in all 16 combinations that render a fan chart. Remaining overflows: only the two pre-existing ones (`/create-campaign`, `/final-results` list at 320), P2/P4 scope.
 L17: Final on HEAD 09b21fa0: vitest 67 files, 1372 passed, 7 skipped (1363 + 9 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0; section 6 e2e at 5184 (`.acceptance-screenshots/slice-3/e2e/`, including the new fan-chart color test and element shots of both charts) 36 passed, 1 skipped (`professional-workflow.spec.ts:96`, expected), axe zero violations in every spec. Slice 4 not started.
+L18 (user, verbatim): "Recibido el cierre de la slice 3 en c0b37f5d; la verifico en paralelo. Acepto tu lectura de C3: en fondo oscuro la banda exterior va con menor enfasis, no mas clara; dejalo documentado en el ODD. La slice 2 ya quedo verificada en verde por mi cuenta. Autorizo la slice 4, la ultima: seccion 11 del brief, P1-P8, mismas reglas de secciones 1, 6, 7 y 8. Incluye: paginas restantes legibles con reglas planas para elementos sin clase, formulario de creacion y audit run, KPIs y tabla responsive de resultados finales (resuelve el overflow de /final-results a 320 si es causa de tema o layout de esa tabla), el spec e2e/theme-shell.spec.ts de todas las rutas a cuatro anchos, el gate de literales claros src/styles/theme.test.ts, y el cierre de rama completo P8 con todos los e2e de frontend/e2e salvo final-results-report.spec.ts. El overflow de /create-campaign es preexistente: resolvelo solo si la causa esta en el layout del formulario y es acotada, y si no, documentalo en el ODD con la causa medida. Cierra con docs(odd) de slice y de rama completa. Reportame commits, conteos, axe y capturas. Sin push ni merge."
+L19: Decision recorded (C3, accepted by the operator in L18): on the dark shell the outer Monte Carlo band carries the LEAST emphasis rather than being the lightest color; the three bands are one blue hue whose emphasis rises toward the median band (`--rtb-chart-band-outer #22364a`, `--rtb-chart-band-middle #4f86b6`, `--rtb-chart-band-inner #93c2ea`).
+L20: Overflow causes, measured on the live API before any change. `/create-campaign` (7323-7483 px at every width): (1) at <=720 px `.form-grid` used `grid-template-columns: 1fr` and the guided-configuration `<fieldset>` keeps the browser default `min-inline-size: min-content`, so a one-line JSON `<pre>` (~7290 px) widened the whole grid; (2) after bounding that, each `.form-grid label` grid track grew to its input's intrinsic width (291-459 px at 320) and a one-line `dataset_snapshot_json` in a `<dd>` of the stored execution profile spilled the form at 1440 (1606 px). Both causes sit in the form layout and are bounded, so they are fixed (fieldset `min-width: 0`, `.form-grid` tracks `minmax(0, 1fr)` and `overflow-wrap: anywhere`, label tracks `minmax(0, 1fr)`, inputs `max-width: 100%`). `/final-results` at 320 (346 px): the three KPI tiles in `repeat(3, 1fr)` with padding and the word "rejected" needed 346 px; now `repeat(auto-fit, minmax(min(100%, 6rem), 1fr))`. New finding from the theme-shell spec: `/audit-results` overflowed at 320/390/768 (854 px) because `KeyValueTable` cells held 64-hex hashes and JSON `<pre>`; values now wrap (`overflow-wrap: anywhere`, `pre-wrap`) while keys stay whole (a first attempt let keys break mid-word, e.g. "approve/d_packa/ge_id"; corrected by keeping `overflow-wrap: normal` on the key column).
+L21: T15-T17 RED/GREEN: `e2e/theme-shell.spec.ts` (10 routes x 320/390/768/1440, GET-only mocks from the repo fixtures, `html` background equals the token, `theme-color` meta equals `#171b20`, no document overflow, axe on the whole document) first failed 5/40 (create-campaign 320: 373; audit-results 320/390/768: 854; final-results 320: 346). `src/styles/bare-elements.test.ts` (flat rules for `th, td`, `thead th`, `pre`, `hr`, `fieldset`, `legend`; form, key-value and KPI containment) failed 4/4 before the CSS. A second e2e run then exposed a regression of my own: the new global `pre { overflow-x: auto }` made a non-focusable `<pre>` scrollable (axe `scrollable-region-focusable`); code blocks now wrap (`pre-wrap`, no horizontal scroll) in the global, dossier and key-value rules, pinned by the source test. GREEN: theme-shell 40/40. `src/styles/theme.test.ts` (P7 gate: no baseline light literal in any `src/styles` sheet, no white background, no `stroke="#`/`fill="#` in a component) passed on first run because slices 1-3 had already removed every literal: it is a guard with no RED, by design.
+L22: Slice 4 verification on HEAD a57bd324: vitest 69 files, 1396 passed, 7 skipped (1372 + 24 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. P8 e2e at 5184, every spec in `frontend/e2e` except the pre-existing `final-results-report.spec.ts` (campaign-detail, candidate-detail, final-results-layout, operator-jobs, professional-workflow, research-requests, results-interpretation, strategy-library, theme-shell): 78 passed, 1 skipped (`professional-workflow.spec.ts:96`, needs `RTB_CONTROLLED_PROOF_CANDIDATE_ID`, expected); output `.acceptance-screenshots/branch-e2e/` and `slice-4/theme-shell/`. Live sweep at 5185 (own vite, GET only, stopped by verified PID; operator `[::1]:5183` and `127.0.0.1:8010` untouched): 17 routes x 4 widths = 68 combinations in `.acceptance-screenshots/slice-4/live/`: zero overflow (both pre-existing overflows are gone), zero axe violations on the whole document, `html` background `rgb(23, 27, 32)` everywhere, legend and line colors equal in all 16 fan-chart combinations. P5: `index.html` `theme-color` equals `--rtb-bg`, asserted by both `app-tokens.test.ts` and the theme-shell spec.
