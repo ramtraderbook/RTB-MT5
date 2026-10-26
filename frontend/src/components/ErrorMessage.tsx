@@ -17,12 +17,14 @@ export function ErrorMessage<T>({
   offerReload?: boolean;
   className?: string;
 }) {
+  // Themed as a danger alert everywhere; a page may add its own class beside it.
+  const alertClass = ["app-alert", "app-alert-danger", className].filter(Boolean).join(" ");
   switch (result.kind) {
     case "notFound":
-      return <p role="alert" className={className}>Not found: {result.detail}</p>;
+      return <p role="alert" className={alertClass}>Not found: {result.detail}</p>;
     case "validationError":
       return (
-        <div role="alert" className={className}>
+        <div role="alert" className={alertClass}>
           <p>Validation error</p>
           <ul>
             {result.fieldErrors.map((fieldError, index) => (
@@ -37,7 +39,7 @@ export function ErrorMessage<T>({
       const operationRetryAllowed =
         onRetry !== undefined && (result.status === 0 || result.status >= 500);
       return (
-        <div role="alert" className={className}>
+        <div role="alert" className={alertClass}>
           <p>{result.message}</p>
           <p>
             {result.message === "Network error"

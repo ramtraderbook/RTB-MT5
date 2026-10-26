@@ -73,6 +73,22 @@ describe("ErrorMessage", () => {
     expect(screen.queryByRole("button", { name: "Reload page" })).not.toBeInTheDocument();
   });
 
+  it("themes every error branch as a danger alert and keeps the caller's class", () => {
+    const results = [
+      { kind: "notFound" as const, detail: "campaign" },
+      { kind: "validationError" as const, fieldErrors: [{ field: "a", message: "b" }] },
+      { kind: "backendError" as const, status: 500, message: "Backend error" },
+    ];
+    for (const result of results) {
+      const { unmount } = render(<ErrorMessage result={result} className="page-alert" />);
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveClass("app-alert", "app-alert-danger", "page-alert");
+      unmount();
+    }
+    render(<ErrorMessage result={{ kind: "notFound", detail: "x" }} />);
+    expect(screen.getByRole("alert").className).toBe("app-alert app-alert-danger");
+  });
+
   it("gives startup guidance when no valid response is available", () => {
     render(
       <ErrorMessage
