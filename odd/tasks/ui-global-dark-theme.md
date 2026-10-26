@@ -303,20 +303,21 @@ L22: Slice 4 verification on HEAD a57bd324: vitest 69 files, 1396 passed, 7 skip
 
 L23: Whole-branch closure for `feat/ui-global-dark-theme` (base `main` @ `af75dd5f`), four slices, all authorized by the orchestrator and closed. Final evidence on HEAD a0ce4f20 (CSS/TS unchanged since a57bd324): vitest 69 files, 1396 passed, 7 skipped (base 1329 + 67 new); lint exit 0 with only the pre-existing `report/shared/snapshot-renderer.js:283` warning; build exit 0; every e2e in `frontend/e2e` except the pre-existing `final-results-report.spec.ts`: 78 passed, 1 skipped (`professional-workflow.spec.ts:96`, env-gated); live sweep 17 routes x 4 widths with zero overflow and zero axe violations. Out of scope and unchanged: `frontend/report/`, backend, the readiness `screening_opt_in` integer/boolean mismatch. Commits (oldest first):
 
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- `%h` %s
-- (this commit) docs(odd): close the global dark theme branch
+- `91425e81` feat(ui): render shared error, empty and loading states with global theme classes
+- `4c520432` style(ui): declare global dark theme tokens and theme the shell foundation
+- `adab8fcf` fix(candidate-detail): read the global accent token so the eyebrow stays legible on the dark shell
+- `f4ab0226` docs(odd): record global dark theme slice 1 evidence
+- `8f7cec08` feat(ui): render loading and failure states inside the themed page roots
+- `c8dbd0ea` style(ui): collapse the page islands onto the global theme tokens
+- `8694e6f2` docs(odd): record global dark theme slice 2 evidence
+- `db1a15bd` feat(ui): style drawdown markers and key-value tables through theme classes
+- `dd2211ed` style(ui): theme the candidate dossier and Monte Carlo charts with chart tokens
+- `09bdcb6e` test(e2e): assert the fan chart legend and lines share themed colors
+- `09b21fa0` fix(final-results): bound the detail grid and wrap long tokens so the dossier never widens the page
+- `c0b37f5d` docs(odd): record global dark theme slice 3 evidence
+- `08d82c5f` fix(ui): theme unclassed elements and contain forms, key-value tables and KPI tiles on narrow screens
+- `868ee512` test(ui): gate stylesheets and components against light palette literals
+- `a57bd324` test(e2e): check every shell route on the dark theme at four widths
+- `a0ce4f20` docs(odd): record global dark theme slice 4 evidence
+- `fd56f42b` docs(odd): close the global dark theme branch
+- (follow-up) docs(odd): list the global dark theme branch commits
