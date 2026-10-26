@@ -1,4 +1,5 @@
-﻿import { describe, expect, it } from "vitest";
+﻿import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
 import { bindSortableTables, fieldValue, journeyPresentation, parameterDisclosure, rawDisclosure, strategyPresentation, strategyTitle } from "./presentation.mjs";
 import { displayDomain } from "./charts.mjs";
 import { formatSpanishDate, parseUtcTime } from "./format.mjs";
@@ -250,7 +251,9 @@ describe("typed final report presentation", () => {
       expect(node.querySelector(`[data-point-index="0"] [data-field="${key}"]`).textContent).toBe(key === "max_drawdown_percent" ? "0 %" : "0");
       expect(node.querySelector(`[data-point-index="1"] [data-field="${key}"]`).textContent).toBe("No disponible");
     }
-    expect(node.querySelectorAll(".evidence-bar")).toHaveLength(1);
+    // Every entry keeps its slot: the nonfinite sensitivity point is a "sin dato" slot, not a dropped bar.
+    expect(node.querySelectorAll(".evidence-bar")).toHaveLength(2);
+    expect(node.querySelectorAll(".evidence-bar[data-state=\"no-data\"]")).toHaveLength(1);
   });
   it("keeps legacy id-less sensitivity records explicitly unavailable", () => {
     const node = host(journeyPresentation([sensitivityRow({ grid_points_json: { value: [{ params: { lookback: 6 } }] },
@@ -271,13 +274,13 @@ describe("typed final report presentation", () => {
   it("uses CSP-safe proportional SVG bars and persisted Monte Carlo percentiles", () => {
     const node = host(journeyPresentation([{ key: "sensitivity", available: true, grid_metrics_json: { value: [{ index: 0, offset: 0, net_profit: 50 }, { index: 1, net_profit: -100 }] } }, { key: "monte_carlo", available: true, result_json: { value: { n_simulations: 1000, profit_p10: -15, profit_p50: 23, profit_p90: 50, dd_p95: 42 } } }]));
     expect(node.querySelectorAll("[style]")).toHaveLength(0);
-    expect([...node.querySelectorAll(".bar-track rect:not(.bar-ground)")].map((rect) => rect.getAttribute("width"))).toEqual(["50", "100"]);
-    // Every evidence bar group is a named container with a role that exposes the
-    // name, and each one keeps its own label from the caller.
+    // Drawing transform over one shared domain (-100..50 with an explicit zero line); printed values stay the persisted ones.
+    expect([...node.querySelectorAll(".bar-track .bar-fill")].map((rect) => rect.getAttribute("width"))).toEqual(["33.33", "66.67"]);
+    // Every evidence bar chart is a named image whose label lists the values (T6; was a bare group).
     const barGroups = node.querySelectorAll(".evidence-bars");
     expect(barGroups.length).toBeGreaterThan(0);
     for (const group of barGroups) {
-      expect(group.getAttribute("role")).toBe("group");
+      expect(group.getAttribute("role")).toBe("img");
       expect(group.getAttribute("aria-label")).toBeTruthy();
     }
     expect(node.querySelector(".percentile-summary").textContent).toContain("P95");
@@ -816,5 +819,85 @@ describe("T5 Monte Carlo ladders and the shared table idiom", () => {
     expect(node.querySelector("figure.mc-ladder figcaption").textContent).toContain(hostile);
     expect(node.querySelector(".mc-cost-context .mc-facts-table").textContent).toContain(hostile);
     expect(host(journeyPresentation([row()], { monteCarloCurrency: hostile })).querySelector("script")).toBeNull();
+  });
+});
+
+describe("evidence bars (T6)", () => {
+  const sens = (metrics, extra = {}) => ({ key: "sensitivity", available: true, baseline_net_profit: 50, robust_point_fraction: 0.75,
+    grid_points_json: { value: metrics.map((m, i) => ({ index: i, offset: i === 0 ? 0 : i, params: { lookback: 6 + i } })) },
+    grid_metrics_json: { value: metrics.map((m, i) => ({ index: i, ...m })) }, ...extra });
+  const render = (row) => host(journeyPresentation([row]));
+  const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+  it("draws an explicit zero line, sign classes and a value label on every bar", () => {
+    const node = render(sens([{ net_profit: 50 }, { net_profit: -100 }, { net_profit: 0 }]));
+    const bars = [...node.querySelectorAll(".evidence-bar")];
+    expect(bars.map((bar) => bar.dataset.sign)).toEqual(["positive", "negative", "zero"]);
+    for (const bar of bars) expect(bar.querySelectorAll(".bar-zero-line")).toHaveLength(1);
+    expect(bars[0].querySelector(".bar-zero-line").getAttribute("x1")).toBe("66.67");
+    expect(bars[0].querySelector(".bar-fill.positive").getAttribute("x")).toBe("66.67");
+    expect(bars[0].querySelector(".bar-fill.positive").getAttribute("width")).toBe("33.33");
+    expect(bars[1].querySelector(".bar-fill.negative").getAttribute("x")).toBe("0");
+    expect(bars[1].querySelector(".bar-fill.negative").getAttribute("width")).toBe("66.67");
+    expect(bars[2].querySelector(".bar-fill").getAttribute("width")).toBe("0");
+    expect(bars.map((bar) => bar.querySelector(".bar-value").textContent)).toEqual(["50", "-100", "0"]);
+  });
+  it("colours the sign classes with the green and red tokens", () => {
+    expect(css).toMatch(/\.bar-track \.positive\s*\{[^}]*fill:\s*var\(--green\)/);
+    expect(css).toMatch(/\.bar-track \.negative\s*\{[^}]*fill:\s*var\(--red\)/);
+    expect(css).toMatch(/\.bar-track \.bar-zero-line\s*\{[^}]*stroke:\s*var\(--axis\)/);
+  });
+  it("marks the baseline and shows the robust fraction as a headline", () => {
+    const node = render(sens([{ net_profit: 50 }, { net_profit: 80 }]));
+    const baseline = node.querySelectorAll('.evidence-bar[data-baseline="true"]');
+    expect(baseline).toHaveLength(1);
+    expect(node.querySelectorAll(".bar-baseline")).toHaveLength(2);
+    const headline = node.querySelector('[data-headline="robust_point_fraction"]');
+    expect(headline.textContent).toContain("75 %");
+    expect(headline.textContent).toContain("Fracción robusta");
+  });
+  it("keeps a missing metric as a sin dato slot, never zero and never dropped", () => {
+    const node = render(sens([{ net_profit: 50 }, { net_profit: null }, { net_profit: Infinity }, { net_profit: -20 }]));
+    const bars = [...node.querySelectorAll(".evidence-bar")];
+    expect(bars).toHaveLength(4);
+    expect(bars.map((bar) => bar.dataset.sign)).toEqual(["positive", "none", "none", "negative"]);
+    for (const bar of [bars[1], bars[2]]) {
+      expect(bar.dataset.state).toBe("no-data");
+      expect(bar.querySelector(".bar-value").textContent).toBe("sin dato");
+      expect(bar.querySelector(".bar-fill")).toBeNull();
+    }
+    expect(node.querySelector(".evidence-bars").getAttribute("aria-label")).toContain("sin dato");
+  });
+  it("exposes the chart as an image whose label lists every value", () => {
+    const node = render(sens([{ net_profit: 50 }, { net_profit: -100 }]));
+    const group = node.querySelector(".evidence-bars");
+    expect(group.getAttribute("role")).toBe("img");
+    expect(group.getAttribute("aria-label")).toContain("50");
+    expect(group.getAttribute("aria-label")).toContain("-100");
+    expect(node.querySelector(".sensitivity-point-table")).not.toBeNull();
+  });
+  it("labels walk-forward folds with Spanish dates and headlines the profitable fraction", () => {
+    const from = "2024-01-15T00:00:00Z", to = "2024-03-20T00:00:00Z";
+    const node = render({ key: "classic_walk_forward", available: true, profitable_fold_fraction: 0.5,
+      fold_windows_json: { value: [{ index: 0, from_utc: from, to_utc: to }, { index: 1, from_utc: to, to_utc: "2024-06-01T00:00:00Z" }] },
+      fold_metrics_json: { value: [{ index: 0, net: 7 }, { index: 1, net: null }] } });
+    const bars = [...node.querySelectorAll(".evidence-bar")];
+    expect(bars).toHaveLength(2);
+    expect(bars[0].querySelector(".bar-axis-label").textContent).toBe(`${formatSpanishDate(from)} → ${formatSpanishDate(to)}`);
+    expect(bars[1].dataset.state).toBe("no-data");
+    expect(node.querySelector('[data-headline="profitable_fold_fraction"]').textContent).toContain("50 %");
+    expect(node.querySelectorAll(".bar-baseline")).toHaveLength(0);
+  });
+  it("renders a missing fraction as unavailable, not zero", () => {
+    const node = render(sens([{ net_profit: 50 }], { robust_point_fraction: null }));
+    expect(node.querySelector('[data-headline="robust_point_fraction"]').textContent).toContain("No disponible");
+  });
+  it("escapes hostile labels and emits no inline style", () => {
+    const row = sens([{ net_profit: 5 }, { net_profit: 6 }]);
+    row.grid_points_json.value[1] = { index: 1, offset: 1, param_name: "<script>alert(1)</script>", params: { "<script>alert(1)</script>": "<img src=x onerror=alert(1)>" } };
+    const html = journeyPresentation([row]);
+    const node = host(html);
+    expect(node.querySelector("script")).toBeNull();
+    expect(node.querySelector("img")).toBeNull();
+    expect(html).not.toMatch(/\sstyle=/);
   });
 });
