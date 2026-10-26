@@ -32,6 +32,15 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
+/* Unclassed elements read the theme too, so a page with no classes still looks like the shell. */
+table { border-collapse: collapse; }
+th, td { padding: .45rem .6rem; border-top: 1px solid var(--rtb-line); text-align: left; vertical-align: top; }
+thead th { color: var(--rtb-muted); font-weight: 600; }
+pre { max-width: 100%; padding: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--rtb-text); background: var(--rtb-inset); border: 1px solid var(--rtb-line); border-radius: .25rem; }
+hr { border: 0; border-top: 1px solid var(--rtb-line); }
+/* A fieldset defaults to min-inline-size: min-content, so one unbroken line would widen its form. */
+fieldset { min-width: 0; margin: 0; padding: .75rem 1rem 1rem; border: 1px solid var(--rtb-line); border-radius: .25rem; }
+legend { padding: 0 .35rem; color: var(--rtb-text); font-weight: 650; }
 a { color: var(--rtb-accent); text-underline-offset: .2em; }
 a:hover { color: var(--rtb-accent-hover); }
 .skip-link { position: fixed; top: -4rem; left: 1rem; z-index: 10; padding: .7rem 1rem; color: var(--rtb-text); background: var(--rtb-panel); border: 1px solid var(--rtb-line); }
@@ -48,11 +57,12 @@ main { width: min(1120px, calc(100% - 2rem)); margin: 2rem auto; }
 .page-stack { display: grid; gap: 1.5rem; }
 .eyebrow { color: var(--rtb-accent); text-transform: uppercase; font-weight: 700; letter-spacing: .08em; }
 .form-grid, .evidence-card, .decision-summary { display: grid; gap: 1rem; padding: clamp(1rem, 3vw, 2rem); background: var(--rtb-panel); border: 1px solid var(--rtb-line); border-radius: .25rem; }
-.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.form-grid label { display: grid; gap: .35rem; font-weight: 650; }
+.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-wrap: anywhere; }
+.form-grid label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; font-weight: 650; }
 .form-grid .wide { grid-column: 1 / -1; }
+.form-grid > * { min-width: 0; }
 input, textarea, select, button { font: inherit; padding: .7rem .8rem; border: 1px solid var(--rtb-line); border-radius: .25rem; }
-input, textarea, select { color: var(--rtb-text); background: var(--rtb-inset); }
+input, textarea, select { min-width: 0; max-width: 100%; color: var(--rtb-text); background: var(--rtb-inset); }
 textarea { min-height: 6rem; resize: vertical; }
 button { width: max-content; color: var(--rtb-on-accent); background: var(--rtb-accent); border-color: var(--rtb-accent); font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .6; cursor: wait; }
@@ -91,7 +101,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .app-alert > :last-child { margin-bottom: 0; }
 .app-empty { padding: .85rem 0; color: var(--rtb-muted); }
 .app-loading { color: var(--rtb-muted); }
-@media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; }.request-card-heading { flex-direction: column; } }
+@media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: minmax(0, 1fr); }.form-grid .wide { grid-column: auto; }.request-card-heading { flex-direction: column; } }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: opacity .15s ease, background-color .15s ease; } }
 
 .results-viewer { width: min(1120px, calc(100% - 2rem)); margin: 2rem auto; display: grid; gap: 1rem; }
@@ -123,12 +133,14 @@ button:disabled { opacity: .6; cursor: wait; }
 .technical-evidence > section { display: grid; gap: .75rem; margin-top: 1rem; }
 .technical-evidence code { overflow-wrap: anywhere; }
 /* Code blocks and key-value tables in the dossier and its shared components read the theme. */
-.candidate-dossier pre { padding: .75rem; overflow-x: auto; color: var(--rtb-text); background: var(--rtb-inset); border: 1px solid var(--rtb-line); border-radius: .25rem; }
+.candidate-dossier pre { padding: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--rtb-text); background: var(--rtb-inset); border: 1px solid var(--rtb-line); border-radius: .25rem; }
 .candidate-dossier code { color: var(--rtb-text); }
-.key-value-table { border-collapse: collapse; }
+.key-value-table { width: 100%; border-collapse: collapse; }
 .key-value-table th, .key-value-table td { padding: .45rem .6rem; border-top: 1px solid var(--rtb-line); text-align: left; vertical-align: top; }
-.key-value-table th { color: var(--rtb-muted); font-weight: 500; }
-.key-value-table pre { margin: 0; padding: .6rem; overflow-x: auto; color: var(--rtb-text); background: var(--rtb-inset); border-radius: .25rem; }
+.key-value-table th { width: min(12rem, 45%); color: var(--rtb-muted); font-weight: 500; overflow-wrap: normal; }
+/* Audit hashes and JSON values are long unbroken tokens: they wrap inside the page width. */
+.key-value-table td { overflow-wrap: anywhere; }
+.key-value-table pre { margin: 0; padding: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--rtb-text); background: var(--rtb-inset); border-radius: .25rem; }
 /* The authenticated-attempt and checkpoint lists print their own identifiers as
  * plain text, and those are long and unbroken too -- the `code` rule above only
  * covers the digests beside them. */
@@ -221,7 +233,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .final-results-table { min-width: 74rem; }
 .final-results-table small { color: var(--rtb-muted); }
 @media (max-width: 720px) {
-  .final-result-kpis { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .final-result-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
   .final-results-table { min-width: 0; }
   .final-results-table caption { display: block; width: 100%; }
   .final-results-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
