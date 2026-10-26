@@ -195,10 +195,18 @@ describe("coherent report foreground palette", () => {
     expect(idiom.length).toBeGreaterThan(0);
     expect(idiom).not.toMatch(/#[\da-f]{3,8}\b/i);
   });
+  it("tints the KPI cards with the existing sign grounds and no new color", () => {
+    const block = (selector) => css.match(new RegExp(`\\n${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`))?.[1] || "";
+    expect(block(".summary-card.tone-positive")).toMatch(/background:\s*var\(--positive-ground\)/);
+    expect(block(".summary-card.tone-negative")).toMatch(/background:\s*var\(--negative-ground\)/);
+    expect(block(".summary-card .summary-source")).toMatch(/color:\s*var\(--muted\)/);
+    expect(block(".summary-card .summary-unit")).toMatch(/color:\s*var\(--muted\)/);
+    expect(css.slice(css.indexOf("KPI card meta"))).not.toMatch(/#[\da-f]{3,8}\b/i);
+  });
   it("uses the same monetary/risk roles for persisted Monte Carlo quantiles", () => {
     const target = host();
     target.innerHTML = journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: { profit_p10: 10, profit_p50: 20, profit_p90: 30, dd_p50: 5, dd_p90: 15 } } }]);
-    expect(target.querySelectorAll('.quantile-plot[data-measure="balance"] [data-quantile]')).toHaveLength(3);
-    expect(target.querySelectorAll('.quantile-plot[data-measure="drawdown"] [data-quantile]')).toHaveLength(2);
+    expect(target.querySelectorAll('.ladder-plot[data-measure="balance"] [data-quantile]')).toHaveLength(3);
+    expect(target.querySelectorAll('.ladder-plot[data-measure="drawdown"] [data-quantile]')).toHaveLength(2);
   });
 });

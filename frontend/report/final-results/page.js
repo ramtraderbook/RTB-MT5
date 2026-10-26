@@ -1201,11 +1201,28 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const population = item.population === "not_applicable" ? "" : snapshotPopulationLabel(item.population);
     return population ? `${basis} · ${population}` : basis;
   };
-  const admittedSummary = (run, phase) => {
+  // The admitted summary and the container it was read from, decided in one place so a
+  // card's source label can never disagree with the values the page renders.
+  const admittedSummarySource = (run, phase) => {
     const admission = snapshotAdmission(phase, run);
-    if (admission.accepted && admission.snapshot?.summary?.available) return admission.snapshot.summary;
-    if (!run?.snapshot && run?.documented_metrics?.available && run.documented_metrics.summary?.available) return run.documented_metrics.summary;
-    return ownRunScalarDetail(phase, run)?.summary || null;
+    if (admission.accepted && admission.snapshot?.summary?.available) return { summary: admission.snapshot.summary, source: "snapshot" };
+    if (!run?.snapshot && run?.documented_metrics?.available && run.documented_metrics.summary?.available) return { summary: run.documented_metrics.summary, source: "documented" };
+    const scalar = ownRunScalarDetail(phase, run);
+    if (!scalar?.summary) return { summary: null, source: null };
+    return { summary: scalar.summary, source: scalar.source === "receipt_hash_bound_native_archive" ? "archive" : "scalars" };
+  };
+  const admittedSummary = (run, phase) => admittedSummarySource(run, phase).summary;
+  // Wording reuses the page's own terms: "detalle ampliado" / "extensión retenida" (snapshot),
+  // "Métricas históricas" (documented), and the two scalar headings of `phaseSnapshotHtml`.
+  const SUMMARY_SOURCE_LABELS = {
+    snapshot: "detalle ampliado retenido", documented: "métricas históricas documentadas",
+    scalars: "resultados registrados de esta ejecución", archive: "archivo nativo verificado",
+    openings: "aperturas registradas de la ejecución",
+  };
+  const summaryUnitLabel = (item) => {
+    if (item.status !== "available") return "";
+    if (item.unit === "account_currency") return item.currency ? escape(item.currency) : "divisa no documentada";
+    return { percent: "%", ratio: "×", days: "días", count: "operaciones" }[item.unit] || "";
   };
   const summaryDisplay = (item) => {
     if (item.status !== "available") return "—";
@@ -1256,7 +1273,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   }
 
   function primarySummaryCards(run, title, phase) {
-    const summary = admittedSummary(run, phase);
+    const { summary, source: summarySource } = admittedSummarySource(run, phase);
     if (!summary?.available) return "";
     const values = new Map((summary.values || []).map((item) => [item.field, item]));
     const cards = PRIMARY_SUMMARY_FIELDS.map(([field, label]) => {
@@ -1268,7 +1285,10 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
           ? "Beneficio neto / DD monetario máximo del balance; no anualizado."
           : summaryQualifier(item);
       const display = field === "opened_operation_count" ? openingDisplay(item) : summaryDisplay(item);
-      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small></dd></div>`;
+      // An undocumented opening count has no published source; a summary item always has its container's.
+      const origin = field === "opened_operation_count" ? (item.status === "available" ? "openings" : null) : summarySource;
+      const unit = summaryUnitLabel(item);
+      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small>${unit ? `<small class="summary-unit">Unidad: ${unit}</small>` : ""}${origin ? `<small class="summary-source" data-source="${origin}">Fuente: ${SUMMARY_SOURCE_LABELS[origin]}</small>` : ""}</dd></div>`;
     }).filter(Boolean).join("");
     return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h2>Resumen principal · ${escape(title)}</h2></div><dl class="summary-cards">${cards}</dl></section>` : "";
   }

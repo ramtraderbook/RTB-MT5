@@ -264,7 +264,7 @@ describe("typed final report presentation", () => {
     const unknown = host(journeyPresentation(rows));
     expect(unknown.textContent).not.toContain("USD");
     expect(unknown.textContent).toContain("divisa no documentada");
-    expect(unknown.querySelector('.quantile-plot').getAttribute('aria-label')).toContain('divisa no documentada');
+    expect(unknown.querySelector('.ladder-plot').getAttribute('aria-label')).toContain('divisa no documentada');
     expect(unknown.textContent).not.toContain("GBP");
   });
 
@@ -284,40 +284,33 @@ describe("typed final report presentation", () => {
     expect(node.querySelector(".percentile-summary").textContent).toContain("42");
   });
 
-  it("dodges coincident and near-coincident quantile labels without moving a measurement", () => {
-    /* Every zero drawdown is a real result, and it put four labels on one x. The
-     * fix is layout only: the keys, their values and the marker positions must be
-     * exactly what the payload reported, and only the text moves. */
+  it("keeps coincident persisted quantiles on one position and gives each key its own lane", () => {
+    /* Every zero drawdown is a real result, and it put four labels on one x. The ladder
+     * only changes the drawing: keys, values and dot positions are exactly what the
+     * payload reported, and each key label sits on its own lane instead of on top of
+     * another. */
     const zero = { n_simulations: 1000, profit_p10: 0, profit_p50: 0, profit_p90: 0, dd_p50: 0, dd_p80: 0, dd_p90: 0, dd_p95: 0 };
     const coincident = host(journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: zero } }]));
-    const plots = [...coincident.querySelectorAll(".quantile-plot")];
+    const plots = [...coincident.querySelectorAll(".ladder-plot")];
     expect(plots).toHaveLength(2);
     for (const plot of plots) {
       const groups = [...plot.querySelectorAll("[data-quantile]")];
       expect(groups.length).toBeGreaterThan(1);
-      for (const group of groups) {
-        const key = group.getAttribute("data-quantile");
-        expect(group.querySelector("text").textContent).toBe(`${key}: 0`);
-      }
-      // Labels separated; markers still coincident, because the values are.
-      const labelX = groups.map((group) => group.querySelector("text").getAttribute("x"));
-      expect(new Set(labelX).size).toBe(labelX.length);
-      const markerX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
-      expect(new Set(markerX).size).toBe(1);
+      for (const group of groups) expect(group.querySelector("text").textContent).toBe(group.getAttribute("data-quantile"));
+      const laneY = groups.map((group) => group.querySelector("text").getAttribute("y"));
+      expect(new Set(laneY).size).toBe(laneY.length);
+      const dotX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
+      expect(new Set(dotX).size).toBe(1);
     }
-
-    // A spread too narrow for the labels to fit is dodged the same way, and one with
-    // room to spare keeps each label on its own measured anchor.
+    // A narrow spread keeps one distinct, ordered position per measured value.
     const close = { n_simulations: 1000, profit_p10: 0, profit_p50: 0.001, profit_p90: 0.002, dd_p50: 0, dd_p80: 0.001, dd_p90: 0.002, dd_p95: 10 };
     const near = host(journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: close } }]));
-    const drawdown = near.querySelector('.quantile-plot[data-measure="drawdown"]');
-    const nearLabelX = [...drawdown.querySelectorAll("[data-quantile] text")].map((text) => Number(text.getAttribute("x")));
-    expect(new Set(nearLabelX).size).toBe(nearLabelX.length);
-    expect(Math.min(...nearLabelX)).toBeLessThanOrEqual(45);
-    expect(Math.max(...nearLabelX)).toBeGreaterThanOrEqual(355);
-    const nearMarkerX = [...drawdown.querySelectorAll("[data-quantile] circle")].map((circle) => Number(circle.getAttribute("cx")));
-    expect(Math.min(...nearMarkerX)).toBe(40);
-    expect(new Set(nearMarkerX).size).toBe(nearMarkerX.length);
+    const drawdown = near.querySelector('.ladder-plot[data-measure="drawdown"]');
+    const dotX = [...drawdown.querySelectorAll("[data-quantile] circle")].map((circle) => Number(circle.getAttribute("cx")));
+    expect(dotX).toEqual([...dotX].sort((a, b) => a - b));
+    expect(Math.min(...dotX)).toBe(16);
+    expect(Math.max(...dotX)).toBe(344);
+    expect(new Set(dotX).size).toBe(dotX.length);
   });
 });
 
@@ -410,7 +403,7 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     const headline = node.querySelector(".journey-visual > div:first-child .compact-facts");
     expect(fact(headline, "Resultado")).toBe("Criterio no superado");
     expect(fact(headline, "DD observado")).toBe("12 EUR");
-    expect([...node.querySelectorAll(".quantile-plot")].map((svg) => svg.dataset.measure)).toEqual(["balance", "drawdown"]);
+    expect([...node.querySelectorAll(".ladder-plot")].map((svg) => svg.dataset.measure)).toEqual(["balance", "drawdown"]);
   });
 
   it("keeps single-argument calls and every other stage byte-identical", () => {
@@ -442,9 +435,9 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
   it("renders every level, the original row, the worst observed row and per-metric coverage", () => {
     const node = section(journeyPresentation([row(recorded)], { monteCarloCurrency: "EUR" }));
     expect(node.dataset.distribution).toBe("recorded");
-    const rows = [...node.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
+    const rows = [...node.querySelectorAll(".mc-distribution-table tbody tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
     expect(rows.map((cells) => cells[0])).toEqual(["Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado", "Simulaciones definidas / evaluadas"]);
-    const heads = [...node.querySelectorAll("thead th")].map((th) => th.textContent);
+    const heads = [...node.querySelectorAll(".mc-distribution-table thead th")].map((th) => th.textContent);
     expect(heads).toEqual(["Nivel", "Beneficio neto (% capital inicial)", "Drawdown máximo (EUR)", "Retorno / drawdown"]);
     expect(rows[1][1]).toBe("50 %");
     expect(rows[10][2]).toBe("99");
@@ -478,7 +471,7 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     expect(basisNote.textContent).toContain(note);
     expect([...node.querySelectorAll("thead th")].map((th) => th.textContent)[1]).toBe(head);
     if (basis !== "recorded") expect(node.textContent).not.toContain("capital inicial registrado (");
-    expect([...node.querySelectorAll("tbody tr")][1].children[1].textContent).toBe("50 %");
+    expect([...node.querySelectorAll(".mc-distribution-table tbody tr")][1].children[1].textContent).toBe("50 %");
   });
 
   // T8 correction: the storage projection calls ANY retained dictionary "declared". Only
@@ -491,7 +484,7 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     const mc = node.querySelector(".mc-distribution");
     return { node, ruin: node.querySelector("[data-ruin-control]").dataset.ruinControl,
       basis: mc.querySelector("[data-capital-basis]").dataset.capitalBasis,
-      cells: [...mc.querySelectorAll("tbody td")].map((td) => td.textContent),
+      cells: [...mc.querySelectorAll(".mc-distribution-table tbody td")].map((td) => td.textContent),
       verdict: [...node.querySelectorAll("dt")].find((dt) => dt.textContent === "Resultado")?.nextElementSibling.textContent };
   };
   it.each([
@@ -560,7 +553,7 @@ describe("T4.4 the retained cost record in the journey is readable", () => {
     risk_policy: { status: "not_declared", value: null } };
   const facts = () => {
     const node = host(journeyPresentation([row])).querySelector(".mc-cost-context");
-    const pairs = Object.fromEntries([...node.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    const pairs = Object.fromEntries([...node.querySelectorAll("tbody th[scope='row']")].map((th) => [th.textContent, th.nextElementSibling.textContent]));
     return { node, pairs };
   };
 
@@ -688,5 +681,140 @@ describe("sensitivity point table: shared table idiom and column sorting", () =>
     bindSortableTables(node);
     press(node, "Beneficio neto");
     expect(header(node, "Beneficio neto").getAttribute("aria-sort")).toBe("ascending");
+  });
+});
+
+describe("T5 Monte Carlo ladders and the shared table idiom", () => {
+  const LEVELS = [50, 60, 70, 80, 90, 92, 95, 97, 98, 99];
+  const metric = (name, unit, tail, overrides = {}) => ({ name, unit, tail, original: 12.5, original_unavailable_reason: null,
+    quantiles: LEVELS.map((level) => (tail === "lower" ? 100 - level : level)), worst_observed: tail === "lower" ? -1 : 100,
+    evaluated: 4, defined: 4, unavailable: 0, unavailable_reasons: {}, ...overrides });
+  const empty = metric("return_to_drawdown", "ratio", "lower", { original: null, original_unavailable_reason: "zero_drawdown",
+    quantiles: LEVELS.map(() => null), worst_observed: null, defined: 0, unavailable: 4, unavailable_reasons: { zero_drawdown: 4 } });
+  const partial = metric("max_drawdown", "account_currency", "upper", { quantiles: [10, 20.25, 30, null, 50, 60, 70, 80, 90, 99.5], original: 15.5, worst_observed: 123.4, defined: 3, unavailable: 1 });
+  const distribution = (metrics) => ({ version: 1, levels: LEVELS, capital: { amount: 1000, basis: "initial_capital" }, metrics });
+  const policy = { version: 1, max_drawdown_pct: 35, drawdown_percentile: 90, min_profit_p10_pct: -30, ruin_enabled: false, ruin_critical_loss_pct: null, ruin_max_frequency_pct: null };
+  const cost = { model: "additional_adverse_cost_v1", declaration: { version: 1, account_currency: "USD", source: "<script>alert(1)</script>" }, coverage: { trades: 3, covered_trades: 3 }, limitations: ["not_a_historical_reconstruction"] };
+  const row = (metrics = [metric("net_profit_pct", "percent_of_initial_capital", "lower"), partial, empty], extra = {}) => ({ key: "monte_carlo", available: true, real_max_drawdown: 12, passed: true,
+    result_json: { available: true, value: { n_simulations: 4, prob_end_negative: 0.25, cost_stress: cost } },
+    distribution: { status: "recorded", value: distribution(metrics) }, risk_policy: { status: "declared", value: policy }, ...extra });
+  const mount = (data = row()) => host(journeyPresentation([data], { monteCarloCurrency: "EUR" }));
+  const X = (value, values) => { const low = Math.min(...values), high = Math.max(...values); return 16 + (high === low ? 0.5 : (value - low) / (high - low)) * 328; };
+
+  it("draws one ladder per stored metric, in order, with an accessible name", () => {
+    const node = mount();
+    const figures = [...node.querySelectorAll(".mc-distribution figure.mc-ladder")];
+    expect(figures.map((figure) => figure.dataset.metric)).toEqual(["net_profit_pct", "max_drawdown", "return_to_drawdown"]);
+    expect(node.querySelector(".mc-distribution .ladder-legend").textContent).toMatch(/Nivel.*Secuencia original.*Peor observado/);
+    const svg = figures[0].querySelector("svg.ladder-plot");
+    expect(svg.getAttribute("role")).toBe("img");
+    expect(svg.getAttribute("aria-label")).toContain("Beneficio neto (% capital inicial)");
+  });
+
+  it("places each level on the row's own min..max axis and keeps original and worst as labelled markers", () => {
+    const [figure] = mount().querySelectorAll(".mc-ladder");
+    const m = metric("net_profit_pct", "percent_of_initial_capital", "lower");
+    const values = [...m.quantiles, m.original, m.worst_observed];
+    const dots = [...figure.querySelectorAll("circle[data-level]")];
+    expect(dots.map((dot) => dot.dataset.level)).toEqual(LEVELS.map(String));
+    dots.forEach((dot, index) => expect(Number(dot.getAttribute("cx")), `level ${LEVELS[index]}`).toBeCloseTo(X(m.quantiles[index], values), 1));
+    const original = figure.querySelector("[data-marker='original']"), worst = figure.querySelector("[data-marker='worst_observed']");
+    expect(original.tagName.toLowerCase()).not.toBe("circle");
+    expect(worst.tagName.toLowerCase()).not.toBe("circle");
+    expect(Number(original.getAttribute("data-x"))).toBeCloseTo(X(12.5, values), 1);
+    expect(Number(worst.getAttribute("data-x"))).toBeCloseTo(16, 1);
+    const labels = [...figure.querySelectorAll("svg text")].map((text) => text.textContent);
+    expect(labels).toContain("Original");
+    expect(labels).toContain("Peor observado");
+  });
+
+  it("prints the persisted values exactly as the table does and lists them in the aria-label", () => {
+    const node = mount();
+    const table = [...node.querySelectorAll(".mc-distribution-table tbody tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
+    const figure = node.querySelector("[data-metric='max_drawdown']");
+    const column = 2;
+    const readout = figure.querySelector(".ladder-readout").textContent;
+    expect(readout).toContain(`Original: ${table[0][column]}`);
+    expect(readout).toContain(`Nivel 50 %: ${table[1][column]}`);
+    expect(readout).toContain(`Nivel 99 %: ${table[10][column]}`);
+    expect(readout).toContain(`Peor observado: ${table[11][column]}`);
+    const label = figure.querySelector("svg").getAttribute("aria-label");
+    expect(label).toContain(`secuencia original ${table[0][column]}`);
+    expect(label).toContain(`peor observado ${table[11][column]}`);
+    LEVELS.forEach((level, index) => expect(label).toContain(`nivel ${level} %: ${table[index + 1][column]}`));
+    expect(table[0][column]).toBe("15,5");
+    expect(table[4][column]).toBe("No disponible");
+  });
+
+  it("shows a missing level as unavailable, never as zero, and keeps the coverage counts", () => {
+    const node = mount();
+    const figure = node.querySelector("[data-metric='max_drawdown']");
+    expect(figure.querySelectorAll("circle[data-level]")).toHaveLength(9);
+    expect(figure.querySelector("circle[data-level='80']")).toBeNull();
+    expect(figure.querySelector("svg").getAttribute("aria-label")).toContain("nivel 80 %: No disponible");
+    expect(figure.querySelector(".ladder-readout").textContent).toContain("Niveles no disponibles: 80 %");
+    expect(figure.querySelector("figcaption").textContent).toContain("Simulaciones definidas / evaluadas: 3 / 4");
+    expect(figure.querySelector("figcaption").textContent).toContain("No disponibles: 1");
+    const none = node.querySelector("[data-metric='return_to_drawdown']");
+    expect(none.querySelector("svg")).toBeNull();
+    expect(none.querySelector(".unavailable").textContent).toContain("No disponible");
+    expect(none.querySelector("figcaption").textContent).toContain("0 / 4 (4 drawdown cero)");
+    expect(none.querySelector("figcaption").textContent).toContain("No disponibles: 4");
+  });
+
+  it("draws no fan, cone or path and keeps the honesty copy verbatim", () => {
+    const node = mount();
+    expect(node.querySelectorAll("svg path, svg polygon, svg polyline, [class*='fan'], [class*='cone'], [data-fan]")).toHaveLength(0);
+    expect(node.querySelectorAll("[style]")).toHaveLength(0);
+    for (const text of ["Percentiles persistidos, no una distribución reconstruida.", "Cada columna se resume por separado; una fila no es una simulación conjunta."]) expect(node.textContent).toContain(text);
+    expect(host(journeyPresentation([{ ...row(), distribution: { status: "not_recorded", value: null } }])).textContent).toContain("Distribución no registrada");
+    expect(node.querySelector(".mc-distribution figure")).not.toBeNull();
+  });
+
+  it("lists the persisted result_json percentiles with an explicit unavailable slot", () => {
+    const node = host(journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: { n_simulations: 10, profit_p10: -5, profit_p90: 30, dd_p95: 12 } } }]));
+    const profit = node.querySelector('.ladder-plot[data-measure="balance"]');
+    expect([...profit.querySelectorAll("[data-quantile]")].map((group) => group.dataset.quantile)).toEqual(["P10", "P90"]);
+    expect(profit.getAttribute("aria-label")).toContain("P50 No disponible");
+    const profitRow = node.querySelector(".percentile-row:not([data-measure])");
+    expect([...profitRow.children].map((cell) => cell.textContent)).toEqual(["P10-5", "P50No disponible", "P9030"]);
+    expect(profitRow.children[1].classList.contains("cell-null")).toBe(true);
+    const dotX = [...profit.querySelectorAll("circle")].map((circle) => Number(circle.getAttribute("cx")));
+    expect(dotX).toEqual([16, 344]);
+  });
+
+  it("gives the risk policy and the cost record the shared table idiom with unchanged labels", () => {
+    const node = mount();
+    const tables = [...node.querySelectorAll(".mc-distribution .mc-facts-table")];
+    expect(tables).toHaveLength(2);
+    for (const table of tables) {
+      expect(table.classList.contains("data-table")).toBe(true);
+      expect(table.closest(".data-table-wrap")).not.toBeNull();
+      expect(table.querySelector("caption")).not.toBeNull();
+      expect([...table.querySelectorAll("thead th")].every((th) => th.getAttribute("scope") === "col")).toBe(true);
+      expect(table.querySelectorAll("tbody th[scope='row']").length).toBe(table.querySelectorAll("tbody tr").length);
+    }
+    expect([...tables[0].querySelectorAll("tbody th")].map((th) => th.textContent)).toEqual(["Drawdown máximo permitido (% capital inicial)", "Percentil de drawdown evaluado", "Beneficio neto P10 mínimo (% capital inicial)", "Límite de ruina", "Pérdida crítica (% capital inicial)", "Frecuencia máxima de ruina (% simulaciones)"]);
+    expect(tables[0].querySelector("tbody tr:nth-child(4) td").textContent).toBe("no");
+    expect([...tables[1].querySelectorAll("tbody th")].map((th) => th.textContent)).toEqual(expect.arrayContaining(["Fuente", "Moneda de la cuenta", "Operaciones cubiertas"]));
+  });
+
+  it("applies the idiom to the distribution table without touching its text", () => {
+    const table = mount().querySelector(".mc-distribution-table");
+    expect(table.classList.contains("data-table")).toBe(true);
+    expect(table.closest(".data-table-wrap")).not.toBeNull();
+    expect(table.querySelector("caption").textContent).toContain("Cada columna se resume por separado; una fila no es una simulación conjunta.");
+    expect(table.querySelector("tbody tr:nth-child(1) td").classList.contains("num")).toBe(true);
+    expect(table.querySelector("tbody tr:nth-child(1) td:nth-child(4)").classList.contains("cell-null")).toBe(true);
+  });
+
+  it("renders hostile metric names, cost sources and currencies as text in every new template", () => {
+    const hostile = "<script>alert(1)</script>";
+    const node = mount(row([metric(hostile, "ratio", "lower")]));
+    expect(node.querySelector("script")).toBeNull();
+    expect(node.querySelector("figure.mc-ladder").getAttribute("data-metric")).toBe(hostile);
+    expect(node.querySelector("figure.mc-ladder figcaption").textContent).toContain(hostile);
+    expect(node.querySelector(".mc-cost-context .mc-facts-table").textContent).toContain(hostile);
+    expect(host(journeyPresentation([row()], { monteCarloCurrency: hostile })).querySelector("script")).toBeNull();
   });
 });

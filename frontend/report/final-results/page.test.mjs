@@ -806,7 +806,7 @@ describe("evidenced position-opening headlines", () => {
       const journey = document.querySelector(".journey");
       expect(journey.textContent).toContain("10");
       expect(journey.textContent).toContain("divisa no documentada");
-      expect(journey.querySelector('.quantile-plot').getAttribute('aria-label')).toContain("divisa no documentada");
+      expect(journey.querySelector('.ladder-plot').getAttribute('aria-label')).toContain("divisa no documentada");
       expect(journey.textContent).not.toMatch(/\bGBP\b|\bEUR\b/);
       expect(document.querySelector("#runview .selected-context").textContent).toContain("GBP");
     },
@@ -1376,6 +1376,117 @@ describe("evidenced position-opening headlines", () => {
     expect([...host.querySelectorAll("output")].every((node) => node.hidden)).toBe(true);
     expect(host.querySelectorAll("svg")).toHaveLength(2);
   }));
+
+  // T3: each KPI card names the unit of its value and the container the value was read from.
+  // The label follows `admittedSummary()`: retained snapshot, documented metrics, or the
+  // scalar archive (persisted scalars / native archive); openings come from `run.opened_operations`.
+  describe("KPI cards: unit and source", () => {
+    const SUMMARY_FIELDS = ["net_profit", "profit_factor", "max_drawdown_percent", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"];
+    const open = (payload, view, check) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail .primary-summary")).not.toBeNull());
+      if (view) document.querySelector(`[data-view='${view}']`).click();
+      return check(document);
+    });
+    const source = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-source`);
+    const unit = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-unit`);
+    const nativePayload = () => {
+      const payload = structuredClone(capturedApiDto());
+      for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
+        const run = mockRecordedRun(role, id, 100);
+        run.snapshot = roleFixture(role, 100);
+        run.snapshot.identity.candidate_id = payload.candidate_id;
+        run.opened_operations = { status: "available", value: 7, role, candidate_id: payload.candidate_id, run_identity: run.snapshot.identity.run_identity, count_basis: "opening_position_lifecycles" };
+        payload[key] = run;
+      }
+      payload.selected_is = payload.selected_model4_is;
+      return payload;
+    };
+
+    it("labels a retained snapshot summary and a published opening count with their own sources", () => open(nativePayload(), null, (document) => {
+      const scope = document.querySelector("#runview .result-view > .primary-summary");
+      for (const field of SUMMARY_FIELDS.filter((name) => scope.querySelector(`[data-summary-field='${name}']`))) {
+        expect(source(scope, field).dataset.source, field).toBe("snapshot");
+        expect(source(scope, field).textContent, field).toBe("Fuente: detalle ampliado retenido");
+      }
+      expect(source(scope, "opened_operation_count").dataset.source).toBe("openings");
+      expect(source(scope, "opened_operation_count").textContent).toBe("Fuente: aperturas registradas de la ejecución");
+      expect(scope.querySelectorAll(".summary-source").length).toBeGreaterThanOrEqual(2);
+    }));
+
+    it("labels persisted scalars, the native archive and documented metrics separately", async () => {
+      const recorded = nativePayload();
+      for (const key of ["exploratory_is", "selected_model4_is", "final_oos"]) { delete recorded[key].snapshot; recorded[key].snapshot = { available: false, identity: null, unavailable_reason: "no_retained_extension_for_the_declared_association" }; }
+      await open(recorded, null, (document) => {
+        const scope = document.querySelector("#runview .result-view > .primary-summary");
+        expect(source(scope, "net_profit").dataset.source).toBe("scalars");
+        expect(source(scope, "net_profit").textContent).toBe("Fuente: resultados registrados de esta ejecución");
+      });
+      const archive = capturedApiDto(), run = mockAuthenticatedArchiveRun();
+      Object.assign(archive, { selected_is: run, selected_model4_is: run, historical_reported_is: { available: false } });
+      await open(archive, "is", (document) => {
+        const scope = document.querySelector("#runview .result-view > .primary-summary");
+        expect(source(scope, "net_profit").dataset.source).toBe("archive");
+        expect(source(scope, "net_profit").textContent).toBe("Fuente: archivo nativo verificado");
+        expect(source(scope, "profit_factor").dataset.source).toBe("archive");
+        // No published opening count: the value is the undocumented state and names no source.
+        expect(source(scope, "opened_operation_count")).toBeNull();
+      });
+      await open(capturedApiDto(), null, (document) => {
+        const scope = document.querySelector("#historical-oos-panel .primary-summary");
+        for (const field of SUMMARY_FIELDS.filter((name) => scope.querySelector(`[data-summary-field='${name}']`))) {
+          expect(source(scope, field).dataset.source, field).toBe("documented");
+          expect(source(scope, field).textContent, field).toBe("Fuente: métricas históricas documentadas");
+        }
+        expect(source(scope, "opened_operation_count")).toBeNull();
+        expect(scope.querySelectorAll(".summary-card")).toHaveLength(8);
+      });
+    });
+
+    it("names the unit of each available value and none for an unavailable one", async () => {
+      const archive = capturedApiDto(), run = mockAuthenticatedArchiveRun();
+      Object.assign(archive, { selected_is: run, selected_model4_is: run, historical_reported_is: { available: false } });
+      await open(archive, "is", (document) => {
+        const scope = document.querySelector("#runview .result-view > .primary-summary");
+        expect(unit(scope, "net_profit").textContent).toBe("Unidad: divisa no documentada");
+        expect(unit(scope, "profit_factor").textContent).toBe("Unidad: ×");
+        // Stagnation is stored without a value: nothing to measure, so no unit either.
+        expect(scope.querySelector("[data-summary-field='max_stagnation_days'] dd span").textContent).toBe("—");
+        expect(unit(scope, "max_stagnation_days")).toBeNull();
+        expect(unit(scope, "opened_operation_count")).toBeNull();
+      });
+      await open(capturedApiDto(), null, (document) => {
+        const scope = document.querySelector("#historical-oos-panel .primary-summary");
+        expect(unit(scope, "max_drawdown_percent").textContent).toBe("Unidad: %");
+        expect(unit(scope, "win_rate_percent").textContent).toBe("Unidad: %");
+        expect(unit(scope, "max_stagnation_days").textContent).toBe("Unidad: días");
+        expect(unit(scope, "return_to_max_drawdown").textContent).toBe("Unidad: ×");
+      });
+      await open(nativePayload(), null, (document) => {
+        expect(unit(document, "opened_operation_count").textContent).toBe("Unidad: operaciones");
+      });
+    });
+
+    it("keeps the label and the unit outside the first span and first small the older pins read", () => open(nativePayload(), null, (document) => {
+      const card = document.querySelector("#runview [data-summary-field='net_profit']");
+      expect(card.querySelector("dd > span").classList.length).toBe(0);
+      expect(card.querySelector("dd > small").classList.contains("summary-source")).toBe(false);
+      expect(card.querySelector("dd > small").classList.contains("summary-unit")).toBe(false);
+      expect(card.querySelector("dt").textContent).toBe("Beneficio neto");
+    }));
+
+    it("renders a hostile currency as text in the unit label", async () => {
+      const hostile = "<script>alert(1)</script>";
+      const archive = capturedApiDto(), run = mockAuthenticatedArchiveRun();
+      run.archive_detail.summary.values.find((item) => item.field === "net_profit").currency = hostile;
+      Object.assign(archive, { selected_is: run, selected_model4_is: run, historical_reported_is: { available: false } });
+      await open(archive, "is", (document) => {
+        expect(document.querySelector("#runview script")).toBeNull();
+        expect(unit(document.querySelector("#runview"), "net_profit").textContent).toBe(`Unidad: ${hostile}`);
+      });
+    });
+  });
 });
 
 describe("final-results visual DOM contracts", () => {

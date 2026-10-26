@@ -97,6 +97,11 @@ export function parameterDisclosure(run) {
   return `<details><summary>Parámetros completos de la ejecución</summary>${content}</details>`;
 }
 function facts(rows) { return `<dl class="compact-facts">${rows.map(([key, value]) => `<div><dt>${e(key)}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>`; }
+// T5. Two-column key/value table in the shared idiom. Labels are the caller's, verbatim.
+function factsTable(rows, caption, headers, numeric = false) {
+  const cls = numeric ? ' class="num"' : "";
+  return `<div class="data-table-wrap" role="region" aria-label="${e(caption)}" tabindex="0"><table class="data-table mc-facts-table"><caption>${e(caption)}</caption><thead><tr><th scope="col">${e(headers[0])}</th><th scope="col"${cls}>${e(headers[1])}</th></tr></thead><tbody>${rows.map(([label, value]) => `<tr><th scope="row">${e(label)}</th><td${cls}>${e(value)}</td></tr>`).join("")}</tbody></table></div>`;
+}
 function array(field) { const value = fieldValue(field); return Array.isArray(value) ? value : []; }
 const net = (point) => point?.net_profit ?? point?.total_net_profit ?? point?.net;
 function pointIndex(row) {
@@ -219,24 +224,46 @@ function walkForward(row, currency) {
   const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => ({ label: `Ventana ${(m.index ?? i) + 1}`, note: windowText(windows.find((w) => w.index === m.index) || windows[i] || m), value: net(m) }));
   return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Fracción rentable", percentage(row.profitable_fold_fraction)], ["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward", currency)}</div>`;
 }
+// T5. A ladder is one row on its own axis: a dot per persisted level, a distinct marker for
+// the original sequence and an end marker for the worst observed value. Position is only a
+// drawing transform (the row's own min..max); every printed value is the persisted one and
+// nothing is interpolated. A level without a value has no dot -- it is listed as unavailable.
+const LADDER_LEFT = 16, LADDER_RIGHT = 344, LADDER_LANE = 11;
+const ladderAnchor = (x) => x < 80 ? "start" : x > 280 ? "end" : "middle";
+function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, keyed = false }) {
+  const drawn = dots.filter((dot) => Number.isFinite(dot.value));
+  const values = [...drawn.map((dot) => dot.value), original, worst].filter(Number.isFinite);
+  if (!values.length) return "";
+  const low = minOf(values), high = maxOf(values);
+  const x = (value) => Number((LADDER_LEFT + (high === low ? 0.5 : (value - low) / (high - low)) * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
+  const trackY = (keyed ? drawn.length : 1) * LADDER_LANE + 16;
+  const height = keyed ? trackY + 10 : trackY + 28;
+  const dotMarks = keyed
+    ? drawn.map((dot, index) => {
+      const laneY = 10 + index * LADDER_LANE, at = x(dot.value);
+      return `<g data-quantile="${e(dot.key)}"><line class="ladder-stem" x1="${at}" x2="${at}" y1="${laneY + 3}" y2="${trackY}"/><text class="ladder-label" x="${at}" y="${laneY}" text-anchor="${ladderAnchor(at)}">${e(dot.key)}</text><circle cx="${at}" cy="${trackY}" r="4"/></g>`;
+    }).join("")
+    : drawn.map((dot) => `<circle data-level="${e(dot.key)}" cx="${x(dot.value)}" cy="${trackY}" r="3.5"/>`).join("");
+  const originalMark = Number.isFinite(original)
+    ? `<rect class="ladder-original" data-marker="original" data-x="${x(original)}" x="${x(original) - 4}" y="${trackY - 4}" width="8" height="8" transform="rotate(45 ${x(original)} ${trackY})"/><text class="ladder-label" x="${x(original)}" y="10" text-anchor="${ladderAnchor(x(original))}">Original</text>` : "";
+  const worstMark = Number.isFinite(worst)
+    ? `<rect class="ladder-worst" data-marker="worst_observed" data-x="${x(worst)}" x="${x(worst) - 1.5}" y="${trackY - 9}" width="3" height="18"/><text class="ladder-label" x="${x(worst)}" y="${trackY + 24}" text-anchor="${ladderAnchor(x(worst))}">Peor observado</text>` : "";
+  return `<svg class="ladder-plot" data-measure="${measure}" viewBox="0 0 360 ${height}" role="img" aria-label="${e(ariaLabel)}"><line class="ladder-range" x1="${x(low)}" x2="${x(high)}" y1="${trackY}" y2="${trackY}"/>${dotMarks}${originalMark}${worstMark}</svg>`;
+}
 function monteCarlo(row, currency) {
   const data = fieldValue(row.result_json) || {};
-  const percentiles = [["P10", data.profit_p10], ["P50", data.profit_p50], ["P90", data.profit_p90]].filter(([, value]) => Number.isFinite(value));
-  const drawdowns = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]].filter(([, value]) => Number.isFinite(value));
+  const profitLevels = [["P10", data.profit_p10], ["P50", data.profit_p50], ["P90", data.profit_p90]];
+  const drawdownLevels = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]];
   const quantilePlot = (entries, label, measure = "balance") => {
-    if (!entries.length) return '<p class="unavailable">Percentiles no disponibles.</p>';
-    const min = minOf(entries.map(([,v]) => v)), max = maxOf(entries.map(([,v]) => v));
-    const x = (value) => 40 + (value - min) / (max - min || 1) * 320;
-    // Markers keep the x of their own measured value. The LABELS get their own
-    // track: an all-zero drawdown is a real result, so coincident or close quantiles
-    // would otherwise print their labels on top of each other. Only the text is
-    // dodged -- every key, value and marker position stays as measured.
-    const labelAnchors = entries.map(([,value]) => x(value));
-    const collides = labelAnchors.some((value, index) => index > 0 && value - labelAnchors[index - 1] < 78);
-    const labelX = (index) => collides ? 40 + (index / Math.max(1, entries.length - 1)) * 320 : labelAnchors[index];
-    return `<svg class="quantile-plot" data-measure="${measure}" viewBox="0 0 400 80" role="img" aria-label="${e(label)}: ${e(entries.map(([key,value]) => `${key} ${money(value, currency)}`).join('; '))}"><line x1="40" x2="360" y1="35" y2="35" class="quantile-range"/>${entries.map(([key,value],i) => `<g data-quantile="${key}"><circle cx="${x(value)}" cy="35" r="5"/><text x="${labelX(i)}" y="${i % 2 ? 70 : 14}" text-anchor="${i === 0 ? 'start' : i === entries.length - 1 ? 'end' : 'middle'}">${key}: ${n(value)}</text></g>`).join("")}</svg>`;
+    const svg = ladderSvg({ measure, ariaLabel: `${label}: ${entries.map(([key, value]) => `${key} ${money(value, currency)}`).join("; ")}`,
+      dots: entries.map(([key, value]) => ({ key, value })), keyed: true });
+    return svg || '<p class="unavailable">Percentiles no disponibles.</p>';
   };
-  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(percentiles, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdowns, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>${monteCarloTradeSummary(row, data, currency)}${monteCarloDistribution(row, data, currency)}`;
+  // A level the payload lacks is an explicit unavailable slot, never a zero.
+  const percentileRow = (entries, measure) => `<div class="percentile-row"${measure ? ` data-measure="${measure}"` : ""}>${entries.some(([, value]) => Number.isFinite(value))
+    ? entries.map(([label, value]) => Number.isFinite(value) ? `<div><span>${label}</span><strong>${n(value)}</strong></div>` : `<div class="cell-null"><span>${label}</span><strong>No disponible</strong></div>`).join("")
+    : '<p class="unavailable">Percentiles no disponibles.</p>'}</div>`;
+  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(profitLevels, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}${percentileRow(profitLevels)}<h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdownLevels, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}${percentileRow(drawdownLevels, "drawdown")}</div></div>${monteCarloTradeSummary(row, data, currency)}${monteCarloDistribution(row, data, currency)}`;
 }
 // T4.2. The stored per-simulation metric distribution, read as the backend projected
 // it (`recorded`, `not_recorded`, `malformed`) and never recomputed. Rows are levels,
@@ -286,7 +313,7 @@ function mcCoverage(metric) {
 function monteCarloPolicy(row) {
   const policy = row.risk_policy;
   const declared = declaredPolicy(row);
-  if (declared) return facts(MC_POLICY_LABELS.map(([key, label]) => [label, key === "ruin_enabled" ? (declared[key] === true ? "sí" : "no") : n(declared[key])]));
+  if (declared) return factsTable(MC_POLICY_LABELS.map(([key, label]) => [label, key === "ruin_enabled" ? (declared[key] === true ? "sí" : "no") : n(declared[key])]), "Política de riesgo congelada", ["Criterio", "Valor"], true);
   if (!policy || policy.status === "not_recorded") return '<p class="muted">Política de riesgo congelada no registrada.</p>';
   if (policy.status === "not_declared") return '<p class="muted">Sin política de riesgo declarada: rige el criterio heredado.</p>';
   return '<p class="unavailable" role="alert">La política de riesgo registrada no cumple su formato.</p>';
@@ -370,7 +397,19 @@ function monteCarloCostContext(data) {
   const limits = Array.isArray(cost.limitations) && cost.limitations.length
     ? `<h5>${e(MC_COST_LABELS.limitations)}</h5><ul class="muted">${cost.limitations.map((code) => `<li>${e(Object.hasOwn(MC_COST_LIMITATIONS, code) ? MC_COST_LIMITATIONS[code] : code)}</li>`).join("")}</ul>`
     : "";
-  return `<div class="mc-cost-context">${facts(mcCostRows(cost))}${limits}</div>`;
+  return `<div class="mc-cost-context">${factsTable(mcCostRows(cost), "Estrés de costos congelado", ["Concepto", "Valor"])}${limits}</div>`;
+}
+// One ladder per stored metric: the levels as dots, the original sequence and the worst
+// observed value as their own markers. Values come from the same formatter as the table.
+function mcLadder(metric, levels, currency, basis) {
+  const head = mcHead(metric, currency, basis);
+  const text = (value) => mcValue(value, metric.unit);
+  const dots = levels.map((level, index) => ({ key: String(level), value: metric.quantiles[index] }));
+  const missing = dots.filter((dot) => !Number.isFinite(dot.value)).map((dot) => `${dot.key} %`);
+  const ariaLabel = `${head}: secuencia original ${text(metric.original)}; ${dots.map((dot) => `nivel ${dot.key} %: ${text(dot.value)}`).join("; ")}; peor observado ${text(metric.worst_observed)}`;
+  const svg = ladderSvg({ measure: /drawdown/.test(metric.name) ? "drawdown" : "balance", ariaLabel, dots, original: metric.original, worst: metric.worst_observed });
+  const readout = [`Original: ${text(metric.original)}`, `Nivel ${levels[0]} %: ${text(metric.quantiles[0])}`, `Nivel ${levels.at(-1)} %: ${text(metric.quantiles[levels.length - 1])}`, `Peor observado: ${text(metric.worst_observed)}`, ...(missing.length ? [`Niveles no disponibles: ${missing.join(", ")}`] : [])];
+  return `<figure class="mc-ladder" data-metric="${e(metric.name)}"><figcaption><strong>${e(head)}</strong><span>Simulaciones definidas / evaluadas: ${e(mcCoverage(metric))} · No disponibles: ${e(metric.unavailable)}</span></figcaption>${svg || '<p class="unavailable">No disponible</p>'}<p class="ladder-readout">${e(readout.join(" · "))}</p></figure>`;
 }
 function monteCarloDistribution(row, data, currency) {
   const projected = row.distribution;
@@ -390,8 +429,9 @@ function monteCarloDistribution(row, data, currency) {
     ...distribution.levels.map((level, index) => [`${level} %`, (m) => mcValue(m.quantiles[index], m.unit)]),
     ["Peor observado", (m) => mcValue(m.worst_observed, m.unit)],
     ["Simulaciones definidas / evaluadas", mcCoverage]];
-  const table = `<div class="comparison-table-region" role="region" aria-label="Distribución simulada de métricas" tabindex="0"><table class="mc-distribution-table"><caption>Cada columna se resume por separado; una fila no es una simulación conjunta. «Peor observado» es el extremo de ${e(n(data.n_simulations))} simulaciones, no una garantía futura.</caption><thead><tr><th scope="col">Nivel</th>${metrics.map((metric) => `<th scope="col" data-metric="${e(metric.name)}">${e(mcHead(metric, currency, basis))}</th>`).join("")}</tr></thead><tbody>${rows.map(([label, cell]) => `<tr><th scope="row">${e(label)}</th>${metrics.map((metric) => `<td data-metric="${e(metric.name)}">${e(cell(metric))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-  return `<details class="mc-distribution" data-distribution="recorded" open><summary>Distribución simulada de métricas · nivel, secuencia original y peor observado</summary><p class="muted">Métricas favorables en la cola inferior y adversas en la superior: al nivel 95 %, el 95 % de las simulaciones fue igual o mejor. <span data-capital-basis="${basis}">${basisText}</span> El estancamiento cuenta posiciones de operación sin nuevo máximo de balance, no días. Los cuantiles usan solo las simulaciones donde la métrica está definida.</p><p class="muted">«Secuencia original»: las mismas definiciones sobre las operaciones del backtest en su orden real, sin estrés de costos ni omisiones.</p>${table}<h4>Política de riesgo congelada</h4>${monteCarloPolicy(row)}<h4>Estrés de costos congelado</h4>${monteCarloCostContext(data)}</details>`;
+  const table = `<div class="comparison-table-region data-table-wrap" role="region" aria-label="Distribución simulada de métricas" tabindex="0"><table class="mc-distribution-table data-table"><caption>Cada columna se resume por separado; una fila no es una simulación conjunta. «Peor observado» es el extremo de ${e(n(data.n_simulations))} simulaciones, no una garantía futura.</caption><thead><tr><th scope="col">Nivel</th>${metrics.map((metric) => `<th scope="col" class="num" data-metric="${e(metric.name)}">${e(mcHead(metric, currency, basis))}</th>`).join("")}</tr></thead><tbody>${rows.map(([label, cell]) => `<tr><th scope="row">${e(label)}</th>${metrics.map((metric) => `<td class="num${cell(metric) === "No disponible" ? " cell-null" : ""}" data-metric="${e(metric.name)}">${e(cell(metric))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const ladders = `<div class="mc-ladders" role="group" aria-label="Distribución simulada de métricas"><p class="ladder-legend muted"><i class="ladder-key ladder-key-level" aria-hidden="true"></i>Nivel de la distribución · <i class="ladder-key ladder-key-original" aria-hidden="true"></i>Secuencia original · <i class="ladder-key ladder-key-worst" aria-hidden="true"></i>Peor observado. La posición usa el rango propio de cada fila y solo es dibujo: los valores impresos son los registrados.</p>${metrics.map((metric) => mcLadder(metric, distribution.levels, currency, basis)).join("")}</div>`;
+  return `<details class="mc-distribution" data-distribution="recorded" open><summary>Distribución simulada de métricas · nivel, secuencia original y peor observado</summary><p class="muted">Métricas favorables en la cola inferior y adversas en la superior: al nivel 95 %, el 95 % de las simulaciones fue igual o mejor. <span data-capital-basis="${basis}">${basisText}</span> El estancamiento cuenta posiciones de operación sin nuevo máximo de balance, no días. Los cuantiles usan solo las simulaciones donde la métrica está definida.</p><p class="muted">«Secuencia original»: las mismas definiciones sobre las operaciones del backtest en su orden real, sin estrés de costos ni omisiones.</p>${ladders}${table}<h4>Política de riesgo congelada</h4>${monteCarloPolicy(row)}<h4>Estrés de costos congelado</h4>${monteCarloCostContext(data)}</details>`;
 }
 // Descriptive summaries already persisted in the Monte Carlo result. Values are read as
 // stored (never recomputed), a missing or non-finite value stays "No disponible", and the

@@ -260,10 +260,6 @@ main.wrap { padding-bottom: 64px; }
 .stage-coverage > section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 6px; }
 .stage-coverage h4 { font-size: 13px; margin: 10px 0 5px; }
 .stage-coverage p { font-size: 12px; color: var(--muted); max-width: 100ch; }
-.quantile-plot { width: 100%; height: auto; overflow: visible; }
-.quantile-range { stroke: var(--axis); stroke-width: 3; }
-.quantile-plot circle { fill: var(--balance); }
-.quantile-plot text { fill: var(--text); font: 11px "Segoe UI", sans-serif; }
 @media (max-width: 760px) { .brand { flex-wrap: wrap; gap: 10px; padding-block: 12px; } .brand .brand-context { display: none; } .header-actions { gap: 12px; } .header-actions > a { display: none; } .optimization-visual { grid-template-columns: 1fr; } .strategy-description { font-size: 22px; } }
 @media (max-width: 420px) { .optimization-heatmap { border-spacing: 2px; } .heatmap-cell { min-width: 35px; padding: 7px 2px; } .heatmap-cell strong { font-size: 11px; } .heatmap-cell small { font-size: 9px; } .selected-parameters .parameter-map { gap: 8px; } .selected-parameters .parameter-map > div { padding: 10px; } }
 
@@ -281,7 +277,6 @@ main.wrap { padding-bottom: 64px; }
 button, input, select { border-color: var(--control-line); }
 button:hover:not(:disabled), input:hover, select:hover { border-color: var(--focus); }
 input::placeholder { color: var(--muted); opacity: 1; }
-.quantile-plot[data-measure="drawdown"] circle { fill: var(--drawdown); }
 .percentile-row[data-measure="drawdown"] > div { border-left-color: var(--drawdown); }
 
 /* Retained role extension detail: one organized block per evidence group.
@@ -681,3 +676,28 @@ table.data-table {
   margin: 10px 0 0; padding: 9px 12px; border-left: 3px solid var(--link); border-radius: 0 4px 4px 0;
   background: var(--surface); color: var(--text); font-size: 12px; overflow-wrap: anywhere;
 }
+/* KPI card meta: unit, value source and soft sign tint, from existing tokens only. */
+.summary-card.tone-positive { background: var(--positive-ground); }
+.summary-card.tone-negative { background: var(--negative-ground); }
+.summary-card .summary-unit { color: var(--muted); font-size: 11px; }
+.summary-card .summary-source { color: var(--muted); font-size: 11px; font-style: italic; }
+/* Monte Carlo ladders (T5): classes only, existing tokens only. */
+.mc-ladders { margin: 14px 0 0; }
+.ladder-legend { font-size: 12px; }
+.ladder-key { display: inline-block; width: 9px; height: 9px; margin-right: 5px; background: var(--balance); border-radius: 50%; }
+.ladder-key-original { background: var(--heading); border-radius: 0; transform: rotate(45deg) scale(.85); }
+.ladder-key-worst { width: 3px; height: 13px; background: var(--text); border-radius: 0; vertical-align: -2px; }
+.mc-ladder { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
+.mc-ladder figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; color: var(--heading); font-size: 13px; }
+.mc-ladder figcaption span { color: var(--muted); font-size: 11px; }
+.mc-ladder .unavailable { margin: 8px 0 0; }
+.ladder-readout { margin: 6px 0 0; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ladder-plot { display: block; width: 100%; max-width: 720px; height: auto; overflow: visible; }
+.ladder-range { stroke: var(--axis); stroke-width: 3; }
+.ladder-stem { stroke: var(--grid); stroke-width: 1; }
+.ladder-plot circle { fill: var(--balance); }
+.ladder-plot[data-measure="drawdown"] circle { fill: var(--drawdown); }
+.ladder-original { fill: var(--heading); stroke: var(--paper); stroke-width: 1; }
+.ladder-worst { fill: var(--text); }
+.ladder-label { fill: var(--text); font: 10px "Segoe UI", sans-serif; }
+.percentile-row .cell-null strong { color: var(--muted); font-size: 13px; }
