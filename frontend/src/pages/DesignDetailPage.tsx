@@ -9,8 +9,9 @@ import "../styles/design-detail.css";
 export function DesignDetailPage() {
   const { designId } = useParams<{ designId: string }>();
   const state = useDesignDossier(designId ?? "");
-  if (state.loading) return <Loading />;
-  if (state.kind !== "ok") return <ErrorMessage result={state} />;
+  // Loading and failure render inside the page root so they share its theme and region.
+  if (state.loading) return <article className="page-stack design-detail"><Loading /></article>;
+  if (state.kind !== "ok") return <article className="page-stack design-detail"><ErrorMessage result={state} /></article>;
   const dossier = state.data;
   return (
     <article className="page-stack design-detail">

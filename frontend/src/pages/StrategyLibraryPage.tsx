@@ -11,8 +11,9 @@ const EMPTY_COMPLETE_COPY = "No strategies or pending registrations are recorded
 
 export function StrategyLibraryPage() {
   const state = useStrategyCatalogue();
-  if (state.loading) return <Loading />;
-  if (state.kind !== "ok") return <ErrorMessage result={state} />;
+  // Loading and failure render inside the page root so they share its theme and region.
+  if (state.loading) return <div className="page-stack strategy-library"><Loading /></div>;
+  if (state.kind !== "ok") return <div className="page-stack strategy-library"><ErrorMessage result={state} /></div>;
 
   // Keep every returned origin and version: this surface makes no selection verdict.
   const { strategies, unavailable_origins: unavailableOrigins, partial } = state.data;

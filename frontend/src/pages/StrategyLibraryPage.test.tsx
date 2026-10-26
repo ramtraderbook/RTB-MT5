@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { StrategyLibraryPage } from "./StrategyLibraryPage";
 import { strategyLibraryResponse } from "../test/fixtures";
-import { mockFetchByPath, mockFetchPending } from "../test/mockFetch";
+import { mockFetch, mockFetchByPath, mockFetchPending } from "../test/mockFetch";
 
 const EXTERNAL_ORIGIN = "0123456789abcdef".repeat(4);
 
@@ -127,5 +127,16 @@ describe("StrategyLibraryPage", () => {
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByRole("heading", { name: "Turtle" })).toBeInTheDocument();
     expect(screen.queryByText("Some strategy catalogues are unavailable. This list may be incomplete.")).not.toBeInTheDocument();
+  });
+
+  it("announces loading and failure inside the themed page root", async () => {
+    mockFetchPending();
+    const { container, unmount } = render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(screen.getByRole("status").closest(".page-stack.strategy-library")).not.toBeNull();
+    unmount();
+    mockFetch(500, { detail: "catalogue unavailable" });
+    const failed = render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect((await screen.findByRole("alert")).closest(".page-stack.strategy-library")).not.toBeNull();
+    expect(container.isConnected || failed.container.isConnected).toBe(true);
   });
 });

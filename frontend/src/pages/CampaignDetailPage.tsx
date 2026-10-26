@@ -29,8 +29,9 @@ export function CampaignDetailPage() {
   const campaignState = useCampaign(campaignId ?? "");
   const comparisonState = useCampaignComparison(campaignId ?? "");
 
-  if (campaignState.loading) return <Loading />;
-  if (campaignState.kind !== "ok") return <ErrorMessage result={campaignState} />;
+  // Loading and failure render inside the page root so they share its theme and region.
+  if (campaignState.loading) return <div className="page-stack campaign-detail"><Loading /></div>;
+  if (campaignState.kind !== "ok") return <div className="page-stack campaign-detail"><ErrorMessage result={campaignState} /></div>;
 
   const campaign = campaignState.data;
   const { spec, limits, ...scalars } = campaign;

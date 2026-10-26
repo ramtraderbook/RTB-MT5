@@ -163,4 +163,14 @@ describe("CampaignDetailPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("binding file is not writable");
   });
+
+  it("announces loading and failure inside the themed campaign root", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    const pending = render(<MemoryRouter initialEntries={["/campaigns/camp-x"]}><Routes><Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} /></Routes></MemoryRouter>);
+    expect(screen.getAllByRole("status")[0].closest(".page-stack.campaign-detail")).not.toBeNull();
+    pending.unmount();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "campaign not found" }), { status: 404, headers: { "Content-Type": "application/json" } })));
+    render(<MemoryRouter initialEntries={["/campaigns/camp-x"]}><Routes><Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByRole("alert"))[0].closest(".page-stack.campaign-detail")).not.toBeNull();
+  });
 });

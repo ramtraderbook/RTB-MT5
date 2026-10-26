@@ -81,4 +81,14 @@ describe("DesignDetailPage", () => {
     expect(link).toHaveAttribute("rel", "noreferrer");
     expect(screen.queryByRole("link", { name: "Unrelated report" })).not.toBeInTheDocument();
   });
+
+  it("announces loading and failure inside the themed design root", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    const pending = render(<MemoryRouter initialEntries={["/designs/design-x"]}><Routes><Route path="/designs/:designId" element={<DesignDetailPage />} /></Routes></MemoryRouter>);
+    expect(screen.getByRole("status").closest(".page-stack.design-detail")).not.toBeNull();
+    pending.unmount();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "design not found" }), { status: 404, headers: { "Content-Type": "application/json" } })));
+    render(<MemoryRouter initialEntries={["/designs/design-x"]}><Routes><Route path="/designs/:designId" element={<DesignDetailPage />} /></Routes></MemoryRouter>);
+    expect((await screen.findByRole("alert")).closest(".page-stack.design-detail")).not.toBeNull();
+  });
 });
