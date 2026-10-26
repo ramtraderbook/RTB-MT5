@@ -124,33 +124,55 @@ def test_doctor_reports_actionable_blockers_without_creating_database(tmp_path: 
     assert not missing_db.exists()
 
 
+@pytest.mark.parametrize(
+    ("payload_screening_opt_in", "screening_flag", "expected_opt_in"),
+    (
+        (False, False, False),
+        (None, False, False),
+        (None, True, True),
+        (False, True, True),
+        (True, False, True),
+        (True, True, True),
+    ),
+    ids=(
+        "payload-false-default",
+        "payload-omitted-default",
+        "payload-omitted-cli-opt-in",
+        "payload-false-cli-opt-in",
+        "payload-true-default",
+        "payload-true-cli-opt-in",
+    ),
+)
 def test_professional_capture_json_reports_the_created_campaign_and_screening_opt_in(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    payload_screening_opt_in: bool | None,
+    screening_flag: bool,
+    expected_opt_in: bool,
 ) -> None:
     """The CLI must hand the already-created campaign to the React operator."""
     declarations = tmp_path / "profile.json"
     declarations.write_text('{"model": 4}', encoding="utf-8")
     campaign = tmp_path / "campaign.json"
-    campaign.write_text(
-        json.dumps(
-            {
-                "campaign_id": "20260821-doctor-handoff",
-                "spec": {},
-                "limits": {},
-                "train_start_utc": "2020-01-01T00:00:00Z",
-                "train_end_utc": "2021-01-01T00:00:00Z",
-                "validation_start_utc": "2021-01-01T00:00:00Z",
-                "validation_end_utc": "2021-06-01T00:00:00Z",
-                "oos_start_utc": "2021-06-01T00:00:00Z",
-                "oos_end_utc": "2022-01-01T00:00:00Z",
-                "symbol": "EURUSD",
-                "period": "H1",
-                "real_tick_admission_policy": "real-ticks-only",
-                "capture_wall_clock_seconds": 3600.5,
-            }
-        ),
-        encoding="utf-8",
-    )
+    campaign_payload = {
+        "campaign_id": "20260821-doctor-handoff",
+        "spec": {},
+        "limits": {},
+        "train_start_utc": "2020-01-01T00:00:00Z",
+        "train_end_utc": "2021-01-01T00:00:00Z",
+        "validation_start_utc": "2021-01-01T00:00:00Z",
+        "validation_end_utc": "2021-06-01T00:00:00Z",
+        "oos_start_utc": "2021-06-01T00:00:00Z",
+        "oos_end_utc": "2022-01-01T00:00:00Z",
+        "symbol": "EURUSD",
+        "period": "H1",
+        "real_tick_admission_policy": "real-ticks-only",
+        "capture_wall_clock_seconds": 3600.5,
+    }
+    if payload_screening_opt_in is not None:
+        campaign_payload["screening_opt_in"] = payload_screening_opt_in
+    campaign.write_text(json.dumps(campaign_payload), encoding="utf-8")
     connection = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr(doctor_main.db, "connect", lambda _path: connection)
     monkeypatch.setattr(
@@ -195,14 +217,14 @@ def test_professional_capture_json_reports_the_created_campaign_and_screening_op
             str(campaign),
             "--terminal-id",
             "research_01",
-            "--screening",
             "--json",
-        ],
+        ]
+        + (["--screening"] if screening_flag else []),
     )
 
     assert doctor_main.main() == 0
     assert captured_requests[0].capture_wall_clock_seconds == 3600.5
-    assert captured_requests[0].screening_opt_in is True
+    assert captured_requests[0].screening_opt_in is expected_opt_in
 
     assert json.loads(capsys.readouterr().out) == {
         "blockers": [],
@@ -221,6 +243,41 @@ def test_professional_capture_json_reports_the_created_campaign_and_screening_op
         ],
         "ready": True,
     }
+
+
+def test_doctor_malformed_professional_capture_does_not_open_database_or_capture_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    declarations = tmp_path / "profile.json"
+    declarations.write_text('{"model": 4}', encoding="utf-8")
+    campaign = tmp_path / "campaign.json"
+    campaign.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(
+        doctor_main.db,
+        "connect",
+        lambda _path: pytest.fail("malformed input must not open the database"),
+    )
+    monkeypatch.setattr(
+        doctor_main,
+        "capture_professional_campaign",
+        lambda *_args, **_kwargs: pytest.fail("malformed input must not capture a profile"),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rtb.doctor",
+            "--capture",
+            str(declarations),
+            "--capture-professional",
+            str(campaign),
+            "--terminal-id",
+            "research_01",
+        ],
+    )
+
+    with pytest.raises(json.JSONDecodeError):
+        doctor_main.main()
 
 
 @pytest.mark.parametrize(

@@ -55,7 +55,9 @@ def main() -> int:
         if not args.capture or not args.terminal_id:
             parser.error("--capture-professional requires --capture and --terminal-id")
         campaign_payload = json.loads(args.capture_professional.read_text(encoding="utf-8"))
-        request = ProfessionalCampaignRequest(**campaign_payload, screening_opt_in=args.screening)
+        if args.screening:
+            campaign_payload["screening_opt_in"] = True
+        request = ProfessionalCampaignRequest(**campaign_payload)
         declarations = json.loads(args.capture.read_text(encoding="utf-8"))
         terminal = load_registry(args.registry).get(args.terminal_id)
         resolve_pipeline_jobs_root(args.pipeline)
