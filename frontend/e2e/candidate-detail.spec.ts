@@ -86,3 +86,45 @@ for (const width of [320, 390, 768, 1440]) {
     await page.screenshot({ path: test.info().outputPath(`candidate-${width}.png`), fullPage: true });
   });
 }
+
+const monteCarloStage = { key: "monte_carlo", status: "passed", label: "Monte Carlo", reason: "Persisted", occurred_at_utc: "2026-08-27T03:00:00Z", source: "persisted_gate_result", metrics: [
+  metric("Simulation summary · dd p50", 10, "monte_carlo_results.result_json.dd_p50"),
+  metric("Simulation summary · dd p90", 30, "monte_carlo_results.result_json.dd_p90"),
+  metric("Observed maximum drawdown", 25, "monte_carlo_results.real_max_drawdown"),
+], thresholds: [] };
+const fanArtifact = {
+  schema_version: 1, step_axis: [0, 1, 2], unit: "account_currency_balance", observed: [1000, 1010, 1005],
+  percentiles: { p05: [1000, 980, 970], p10: [1000, 985, 975], p25: [1000, 995, 990], p50: [1000, 1005, 1000], p75: [1000, 1015, 1010], p90: [1000, 1020, 1020], p95: [1000, 1025, 1030] },
+  representative_paths: Array.from({ length: 20 }, (_, rank) => ({ rank, simulation_index: rank, values: [1000, 980, 980] })),
+  provenance: { seed: 17, config: { dropout_rate: 0.1 }, input_sha256: "a".repeat(64), engine_version: "v1", numpy_version: "2.0" },
+};
+
+test("the fan chart legend and its lines resolve to the same themed colors", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const methods: string[] = [];
+  await mockApi(page, methods);
+  // Registered after mockApi, so these two routes take precedence for the same URLs.
+  await page.route(`**/api/candidates/${candidateId}/dossier`, (route) => route.fulfill({ json: { ...dossier, timeline: [...dossier.timeline, monteCarloStage] } }));
+  await page.route(`**/api/candidates/${candidateId}/monte-carlo-visualization`, (route) => route.fulfill({ json: { status: "available", artifact: fanArtifact, reason: null } }));
+  await page.goto(`/candidates/${candidateId}`);
+  const legend = page.locator(".monte-carlo-legend");
+  await expect(legend).toBeVisible();
+  const colors = await page.evaluate(() => {
+    const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+    return {
+      medianLine: style(".monte-carlo-median").stroke, medianSwatch: style(".monte-carlo-legend-median").borderBottomColor,
+      observedLine: style(".monte-carlo-observed").stroke, observedSwatch: style(".monte-carlo-legend-observed").borderBottomColor,
+      drawdownObserved: style(".monte-carlo-drawdown-observed").stroke, drawdownProjection: style(".monte-carlo-drawdown-projection").stroke,
+    };
+  });
+  expect(colors.medianSwatch).toBe(colors.medianLine);
+  expect(colors.observedSwatch).toBe(colors.observedLine);
+  expect(colors.drawdownObserved).toBe(colors.observedLine);
+  expect(colors.drawdownProjection).toBe(colors.medianLine);
+  expect(colors.medianLine).not.toBe(colors.observedLine);
+  expect((await new AxeBuilder({ page }).include("main").analyze()).violations).toEqual([]);
+  expect(methods.every((method) => method === "GET")).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("candidate-fan-chart-1440.png"), fullPage: true });
+  await page.locator(".monte-carlo-fan-chart").screenshot({ path: test.info().outputPath("fan-chart-figure.png") });
+  await page.locator(".monte-carlo-drawdown-scroll").screenshot({ path: test.info().outputPath("drawdown-chart-figure.png") });
+});
