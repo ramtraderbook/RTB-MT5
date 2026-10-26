@@ -615,6 +615,7 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .chart-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
 .chart-pane-titles { display: grid; gap: 2px; min-width: 0; flex: 1 1 320px; }
 .chart-pane-title { margin: 0; color: var(--heading); font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif; letter-spacing: .02em; }
+.chart-axis-note { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .chart-stack .drawdown-label { font-size: 12px; color: var(--heading); }
 .chart-reset { min-height: 44px; padding: 6px 12px; font-size: 12px; white-space: nowrap; }
 .chart-frame { position: relative; width: 100%; min-width: 0; height: var(--chart-height, auto); overflow: hidden; border: 1px solid var(--grid); border-radius: 5px; background: var(--paper); touch-action: pan-y; }

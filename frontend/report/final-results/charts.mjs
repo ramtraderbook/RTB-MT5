@@ -205,6 +205,7 @@ const HEIGHTS = { regular: { balance: 320, drawdown: 150 }, compact: { balance: 
 const COMPACT_BELOW = 480;
 // Time axis (28) + pane separator (1) + the frame's own 1 px borders (2), measured in Chromium.
 const FRAME_CHROME = 31;
+const AXIS_NOTE = "Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.";
 
 // Only plain hex literals feed the canvas: a token that is a color-mix() or var() chain
 // is left out so the library keeps its own default instead of failing to parse it.
@@ -225,7 +226,6 @@ function withAlpha(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
-const isoOf = (value) => typeof value === "number" ? new Date(value * 1000).toISOString() : String(value);
 
 function themeOptions(colors, fontFamily, LineStyle) {
   const line = compact({ color: colors.grid });
@@ -265,8 +265,8 @@ const rangeIncluding = (values) => (original) => {
 // and zoom. It takes its color from the same token as the marker and is re-colored on a
 // theme change.
 class BoundaryLine {
-  constructor(seconds, color) {
-    this.seconds = seconds; this.color = color; this.chart = null; this.request = null;
+  constructor(position, color) {
+    this.position = position; this.color = color; this.chart = null; this.request = null;
     this.views = [{ renderer: () => ({ draw: (target) => this.draw(target) }) }];
   }
   attached({ chart, requestUpdate }) { this.chart = chart; this.request = requestUpdate; }
@@ -276,7 +276,7 @@ class BoundaryLine {
   setColor(color) { this.color = color; this.request?.(); }
   draw(target) {
     if (!this.chart || !this.color) return;
-    const x = this.chart.timeScale().timeToCoordinate(this.seconds);
+    const x = this.chart.timeScale().timeToCoordinate(this.position);
     if (x === null || x === undefined) return;
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
       context.save();
@@ -294,28 +294,33 @@ function element(name, className, attributes = {}) {
   return node;
 }
 
+// The horizontal coordinate is the sample's ORDINAL, never its calendar time: each sample
+// owns one position, so no sample is collapsed or dropped and an IS to OOS gap is not
+// stretched or hidden. The ordering is explicit and total: timestamp, then phase (IS
+// before OOS), then the sample's own order in its run, so overlapping windows and repeated
+// timestamps never collide. Samples whose timestamp cannot be parsed have no place in a
+// chronological order and stay out of the drawing (as before).
 function buildSegments(runs, combined, phase, timeValue) {
-  return runs.map((run, index) => {
-    const segment = { run, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run), entries: [], byTime: new Map() };
-    segment.entries = segment.samples.map((point) => ({ segment, point, ms: timeValue(point) }))
-      .filter((entry) => Number.isFinite(entry.ms))
-      .sort((a, b) => a.ms - b.ms)
-      .map((entry) => ({ ...entry, seconds: Math.floor(entry.ms / 1000) }));
-    // The canvas needs one point per second; the last sample of a repeated second is the
-    // one plotted, while every sample stays reachable from the keyboard and the readout.
-    segment.entries.forEach((entry) => segment.byTime.set(entry.seconds, entry));
-    segment.plotted = [...segment.byTime.values()];
+  const segments = runs.map((run, index) => {
+    const segment = { run, index, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run), entries: [] };
+    segment.entries = segment.samples.map((point, order) => ({ segment, point, order, ms: timeValue(point) }))
+      .filter((entry) => Number.isFinite(entry.ms));
     return segment;
   });
+  const ordered = segments.flatMap((segment) => segment.entries)
+    .sort((a, b) => a.ms - b.ms || a.segment.index - b.segment.index || a.order - b.order);
+  ordered.forEach((entry, index) => { entry.ordinal = index + 1; });
+  segments.forEach((segment) => segment.entries.sort((a, b) => a.ordinal - b.ordinal));
+  return { segments, ordered, byOrdinal: new Map(ordered.map((entry) => [entry.ordinal, entry])) };
 }
-const seriesData = (segment, field) => segment.plotted.map((entry) => Number.isFinite(entry.point[field]) ? { time: entry.seconds, value: entry.point[field] } : { time: entry.seconds });
+const seriesData = (segment, field) => segment.entries.map((entry) => Number.isFinite(entry.point[field]) ? { time: entry.ordinal, value: entry.point[field] } : { time: entry.ordinal });
 
 function renderLightweight(container, runs, { combined = false, phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
   if (!container) return null;
   container._chartDispose?.();
   container._chartObserver?.disconnect();
   const timeValue = (sample) => time(sample, reportedCalendar);
-  const segments = buildSegments(runs, combined, phase, timeValue);
+  const { segments, ordered, byOrdinal } = buildSegments(runs, combined, phase, timeValue);
   if (segments.some((segment) => !segment.samples.length)) {
     unavailable(container, combined ? "La comparación requiere ambas series persistidas; no se fabrica una curva combinada." : runs[0]?.balance?.unavailable_reason); return null;
   }
@@ -323,7 +328,6 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   const baselineLabel = baselineLabelFor(runs);
   const doc = container.ownerDocument;
   const total = segments.reduce((sum, segment) => sum + segment.samples.length, 0);
-  const ordered = segments.flatMap((segment) => segment.entries).sort((a, b) => a.ms - b.ms);
 
   container.replaceChildren(); container.classList.add("chart-stack");
   const heading = element("div", "chart-heading");
@@ -332,13 +336,16 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   balanceTitle.textContent = `Balance realizado · ${currencyLabel} · línea fina continua: ${baselineLabel}${combined ? " · barra vertical: inicio OOS" : ""}`;
   const drawdownTitle = element("p", "chart-pane-title drawdown-label");
   drawdownTitle.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`;
-  titles.append(balanceTitle, drawdownTitle);
+  // Plain text: the library spaces points by position, so the axis must say so.
+  const axisNote = element("p", "chart-axis-note");
+  axisNote.textContent = AXIS_NOTE;
+  titles.append(balanceTitle, drawdownTitle, axisNote);
   const reset = element("button", "chart-reset", { type: "button" });
   reset.textContent = "Restablecer zoom";
   heading.append(titles, reset);
   const frame = element("div", "chart-frame", {
     role: "img", tabindex: 0, "data-phase": segments.map((segment) => segment.phase).join(" "),
-    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; ${total} muestras`,
+    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra, no proporcional al tiempo calendario; ${total} muestras`,
   });
   const tip = element("div", "chart-floating-tip", { "aria-hidden": "true" }); tip.hidden = true;
   const output = element("output", "chart-tooltip chart-readout", { "aria-live": "polite" }); output.hidden = true;
@@ -357,6 +364,9 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   container.append(heading, frame, output, attribution, summary);
 
   const state = { chart: null, series: [], lines: [], markers: null, markerTime: null, boundaries: [], observer: null };
+  // The chart's "time" is the ordinal; both labels map it back to that sample's real timestamp.
+  const tickLabel = (value) => { const entry = byOrdinal.get(value); return entry ? dateFormatter(entry.point.time_utc) : ""; };
+  const crosshairLabel = (value) => { const entry = byOrdinal.get(value); return entry ? `${dateFormatter(entry.point.time_utc)} · ${entry.point.time_utc} ${clockLabel}` : ""; };
   const colorsNow = () => readColors(doc);
   const markerColor = (colors) => colors.heading ?? colors.text ?? colors.axis;
   const markerList = (colors) => markerColor(colors) && state.markerTime !== null
@@ -373,8 +383,8 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
       // The library's logo injects a <style> element that the page's style-src policy
       // blocks, so attribution is a plain link under the chart instead (see below).
       layout: { ...theme.layout, attributionLogo: false },
-      timeScale: { ...theme.timeScale, timeVisible: false, secondsVisible: false, fixLeftEdge: true, fixRightEdge: true, rightOffset: 0, tickMarkMaxCharacterLength: 11, tickMarkFormatter: (value) => dateFormatter(isoOf(value)) },
-      localization: { locale: "es-ES", priceFormatter: (value) => formatSpanishNumber(value), timeFormatter: (value) => dateFormatter(isoOf(value)) },
+      timeScale: { ...theme.timeScale, timeVisible: false, secondsVisible: false, fixLeftEdge: true, fixRightEdge: true, rightOffset: 0, tickMarkMaxCharacterLength: 11, tickMarkFormatter: (value) => tickLabel(value) },
+      localization: { locale: "es-ES", priceFormatter: (value) => formatSpanishNumber(value), timeFormatter: (value) => crosshairLabel(value) },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       kineticScroll: { mouse: false, touch: false },
@@ -406,7 +416,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
     chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.04, bottom: 0.08 } });
     if (combined) {
       const oosEntries = state.series.filter((entry) => entry.segment === segments[1]);
-      state.markerTime = segments[1].plotted[0].seconds;
+      state.markerTime = segments[1].entries[0].ordinal;
       const balanceEntry = oosEntries.find((entry) => entry.role === "balance");
       if (factory.createSeriesMarkers) state.markers = factory.createSeriesMarkers(balanceEntry.series, markerList(colors));
       oosEntries.forEach((entry) => {
@@ -455,16 +465,15 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   }
 
   // Inspection: one selection model for the crosshair, the click and the keyboard.
-  let selected = null;
   let position = -1;
   let lastPointerType = "mouse";
   let pristine = true;
-  const hide = () => { selected = null; output.hidden = true; tip.hidden = true; };
+  const hide = () => { output.hidden = true; tip.hidden = true; };
   const placeTip = (point, entry) => {
     let x = point?.x; let y = point?.y;
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       const own = state.series.find((candidate) => candidate.segment === entry.segment && candidate.role === "balance");
-      x = chart?.timeScale().timeToCoordinate(entry.seconds); y = own?.series.priceToCoordinate?.(entry.point.balance);
+      x = chart?.timeScale().timeToCoordinate(entry.ordinal); y = own?.series.priceToCoordinate?.(entry.point.balance);
     }
     const width = frame.clientWidth || container.clientWidth || DEFAULT_WIDTH;
     tip.style.setProperty("--tip-x", `${clampTooltip((Number.isFinite(x) ? x : 0) + 14, Math.min(220, width), width)}px`);
@@ -472,7 +481,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   };
   const update = (entry, point = null) => {
     if (!entry) { hide(); return; }
-    selected = entry; position = ordered.indexOf(entry);
+    position = ordered.indexOf(entry);
     const { point: sample, segment } = entry;
     output.dataset.sampleTime = sample.time_utc;
     output.textContent = `${segment.label} · ${dateFormatter(sample.time_utc)} · ${sample.time_utc} ${clockLabel} · Balance realizado: ${measure(sample.balance, currencyLabel)} · Drawdown monetario: ${measure(sample.drawdown, currencyLabel)}`;
@@ -482,16 +491,9 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
     }));
     tip.hidden = !chart; if (chart) placeTip(point, entry);
   };
-  const pick = (seconds, cycle) => {
-    const candidates = segments.map((segment) => segment.byTime.get(seconds)).filter(Boolean);
-    if (!candidates.length) return null;
-    return cycle
-      ? candidates.find((entry) => entry.segment !== selected?.segment) ?? candidates[0]
-      : candidates.find((entry) => entry.segment === selected?.segment) ?? candidates[0];
-  };
   const moveCrosshairTo = (entry) => {
     const own = state.series.find((candidate) => candidate.segment === entry.segment && candidate.role === "balance");
-    if (chart && own && Number.isFinite(entry.point.balance)) chart.setCrosshairPosition(entry.point.balance, entry.seconds, own.series);
+    if (chart && own && Number.isFinite(entry.point.balance)) chart.setCrosshairPosition(entry.point.balance, entry.ordinal, own.series);
   };
   if (chart) {
     chart.subscribeCrosshairMove((param) => {
@@ -500,10 +502,11 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
         if (lastPointerType !== "touch") hide();
         return;
       }
-      update(pick(param.time, false), param.point);
+      update(byOrdinal.get(param.time) ?? null, param.point);
     });
     chart.subscribeClick((param) => {
-      if (typeof param.time === "number") update(pick(param.time, true), param.point);
+      const entry = typeof param.time === "number" ? byOrdinal.get(param.time) : null;
+      if (entry) update(entry, param.point);
     });
     // The first layout pass settles the real width; until the reader zooms or pans, keep fitting.
     chart.timeScale().subscribeSizeChange(() => { applyHeights(); if (pristine) chart.timeScale().fitContent(); });

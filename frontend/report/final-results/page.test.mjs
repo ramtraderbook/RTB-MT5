@@ -1253,7 +1253,7 @@ describe("evidenced position-opening headlines", () => {
     renderRunChart(host, run, { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido", dateFormatter: reportedCalendarDate, reportedCalendar: true });
     host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(host.querySelector("output").textContent).toContain("2026-08-04 00:00:00");
-    expect(fake.charts[0].options.timeScale.tickMarkFormatter(Date.UTC(2026, 7, 4) / 1000)).toBe("04/08/2026");
+    expect(fake.charts[0].options.timeScale.tickMarkFormatter(2)).toBe("04/08/2026");
     expect(host.querySelector("output").textContent).not.toContain("UTC");
   }));
 
@@ -1273,7 +1273,7 @@ describe("evidenced position-opening headlines", () => {
     const [chart] = fake.charts;
     expect(host.querySelector("output").hidden).toBe(true);
     frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 110, time: Date.UTC(2024, 0, 5) / 1000 });
+    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 110, time: 3 });
     expect(host.querySelector("output").textContent).toMatch(/Drawdown monetario: -10 divisa no documentada/);
     frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
@@ -1291,9 +1291,9 @@ describe("evidenced position-opening headlines", () => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun());
     const [chart] = fake.charts;
-    chart.moveCrosshair(Date.UTC(2024, 0, 1) / 1000);
+    chart.moveCrosshair(1);
     expect(host.querySelector("output").textContent).toContain("01/01/2024");
-    chart.moveCrosshair(Date.UTC(2024, 0, 5) / 1000);
+    chart.moveCrosshair(3);
     expect(host.querySelector("output").textContent).toContain("05/01/2024");
     expect(host.querySelectorAll("output")).toHaveLength(1);
   }));
@@ -1304,7 +1304,7 @@ describe("evidenced position-opening headlines", () => {
     renderCombinedChart(host, chartRun("IS revalidado M4"), oos);
     const [chart] = fake.charts;
     expect(chart.series.filter((series) => series.paneIndex === 0)).toHaveLength(2);
-    expect(fake.markers[0].list).toEqual([expect.objectContaining({ text: "Inicio OOS", time: Date.UTC(2024, 1, 1) / 1000 })]);
+    expect(fake.markers[0].list).toEqual([expect.objectContaining({ text: "Inicio OOS", time: 4 })]);
     expect(host.querySelector("output").hidden).toBe(true);
     host.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     expect(host.querySelector("output").textContent).toMatch(/IS revalidado/);
@@ -1319,10 +1319,10 @@ describe("evidenced position-opening headlines", () => {
     ] } };
     renderRunChart(host, irregular);
     const [chart] = fake.charts;
-    chart.moveCrosshair(Date.UTC(2024, 0, 2) / 1000);
+    chart.moveCrosshair(2);
     expect(host.querySelector("output").dataset.sampleTime).toBe("2024-01-02T00:00:00");
     expect(host.querySelector("output").textContent).toContain("130 divisa no documentada");
-    chart.moveCrosshair(Date.UTC(2024, 0, 6) / 1000);
+    chart.moveCrosshair(9);
     expect(host.querySelector("output").hidden).toBe(true);
 
     const final = { label: "OOS final", balance: { available: true, samples: [
@@ -1330,7 +1330,7 @@ describe("evidenced position-opening headlines", () => {
       { time_utc: "2024-01-31T00:00:00", balance: 220, drawdown: 0 },
     ] } };
     renderCombinedChart(host, irregular, final);
-    fake.charts.at(-1).moveCrosshair(Date.UTC(2024, 0, 16) / 1000);
+    fake.charts.at(-1).moveCrosshair(99);
     expect(host.querySelector("output").hidden).toBe(true);
   }));
 
@@ -1345,14 +1345,14 @@ describe("evidenced position-opening headlines", () => {
       frame.dispatchEvent(event);
     };
     pointerdown("touch");
-    chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
+    chart.moveCrosshair(2);
     expect(host.querySelector("output").dataset.sampleTime).toBe("2024-01-03T00:00:00Z");
     chart.moveCrosshair(undefined);
     expect(host.querySelector("output").hidden).toBe(false);
     frame.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
     pointerdown("mouse");
-    chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
+    chart.moveCrosshair(2);
     expect(host.querySelector("output").hidden).toBe(false);
     chart.moveCrosshair(undefined);
     expect(host.querySelector("output").hidden).toBe(true);

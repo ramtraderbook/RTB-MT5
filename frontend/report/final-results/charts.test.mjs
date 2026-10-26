@@ -51,7 +51,6 @@ function withFakeAsync(run) {
 beforeEach(() => configureCharts(null));
 afterEach(() => { configureCharts(null); vi.unstubAllEnvs(); });
 
-const sec = (iso) => Date.parse(iso) / 1000;
 
 const sampleRun = (label, offset = 0) => ({
   label,
@@ -73,8 +72,8 @@ describe("run chart composition through the injected factory", () => {
     expect(chart.options.autoSize).toBe(true);
     expect(chart.series.map((series) => [series.type, series.paneIndex])).toEqual([[fake.AreaSeries, 0], [fake.AreaSeries, 1]]);
     const [balance, drawdown] = chart.series;
-    expect(balance.data).toEqual([{ time: sec("2024-01-01T00:00:00Z"), value: 100 }, { time: sec("2024-01-02T00:00:00Z"), value: 92 }]);
-    expect(drawdown.data).toEqual([{ time: sec("2024-01-01T00:00:00Z"), value: 0 }, { time: sec("2024-01-02T00:00:00Z"), value: -8 }]);
+    expect(balance.data).toEqual([{ time: 1, value: 100 }, { time: 2, value: 92 }]);
+    expect(drawdown.data).toEqual([{ time: 1, value: 0 }, { time: 2, value: -8 }]);
     expect(drawdown.options.invertFilledArea).toBe(true);
     expect(chart.fitCalls).toBe(1);
     expect(chart.paneList.map((pane) => pane.stretch)).toEqual([320, 150]);
@@ -187,21 +186,67 @@ describe("run chart composition through the injected factory", () => {
     renderRunChart(host, sampleRun("IS"));
     const { localization, timeScale } = fake.charts[0].options;
     expect(localization.priceFormatter(1234.5)).toBe("1234,5");
-    expect(localization.timeFormatter(sec("2024-01-02T00:00:00Z"))).toBe("02/01/2024");
-    expect(timeScale.tickMarkFormatter(sec("2024-01-02T00:00:00Z"))).toBe("02/01/2024");
+    expect(localization.timeFormatter(2)).toBe("02/01/2024 · 2024-01-02T00:00:00Z reloj no documentado");
+    expect(timeScale.tickMarkFormatter(2)).toBe("02/01/2024");
+    expect(timeScale.tickMarkFormatter(99)).toBe("");
   }));
 
-  it("keeps the last sample of a repeated second on the canvas while keyboard navigation still visits both", () => withFake((document, window, fake) => {
+  it("maps every ordinal back to its own sample through the injected date formatter and the preserved clock", () => withFake((document, window, fake) => {
+    const host = document.getElementById("host");
+    const seen = [];
+    const dateFormatter = (value) => { seen.push(value); return `fecha(${value.slice(0, 10)})`; };
+    renderRunChart(host, sampleRun("IS"), { dateFormatter, clockLabel: "UTC" });
+    const { localization, timeScale } = fake.charts[0].options;
+    seen.length = 0; // The summary text also formats dates; only the axis callbacks are under test.
+    expect(timeScale.tickMarkFormatter(1)).toBe("fecha(2024-01-01)");
+    expect(localization.timeFormatter(2)).toBe("fecha(2024-01-02) · 2024-01-02T00:00:00Z UTC");
+    expect(seen).toEqual(["2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"]);
+  }));
+
+  it("draws two samples of the same second at distinct ordinals and reaches both by keyboard with their exact timestamps", () => withFake((document, window, fake) => {
     const host = document.getElementById("host");
     const run = sampleRun("IS");
-    run.balance.samples.splice(1, 0, { time_utc: "2024-01-01T00:00:00Z", balance: 97, drawdown: -3 });
+    run.balance.samples = [
+      { time_utc: "2024-01-01T00:00:00Z", balance: 100, drawdown: 0 },
+      { time_utc: "2024-01-01T00:00:00Z", balance: 97, drawdown: -30 },
+      { time_utc: "2024-01-02T00:00:00Z", balance: 92, drawdown: -8 },
+    ];
     renderRunChart(host, run);
-    expect(fake.charts[0].series[0].data.map((point) => point.value)).toEqual([97, 92]);
+    const [balance, drawdown] = fake.charts[0].series;
+    expect(balance.data).toEqual([{ time: 1, value: 100 }, { time: 2, value: 97 }, { time: 3, value: 92 }]);
+    expect(drawdown.data).toEqual([{ time: 1, value: 0 }, { time: 2, value: -30 }, { time: 3, value: -8 }]);
     const frame = frameOf(host);
+    const output = host.querySelector("output");
     key(window, frame, "Home");
-    expect(host.querySelector("output").textContent).toContain("Balance realizado: 100 ");
+    expect(output.textContent).toContain("Balance realizado: 100 ");
+    expect(output.dataset.sampleTime).toBe("2024-01-01T00:00:00Z");
     key(window, frame, "ArrowRight");
-    expect(host.querySelector("output").textContent).toContain("Balance realizado: 97 ");
+    expect(output.textContent).toContain("Balance realizado: 97 ");
+    expect(output.textContent).toContain("Drawdown monetario: -30 ");
+    expect(output.dataset.sampleTime).toBe("2024-01-01T00:00:00Z");
+    expect(fake.charts[0].crosshairCalls.at(-1)).toMatchObject({ price: 97, time: 2 });
+    key(window, frame, "ArrowRight");
+    expect(output.textContent).toContain("Balance realizado: 92 ");
+    fake.charts[0].moveCrosshair(2);
+    expect(output.textContent).toContain("Balance realizado: 97 ");
+  }));
+
+  it("states in a visible caption and in the label that the horizontal axis is one position per sample", () => withFake((document) => {
+    const host = document.getElementById("host");
+    const caption = "Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.";
+    renderRunChart(host, sampleRun("IS"));
+    const note = host.querySelector(".chart-heading .chart-axis-note");
+    expect(note.textContent).toBe(caption);
+    expect(note.hidden).toBe(false);
+    expect(note.getAttribute("style")).toBeNull();
+    const titles = host.querySelector(".chart-pane-titles");
+    expect([...titles.children].map((node) => node.className)).toEqual(["chart-pane-title", "chart-pane-title drawdown-label", "chart-axis-note"]);
+    const label = frameOf(host).getAttribute("aria-label");
+    expect(label).toContain("eje horizontal: una posición por muestra, no proporcional al tiempo calendario");
+    expect(label).toContain("2 muestras");
+    renderCombinedChart(host, sampleRun("IS"), sampleRun("OOS", 3));
+    expect(host.querySelector(".chart-axis-note").textContent).toBe(caption);
+    expect(frameOf(host).getAttribute("aria-label")).toContain("eje horizontal: una posición por muestra");
   }));
 
   it("emits whitespace, not zeros, for a sample without a measured value", () => withFake((document, window, fake) => {
@@ -209,7 +254,7 @@ describe("run chart composition through the injected factory", () => {
     const run = sampleRun("IS");
     run.balance.samples[1].drawdown = null;
     renderRunChart(host, run);
-    expect(fake.charts[0].series[1].data[1]).toEqual({ time: sec("2024-01-02T00:00:00Z") });
+    expect(fake.charts[0].series[1].data[1]).toEqual({ time: 2 });
   }));
 
   it("is independent of the host timezone for the reported-calendar surrogate", () => {
@@ -222,8 +267,8 @@ describe("run chart composition through the injected factory", () => {
           { time_utc: "2024-01-01 00:00:02", balance: 102, drawdown: -2 },
         ] } };
         renderRunChart(host, run, { reportedCalendar: true, currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido", dateFormatter: (value) => value.slice(0, 10) });
-        expect(fake.charts[0].series[0].data.map((point) => point.time)).toEqual([Date.UTC(2024, 0, 1) / 1000, Date.UTC(2024, 0, 1) / 1000 + 2]);
-        fake.charts[0].moveCrosshair(Date.UTC(2024, 0, 1) / 1000 + 2);
+        expect(fake.charts[0].series[0].data.map((point) => point.time)).toEqual([1, 2]);
+        fake.charts[0].moveCrosshair(2);
         const output = host.querySelector("output");
         expect(output.dataset.sampleTime).toBe("2024-01-01 00:00:02");
         expect(output.textContent).toContain("2024-01-01");
@@ -329,38 +374,71 @@ describe("combined chart composition", () => {
     expect(oosDrawdown.options.lineStyle).toBe(fake.LineStyle.Dashed);
     expect(isBalance.priceLines[0].options.price).toBe(100);
     expect(oosBalance.priceLines[0].options.price).toBe(200);
-    expect(oosBalance.data[0].time).toBe(sec("2024-01-04T00:00:00Z"));
+    expect(isBalance.data.map((point) => point.time)).toEqual([1, 2]);
+    expect(oosBalance.data.map((point) => point.time)).toEqual([3, 4]);
   }));
 
   it("labels the OOS start with a marker on its first sample and a vertical reference primitive", () => withFake((document, window, fake) => {
     combined(document.getElementById("host"));
     const [isBalance, oosBalance] = fake.charts[0].series;
     expect(isBalance.markers).toBeNull();
-    expect(oosBalance.markers).toEqual([expect.objectContaining({ time: sec("2024-01-04T00:00:00Z"), text: "Inicio OOS", color: FAKE_TOKENS.dark["--heading"] })]);
+    expect(oosBalance.markers).toEqual([expect.objectContaining({ time: 3, text: "Inicio OOS", color: FAKE_TOKENS.dark["--heading"] })]);
     expect(oosBalance.primitives).toHaveLength(1);
     expect(oosBalance.primitives[0].paneViews()).toHaveLength(1);
     expect(document.getElementById("host").querySelector(".chart-pane-title").textContent).toContain("barra vertical: inicio OOS");
   }));
 
-  it("selects the segment that owns the crosshair time, then cycles coincident samples by click", () => withFake((document, window, fake) => {
+  it("gives overlapping IS and OOS windows distinct ordinals, IS first on equal timestamps", () => withFake((document, window, fake) => {
     const host = document.getElementById("host");
     const left = sampleRun("IS");
     const right = sampleRun("OOS");
     right.balance.samples[0].balance = 500;
     renderCombinedChart(host, left, right);
     const [chart] = fake.charts;
+    const [isBalance, oosBalance] = chart.series;
+    // Ordering: timestamp, then IS before OOS, then the sample's own order.
+    expect(isBalance.data.map((point) => point.time)).toEqual([1, 3]);
+    expect(oosBalance.data).toEqual([{ time: 2, value: 500 }, { time: 4, value: 92 }]);
     const output = host.querySelector("output");
-    chart.moveCrosshair(sec("2024-01-01T00:00:00Z"));
+    chart.moveCrosshair(1);
     expect(output.textContent).toContain("IS");
-    chart.click(sec("2024-01-01T00:00:00Z"));
+    chart.moveCrosshair(2);
     expect(output.textContent).toContain("OOS");
     expect(output.textContent).toContain("500");
-    chart.moveCrosshair(sec("2024-01-01T00:00:00Z"));
-    expect(output.textContent).toContain("500"); // The echo of a click keeps the cycled phase.
-    chart.click(sec("2024-01-01T00:00:00Z"));
+    chart.click(3);
     expect(output.textContent).toContain("IS");
+    expect(output.dataset.sampleTime).toBe("2024-01-02T00:00:00Z");
     key(window, frameOf(host), "End");
     expect(output.hidden).toBe(false);
+    expect(output.textContent).toContain("OOS");
+  }));
+
+  it("places consecutive ordinals across a long IS to OOS gap, with real dates on both sides and the marker on the first OOS sample", () => withFake((document, window, fake) => {
+    const host = document.getElementById("host");
+    const isRun = { label: "IS", capital: { initial: 100 }, balance: { available: true, samples: [
+      { time_utc: "2020-01-01T00:00:00Z", balance: 100, drawdown: 0 },
+      { time_utc: "2020-01-02T00:00:00Z", balance: 105, drawdown: 0 },
+    ] } };
+    const oosRun = { label: "OOS", capital: { initial: 100 }, balance: { available: true, samples: [
+      { time_utc: "2025-06-30T00:00:00Z", balance: 90, drawdown: -10 },
+      { time_utc: "2025-07-01T00:00:00Z", balance: 95, drawdown: -5 },
+    ] } };
+    renderCombinedChart(host, isRun, oosRun);
+    const [chart] = fake.charts;
+    const [isBalance, oosBalance, isDrawdown, oosDrawdown] = chart.series;
+    expect(isBalance.data.map((point) => point.time)).toEqual([1, 2]);
+    expect(oosBalance.data.map((point) => point.time)).toEqual([3, 4]);
+    expect(isDrawdown.data.map((point) => point.time)).toEqual([1, 2]);
+    expect(oosDrawdown.data.map((point) => point.time)).toEqual([3, 4]);
+    const { localization, timeScale } = chart.options;
+    expect([2, 3].map((value) => timeScale.tickMarkFormatter(value))).toEqual(["02/01/2020", "30/06/2025"]);
+    expect(localization.timeFormatter(2)).toContain("2020-01-02T00:00:00Z");
+    expect(localization.timeFormatter(3)).toContain("2025-06-30T00:00:00Z");
+    expect(oosBalance.markers).toEqual([expect.objectContaining({ time: 3, text: "Inicio OOS" })]);
+    expect(oosBalance.primitives[0].position).toBe(3);
+    expect(host.querySelector(".chart-axis-note").textContent).toBe("Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.");
+    chart.moveCrosshair(3);
+    expect(host.querySelector("output").dataset.sampleTime).toBe("2025-06-30T00:00:00Z");
   }));
 
   it("keeps inspection within each source window", () => withFake((document, window, fake) => {
@@ -370,7 +448,7 @@ describe("combined chart composition", () => {
     key(window, frameOf(host), "End");
     expect(output.textContent).toContain("OOS");
     expect(output.dataset.sampleTime).toBe("2024-01-05T00:00:00Z");
-    fake.charts[0].moveCrosshair(sec("2024-01-03T00:00:00Z")); // The gap between IS and OOS owns no sample.
+    fake.charts[0].moveCrosshair(9); // A position that owns no sample.
     expect(output.hidden).toBe(true);
   }));
 });
@@ -382,7 +460,7 @@ describe("inspection and accessibility", () => {
     const output = host.querySelector("output");
     expect(output.hidden).toBe(true);
     expect(output.getAttribute("aria-live")).toBe("polite");
-    fake.charts[0].moveCrosshair(sec("2024-01-02T00:00:00Z"));
+    fake.charts[0].moveCrosshair(2);
     expect(output.hidden).toBe(false);
     expect(output.dataset.sampleTime).toBe("2024-01-02T00:00:00Z");
     expect(output.textContent).toBe("IS · 02/01/2024 · 2024-01-02T00:00:00Z reloj no documentado · Balance realizado: 92 divisa no declarada · Drawdown monetario: -8 divisa no declarada");
@@ -406,11 +484,11 @@ describe("inspection and accessibility", () => {
     const output = host.querySelector("output");
     key(window, frame, "Home");
     expect(output.textContent).toContain("Drawdown monetario: 0 divisa no declarada");
-    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 100, time: sec("2024-01-01T00:00:00Z"), series: chart.series[0] });
+    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 100, time: 1, series: chart.series[0] });
     key(window, frame, "End");
     expect(output.dataset.sampleTime).toBe("2024-01-02T00:00:00Z");
     expect(output.textContent).toContain("Drawdown monetario: -8 divisa no declarada");
-    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 92, time: sec("2024-01-02T00:00:00Z") });
+    expect(chart.crosshairCalls.at(-1)).toMatchObject({ price: 92, time: 2 });
     key(window, frame, "ArrowLeft");
     expect(output.dataset.sampleTime).toBe("2024-01-01T00:00:00Z");
     key(window, frame, "ArrowRight");
