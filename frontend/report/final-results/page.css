@@ -72,8 +72,8 @@ label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; } form butto
 .chart-panel { padding: 24px; } .panel-heading h2 { font-size: 25px; } .panel-heading p { margin: 4px 0; color: var(--muted); font-size: 12px; } .chart-unit { color: var(--muted); font-size: 11px; white-space: nowrap; } .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0; color: var(--muted); font-size: 11px; } .legend-line { display: inline-block; width: 17px; height: 2px; margin-right: 6px; background: var(--balance); vertical-align: middle; } .legend-line.oos { background: none; border-top: 2px dashed var(--comparison); height: 0; } .legend-line.capital { height: 0; background: none; border-top: 2px solid var(--axis); }
 .legend-line.reset-mark { width: 3px; height: 13px; margin: 0 9px 0 7px; background: var(--heading); }
 .chart-layout { display: grid; grid-template-columns: minmax(0, 1fr) 215px; gap: 25px; } .chart-reading { display: flex; flex-direction: column; gap: 19px; border-left: 1px solid var(--line); padding: 8px 0 0 23px; } .context-block { display: grid; gap: 3px; } .chart-reading strong { display: block; color: var(--heading); font: 24px/1.3 var(--serif); } .chart-reading p { margin: 0; color: var(--muted); font-size: 12px; } .secondary-evidence { border-top: 1px solid var(--line); padding-top: 12px; }
-.run-chart-host, .combined-chart-host { position: relative; min-width: 0; } .chart-stack { display: grid; gap: 12px; } .balance-panel { min-width: 0; } .drawdown-panel { min-width: 0; max-width: 100%; } .result-chart { display: block; width: 100%; height: auto; min-height: 132px; border: 1px solid var(--line); border-radius: 4px; touch-action: pan-y; } .drawdown-chart { min-height: 64px; max-height: 82px; border-color: var(--line); } .mini-chart { min-height: 58px; } .chart-axis { stroke: var(--axis); stroke-width: 1; } .chart-grid { stroke: var(--grid); stroke-width: 1; } .chart-tick { fill: var(--muted); font: 10px "Segoe UI", system-ui, sans-serif; } .balance-path, .drawdown-path { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; } .balance-path { stroke: var(--balance); } .balance-path.oos-path { stroke: var(--comparison); stroke-dasharray: 6 3; } .drawdown-path { stroke: var(--drawdown); } .drawdown-path.oos-path { stroke-dasharray: 6 3; } .chart-marker { fill: var(--balance); stroke: var(--paper); stroke-width: 2; } .chart-marker.oos-marker { fill: var(--comparison); } .drawdown-marker, .drawdown-marker.oos-marker { fill: var(--drawdown); } .reset-marker { stroke: var(--heading); stroke-width: 2; stroke-opacity: .75; }
-.reset-label { fill: var(--heading); font-size: 11px; font-weight: 600; paint-order: stroke; stroke: var(--paper); stroke-width: 3px; } .chart-tooltip { position: absolute; z-index: 2; max-width: min(230px, calc(100% - 8px)); padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); box-shadow: 0 6px 16px var(--shadow); color: var(--heading); font-size: 11px; overflow-wrap: anywhere; pointer-events: none; }
+.run-chart-host, .combined-chart-host { position: relative; min-width: 0; } .balance-panel { min-width: 0; } .result-chart { display: block; width: 100%; height: auto; min-height: 132px; border: 1px solid var(--line); border-radius: 4px; touch-action: pan-y; } .mini-chart { min-height: 58px; } .chart-tick { fill: var(--muted); font: 10px "Segoe UI", system-ui, sans-serif; } .balance-path { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; } .balance-path { stroke: var(--balance); } .balance-path.oos-path { stroke: var(--comparison); stroke-dasharray: 6 3; } .chart-marker { fill: var(--balance); stroke: var(--paper); stroke-width: 2; } .chart-marker.oos-marker { fill: var(--comparison); }
+.chart-tooltip { position: absolute; z-index: 2; max-width: min(230px, calc(100% - 8px)); padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); box-shadow: 0 6px 16px var(--shadow); color: var(--heading); font-size: 11px; overflow-wrap: anywhere; pointer-events: none; }
 .section { margin-top: 37px; scroll-margin-top: 88px; } .section-heading { display: flex; align-items: baseline; gap: 15px; margin-bottom: 17px; } .section-heading > span { color: var(--section-index); font: 11px Consolas, monospace; font-weight: 700; letter-spacing: 1px; } .section-heading p { margin-left: auto; color: var(--muted); font-size: 12px; }
 .phase-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; } .phase-card { padding: 20px; } .phase-card h3 { font: 24px var(--serif); } .phase-card p { color: var(--muted); font-size: 12px; } .phase-card .phase-trades { margin: 8px 0 0; color: var(--text); } .phase-trades strong { color: var(--heading); } .phase-mini-chart-host { position: relative; min-width: 0; margin: 12px 0; } .phase-mini-chart-host .result-chart { min-height: 76px; max-width: 100%; }
 .strategy-description { color: var(--heading); font: 21px/1.5 var(--serif); } .technical-list { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0; } .structured-evidence, .attempt-evidence, .evidence-pass { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; } .structured-evidence h4, .attempt-evidence h4, .evidence-pass h4 { margin: 0 0 6px; color: var(--heading); font-size: 13px; } .structured-value { display: grid; gap: 5px; margin: 0; padding-left: 19px; color: var(--text); font-size: 12px; } .structured-value span { overflow-wrap: anywhere; } .structured-value .structured-value { margin-top: 5px; } .structured-more { color: var(--muted); font-style: italic; } details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; } summary { color: var(--link); cursor: pointer; }
@@ -95,7 +95,7 @@ label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; } form butto
 .phase-snapshot-reference a { color: var(--link); text-underline-offset: 3px; }
 .phase-card > .unavailable { margin: 12px 0; }
 
-@media (forced-colors: active) { .chart-tooltip, .result-chart { border-color: CanvasText; } }
+@media (forced-colors: active) { .chart-tooltip, .chart-floating-tip, .chart-frame, .result-chart { border-color: CanvasText; } }
 /* Reading hierarchy: overview first, complete original evidence on demand. */
 .wrap { max-width: 1480px; padding-inline: 42px; }
 main.wrap { padding-bottom: 64px; }
@@ -122,14 +122,9 @@ main.wrap { padding-bottom: 64px; }
 .metric-value { font-size: 37px; }
 .metric-strip dt { font-size: 12px; }
 .chart-layout { grid-template-columns: minmax(0, 1fr) 225px; gap: 28px; }
-.chart-stack { gap: 4px; }
 .result-chart { min-height: 0; border: 0; border-radius: 0; overflow: visible; }
-.drawdown-chart { min-height: 0; max-height: none; }
-.drawdown-label { font-size: 10px; color: var(--muted); margin: 10px 0 0; }
 .chart-tick { font-size: 10px; }
-.balance-path, .drawdown-path { stroke-width: 1.8; vector-effect: non-scaling-stroke; }
-.chart-area { fill: var(--balance); fill-opacity: .07; stroke: none; }
-.chart-area.oos-path { fill: var(--comparison); } .chart-area.drawdown-area { fill: var(--drawdown); }
+.balance-path { stroke-width: 1.8; vector-effect: non-scaling-stroke; }
 .capital-baseline { stroke: var(--axis); stroke-width: 1; }
 .chart-tooltip { max-width: min(260px, calc(100% - 8px)); }
 .phase-card .kicker { font-size: 10px; letter-spacing: 1px; }
@@ -269,8 +264,6 @@ main.wrap { padding-bottom: 64px; }
 .quantile-range { stroke: var(--axis); stroke-width: 3; }
 .quantile-plot circle { fill: var(--balance); }
 .quantile-plot text { fill: var(--text); font: 11px "Segoe UI", sans-serif; }
-.chart-area { fill: var(--balance); fill-opacity: .1; }
-.chart-area.oos-path { fill: var(--comparison); } .chart-area.drawdown-area { fill: var(--drawdown); }
 @media (max-width: 760px) { .brand { flex-wrap: wrap; gap: 10px; padding-block: 12px; } .brand .brand-context { display: none; } .header-actions { gap: 12px; } .header-actions > a { display: none; } .optimization-visual { grid-template-columns: 1fr; } .strategy-description { font-size: 22px; } }
 @media (max-width: 420px) { .optimization-heatmap { border-spacing: 2px; } .heatmap-cell { min-width: 35px; padding: 7px 2px; } .heatmap-cell strong { font-size: 11px; } .heatmap-cell small { font-size: 9px; } .selected-parameters .parameter-map { gap: 8px; } .selected-parameters .parameter-map > div { padding: 10px; } }
 
@@ -549,10 +542,9 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .chart-layout { grid-template-columns: minmax(0, 1fr) minmax(170px, 210px); gap: 21px; }
 .chart-reading strong { font: 600 20px/1.3 var(--serif); font-variant-numeric: tabular-nums; }
 .result-chart { color: var(--muted); }
-.balance-path, .drawdown-path { stroke-linecap: round; }
-.drawdown-path { stroke: var(--drawdown); }
-.chart-area { fill: var(--balance); fill-opacity: .10; }
-.chart-area.drawdown-area { fill: var(--drawdown); fill-opacity: .19; }
+.balance-path { stroke-linecap: round; }
+.chart-area { fill: var(--balance); fill-opacity: .10; stroke: none; }
+.chart-area.oos-path { fill: var(--comparison); }
 .chart-tick { font-size: 12px; }
 .summary-tables { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 22px 0 26px; }
 .summary-table-group { padding: 0; border: 0; border-radius: 0; background: transparent; overflow-x: auto; }
@@ -617,28 +609,23 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
   .selector button { flex: 1; min-width: 0; padding-inline: 6px; font-size: 12px; }
 }
 /* Realized balance and monetary risk share a time scale but remain separate panes. */
-.chart-stack { gap: 15px; }
-.chart-pane-title { margin: 0 0 7px; color: var(--heading); font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif; letter-spacing: .02em; }
-.chart-stack .drawdown-label { margin: 0 0 7px; font-size: 12px; color: var(--heading); }
-.chart-stack .result-chart { background: var(--paper); border-color: var(--grid); border-radius: 5px; }
-.chart-stack .balance-panel .result-chart { height: 300px; }
-.chart-stack .drawdown-panel .result-chart { height: 150px; max-height: none; }
-.chart-stack .chart-tick { fill: var(--text); font: 13px/1 "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-.chart-stack .chart-grid { stroke: var(--grid); stroke-width: .8; }
-.chart-stack .chart-area.balance-area { fill-opacity: .09; }
-.chart-stack .chart-area.drawdown-area { fill-opacity: .17; }
-.chart-stack .balance-path { stroke-width: 3.2; }
-.chart-stack .drawdown-path { stroke-width: 2.6; }
-.chart-stack .capital-baseline { stroke: var(--axis); stroke-width: 1.5; }
-.chart-stack .drawdown-zero { stroke: var(--axis); stroke-width: 1; }
-.chart-crosshair { stroke: var(--heading); stroke-width: 1; stroke-opacity: .6; pointer-events: none; }
-.chart-stack .result-chart:focus-visible { outline: 2px solid var(--balance); outline-offset: 3px; }
+/* Run and combined charts: a Lightweight Charts canvas inside .chart-frame. Sizes come from
+   --chart-height (set through CSSOM by charts.mjs); colors are drawn from the same tokens. */
+.chart-stack { display: grid; gap: 12px; min-width: 0; }
+.chart-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.chart-pane-titles { display: grid; gap: 2px; min-width: 0; flex: 1 1 320px; }
+.chart-pane-title { margin: 0; color: var(--heading); font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif; letter-spacing: .02em; }
+.chart-stack .drawdown-label { font-size: 12px; color: var(--heading); }
+.chart-reset { min-height: 44px; padding: 6px 12px; font-size: 12px; white-space: nowrap; }
+.chart-frame { position: relative; width: 100%; min-width: 0; height: var(--chart-height, auto); overflow: hidden; border: 1px solid var(--grid); border-radius: 5px; background: var(--paper); touch-action: pan-y; }
+.chart-frame:focus-visible { outline: 2px solid var(--balance); outline-offset: 3px; }
+.chart-floating-tip { position: absolute; z-index: 3; left: var(--tip-x, 0); top: var(--tip-y, 0); display: grid; gap: 1px; max-width: min(220px, calc(100% - 8px)); padding: 6px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); box-shadow: 0 6px 16px var(--shadow); color: var(--heading); font: 11px/1.45 "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; pointer-events: none; }
+.chart-floating-tip[hidden] { display: none; }
 .chart-stack .chart-readout:not([hidden]) { position: static; display: block; max-width: none; box-shadow: none; border-color: var(--grid); padding: 11px 13px; line-height: 1.6; font-variant-numeric: tabular-nums; }
 .chart-stack .chart-readout { overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  .chart-stack .balance-panel .result-chart { height: 250px; }
-  .chart-stack .drawdown-panel .result-chart { height: 132px; }
-}
+.chart-attribution { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; } .chart-attribution a { color: var(--link); text-underline-offset: 3px; }
+.chart-fallback { margin: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /* Catalogue retry and empty-state actions. */
