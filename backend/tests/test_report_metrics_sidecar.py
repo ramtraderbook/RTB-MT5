@@ -531,6 +531,30 @@ class TestTheScannersAgree:
                 metrics={"trade_count": 2},
             )
         )
+        # A field the response omits when empty (`exclude_if`) is omitted by
+        # the row under the same condition. Derived from the model, never
+        # re-listed, so a new optional field cannot be missed here.
+        omitted_when_empty = {
+            name
+            for name, field in ReportResponse.model_fields.items()
+            if field.exclude_if is not None
+        }
+        assert set(embedded) == set(ReportResponse.model_fields) - omitted_when_empty
+
+    def test_an_optional_sidecar_reaches_the_row_when_present(self) -> None:
+        # The other side of the same rule: with the Monte Carlo sidecar
+        # present, the row carries every key the response can emit.
+        embedded = _row(
+            ReportEntry(
+                slug="cand-001",
+                name="monte-carlo-20260803-120000.html",
+                stage="monte-carlo",
+                generated_at="2026-08-03 12:00:00",
+                size_bytes=1024,
+                url="cand-001/monte-carlo-20260803-120000.html",
+                monte_carlo={"status": "recorded"},
+            )
+        )
         assert set(embedded) == set(ReportResponse.model_fields)
 
     def test_every_metric_field_reaches_both_shapes(self) -> None:

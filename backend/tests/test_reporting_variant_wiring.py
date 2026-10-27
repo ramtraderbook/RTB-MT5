@@ -44,7 +44,14 @@ class TestBothSurfacesCarryTheSameKeys:
                 size_bytes=1, url="u",
             )
         )
-        assert set(row) == set(ReportResponse.model_fields)
+        # Fields the response omits when empty (`exclude_if`) are omitted by
+        # the row under the same condition; derived from the model.
+        omitted_when_empty = {
+            name
+            for name, field in ReportResponse.model_fields.items()
+            if field.exclude_if is not None
+        }
+        assert set(row) == set(ReportResponse.model_fields) - omitted_when_empty
 
     def test_the_row_splits_the_stage_without_redefining_it(self) -> None:
         row = _row(
