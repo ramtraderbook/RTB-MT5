@@ -479,7 +479,7 @@ describe("final-results routes and chart inspection", () => {
       const primaryCurve = historicalPanel.querySelector(".historical-run-chart-host");
       const supportingGroups = historicalPanel.querySelector(".summary-tables");
       const follows = document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING;
-      expect(primarySummary.querySelectorAll(".summary-card")).toHaveLength(8);
+      expect(primarySummary.querySelectorAll(".summary-card")).toHaveLength(9);
       expect(primarySummary.compareDocumentPosition(primaryCurve) & follows).toBeTruthy();
       expect(primaryCurve.compareDocumentPosition(supportingGroups) & follows).toBeTruthy();
       expect([...supportingGroups.children].map((group) => group.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
@@ -646,6 +646,127 @@ describe("evidenced position-opening headlines", () => {
     expect(source).not.toContain("Operaciones abiertas");
     expect(source.split("Aperturas con evidencia de ciclo")).toHaveLength(6);
   });
+  describe("documented-operation tiles", () => {
+    const label = "Operaciones documentadas";
+    const qualifier = "deals de cierre (bruto) · informe documentado";
+    const reason = "No documentado: el informe no declara un conteo de operaciones.";
+    const field = "[data-summary-field='documented_operation_count']";
+    const open = (payload, check) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      await check(document);
+    });
+    const checkTile = (host, value, source, deals = null) => {
+      const tile = host.querySelector(field);
+      expect(tile, "documented-operation tile must exist beside the opening count").not.toBeNull();
+      expect(tile.querySelector("dt").textContent).toBe(label);
+      expect(tile.querySelector("dd > span").textContent).toBe(value === null ? "No documentado" : formatSpanishNumber(value));
+      expect(tile.querySelector(".documented-count-qualifier").textContent).toBe(value === null ? reason : qualifier);
+      expect(tile.querySelector(".summary-source").textContent).toBe(`Fuente: ${source}`);
+      expect(tile.querySelector(".documented-deals")?.textContent ?? null).toBe(deals === null ? null : `${deals} deals`);
+      return tile;
+    };
+    const synthetic = (value) => {
+      // UI-only admitted snapshots, not mission003/native execution evidence.
+      const payload = capturedApiDto();
+      for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
+        const run = mockRecordedRun(role, id, 100);
+        run.snapshot = roleFixture(role, 100);
+        run.snapshot.identity.candidate_id = payload.candidate_id;
+        run.metrics.total_trades = value;
+        run.opened_operations = { status: "available", value: 10, role, candidate_id: payload.candidate_id,
+          run_identity: run.snapshot.identity.run_identity, count_basis: "opening_position_lifecycles" };
+        payload[key] = run;
+      }
+      payload.selected_is = payload.selected_model4_is;
+      return payload;
+    };
+    it.each(["is", "oos"])("keeps the captured historical %s count beside undocumented openings", async (view) => {
+      const payload = capturedApiDto();
+      await open(payload, (document) => {
+        document.querySelector(`[data-view='${view}']`).click();
+        const host = document.querySelector(view === "is" ? "#runview .result-view" : "#historical-oos-panel");
+        const tile = checkTile(host.querySelector(".primary-summary"), view === "is" ? 165 : 75, "métricas históricas documentadas", view === "is" ? 330 : 150);
+        expect(tile.previousElementSibling.dataset.summaryField).toBe("opened_operation_count");
+        expect(tile.previousElementSibling.querySelector("dd > span").textContent).toBe("No documentado");
+        expect(tile.previousElementSibling.querySelector("dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
+      });
+    });
+    it("keeps each captured historical run's counts and source in phases and combined cards", async () => {
+      const payload = capturedApiDto();
+      payload.final_oos = payload.historical_reported_oos;
+      await open(payload, (document) => {
+        checkTile(document.querySelector("[data-phase='selected-is']"), 165, "métricas históricas documentadas", 330);
+        checkTile(document.querySelector("[data-phase='final-oos']"), 75, "métricas históricas documentadas", 150);
+        document.querySelector("[data-view='combined']").click();
+        const cards = [...document.querySelectorAll(".comparison-card")];
+        expect(cards).toHaveLength(2);
+        for (const [index, value, deals] of [[0, 165, 330], [1, 75, 150]]) {
+          const tile = checkTile(cards[index], value, "métricas históricas documentadas", deals);
+          expect(tile.previousElementSibling.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
+          expect(tile.previousElementSibling.querySelector("dd").textContent).toBe("No documentado");
+        }
+      });
+    });
+    it("does not substitute the historical summary's 75 trades for absent run.metrics.total_trades", async () => {
+      const payload = capturedApiDto();
+      delete payload.historical_reported_oos.metrics.total_trades;
+      await open(payload, (document) => {
+        checkTile(document.querySelector("#historical-oos-panel .primary-summary"), null, "métricas históricas documentadas", 150);
+      });
+    });
+    it.each(["primary IS", "primary OOS", "phase cards", "combined view"])("shows distinct admitted openings and documented counts in %s", async (surface) => {
+      await open(synthetic(12), (document) => {
+        if (surface === "primary IS") document.querySelector("[data-view='is']").click();
+        if (surface === "combined view") document.querySelector("[data-view='combined']").click();
+        const selector = surface === "phase cards" ? ".phase-card" : surface === "combined view" ? ".comparison-card" : "#runview .result-view > .primary-summary";
+        const hosts = [...document.querySelectorAll(selector)];
+        expect(hosts).toHaveLength(surface === "phase cards" ? 3 : surface === "combined view" ? 2 : 1);
+        for (const host of hosts) {
+          checkTile(host, 12, "detalle ampliado retenido");
+          const opening = host.querySelector("[data-summary-field='opened_operation_count'] dd > span, .phase-trades strong")
+            || [...host.querySelectorAll(".comparison-metrics > div")].find((row) => row.querySelector("dt").textContent === "Aperturas con evidencia de ciclo")?.querySelector("dd");
+          expect(opening.textContent).toBe("10");
+        }
+      });
+    });
+    it.each([undefined, null, -1, 1.5, "12", true])("refuses invalid/absent total_trades %s without falling back or altering openings", async (value) => {
+      const payload = synthetic(value);
+      for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
+        run.significance = { trade_count: 99 };
+        run.by_side = { long: { trade_count: 40 }, short: { trade_count: 59 } };
+      }
+      await open(payload, (document) => {
+        for (const view of ["oos", "is", "combined"]) {
+          document.querySelector(`[data-view='${view}']`).click();
+          const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
+          for (const host of hosts) checkTile(host, null, "detalle ampliado retenido");
+          for (const host of document.querySelectorAll(".phase-card")) {
+            checkTile(host, null, "detalle ampliado retenido");
+            expect(host.querySelector(".phase-trades strong").textContent).toBe("10");
+          }
+        }
+      });
+    });
+    it("renders zero and escapes the optional API deal-count text in every new template", async () => {
+      const payload = synthetic(0), hostile = "<script>alert(1)</script>";
+      for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
+        run.documented_metrics = { summary: { deal_count: hostile } };
+      }
+      await open(payload, (document) => {
+        for (const view of ["oos", "is", "combined"]) {
+          document.querySelector(`[data-view='${view}']`).click();
+          const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
+          for (const host of [...hosts, ...document.querySelectorAll(".phase-card")]) {
+            checkTile(host, 0, "detalle ampliado retenido", hostile);
+            expect(host.querySelector("script")).toBeNull();
+          }
+        }
+      });
+    });
+  });
+
   const count = (value, role, candidate_id) => ({ status: "available", value, role, candidate_id,
     run_identity: "synthetic-opening-run", count_basis: "opening_position_lifecycles" });
 
@@ -1775,7 +1896,7 @@ describe("evidenced position-opening headlines", () => {
           expect(source(scope, field).textContent, field).toBe("Fuente: métricas históricas documentadas");
         }
         expect(source(scope, "opened_operation_count")).toBeNull();
-        expect(scope.querySelectorAll(".summary-card")).toHaveLength(8);
+        expect(scope.querySelectorAll(".summary-card")).toHaveLength(9);
       });
     });
 
@@ -2020,9 +2141,9 @@ describe("final-results visual DOM contracts", () => {
     detail.final_oos.snapshot = { ...baseSnapshot, groups: [...baseSnapshot.groups, { key: "additional", label: "Medidas adicionales", metrics: extraMetrics }] };
     document.querySelector("[data-view='oos']").click();
     const headlineMetrics = document.querySelectorAll("#runview .primary-summary .summary-card");
-    expect(headlineMetrics).toHaveLength(8);
-    expect(document.querySelectorAll(".initial-run-results .primary-summary .summary-card")).toHaveLength(8);
-    expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "opened_operation_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
+    expect(headlineMetrics).toHaveLength(9);
+    expect(document.querySelectorAll(".initial-run-results .primary-summary .summary-card")).toHaveLength(9);
+    expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "opened_operation_count", "documented_operation_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
     expect(document.querySelector("#runview [data-summary-field='opened_operation_count']").textContent).toContain("65");
     expect(document.querySelector("#runview [data-summary-field='return_to_max_drawdown']").textContent).toContain("×");
     expect(document.querySelector("#runview [data-summary-table-field='trade_count']")).not.toBeNull();

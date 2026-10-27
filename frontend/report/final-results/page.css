@@ -369,6 +369,9 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .summary-card dd > span { color: var(--heading); font: 18px/1.25 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .summary-card dd small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 .summary-card dd .snapshot-id { font-size: 9px; }
+.phase-documented-count { margin: 10px 0 0; }
+.phase-documented-count .documented-operations { border: 1px solid var(--line); border-radius: 6px; }
+.comparison-metrics .documented-operations { padding: 0; background: transparent; }
 .historical-oos-notice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 14px; align-items: baseline; margin: 0 0 18px; padding: 12px 15px; border-left: 3px solid var(--drawdown); background: var(--negative-ground); color: var(--text); font-size: 12px; }
 .historical-oos-notice strong { color: var(--heading); }
 .historical-oos-notice span { color: var(--muted); }
