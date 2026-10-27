@@ -965,7 +965,9 @@
     var scroll = F.html("div", "scroll", details);
     scroll.setAttribute("tabindex", "0");
     scroll.setAttribute("role", "region");
-    scroll.setAttribute("aria-label", heading + " · " + [report.slug, report.name].filter(Boolean).join(" · "));
+    var parts = [F.label("mc_dist_title"), report.generated_at, report.slug, report.name]
+      .filter(function (part, index, all) { return part && all.indexOf(part) === index; });
+    scroll.setAttribute("aria-label", parts.join(" · "));
     var table = F.html("table", "data-table mc-distribution-table", scroll);
     var unavailable = F.label("mc_dist_unavailable");
     F.table(table, columns, rows.map(function (row) {

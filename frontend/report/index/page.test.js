@@ -2104,6 +2104,14 @@ describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
     expect(names[1]).toContain("b");
   });
 
+  it("names the region with the report name once when generated_at is absent", () => {
+    const name = "monte-carlo-20260803-130000.html";
+    renderWithCopy([mcReport({ generated_at: "", monte_carlo: monteCarlo() })]);
+    const label = document.querySelector("details.mc-distribution > .scroll").getAttribute("aria-label");
+    expect(label.split(name)).toHaveLength(2);
+    expect(label).toContain("cand-001");
+  });
+
   it("draws the context, policy and cost records as labelled key/value tables", () => {
     const details = ladderDetails();
     expect(details.querySelectorAll("dl")).toHaveLength(0);
