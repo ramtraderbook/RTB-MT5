@@ -54,12 +54,12 @@ S13. After Q1-Q5 (verbatim):
 | W4 | S5, S1 | gentle-ai-worker | done | 37fda44b |
 | W5 | S6, S1 | gentle-ai-worker | done | f4bed7d2 |
 | V1 | S7, S1 | gentle-ai-verify | done: functional PASS (L4) | - |
-| Q1 | S8, S1 | gentle-ai-worker | pending | - |
-| Q2 | S9, S1 | gentle-ai-worker | pending | - |
-| Q3 | S10, S1 | gentle-ai-worker | pending | - |
-| Q4 | S11, S1 | gentle-ai-worker | pending | - |
-| Q5 | S12, S1 | gentle-ai-worker | pending | - |
-| V2 | S13, S1 | gentle-ai-verify | pending | - |
+| Q1 | S8, S1 | gentle-ai-worker | done | eb834108 |
+| Q2 | S9, S1 | gentle-ai-worker | done | faf35730 |
+| Q3 | S10, S1 | gentle-ai-worker | done | fd27bb7f |
+| Q4 | S11, S1 | gentle-ai-worker | done | ae7fcc81 |
+| Q5 | S12, S1 | gentle-ai-worker | done | b71ba96c |
+| V2 | S13, S1 | gentle-ai-verify | in progress | - |
 
 SETUP is `npm ci` in frontend (no commit). Push, merge, main and server restarts belong to the orchestrator.
 
@@ -102,6 +102,8 @@ L5. Orchestrator's dual review of W1-W5 and the last mini round (verbatim):
 > Después: vitest completo, pytest test_dev_script.py, lint y build, Chromium sobre final-results (detalle XAUUSD y mission003) e índice con axe y CSP, honestidad vs main, capturas en .acceptance-screenshots/ del worktree. Registrá el verify, Q6 como límite documentado y la lista de commits en el ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG.
 
 L6. Outcome of L5: W1-W5 approved (0 CRITICAL; retained-snapshot runs without a Fuente line judged honest). Q1-Q5 recorded as S8-S12, the closing step as S13; Q6 is a documented limit (Limitations), not implemented. Two parallel workers: charts.mjs (Q1-Q4, one at a time; one commit allowed if they share render) and scripts/dev.py (Q5).
+
+L7. Q1-Q5 (two workers; one commit per item by the parent; Q1-Q4 were not grouped because Q3 changes the shared helper and the main-chart caller, outside render). Q5 (b71ba96c): the C0 strip removed; `json.loads(raw, strict=False)` plus the stderr warning remain; new test: a command line differing from the exact API command only by a control character is not recognised as the API; RED 1 failed (pid 42 recognised as api), GREEN 12 passed; ruff clean. Q1 (eb834108): mini-chart samples with a readable date but a non-finite or absent balance are excluded from drawing and inspection and counted with their own cause ("1 muestra persistida sin balance legible excluida del dibujo" / plural), never interpolated or zeroed; 13 tests (null, string and NaN balances in first/middle/last positions); RED 13 failed (NaN/Infinity in path d, missing declaration), GREEN charts.test.mjs 65/65. Q2 (faf35730): both unavailable branches disconnect and clear the previous `_chartObserver`; tests: valid render, then an unavailable render in the same host, resize keeps the notice and draws no new svg (both branches, including all-unreadable dates/balances), and a valid resize still redraws; RED 3 failed (`resize must preserve the unavailable notice: expected false to be true`), GREEN 69/69. Q3 (fd27bb7f): `excludedSamplesNote` receives the applicable surfaces: the main chart keeps "… excluidas del dibujo y del resumen" exactly; the mini chart says "… excluida del dibujo" / "… excluidas del dibujo"; pins replaced: mini singular/plural "… del dibujo y del resumen" -> "… del dibujo"; RED 3 failed (labels contained "resumen"), GREEN 69/69. Q4 (ae7fcc81): when persisted samples existed but all were excluded, the mini chart's unavailable notice is the date/balance exclusion declaration (Q1/Q3 phrases); the generic "No hay muestras de balance vinculadas para este gráfico." stays only for zero samples; RED 6 failed (expected "2 muestras persistidas sin fecha legible excluidas del dibujo.", received the generic notice), GREEN 8 focused; full frontend vitest 1748 passed / 7 skipped (75 files); oxlint only `snapshot-renderer.js:283`. No copy keys, no `style=`; the main-chart honesty strings unchanged. Worker scratch directories removed by the parent.
 
 ## Branch commits
 
