@@ -1417,7 +1417,7 @@ describe("sign tint only where the sign has one meaning (I2)", () => {
 
 describe("the index page stays inside the viewport (S31)", () => {
   it("breaks identity tokens inside the Monte Carlo and cost lists", () => {
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+t[hd][^{]*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 
   it("lets the masthead tiles shrink and wrap instead of setting a floor", () => {
@@ -1960,8 +1960,17 @@ describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
   });
 
   it("breaks long identity tokens inside the key/value cells", () => {
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+th[^{]*\{[^}]*overflow-wrap:\s*anywhere/);
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td[^{]*\{[^}]*white-space:\s*normal/);
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+th,\s*\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*white-space:\s*normal/);
+  });
+
+  it("keeps the key labels readable: fixed layout, a declared label share, word breaks only (S34)", () => {
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s*\{[^}]*table-layout:\s*fixed/);
+    const label = /\.mc-distribution\s+\.mc-facts\s+th\s*\{([^}]*)\}/.exec(PAGE_CSS)[1];
+    expect(label).toMatch(/width:\s*\d+%/);
+    expect(label).toMatch(/overflow-wrap:\s*break-word/);
+    expect(label).not.toMatch(/overflow-wrap:\s*anywhere/);
+    expect(PAGE_CSS).toMatch(/@media\s*\(min-width:\s*768px\)\s*\{\s*\.mc-distribution\s+\.mc-facts\s+th\s*\{[^}]*width:\s*16rem/);
   });
 });
 

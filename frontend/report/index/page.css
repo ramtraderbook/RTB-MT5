@@ -130,19 +130,35 @@
  * is untouched. The listing tables already scroll inside their own `.scroll`.
  * The retained records are now key/value tables, so the rule lives on their
  * cells: the shared table keeps cells on one line, which would turn the same
- * hash back into a horizontal scroll. */
+ * hash back into a horizontal scroll.
+ *
+ * The VALUE cells wrap at the character; the LABEL cells must not. With the
+ * automatic table layout the character-break opportunity made the label's
+ * minimum width one glyph, so the label column collapsed to 21 px at 320 and
+ * even "Fuente" broke per letter. A fixed layout takes the column widths from
+ * the label cell's declared width instead of from the content, so the label
+ * keeps a readable share and the value gets the rest, however long its token.
+ * Labels break only between words (`break-word` splits a word only when it
+ * cannot fit a line on its own). */
+.mc-distribution .mc-facts {
+  margin: 0 0 var(--s2);
+  table-layout: fixed;
+}
+
 .mc-distribution .mc-facts th,
 .mc-distribution .mc-facts td {
   min-width: 0;
   white-space: normal;
+}
+
+.mc-distribution .mc-facts td {
   overflow-wrap: anywhere;
 }
 
-.mc-distribution .mc-facts {
-  margin: 0 0 var(--s2);
-}
-
 .mc-distribution .mc-facts th {
+  width: 46%;
+  text-align: left;
+  overflow-wrap: break-word;
   font-weight: 400;
   color: var(--ink-2);
 }
@@ -150,6 +166,12 @@
 .mc-distribution > .scroll:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
+}
+
+@media (min-width: 768px) {
+  .mc-distribution .mc-facts th {
+    width: 16rem;
+  }
 }
 
 /* ---------- masthead tiles (counts only) ---------- */
