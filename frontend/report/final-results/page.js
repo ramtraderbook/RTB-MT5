@@ -1282,7 +1282,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     // The report's count is distinct from lifecycle evidence. Never borrow another
     // population (significance, side breakdowns, or snapshot lifecycle counts).
     const value = run?.metrics?.total_trades;
-    const available = Number.isInteger(value) && value >= 0;
+    const available = Number.isSafeInteger(value) && value >= 0;
     const admitted = admittedSummarySource(run, phase);
     const dealItem = admitted.source === "documented"
       ? admitted.summary.values?.find((item) => item.field === "deal_count") : null;

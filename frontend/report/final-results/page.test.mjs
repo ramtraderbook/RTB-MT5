@@ -752,7 +752,7 @@ describe("evidenced position-opening headlines", () => {
         }
       });
     });
-    it.each([undefined, null, -1, 1.5, "12", true])("refuses invalid/absent total_trades %s without falling back or altering openings", async (value) => {
+    it.each([undefined, null, -1, 1.5, "12", true, 2 ** 53])("refuses invalid/absent total_trades %s without falling back or altering openings", async (value) => {
       const payload = synthetic(value);
       for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
         run.significance = { trade_count: 99 };
