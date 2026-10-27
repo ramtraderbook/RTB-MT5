@@ -776,7 +776,10 @@ describe("mini chart resize lifecycle", () => {
     else run.balance.samples.forEach((sample) => { sample.balance = null; });
     expect(renderMiniChart(host, run)).toBeNull();
     const notice = host.querySelector(".unavailable");
-    expect(notice.textContent).toBe("No hay muestras de balance vinculadas para este gráfico.");
+    const expectedNotice = kind === "no samples" ? "No hay muestras de balance vinculadas para este gráfico."
+      : kind === "no readable dates" ? "2 muestras persistidas sin fecha legible excluidas del dibujo."
+        : "2 muestras persistidas sin balance legible excluidas del dibujo.";
+    expect(notice.textContent).toBe(expectedNotice);
     width = 320;
     observer.trigger();
     expect(host.querySelector(".unavailable") === notice, "resize must preserve the unavailable notice").toBe(true);
@@ -800,6 +803,25 @@ describe("mini chart resize lifecycle", () => {
     expect(observer.active).toBe(false);
     expect(observers).toHaveLength(2);
     expect(host._chartObserver).toBe(observers[1]);
+  }));
+});
+
+describe("mini chart unavailable exclusions", () => {
+  it.each([
+    [[], "No hay muestras de balance vinculadas para este gráfico."],
+    [[{ time_utc: "garbage", balance: 100 }], "1 muestra persistida sin fecha legible excluida del dibujo."],
+    [[{ time_utc: "2024-01-01T00:00:00Z", balance: null }], "1 muestra persistida sin balance legible excluida del dibujo."],
+    [[{ time_utc: "garbage", balance: 100 }, { time_utc: "2024-01-01T00:00:00Z", balance: null }], "1 muestra persistida sin fecha legible excluida del dibujo; 1 muestra persistida sin balance legible excluida del dibujo."],
+  ])("distinguishes zero samples from excluded persisted samples: %j", (samples, expected) => withDom((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples = samples;
+    const before = structuredClone(run);
+    expect(renderMiniChart(host, run)).toBeNull();
+    expect(host.querySelector(".unavailable").textContent).toBe(expected);
+    expect(host.querySelectorAll(".unavailable")).toHaveLength(1);
+    expect(host.querySelector("svg, output")).toBeNull();
+    expect(run).toEqual(before);
   }));
 });
 
@@ -901,7 +923,7 @@ describe("mini chart unreadable dates", () => {
       let result;
       expect(() => { result = renderMiniChart(host, run, { reportedCalendar }); }).not.toThrow();
       expect(result).toBeNull();
-      expect(host.querySelector("p.unavailable").textContent).toBe("No hay muestras de balance vinculadas para este gráfico.");
+      expect(host.querySelector("p.unavailable").textContent).toBe("2 muestras persistidas sin fecha legible excluidas del dibujo.");
       expect(host.querySelector("svg, output")).toBeNull();
     }
   }));
