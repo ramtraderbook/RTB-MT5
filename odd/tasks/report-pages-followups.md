@@ -59,7 +59,7 @@ S13. After Q1-Q5 (verbatim):
 | Q3 | S10, S1 | gentle-ai-worker | done | fd27bb7f |
 | Q4 | S11, S1 | gentle-ai-worker | done | ae7fcc81 |
 | Q5 | S12, S1 | gentle-ai-worker | done | b71ba96c |
-| V2 | S13, S1 | gentle-ai-verify | in progress | - |
+| V2 | S13, S1 | gentle-ai-verify | done: PASS (L8) | - |
 
 SETUP is `npm ci` in frontend (no commit). Push, merge, main and server restarts belong to the orchestrator.
 
@@ -105,6 +105,8 @@ L6. Outcome of L5: W1-W5 approved (0 CRITICAL; retained-snapshot runs without a 
 
 L7. Q1-Q5 (two workers; one commit per item by the parent; Q1-Q4 were not grouped because Q3 changes the shared helper and the main-chart caller, outside render). Q5 (b71ba96c): the C0 strip removed; `json.loads(raw, strict=False)` plus the stderr warning remain; new test: a command line differing from the exact API command only by a control character is not recognised as the API; RED 1 failed (pid 42 recognised as api), GREEN 12 passed; ruff clean. Q1 (eb834108): mini-chart samples with a readable date but a non-finite or absent balance are excluded from drawing and inspection and counted with their own cause ("1 muestra persistida sin balance legible excluida del dibujo" / plural), never interpolated or zeroed; 13 tests (null, string and NaN balances in first/middle/last positions); RED 13 failed (NaN/Infinity in path d, missing declaration), GREEN charts.test.mjs 65/65. Q2 (faf35730): both unavailable branches disconnect and clear the previous `_chartObserver`; tests: valid render, then an unavailable render in the same host, resize keeps the notice and draws no new svg (both branches, including all-unreadable dates/balances), and a valid resize still redraws; RED 3 failed (`resize must preserve the unavailable notice: expected false to be true`), GREEN 69/69. Q3 (fd27bb7f): `excludedSamplesNote` receives the applicable surfaces: the main chart keeps "… excluidas del dibujo y del resumen" exactly; the mini chart says "… excluida del dibujo" / "… excluidas del dibujo"; pins replaced: mini singular/plural "… del dibujo y del resumen" -> "… del dibujo"; RED 3 failed (labels contained "resumen"), GREEN 69/69. Q4 (ae7fcc81): when persisted samples existed but all were excluded, the mini chart's unavailable notice is the date/balance exclusion declaration (Q1/Q3 phrases); the generic "No hay muestras de balance vinculadas para este gráfico." stays only for zero samples; RED 6 failed (expected "2 muestras persistidas sin fecha legible excluidas del dibujo.", received the generic notice), GREEN 8 focused; full frontend vitest 1748 passed / 7 skipped (75 files); oxlint only `snapshot-renderer.js:283`. No copy keys, no `style=`; the main-chart honesty strings unchanged. Worker scratch directories removed by the parent.
 
+L8. V2 (verify mvr48gx9-2n-2ch1, HEAD 6a050f63): PASS, no change-caused blocker. S2-S6 regression PASS (S6 reuses the earlier clean audit; no network rerun). S8 PASS (non-finite balances excluded, finite-only path unchanged, zero kept, inputs unchanged; charts.mjs:178-185); S9 PASS (both unavailable exits disconnect and clear the observer, resize keeps the notice; :170-171); S10 PASS (main wording unchanged, mini wording names only the drawing, singular/plural; :61-62,353); S11 PASS (all-excluded notices state causes and counts, empty samples keep the generic notice; :175-185); S12 PASS (no C0 strip, altered commands rejected, strict=False and warning kept; scripts/dev.py:157-161); S13 PASS. Gates (confined scratch): vitest 1748 passed / 7 skipped, focused charts/page 263 / 3; independent probes 20 JS + 32 Python pass (baseline controls: JS 20 failed at 21acfb26; C0 27 failed / 5 passed at 4c1279d4); test_dev_script.py 12 passed; seven reporting modules 362 passed / 3 failed identically at HEAD and 21acfb26; ruff clean; oxlint only `snapshot-renderer.js:283`; tsc -b and vite build (scratch outDir) exit 0. Chromium 64/64 (catalogue, historical XAUUSD and mission003 OOS/IS/combined, file index; both themes x 4 widths): axe `[]`, zero console/page errors, CSP violations, overflow or SVG NaN; 48 detail cases with nonzero canvases; mini charts rendered; index zero network requests; catalogue, both DTOs, 1,524 index rows and generated index HTML equal the baseline. Honesty counts unchanged [1,1,1,1,1,1,1,1,0,0,2,0]; copy dictionaries unchanged; no `style=`, no chart-JS hex. Confinement: no outside-scratch writes (2,623 main report files, original DBs/sidecars, 72 copied DB files, 11 npm logs and session Temp files unchanged); API stopped; scripts/dev.py never launched. 64 screenshots copied to `.acceptance-screenshots/v2/`; scratch removed by the parent (571 reparse points deleted non-recursively first; worktree node_modules intact). The verifier offers two regression files (v2-independent.test.mjs, 20 cases; test_v2_inventory.py, 32 C0 cases); not added. Q6 stays a documented limit. Stops here for the orchestrator.
+
 ## Branch commits
 
 Oldest first, from main 21acfb26; this list's own recording commit follows them.
@@ -116,6 +118,19 @@ Oldest first, from main 21acfb26; this list's own recording commit follows them.
 - 37fda44b build(frontend): drop unused grid and plot dependencies
 - f4bed7d2 build(frontend): apply non breaking audit fixes
 - 0f91af25 docs(odd): record the report pages follow-ups W1-W5
+
+### Commits of the Q1-Q5 mini round
+
+Oldest first; this list's own recording commit follows them.
+
+- 744916f0 docs(odd): record the report pages follow-ups verification
+- 4c1279d4 docs(odd): record the W1-W5 review and the Q1-Q5 mini round
+- b71ba96c fix(dev): parse the inventory without normalising command lines
+- eb834108 fix(report): mini chart excludes unreadable balances and says so
+- faf35730 fix(report): mini chart stops observing when it becomes unavailable
+- fd27bb7f fix(report): exclusion wording names only the surfaces it applies to
+- ae7fcc81 fix(report): unavailable mini chart says how many samples were excluded
+- 6a050f63 docs(odd): record the Q1-Q5 corrections
 
 ## Limitations
 
