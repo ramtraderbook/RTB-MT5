@@ -13,10 +13,11 @@ const SUMMARY_SOURCE_LABELS = {
   openings: "aperturas registradas de la ejecución",
 };
 
-export function runMetricsProvenance(run) {
+export function runMetricsProvenance(run, phase) {
   // run.metrics holds the report's native scalars, not the admitted summary.
+  const detail = ownRunScalarDetail(phase, run);
   const source = ["historical_reported_is", "historical_reported_oos"].includes(run?.kind) ? "documented"
-    : hasAuthenticatedNativeArchive(run) ? "archive" : "scalars";
+    : detail ? (detail.source === "receipt_hash_bound_native_archive" ? "archive" : "scalars") : null;
   return { source, label: SUMMARY_SOURCE_LABELS[source] };
 }
 
@@ -1292,7 +1293,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ? admitted.summary.values?.find((item) => item.field === "deal_count") : null;
     const deals = available && dealItem?.status === "available"
       && Number.isSafeInteger(dealItem.value) && dealItem.value >= 0 ? dealItem.value : null;
-    const { source, label } = runMetricsProvenance(run);
+    const { source, label } = runMetricsProvenance(run, phase);
     const qualifier = available ? "operaciones según MT5 · informe documentado"
       : "No documentado: el informe no declara un conteo de operaciones.";
     return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${number(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
