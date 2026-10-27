@@ -1033,9 +1033,14 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   }
 
   // A header shows only the verdict its data carries; a missing or unknown one is stated, never derived.
+  function verdictText(verdict) {
+    if (verdict === "approved") return "Aprobada para demo";
+    return verdict === "rejected" ? "Rechazada para demo" : "Veredicto no documentado";
+  }
+
   function badge(verdict) {
-    if (verdict !== "approved" && verdict !== "rejected") return '<span class="badge">Veredicto no documentado</span>';
-    return `<span class="badge ${verdict}">${verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"}</span>`;
+    const known = verdict === "approved" || verdict === "rejected";
+    return `<span class="badge${known ? ` ${verdict}` : ""}">${verdictText(verdict)}</span>`;
   }
 
   // Stable, unique heading ids so each card is named by its visible title.
@@ -1362,7 +1367,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function recordedSummary(summary, run) {
     const metrics = summary?.metrics || {};
-    return `<section class="panel recorded-summary"><p class="kicker">Resumen final registrado</p><h2>Resultado económico persistido</h2><p>Estos datos provienen de la evaluación final completa. No son evidencia de ejecución autenticada ni sustituyen una curva.</p>${definitionList([["Veredicto", summary?.verdict === "approved" ? "Aprobada para demo" : "Rechazada para demo"], ["Finalización", summary?.completion === "complete" ? "Completa" : summary?.completion], ["Integridad", summary?.evidence_integrity === "verified" ? "Verificada" : summary?.evidence_integrity], ["Fecha registrada", humanDate(summary?.recorded_at_utc)], ["Beneficio neto", money(metrics.total_net_profit)], ["Beneficio / DD monetario máx.", number(metrics.return_to_max_drawdown, " ×")], ["DD monetario máximo", money(metrics.max_drawdown)], ["DD del evento de DD monetario máximo (%)", number(metrics.max_drawdown_percent, " %")], ["Factor de beneficio", number(metrics.profit_factor)], ["Operaciones abiertas", openingDisplay(operationMetric(run, "final-oos"))]], "technical-list")}</section>`;
+    return `<section class="panel recorded-summary"><p class="kicker">Resumen final registrado</p><h2>Resultado económico persistido</h2><p>Estos datos provienen de la evaluación final completa. No son evidencia de ejecución autenticada ni sustituyen una curva.</p>${definitionList([["Veredicto", verdictText(summary?.verdict)], ["Finalización", summary?.completion === "complete" ? "Completa" : summary?.completion], ["Integridad", summary?.evidence_integrity === "verified" ? "Verificada" : summary?.evidence_integrity], ["Fecha registrada", humanDate(summary?.recorded_at_utc)], ["Beneficio neto", money(metrics.total_net_profit)], ["Beneficio / DD monetario máx.", number(metrics.return_to_max_drawdown, " ×")], ["DD monetario máximo", money(metrics.max_drawdown)], ["DD del evento de DD monetario máximo (%)", number(metrics.max_drawdown_percent, " %")], ["Factor de beneficio", number(metrics.profit_factor)], ["Operaciones abiertas", openingDisplay(operationMetric(run, "final-oos"))]], "technical-list")}</section>`;
   }
 
   function phaseCard(phase, title, run) {

@@ -1226,6 +1226,31 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  describe("F5 recorded summary verdict row follows the badge rule", () => {
+    const recordedVerdictRow = (recordedVerdict, hasKey = true) => withShell(
+      () => vi.fn((url) => Promise.resolve(jsonResponse(String(url).includes("/sources/")
+        ? { identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source: OPERATIONAL_SOURCE, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: { ...(hasKey ? { verdict: recordedVerdict } : {}), metrics: {} }, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null }
+        : EMPTY_CATALOGUE))),
+      async (document, window) => {
+        window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=cand-1");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector("#detail .recorded-summary")).not.toBeNull());
+        const row = [...document.querySelectorAll("#detail .recorded-summary dl > div")].find((node) => node.querySelector("dt").textContent === "Veredicto");
+        return row.querySelector("dd").textContent;
+      },
+    );
+
+    it.each([
+      ["approved", true, "Aprobada para demo"],
+      ["rejected", true, "Rechazada para demo"],
+      [undefined, false, "Veredicto no documentado"],
+      [null, true, "Veredicto no documentado"],
+      ["pending", true, "Veredicto no documentado"],
+    ])("S49: recorded verdict %s (key present: %s) reads the badge text", async (verdict, hasKey, text) => {
+      expect(await recordedVerdictRow(verdict, hasKey)).toBe(text);
+    });
+  });
+
   it("keeps a detail-to-detail wait visible and hands the surface to the newest route", () => {
     const detailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
     const releases = [];
