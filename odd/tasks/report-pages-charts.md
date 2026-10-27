@@ -387,6 +387,46 @@ S52. Adopt the V8 verifier test (verbatim):
 S53. Closure authorization (verbatim):
 > (3) S53, cierre AUTORIZADO después de (1) y (2) y de un verify acotado V9 (vitest completo, lint, build, ruff, pytest de los módulos de reporting, axe en final-results con el artefacto histórico real en los dos temas y 4 anchos, honestidad vs main, copy pinned). Cierre = cerrar el documento ODD (log, tareas, lista final de commits de la rama desde 1d2014d6 con una línea cada uno, evidencia y limitaciones) y un reporte final de la rama para mí. Las capturas .acceptance-screenshots/ quedan SIN trackear: no se commitea ningún PNG. NO hagas merge, NO toques main, NO reinicies ningún servidor: la integración es mía y necesita autorización del operador. Frená con el reporte final.
 
+S55. J1 (verbatim):
+> J1 (S55, confirmado por 3 jueces) charts.mjs:553 / page.js:1456,1472: antes de reemplazar innerHTML de #detail y #runview, page.js debe liberar todo chart vivo bajo ese host: exportá desde charts.mjs una función disposeCharts(root) que recorra los elementos con _chartDispose dentro de root y los invoque; llamala en show()/renderDetail y en la ruta de error de 1547. Test: render + reemplazo de host => chart.remove() invocado y observer desconectado, sin esperar cambio de tema. Commit fix(report): dispose charts when their host is replaced.
+
+S56. J2 (verbatim):
+> J2 (S56, 2 jueces) index/page.js:177: F.kpis con padTo 8 (llena filas completas a 1, 2 y 4 columnas); test de que el grid no deja celdas vacías con 5 tiles. Commit fix(report): pad the index KPI grid.
+
+S57. J3 (verbatim):
+> J3 (S57, 3 jueces, honestidad) charts.mjs:306-356: el total del aria-label cuenta solo las muestras dibujadas (entries con fecha legible) y, si se descartaron muestras, el aria-label y el resumen oculto lo declaran: "N muestras persistidas sin fecha legible excluidas del dibujo y del resumen". Nunca se interpola ni se inventa una fecha. Test con una muestra 'garbage' (caso del juez: 3 persistidas, 2 dibujadas, dd -50 excluido declarado). Commit fix(report): state excluded samples in the chart label and summary.
+
+S58. J4 (verbatim):
+> J4 (S58, 2 jueces) page.js:1282 primarySummaryCards: el nivel de encabezado lo decide el caller (h2 en #resultado, h3 dentro de phaseCard 1379 y de la tarjeta histórica 1331 donde el padre es h2/h3 según corresponda); test que recorre los tres contextos y afirma que ningún encabezado salta ni sube de nivel respecto a su contenedor. Commit fix(report): keep summary headings inside their card outline.
+
+S59. J5 (verbatim):
+> J5 (S59, verificado por el orquestador) page.js:637 DELTA_JUDGMENT_WORDS y el tinte sign-positive/sign-negative del delta IS/OOS contradicen el aviso previo a la rama "no hay umbral, mejora, ventaja ni veredicto" (page.js:813). Decisión: quitar las palabras y el tinte del delta; la dirección declarada de cada métrica queda SOLO como texto de definición de la columna/métrica (por ejemplo en el title o en la definición ya existente: "para este indicador un valor más alto se lee como favorable"), nunca pegada al delta de una fila. METRIC_DIRECTION/deltaReading pueden quedar como dato sin render de juicio. Actualizá los tests de slice 2 que pineaban las palabras. Commit fix(report): keep IS/OOS deltas descriptive.
+
+S60. J6 (verbatim):
+> J6 (S60) index/page.js:928,967: el aria-label de la región Monte Carlo incluye la identidad del reporte (slug del candidato o report.name) además del timestamp; test con dos candidatos en el mismo segundo => nombres distintos. Commit fix(report): name index Monte Carlo regions by report.
+> (Sigue en el próximo mensaje: J7 a J12 y el cierre. No empieces hasta recibirlo.)
+
+S61. J7 (verbatim):
+> J7 (S61) presentation.mjs:37: empates entre valores ausentes se resuelven por el orden por defecto (data-sort-origin), igual que los empates finitos; test del juez (a,b,c; ID desc luego valor asc => c,a,b). Commit fix(report): break missing-value ties by default order.
+
+S62. J8 (verbatim):
+> J8 (S62) presentation.mjs:18-38: comparador consciente del tipo por celda, no por columna: numéricos entre sí por valor, luego cadenas por localeCompare, ausentes al final en ambas direcciones; test del juez (-5,10,-100,9,n/a asc => -100,-5,9,10,n/a). Puede ir en el mismo commit que J7 si tocan la misma función; decilo en el mensaje. Commit fix(report): sort mixed columns numerically first.
+
+S63. J9 (verbatim):
+> J9 (S63) final-results/page.css:738: misma regla que el índice, @media (max-width: 480px) .ladder-label font-size 17px (unidades del viewBox); test de CSS como el del índice; verificación en Chromium a 320/390. Commit fix(report): readable ladder labels on phones.
+
+S64. J10 (verbatim):
+> J10 (S64) frontend/package.json: declarar playwright como devDependency EXACTA, misma versión que trae @playwright/test (verificá con npm ls playwright); npm install con la opción package-lock-only o npm install, y npm ci limpio; sin otros cambios de dependencias. Commit build(frontend): declare the playwright import the cost label test uses.
+
+S65. J11 (verbatim):
+> J11 (S65) charts.mjs:208 AXIS_NOTE: "una posición por muestra registrada: la apertura y cada operación cerrada" (ajustá el test que la pinea; la frase es nota de eje, no cadena de honestidad de la sección 7). Commit fix(report): axis note names the opening sample.
+
+S66. J12 (verbatim):
+> J12 (S66) index/page.css:67: actualizar el comentario a la regla real (abierto desde 768 px, cerrado debajo; title como respaldo). Commit docs(report): correct the definitions panel comment.
+
+S67. After J1-J12 (verbatim):
+> Después: verify completo V10 (S36, S37 ambos temas y 4 anchos, axe, CSP, file:// sin red, honestidad vs main, 1524 filas idénticas, copy intacta, screenshots .acceptance-screenshots/jd/), registrá todo en el ODD con la lista de commits y frená con el reporte. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -410,6 +450,19 @@ S53. Closure authorization (verbatim):
 | X2 | S52, S49 | gentle-ai-worker | done | 8a5b4af1 |
 | V9 | S53, S36, S37 | gentle-ai-verify | done: functional PASS (L44) | - |
 | CLOSE | S53, S38 | parent | done (L45) | closure commit |
+| J1 | S55, S36, L48 rules | gentle-ai-worker | pending | - |
+| J2 | S56, S36, L48 rules | gentle-ai-worker | pending | - |
+| J3 | S57, S36, L48 rules | gentle-ai-worker | pending | - |
+| J4 | S58, S36, L48 rules | gentle-ai-worker | pending | - |
+| J5 | S59, S36, L48 rules | gentle-ai-worker | pending | - |
+| J6 | S60, S36, L48 rules | gentle-ai-worker | pending | - |
+| J7 | S61, S36, L48 rules | gentle-ai-worker | pending | - |
+| J8 | S62, S36, L48 rules | gentle-ai-worker | pending | - |
+| J9 | S63, S36, L48 rules | gentle-ai-worker | pending | - |
+| J10 | S64, S36, L48 rules | gentle-ai-worker | pending | - |
+| J11 | S65, S36, L48 rules | gentle-ai-worker | pending | - |
+| J12 | S66, S36, L48 rules | gentle-ai-worker | pending | - |
+| V10 | S67, S36, S37 | gentle-ai-verify | pending | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -552,6 +605,55 @@ L45. Closure (S53, parent). All tracked tasks are done; push, merge, main and se
 
 L46. Orchestrator closure acknowledgement (verbatim):
 > Cierre recibido y verificado (HEAD 09999824, status limpio salvo capturas, honestidad idéntica a main, cero style=). Decisión S54 sobre test_report_v9_copy_integrity.py: NO se adopta. Un hash de las 823 claves rompe ante cualquier cambio legítimo de copy y las claves ya están pineadas por test_reporting_index_stages.py; los conteos de honestidad son una verificación del orquestador, no un test de regresión. Registralo como L46 (este mensaje verbatim) en un único commit docs(odd) y frená. La rama queda cerrada; la integración a main y el reinicio de la API son míos con autorización del operador. Gracias por el trabajo.
+
+L47. Judgment Day (read-only, Pi judges jd-judge-a/jd-judge-b) over 1d2014d6..853603ea: report at `.jd/pi-judgment-report.md` (untracked).
+
+L48. Orchestrator's consolidated Judgment Day result and authorized corrections (verbatim, two messages):
+> Día del Juicio, resultado consolidado y correcciones AUTORIZADAS por el operador. Registrá este mensaje verbatim como L48 y las correcciones como S55-S66. Veredicto consolidado de las dos corridas (tus 2 jueces + mis 2: Fable 5.1 y Opus 5.5): 0 CRITICAL, 0 contradicciones, APPROVED; 12 hallazgos WARNING/SUGGESTION que el operador decidió corregir todos. Tu informe .jd/pi-judgment-report.md queda como referencia; copiá su ledger al ODD (sección nueva "Judgment Day") antes de empezar. Reglas: test primero (RED con el código actual, GREEN con el fix) en cada ítem; un commit por ítem, agrupando SOLO cuando dos ítems tocan la misma función (indicalo en el mensaje del commit); sin claves de copy nuevas; sin style= ni hex en JS; cadenas de honestidad intactas y con los mismos conteos que main; ningún valor recomputado. Workers ODD secuenciales por archivo compartido. Las 12:
+>
+> J1 (S55, confirmado por 3 jueces) charts.mjs:553 / page.js:1456,1472: antes de reemplazar innerHTML de #detail y #runview, page.js debe liberar todo chart vivo bajo ese host: exportá desde charts.mjs una función disposeCharts(root) que recorra los elementos con _chartDispose dentro de root y los invoque; llamala en show()/renderDetail y en la ruta de error de 1547. Test: render + reemplazo de host => chart.remove() invocado y observer desconectado, sin esperar cambio de tema. Commit fix(report): dispose charts when their host is replaced.
+>
+> J2 (S56, 2 jueces) index/page.js:177: F.kpis con padTo 8 (llena filas completas a 1, 2 y 4 columnas); test de que el grid no deja celdas vacías con 5 tiles. Commit fix(report): pad the index KPI grid.
+>
+> J3 (S57, 3 jueces, honestidad) charts.mjs:306-356: el total del aria-label cuenta solo las muestras dibujadas (entries con fecha legible) y, si se descartaron muestras, el aria-label y el resumen oculto lo declaran: "N muestras persistidas sin fecha legible excluidas del dibujo y del resumen". Nunca se interpola ni se inventa una fecha. Test con una muestra 'garbage' (caso del juez: 3 persistidas, 2 dibujadas, dd -50 excluido declarado). Commit fix(report): state excluded samples in the chart label and summary.
+>
+> J4 (S58, 2 jueces) page.js:1282 primarySummaryCards: el nivel de encabezado lo decide el caller (h2 en #resultado, h3 dentro de phaseCard 1379 y de la tarjeta histórica 1331 donde el padre es h2/h3 según corresponda); test que recorre los tres contextos y afirma que ningún encabezado salta ni sube de nivel respecto a su contenedor. Commit fix(report): keep summary headings inside their card outline.
+>
+> J5 (S59, verificado por el orquestador) page.js:637 DELTA_JUDGMENT_WORDS y el tinte sign-positive/sign-negative del delta IS/OOS contradicen el aviso previo a la rama "no hay umbral, mejora, ventaja ni veredicto" (page.js:813). Decisión: quitar las palabras y el tinte del delta; la dirección declarada de cada métrica queda SOLO como texto de definición de la columna/métrica (por ejemplo en el title o en la definición ya existente: "para este indicador un valor más alto se lee como favorable"), nunca pegada al delta de una fila. METRIC_DIRECTION/deltaReading pueden quedar como dato sin render de juicio. Actualizá los tests de slice 2 que pineaban las palabras. Commit fix(report): keep IS/OOS deltas descriptive.
+>
+> J6 (S60) index/page.js:928,967: el aria-label de la región Monte Carlo incluye la identidad del reporte (slug del candidato o report.name) además del timestamp; test con dos candidatos en el mismo segundo => nombres distintos. Commit fix(report): name index Monte Carlo regions by report.
+> (Sigue en el próximo mensaje: J7 a J12 y el cierre. No empieces hasta recibirlo.)
+>
+> Segunda parte del mensaje L48 (continuación verbatim):
+> J7 (S61) presentation.mjs:37: empates entre valores ausentes se resuelven por el orden por defecto (data-sort-origin), igual que los empates finitos; test del juez (a,b,c; ID desc luego valor asc => c,a,b). Commit fix(report): break missing-value ties by default order.
+>
+> J8 (S62) presentation.mjs:18-38: comparador consciente del tipo por celda, no por columna: numéricos entre sí por valor, luego cadenas por localeCompare, ausentes al final en ambas direcciones; test del juez (-5,10,-100,9,n/a asc => -100,-5,9,10,n/a). Puede ir en el mismo commit que J7 si tocan la misma función; decilo en el mensaje. Commit fix(report): sort mixed columns numerically first.
+>
+> J9 (S63) final-results/page.css:738: misma regla que el índice, @media (max-width: 480px) .ladder-label font-size 17px (unidades del viewBox); test de CSS como el del índice; verificación en Chromium a 320/390. Commit fix(report): readable ladder labels on phones.
+>
+> J10 (S64) frontend/package.json: declarar playwright como devDependency EXACTA, misma versión que trae @playwright/test (verificá con npm ls playwright); npm install con la opción package-lock-only o npm install, y npm ci limpio; sin otros cambios de dependencias. Commit build(frontend): declare the playwright import the cost label test uses.
+>
+> J11 (S65) charts.mjs:208 AXIS_NOTE: "una posición por muestra registrada: la apertura y cada operación cerrada" (ajustá el test que la pinea; la frase es nota de eje, no cadena de honestidad de la sección 7). Commit fix(report): axis note names the opening sample.
+>
+> J12 (S66) index/page.css:67: actualizar el comentario a la regla real (abierto desde 768 px, cerrado debajo; title como respaldo). Commit docs(report): correct the definitions panel comment.
+>
+> Después: verify completo V10 (S36, S37 ambos temas y 4 anchos, axe, CSP, file:// sin red, honestidad vs main, 1524 filas idénticas, copy intacta, screenshots .acceptance-screenshots/jd/), registrá todo en el ODD con la lista de commits y frená con el reporte. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/.
+
+## Judgment Day
+
+Read-only run of L47 over `1d2014d6..853603ea` (frozen diff sha256 `ba4bb963909ddbcdf2cd3692283c7508198e351e1cc154fde5f87b496fa98f5f`), Pi judges `jd-judge-a` and `jd-judge-b`; full report `.jd/pi-judgment-report.md` (untracked). Frozen ledger (sha256 `f042551d43a77e9799f9cf833ed59760ee123b42200cdcf0ed0495c52d037472`), verbatim:
+
+```jsonl
+{"id":"JD-A-001","lens":"judgment-day","location":"frontend/report/final-results/charts.mjs:553","severity":"WARNING","status_at_freeze":"open","evidence_class":"deterministic","evidence_claim":"Switching phases retains discarded chart instances until the user changes theme, allowing chart resources to accumulate. page.js:1472 replaces the chart hosts without calling _chartDispose; the observer here checks detachment only when data-theme changes. Ran `node --input-type=module` against the archived tree with jsdom and createFakeCharts: rendering and removing ten hosts produced `charts removed: 0 / 10`; changing data-theme then produced `charts removed: 10 / 10`. Verify disposal after repeated real phase switches without toggling theme."}
+{"id":"JD-A-002","lens":"judgment-day","location":"frontend/report/index/page.js:967","severity":"WARNING","status_at_freeze":"open","evidence_class":"deterministic","evidence_claim":"Monte Carlo reports from different candidates generated in the same second receive identical region names, making screen-reader landmark navigation ambiguous. The name uses only the heading constructed at line 928, omitting candidate and report identity. Ran `node --input-type=module` against the archived index using jsdom with candidates a and b, both timestamped 2026-01-01 12:00:00: both regions were named `Distribución simulada de métricas · 2026-01-01 12:00:00`. Verify with an accessibility test containing simultaneous reports from distinct candidates."}
+{"id":"JD-A-003","lens":"judgment-day","location":"frontend/report/final-results/presentation.mjs:37","severity":"WARNING","status_at_freeze":"open","evidence_class":"deterministic","evidence_claim":"Missing-value ties retain the previous column's ordering instead of their default relative order, unlike finite-value ties at line 39. Ran `node --input-type=module` against the archived tree with jsdom and bindSortableTables: default rows a,b,c had IDs 1,2,3 and values absent,absent,10. Sorting ID descending and then value ascending produced `c,b,a`, rather than `c,a,b`. Verify cross-column sorting with multiple missing values; current tests cover only one missing row."}
+{"id":"JD-B-001","lens":"judgment-day","location":"frontend/report/final-results/charts.mjs:330","severity":"WARNING","status_at_freeze":"open","evidence_class":"deterministic","evidence_claim":"(a) A run chart can tell screen-reader users it has more samples than it actually shows, and its hidden data summary can understate the deepest drawdown without saying so. If a persisted sample has a time_utc that cannot be parsed, buildSegments (charts.mjs:306-307) leaves it out of the series data, keyboard navigation and the data summary. But `total` (charts.mjs:330) counts every raw sample, and the frame aria-label (charts.mjs:348) prints that count. Nothing discloses that a persisted sample was left out. The 'drawdown monetario más profundo' line (charts.mjs:355-356) is computed only over the kept entries. (b) Proof: in a scratch vitest run with the fake factory, renderRunChart got 3 samples [2024-01-01 10:00 bal 100 dd 0; 'garbage' bal 50 dd -50; 2024-01-02 10:00 bal 90 dd -10]. Output: ARIA '...; 3 muestras'; series data [[{time:1,value:100},{time:2,value:90}],...] (2 points); SUMMARY '...drawdown monetario más profundo entre las muestras -10 divisa no documentada', although a persisted sample has drawdown -50. The sample count in the label was added on this branch (C7). The baseline SVG label had no count."}
+{"id":"JD-B-002","lens":"judgment-day","location":"frontend/report/final-results/presentation.mjs:35","severity":"WARNING","status_at_freeze":"open","evidence_class":"deterministic","evidence_claim":"(a) In a sortable final-results table, one non-numeric stored value in a column makes the whole column sort as text, so numbers come out in the wrong order (10 before 9). T1 asks for a 'numeric-aware' sort by stored value. comparableValues (presentation.mjs:18-21) switches the entire column to string comparison (presentation.mjs:38) as soon as any present data-sort-value is not numeric. Historical record cells put any non-empty string, or a boolean, into data-sort-value (page.js recordCell, around line 1402). Sensitivity parameter cells put JSON-stringified objects there (presentation.mjs:226). So any column that mixes types orders its numeric values lexicographically. (b) Proof: scratch vitest with bindSortableTables on a data-sortable table with data-sort-value '-5','10','-100','9','n/a', clicking the header once (ascending), printed 'ORDER: -100,-5,10,9,n/a'. That puts 10 before 9 under an aria-sort='ascending' header."}
+{"id":"JD-B-003","lens":"judgment-day","location":"frontend/report/final-results/page.js:1472","severity":"WARNING","status_at_freeze":"open","evidence_class":"inferential","evidence_claim":"(a) Each phase switch (OOS / IS / combined), and each opening of a detail, leaves the previous Lightweight Charts instance alive: its canvases, its internal autoSize observer and a MutationObserver on <html>. They are only cleaned up at the next theme toggle, so repeated toggling builds up live chart instances. The baseline SVG charts were plain DOM with no library instance. (b) Proof by trace: show() replaces #runview through innerHTML (page.js:1472), which detaches the old .run-chart-host or .combined-chart-host. container._chartDispose is only called when renderLightweight re-renders the SAME container (charts.mjs:320). That never happens here, because each switch creates a new host element. The only other cleanup path is the data-theme MutationObserver callback, which checks container.isConnected (charts.mjs:553). Until that fires, the observer closure keeps the chart reachable, and chart.remove() is never called."}
+{"id":"JD-B-004","lens":"judgment-day","location":"frontend/report/final-results/page.js:1301","severity":"SUGGESTION","status_at_freeze":"open","evidence_class":"static","evidence_claim":"(a) The heading outline breaks in the exploratory-IS phase card. Commit b4662c40 changed primarySummaryCards to emit an <h2>, and phaseCard reuses it inside 'Ver resultados propios del IS exploratorio' (page.js:1379), under the card's own <h3>. That inserts an h2 ('Resumen principal · IS exploratorio M1') in the middle of section 01 'Ejecuciones documentadas'. Heading navigation then files the following 'IS seleccionado' and 'OOS final' phase-card h3s under that summary instead of under section 01. The historical card does the same thing (page.js:1331), where the summary h2 becomes a sibling of the card's own h2 'OOS/IS histórico documentado' instead of a child. axe heading-order does not catch this because the level goes up rather than skipping. (b) Proof by trace: page.js:1301 returns `<h2>Resumen principal · ${title}</h2>` for every caller; phaseCard puts it after `<h3>${historicalAmount(...)}</h3>` inside the card's <details>. The heading-order test added in b4662c40 only covers the #resultado views."}
+```
+
+Classification: 0 CRITICAL, 0 contradictions; JD-A-001 = JD-B-003 confirmed by both; the other five findings single-judge. The orchestrator's consolidated verdict (two runs, four judges) is in L48.
 
 ## Branch commits
 
