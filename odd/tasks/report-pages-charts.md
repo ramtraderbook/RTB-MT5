@@ -582,8 +582,8 @@ S98. After P1 (verbatim):
 | OPS-O4 | S94, S84, S36, L64 rules | gentle-ai-worker | done | 384b674f |
 | OPS-O5 | S95, S84, S36, L64 rules | gentle-ai-worker | done | 8f57dd82 |
 | OPS-V2 | S96, S36, S37 | gentle-ai-verify | done: functional PASS, harness output-spill incident (L67) | - |
-| OPS-P1 | S97, S91, S36 | gentle-ai-worker | in progress | - |
-| OPS-V3 | S98, S36, S37 | gentle-ai-verify | pending | - |
+| OPS-P1 | S97, S91, S36 | gentle-ai-worker | done | 19560643 |
+| OPS-V3 | S98, S36, S37 | gentle-ai-verify | done: functional PASS, harness TMP incident (L70) | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -869,6 +869,8 @@ L68. Orchestrator's re-judgment of O1-O5 (verbatim):
 
 L69. Outcome of L68: O1's resolver invented provenance (every non-historical run read as "archivo nativo verificado", even recorded_only runs and catalogue items); P1 (S97) replaces it with the page's own scalar-header authentication predicate, extracted and shared; this is the second and last correction round of the slice; verify OPS-V3 (S98) follows.
 
+L70. P1 (worker mvquf9ok-27-regg, 19560643) and OPS-V3 (verify mvquona5-28-smgz). P1: the scalar-header authentication condition is extracted once as `hasAuthenticatedNativeArchive` (page.js:352) and reused by `runMetricsProvenance` (:19) and the scalar header gate (:375); scalar header markup (:451-454) unchanged. Tile source: historical runs "métricas históricas documentadas"; authenticated native archive "archivo nativo verificado"; recorded_only runs, unauthenticated snapshots and catalogue items "resultados registrados de esta ejecución". RED 21 failed (`expected "Fuente: resultados registrados de esta ejecución", received "Fuente: archivo nativo verificado"`), GREEN page.test.mjs 189 / 3; pins replaced: recorded, snapshot and mission003-shaped expectations archive -> recorded scalars; the catalogue test now asserts `.summary-source` and its helper uses Number.isSafeInteger (judge A). OPS-V3 (HEAD 19560643): functional PASS; strict S98 fails only on verifier confinement. PASS S84-S97 (S86, S91 as amended; S92 per L66). One predicate, logically identical to the pre-P1 condition; direct renderer comparisons of phaseSnapshotHtml identical for historical/archive/recorded cases; 11 independent broken-authentication probes RED at afd87683 and GREEN at the candidate; tests at page.test.mjs:685,708,1000,1483. Real data (copied operational and mission databases through the worktree read models, main artifacts read-only, fulfilled into the real API-served CSP page): historical XAUUSD final OOS (recorded_only, 75) shows "Fuente: resultados registrados de esta ejecución", equal to its scalar heading; historical OOS/IS keep documented provenance; mission003 (109/127/10) shows recorded-results provenance (its real runs keep snapshots, so no scalar-fallback heading exists and none is invented); six catalogue cards show recorded-results provenance. Gates with the corrected environment: focused 189 / 3; full vitest 1720 passed / 7 skipped; tsc, vite build and ruff exit 0; oxlint only `snapshot-renderer.js:283`; seven reporting pytest modules 362 passed / 3 known (baseline 358 / same 3). Chromium 56 cases (both candidates' catalogue and detail views, both themes x 320/390/768/1440): axe `[]`, zero console/page/CSP errors, zero overflow, 48/48 detail canvases nonzero. Honesty counts unchanged [1,1,1,1,1,1,1,1,0,0,2,0]; only the two S45 copy additions; no `style=`, no chart-JS hex. Confinement incident (harness): a single combined `export TEMP=… TMP="$TEMP" TMPDIR="$TEMP"` kept the session TMP/TMPDIR, so an interrupted pytest created 151 files, 38 reparse points and 111 directories under `C:/Users/Administrator/AppData/Local/Temp/2/gpNeWKGI/ga8l74a5/pytest-of-Administrator/`; rerun with separate exports; global npm logs unchanged (11); repository, main DB/WAL/SHM, copied DB files and 2,623 main reports byte-identical; API stopped (10061), 8010/5183 untouched. The parent removed that pytest tree and the scratch (38 + 553 reparse points deleted non-recursively first; worktree node_modules intact). 56 screenshots copied to `.acceptance-screenshots/ops3/`. The verifier offers an 11-case regression in page.test.mjs (each broken archive authentication binding refused for the documented tile); not added. Second and last correction round of the slice; stops for the orchestrator's scoped re-judgment of P1.
+
 ## Operaciones documentadas
 
 Frontend-only slice (S84): the opening count stays governed by `odd/tasks/final-results-opened-operations.md` (L2, L3) and `docs/BACKTESTING.md` 944-962, unchanged. The documented trade count already in `run.metrics.total_trades` / `documented_metrics.summary` gets its own tile; nothing is recomputed or derived. Specs S85-S89, tasks OPS-T1..T5; evidence in the Log from L59 on.
@@ -1029,6 +1031,14 @@ Oldest first; this list's own recording commit follows them.
 - 384b674f test(report): pin the documented count on the mission003 shape
 - 6a242038 docs(odd): record the documented operations corrections O1-O5
 - afd87683 docs(odd): mark O1-O5 done
+
+### Commits of the P1 correction round
+
+Oldest first; this list's own recording commit follows them.
+
+- 84d8094d docs(odd): record the O1-O5 verification
+- 04f56ffd docs(odd): record the O1-O5 re-judgment and correction P1
+- 19560643 fix(report): documented count provenance follows the page's own authentication gate
 
 ## Evidence summary
 
