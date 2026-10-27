@@ -1460,6 +1460,25 @@ describe("the index page stays inside the viewport (S31)", () => {
     expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 
+  it("hides surplus padding tiles by breakpoint so no row is empty", () => {
+    const padding = '#index-kpis\\s+\\.kpi\\[aria-hidden="true"\\]';
+    // Default (two columns): padding from the seventh cell on is hidden.
+    expect(PAGE_CSS).toMatch(
+      new RegExp(padding + ":nth-child\\(n\\s*\\+\\s*7\\)\\s*\\{[^}]*display:\\s*none"),
+    );
+    // Single column (350px or less): every padding tile is hidden.
+    expect(PAGE_CSS).toMatch(
+      new RegExp("@media \\(max-width: 350px\\)\\s*\\{[^@]*?" + padding + "\\s*\\{[^}]*display:\\s*none"),
+    );
+    // Four columns (560px and up): all three padding tiles are shown again;
+    // the override repeats the :nth-child term so it wins on specificity.
+    expect(PAGE_CSS).toMatch(
+      new RegExp(
+        "@media \\(min-width: 560px\\)\\s*\\{[^@]*?" + padding + ":nth-child\\(n\\s*\\+\\s*7\\)\\s*\\{[^}]*display:\\s*flex",
+      ),
+    );
+  });
+
   it("lets the masthead tiles shrink and wrap instead of setting a floor", () => {
     expect(PAGE_CSS).toMatch(/#index-kpis\s+\.kpi\s*\{[^}]*min-width:\s*0/);
     expect(PAGE_CSS).toMatch(/#index-kpis\s+\.kpi\s+\.v\s*\{[^}]*white-space:\s*normal/);
