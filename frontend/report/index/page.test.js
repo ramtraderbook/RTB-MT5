@@ -1505,3 +1505,389 @@ describe.each(["light", "dark"])("text contrast on the idiom surfaces, %s theme"
     expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
   });
 });
+
+/* ---------- slice 3 unit U2: sortable metric columns and the toolbar (I3, I4) ---------- */
+
+function sortRows(values, extra = {}) {
+  return values.map((value, index) =>
+    report({
+      name: `s${index}.html`,
+      stage: `row-${index}`,
+      stage_base: `row-${index}`,
+      generated_at: `2026-08-03 12:00:0${index}`,
+      profit_factor: value,
+      trade_count: 10 + index,
+      ...extra,
+    }),
+  );
+}
+
+function stageOrder(panelIndex = 0, block = 0) {
+  const panel = document.querySelectorAll("#index-body .panel")[panelIndex];
+  const table = panel.querySelectorAll("table.data-table")[block];
+  return Array.from(table.querySelectorAll("tbody tr a")).map((a) => a.textContent);
+}
+
+function sortHead(label, block = 0) {
+  const table = document.querySelectorAll("#index-body table.data-table")[block];
+  return Array.from(table.querySelectorAll("thead th")).find((th) => th.textContent === label);
+}
+
+function clickSort(label, block = 0) {
+  sortHead(label, block).querySelector("button").click();
+}
+
+describe("metric columns can be sorted in place (I3)", () => {
+  it("puts a button only on the metric heads and keeps their text, title and description", () => {
+    renderPage([
+      report({
+        variant: "v1",
+        profit_factor: 1.2,
+        return_to_max_drawdown: 0.3,
+        max_drawdown_percent: 4,
+        max_stagnation_days: 12,
+        trade_count: 40,
+      }),
+    ]);
+    const heads = Array.from(document.querySelectorAll("#index-body thead th"));
+    const withButton = heads.filter((th) => th.querySelector("button"));
+    expect(withButton.map((th) => th.textContent)).toEqual([
+      "F. ganancia",
+      "RR/DD máx",
+      "DD máx %",
+      "Estancam.",
+      "Ops.",
+    ]);
+    withButton.forEach((th) => {
+      expect(th.getAttribute("aria-sort")).toBe("none");
+      expect(th.getAttribute("title")).toBeTruthy();
+      expect(th.getAttribute("aria-describedby")).toMatch(/^metric-def-/);
+      expect(document.getElementById(th.getAttribute("aria-describedby"))).not.toBeNull();
+      expect(th.querySelector("button").type).toBe("button");
+    });
+    heads
+      .filter((th) => !th.querySelector("button"))
+      .forEach((th) => expect(th.hasAttribute("aria-sort")).toBe(false));
+  });
+
+  it("keeps the description reachable from the focusable control", () => {
+    renderPage(sortRows([1.1, 1.2]));
+    const th = sortHead("F. ganancia");
+    expect(th.querySelector("button").getAttribute("aria-describedby")).toBe(
+      th.getAttribute("aria-describedby"),
+    );
+  });
+
+  it("cycles ascending, descending, then back to the default order", () => {
+    renderPage(sortRows([2, 3, 1]));
+    expect(stageOrder()).toEqual(["row-0", "row-1", "row-2"]);
+    clickSort("F. ganancia");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+    expect(stageOrder()).toEqual(["row-2", "row-0", "row-1"]);
+    clickSort("F. ganancia");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("descending");
+    expect(stageOrder()).toEqual(["row-1", "row-0", "row-2"]);
+    clickSort("F. ganancia");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("none");
+    expect(stageOrder()).toEqual(["row-0", "row-1", "row-2"]);
+  });
+
+  it("orders by the stored number, never by the formatted text", () => {
+    /* 9.5 sorts after 10.25 as text; 1.004 and 1.001 print the same "1,00". */
+    renderPage(sortRows([9.5, 10.25, 1.004, 1.001]));
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-3", "row-2", "row-0", "row-1"]);
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-1", "row-0", "row-2", "row-3"]);
+  });
+
+  it("sorts negative values below positive ones and treats zero as a value", () => {
+    renderPage(sortRows([0.5, -2, 0, 3]));
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-1", "row-2", "row-0", "row-3"]);
+  });
+
+  it("keeps ties in their default relative order in both directions", () => {
+    renderPage(sortRows([2, 1, 2, 1]));
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-1", "row-3", "row-0", "row-2"]);
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-0", "row-2", "row-1", "row-3"]);
+  });
+
+  it("puts absent values last in both directions and never reads them as zero", () => {
+    renderPage(sortRows([null, 5, undefined, -1, null]));
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-3", "row-1", "row-0", "row-2", "row-4"]);
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["row-1", "row-3", "row-0", "row-2", "row-4"]);
+  });
+
+  it("sorts another metric column and clears the previous column's claim", () => {
+    renderPage(sortRows([1, 1, 1]));
+    clickSort("F. ganancia");
+    clickSort("Ops.");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("none");
+    expect(sortHead("Ops.").getAttribute("aria-sort")).toBe("ascending");
+    clickSort("Ops.");
+    expect(stageOrder()).toEqual(["row-2", "row-1", "row-0"]);
+  });
+
+  it("sorts each block on its own and never moves rows between blocks", () => {
+    const exploratory = sortRows([9, 7, 8], { kind: "exploratory" }).map((row, index) => ({
+      ...row,
+      stage: "tanteo",
+      stage_base: "tanteo",
+      name: `t${index}.html`,
+      variant: `v${index}`,
+    }));
+    renderPage([...sortRows([3, 1, 2]), ...exploratory]);
+    clickSort("F. ganancia", 1);
+    expect(stageOrder(0, 0)).toEqual(["row-0", "row-1", "row-2"]);
+    expect(sortHead("F. ganancia", 0).getAttribute("aria-sort")).toBe("none");
+    expect(sortHead("F. ganancia", 1).getAttribute("aria-sort")).toBe("ascending");
+    expect(
+      document.querySelectorAll("#index-body table.data-table")[1].querySelectorAll("tbody tr"),
+    ).toHaveLength(3);
+  });
+
+  it("keeps each row's anchor and chip attached when it moves", () => {
+    renderPage(sortRows([2, 1]));
+    clickSort("F. ganancia");
+    const first = document.querySelector("#index-body tbody tr");
+    expect(first.querySelector("a").textContent).toBe("row-1");
+    expect(first.querySelector(".tag.prov-pipeline")).not.toBeNull();
+  });
+
+  it("leaves the default order untouched until someone sorts", () => {
+    renderPage(sortRows([5, 1, 3]));
+    expect(stageOrder()).toEqual(["row-0", "row-1", "row-2"]);
+    expect(
+      Array.from(document.querySelectorAll("#index-body thead th[aria-sort]")).every(
+        (th) => th.getAttribute("aria-sort") === "none",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("a sort never claims an order that is not applied (I3)", () => {
+  const pick = (id, value) => {
+    const select = document.getElementById(id);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  function mixed() {
+    return [
+      report({ name: "a.html", stage: "in-sample", stage_base: "in-sample", profit_factor: 3 }),
+      report({ name: "b.html", stage: "smoke", stage_base: "smoke", profit_factor: 1 }),
+      report({ name: "c.html", stage: "walk-forward", stage_base: "walk-forward", profit_factor: 2 }),
+      report({ name: "d.html", stage: "sensitivity", stage_base: "sensitivity", profit_factor: 0.5 }),
+    ];
+  }
+
+  it("keeps the chosen order and its header across a filter change", () => {
+    renderPage(mixed());
+    clickSort("F. ganancia");
+    expect(stageOrder()).toEqual(["sensitivity", "smoke", "walk-forward", "in-sample"]);
+    pick("filter-stage", "smoke");
+    expect(stageOrder()).toEqual(["smoke"]);
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+    pick("filter-stage", "");
+    expect(stageOrder()).toEqual(["sensitivity", "smoke", "walk-forward", "in-sample"]);
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+  });
+
+  it("restores the default order and header when the sort is cycled off after a filter", () => {
+    renderPage(mixed());
+    clickSort("F. ganancia");
+    pick("filter-kind", "pipeline");
+    clickSort("F. ganancia");
+    clickSort("F. ganancia");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("none");
+    expect(stageOrder()).toEqual(["in-sample", "smoke", "walk-forward", "sensitivity"]);
+  });
+
+  /* The page renders twice: the embedded snapshot, then the live list. The
+   * fetch is held until `between` has run, so a sort can be chosen on the
+   * snapshot before the live rows replace it. */
+  async function renderThenRefresh(first, second, between) {
+    document.body.innerHTML = SKELETON;
+    document.getElementById("report-data").textContent = JSON.stringify({
+      copy: COPY,
+      generated_at: "2026-08-04 07:51:02",
+      root: "reports",
+      api_path: "../reports",
+      reports: first,
+    });
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => gate.then(() => ({ ok: true, json: () => Promise.resolve(second) }))),
+    );
+    globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
+    new Function(PAGE_JS)();
+    if (between) between();
+    release();
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  }
+
+  it("keeps a sort chosen before the live list arrives, applied to the live rows", async () => {
+    const live = [
+      ...mixed(),
+      report({ name: "e.html", stage: "optimization", stage_base: "optimization", profit_factor: 0.1 }),
+    ];
+    await renderThenRefresh(mixed(), live, () => clickSort("F. ganancia"));
+    expect(document.getElementById("freshness").textContent).toBe("lista en vivo");
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+    expect(stageOrder()).toEqual(["optimization", "sensitivity", "smoke", "walk-forward", "in-sample"]);
+  });
+
+  it("keeps the claim honest when the live rows have no value in that column", async () => {
+    const live = [
+      report({ name: "y.html", stage: "smoke", stage_base: "smoke", trade_count: 4 }),
+      report({ name: "z.html", stage: "in-sample", stage_base: "in-sample", trade_count: 9 }),
+    ];
+    await renderThenRefresh(mixed(), live, () => clickSort("F. ganancia"));
+    expect(document.getElementById("freshness").textContent).toBe("lista en vivo");
+    /* Every value is absent, so ascending leaves the default order, and the
+     * header says exactly that. */
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+    expect(stageOrder()).toEqual(["smoke", "in-sample"]);
+  });
+
+  it("drops the claim and the buttons when the live list has no metrics at all", async () => {
+    const live = [report({ name: "z.html", stage: "smoke", stage_base: "smoke" })];
+    await renderThenRefresh(mixed(), live, () => clickSort("F. ganancia"));
+    expect(document.getElementById("freshness").textContent).toBe("lista en vivo");
+    expect(document.querySelectorAll("#index-body th[aria-sort]")).toHaveLength(0);
+    expect(document.querySelectorAll("#index-body .sort-button")).toHaveLength(0);
+    expect(stageOrder()).toEqual(["smoke"]);
+  });
+});
+
+describe("the filters are a compact toolbar (I4)", () => {
+  const rows = () => [
+    report({ slug: "a", stage: "in-sample", stage_base: "in-sample", kind: "pipeline" }),
+    report({ slug: "b", name: "x.html", stage: "tanteo", stage_base: "tanteo", kind: "exploratory" }),
+  ];
+
+  it("is one named region holding the label, both selects and the summary", () => {
+    renderPage(rows());
+    const bar = document.getElementById("index-filters");
+    expect(bar.classList.contains("toolbar")).toBe(true);
+    expect(bar.getAttribute("role")).toBe("region");
+    const named = document.getElementById(bar.getAttribute("aria-labelledby"));
+    expect(named.textContent.trim()).toBe("Filtrar");
+    expect(bar.contains(named)).toBe(true);
+    expect(bar.querySelectorAll("select")).toHaveLength(2);
+    expect(bar.contains(document.getElementById("filter-summary"))).toBe(true);
+    expect(Array.from(bar.children).map((n) => n.id || n.tagName.toLowerCase())).toEqual([
+      "filter-label",
+      "label",
+      "label",
+      "filter-summary",
+    ]);
+  });
+
+  it("stays before the listing and renders no missing label", () => {
+    renderPage(rows());
+    const bar = document.getElementById("index-filters");
+    expect(bar.nextElementSibling.id).toBe("index-body");
+    expect(bar.textContent).not.toMatch(/\?[a-z_]+|\{[a-z]+\}/);
+  });
+
+  it("does not replace the focused select when a value is chosen", () => {
+    renderPage(rows());
+    const select = document.getElementById("filter-stage");
+    select.value = "tanteo";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.getElementById("filter-stage")).toBe(select);
+  });
+
+  it("honours the hidden attribute even though the toolbar is a flex container", () => {
+    expect(PAGE_CSS).toMatch(/#index-filters\[hidden\]\s*\{[^}]*display:\s*none/);
+  });
+});
+
+describe("the column key is a collapsible panel (I4)", () => {
+  const measured = (o = {}) => report({ profit_factor: 1.2, trade_count: 40, ...o });
+
+  it("is a details element whose summary is the existing heading", () => {
+    renderPage([measured()]);
+    const panel = document.getElementById("metric-definitions");
+    expect(panel.tagName).toBe("DETAILS");
+    expect(panel.firstElementChild.tagName).toBe("SUMMARY");
+    expect(panel.firstElementChild.textContent).toBe("Qué mide cada columna");
+  });
+
+  /* OPEN WHEN FIRST DRAWN. Measured in Chromium: a closed <details> keeps its
+   * content out of the accessibility tree, so the heads' aria-describedby stops
+   * resolving. Closed is only allowed where the targets stay readable. */
+  it("is open when first drawn, so every aria-describedby target is rendered", () => {
+    renderPage([measured()]);
+    const panel = document.getElementById("metric-definitions");
+    expect(panel.open).toBe(true);
+    const described = Array.from(document.querySelectorAll("#index-body thead th[aria-describedby]"));
+    expect(described).toHaveLength(5);
+    described.forEach((th) => {
+      const target = document.getElementById(th.getAttribute("aria-describedby"));
+      expect(panel.contains(target)).toBe(true);
+      expect(target.textContent.length).toBeGreaterThan(0);
+      expect(target.closest("[hidden]")).toBeNull();
+      expect(target.closest("[aria-hidden]")).toBeNull();
+    });
+  });
+
+  it("keeps the targets in the document and the title fallback when the reader collapses it", () => {
+    renderPage([measured(), measured({ name: "q.html", stage: "smoke", stage_base: "smoke" })]);
+    const panel = document.getElementById("metric-definitions");
+    panel.open = false;
+    const select = document.getElementById("filter-stage");
+    select.value = "smoke";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.getElementById("metric-definitions").open).toBe(false);
+    const th = sortHead("Ops.");
+    expect(document.getElementById(th.getAttribute("aria-describedby"))).not.toBeNull();
+    expect(th.getAttribute("title")).toBe("Operaciones cerradas, no deals");
+    expect(th.querySelector("button").getAttribute("title")).toBe("Operaciones cerradas, no deals");
+  });
+
+  it("is rebuilt in place rather than duplicated when the filter re-renders", () => {
+    renderPage([measured(), measured({ name: "q.html", stage: "smoke", stage_base: "smoke" })]);
+    const panel = document.getElementById("metric-definitions");
+    const select = document.getElementById("filter-stage");
+    select.value = "smoke";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.querySelectorAll("#metric-definitions")).toHaveLength(1);
+    expect(document.getElementById("metric-definitions")).toBe(panel);
+    expect(panel.querySelectorAll("dt")).toHaveLength(5);
+  });
+
+  it("is styled as a panel with a pointer summary and a stacked list on narrow screens", () => {
+    expect(PAGE_CSS).toMatch(/#metric-definitions\s*\{[^}]*border:/);
+    expect(PAGE_CSS).toMatch(/#metric-definitions\s+summary\s*\{[^}]*cursor:\s*pointer/);
+    expect(PAGE_CSS).toMatch(
+      /@media\s*\(max-width:\s*\d+px\)\s*\{[^@]*#metric-definitions\s+dl\s*\{[^}]*grid-template-columns:\s*1fr/,
+    );
+  });
+});
+
+describe("the sort buttons look like header text, not page buttons (I3)", () => {
+  it("overrides the page-level button chrome for the sort button", () => {
+    const rule = PAGE_CSS.match(/#index-body\s+\.data-table\s+\.sort-button\s*\{([^}]*)\}/);
+    expect(rule, "sort-button rule").not.toBeNull();
+    expect(rule[1]).toMatch(/border:\s*0|border:\s*none/);
+    expect(rule[1]).toMatch(/background:\s*transparent|background:\s*none/);
+    expect(rule[1]).toMatch(/margin:\s*0/);
+    expect(rule[1]).toMatch(/text-transform:\s*inherit/);
+  });
+
+  it("states the order with a glyph that is not part of the head text", () => {
+    expect(PAGE_CSS).toMatch(/th\[aria-sort="ascending"\]\s+\.sort-button::after\s*\{[^}]*content:/);
+    expect(PAGE_CSS).toMatch(/th\[aria-sort="descending"\]\s+\.sort-button::after\s*\{[^}]*content:/);
+  });
+});

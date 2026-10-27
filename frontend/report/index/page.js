@@ -105,6 +105,13 @@
   var allReports = [];
   var filterState = { stage: "", kind: "" };
   var filterSignature = "";
+  /* The sort chosen per block, `{ field, direction }` keyed by candidate and
+   * block. It lives here, outside the DOM, because the DOM is rebuilt on every
+   * filter change and live refresh: a header that kept `aria-sort` while its
+   * rows were redrawn in the default order would claim an order nobody
+   * applied. Every build reads this and applies it, so the claim and the rows
+   * come from one place. */
+  var sortState = {};
 
   F.applyCopy(D.copy);
 
@@ -123,6 +130,8 @@
   var finalResults = F.html("a", "final-results-link", document.getElementById("page-title").parentNode);
   finalResults.href = "/reports/final-results.html";
   finalResults.textContent = "Resultados finales";
+
+  document.getElementById("index-body").addEventListener("click", onSortClick);
 
   render(D.reports, false);
   refresh();
@@ -422,7 +431,15 @@
     if (signature !== filterSignature) {
       filterSignature = signature;
       host.textContent = "";
-      F.html("span", "note tight", host).textContent = F.label("index_filter_label") + " ";
+      host.className = "toolbar";
+      /* A named region, not a bare group: the strip sits between the masthead
+       * and `<main>`, and content outside every landmark is an accessibility
+       * failure (axe `region`). */
+      host.setAttribute("role", "region");
+      host.setAttribute("aria-labelledby", "filter-label");
+      var title = F.html("span", "note tight", host);
+      title.id = "filter-label";
+      title.textContent = F.label("index_filter_label") + " ";
       addSelect(host, "filter-stage", "index_filter_stage", "stage",
         stages.map(function (stage) { return [stage, stage]; }));
       addSelect(host, "filter-kind", "index_filter_kind", "kind",
@@ -617,12 +634,15 @@
     );
 
     /* The visible definition list (see `applyDefinitions`) is the accessible
-     * description of every abbreviated head; `title` stays for hover. */
+     * description of every abbreviated head; `title` stays for hover. The same
+     * heads are the sortable ones, and only they. */
     METRIC_COLUMNS.forEach(function (column) {
       var head = Array.prototype.filter.call(table.querySelectorAll("thead th"), function (th) {
         return th.textContent === F.label("index_col_" + column.copy);
       })[0];
-      if (head) head.setAttribute("aria-describedby", "metric-def-" + column.copy);
+      if (!head) return;
+      head.setAttribute("aria-describedby", "metric-def-" + column.copy);
+      makeSortable(head, column);
     });
 
     /* `F.table` renders text cells; the stage cell needs a real anchor,
@@ -646,9 +666,97 @@
       cell.appendChild(document.createTextNode(" "));
       var chip = F.html("span", "tag prov-" + kind, cell);
       chip.textContent = F.label("index_block_" + kind);
+      /* The default position, and the STORED metric values, ride on the row so
+       * a sort reads numbers and never the formatted text beside them. */
+      rows[rowIndex].setAttribute("data-sort-origin", String(rowIndex));
+      Array.prototype.forEach.call(table.querySelectorAll("thead th[data-sort-field]"), function (th) {
+        var value = report[th.getAttribute("data-sort-field")];
+        if (typeof value === "number" && isFinite(value)) {
+          rows[rowIndex].children[th.cellIndex].setAttribute("data-sort-value", String(value));
+        }
+      });
     });
+    table.setAttribute("data-sort-block", reports[0].slug + "|" + titleKey);
+    applySort(table);
     renderMonteCarloDistributions(section, reports);
     return withMetrics;
+  }
+
+  /* SORTING A BLOCK'S METRIC COLUMNS, in place.
+   *
+   * The header text becomes a button (the text, `title` and
+   * `aria-describedby` stay on the `th`), and `aria-sort` sits on the `th`.
+   * The cycle is ascending, descending, then the default order the rows
+   * arrived in. Ordering is by the stored number carried in
+   * `data-sort-value`; a row without a finite value carries none and goes
+   * last in BOTH directions, never read as zero. Ties keep their default
+   * relative order in both directions, so a sort is stable and reversible. */
+  function makeSortable(head, column) {
+    var label = head.textContent;
+    head.textContent = "";
+    var button = F.html("button", "sort-button", head);
+    button.type = "button";
+    button.textContent = label;
+    /* The description is reachable from the control that takes focus. The
+     * `title` is the fallback: a browser drops `aria-describedby` while its
+     * target sits in a collapsed `<details>`, and an expansion on hover is
+     * what the head already offered. */
+    button.setAttribute("aria-describedby", head.getAttribute("aria-describedby"));
+    button.setAttribute("title", head.getAttribute("title"));
+    head.setAttribute("aria-sort", "none");
+    head.setAttribute("data-sort-field", column.field);
+  }
+
+  function onSortClick(event) {
+    var button = event.target.closest ? event.target.closest("button.sort-button") : null;
+    var head = button && button.closest("th");
+    var table = head && head.closest("table[data-sort-block]");
+    if (!table) return;
+    var key = table.getAttribute("data-sort-block");
+    var field = head.getAttribute("data-sort-field");
+    var current = sortState[key];
+    var direction = current && current.field === field ? current.direction : "none";
+    direction = direction === "none" ? "ascending" : direction === "ascending" ? "descending" : "none";
+    if (direction === "none") delete sortState[key];
+    else sortState[key] = { field: field, direction: direction };
+    applySort(table);
+  }
+
+  /* Make the rows and every header agree with `sortState`. A state naming a
+   * column this block no longer draws is dropped, so a header never keeps
+   * claiming an order that is not applied. */
+  function applySort(table) {
+    var key = table.getAttribute("data-sort-block");
+    var state = sortState[key];
+    var heads = Array.prototype.slice.call(table.querySelectorAll("thead th[data-sort-field]"));
+    var active = state && heads.filter(function (th) {
+      return th.getAttribute("data-sort-field") === state.field;
+    })[0];
+    if (state && !active) {
+      delete sortState[key];
+      state = null;
+    }
+    heads.forEach(function (th) {
+      th.setAttribute("aria-sort", th === active ? state.direction : "none");
+    });
+    var body = table.tBodies[0];
+    var rows = Array.prototype.slice.call(body.rows);
+    var origin = function (row) { return Number(row.getAttribute("data-sort-origin")); };
+    var sign = state && state.direction === "descending" ? -1 : 1;
+    var column = active ? active.cellIndex : -1;
+    rows.sort(function (a, b) {
+      if (column >= 0) {
+        var left = a.children[column].getAttribute("data-sort-value");
+        var right = b.children[column].getAttribute("data-sort-value");
+        if (left === null || right === null) {
+          if (left !== right) return left === null ? 1 : -1;
+        } else if (Number(left) !== Number(right)) {
+          return (Number(left) < Number(right) ? -1 : 1) * sign;
+        }
+      }
+      return origin(a) - origin(b);
+    });
+    rows.forEach(function (row) { body.appendChild(row); });
   }
 
   /* T4.2. THE MONTE CARLO DISTRIBUTION IN PLACE, under the block that lists
@@ -914,6 +1022,12 @@
     if (!box) {
       box = document.createElement("details");
       box.id = "metric-definitions";
+      /* OPEN WHEN FIRST DRAWN, collapsible afterwards. Measured in Chromium:
+       * while a `<details>` is closed its content is not in the accessibility
+       * tree and the heads' `aria-describedby` stops resolving (only their
+       * `title` is left). Opening it keeps the relation live; the reader's own
+       * collapse is kept, because this element is reused by every re-render. */
+      box.open = true;
       legend.parentNode.insertBefore(box, legend.nextSibling);
     }
     box.textContent = "";

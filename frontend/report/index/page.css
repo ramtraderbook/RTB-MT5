@@ -1,4 +1,8 @@
 /* Index-only controls: the stage/origin filter and the visible column key. */
+/* The filters are one compact toolbar: a labelled group on a tinted strip, the
+ * selects inline and the shown/total summary pushed to the far edge (it wraps
+ * onto its own line when the strip is narrow). `display: flex` would beat the
+ * UA `[hidden]` rule, so the hidden state is restated. */
 #index-filters {
   display: flex;
   flex-wrap: wrap;
@@ -7,10 +11,36 @@
   margin: var(--s2) 0;
 }
 
+#index-filters.toolbar {
+  padding: var(--s1) var(--s2);
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+}
+
+#index-filters[hidden] {
+  display: none;
+}
+
 #index-filters label {
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
+  min-width: 0;
+}
+
+#index-filters select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+#index-filters #filter-label {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+#index-filters #filter-summary {
+  margin-left: auto;
 }
 
 #index-filters select,
@@ -34,21 +64,39 @@
   outline-offset: 2px;
 }
 
+/* The column key is a collapsible panel, open when first drawn so the heads'
+ * `aria-describedby` resolves (a closed `<details>` hides its content from the
+ * accessibility tree). Collapsing it keeps the definitions in the document. */
 #metric-definitions {
   margin: var(--s1) 0 var(--s2);
   color: var(--ink-2);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
 }
 
 #metric-definitions summary {
   cursor: pointer;
   color: var(--ink);
+  font-weight: 600;
+  padding: var(--s1) var(--s2);
+}
+
+#metric-definitions summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+#metric-definitions[open] summary {
+  border-bottom: 1px solid var(--rule);
 }
 
 #metric-definitions dl {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.25rem var(--s2);
-  margin: var(--s1) 0 0;
+  margin: 0;
+  padding: var(--s1) var(--s2) var(--s2);
 }
 
 #metric-definitions dt {
@@ -58,6 +106,18 @@
 
 #metric-definitions dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  #metric-definitions dl {
+    grid-template-columns: 1fr;
+  }
+
+  #metric-definitions dd {
+    margin-bottom: var(--s1);
+  }
 }
 
 /* ---------- width containment (the page used to measure 1030px at 320, 390 and 768) ----------
@@ -170,6 +230,48 @@
 #index-body .data-table tbody tr:hover td.sign-negative {
   background: var(--crit-wash);
   color: var(--sign-negative-ink);
+}
+
+/* ---------- sortable metric heads ----------
+ *
+ * The button is the head's own text: it takes the head's font, case, spacing
+ * and colour and drops the page-level button chrome (`#index-body button`),
+ * so a sortable head and a plain one read alike. The glyph is generated
+ * content, outside the head's text. */
+#index-body .data-table .sort-button {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 2px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+#index-body .data-table .sort-button:hover {
+  color: var(--ink);
+}
+
+/* The empty alt text after the slash keeps the glyph out of the accessible
+ * name; `aria-sort` already states the order. A browser without alt-text
+ * generated content drops the second declaration and keeps the first. */
+#index-body .data-table th[aria-sort="none"] .sort-button::after {
+  content: " \2195";
+  content: " \2195" / "";
+  color: var(--ink-3);
+}
+
+#index-body .data-table th[aria-sort="ascending"] .sort-button::after {
+  content: " \25B2";
+  content: " \25B2" / "";
+}
+
+#index-body .data-table th[aria-sort="descending"] .sort-button::after {
+  content: " \25BC";
+  content: " \25BC" / "";
 }
 
 /* ---------- provenance chip ---------- */
