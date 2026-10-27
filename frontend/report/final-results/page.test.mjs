@@ -737,21 +737,6 @@ describe("evidenced position-opening headlines", () => {
         checkTile(document.querySelector("#historical-oos-panel .primary-summary"), null, "métricas históricas documentadas");
       });
     });
-    it.each(["primary IS", "primary OOS", "phase cards", "combined view"])("shows distinct admitted openings and documented counts in %s", async (surface) => {
-      await open(synthetic(12), (document) => {
-        if (surface === "primary IS") document.querySelector("[data-view='is']").click();
-        if (surface === "combined view") document.querySelector("[data-view='combined']").click();
-        const selector = surface === "phase cards" ? ".phase-card" : surface === "combined view" ? ".comparison-card" : "#runview .result-view > .primary-summary";
-        const hosts = [...document.querySelectorAll(selector)];
-        expect(hosts).toHaveLength(surface === "phase cards" ? 3 : surface === "combined view" ? 2 : 1);
-        for (const host of hosts) {
-          checkTile(host, 12, "archivo nativo verificado");
-          const opening = host.querySelector("[data-summary-field='opened_operation_count'] dd > span, .phase-trades strong")
-            || [...host.querySelectorAll(".comparison-metrics > div")].find((row) => row.querySelector("dt").textContent === "Aperturas con evidencia de ciclo")?.querySelector("dd");
-          expect(opening.textContent).toBe("10");
-        }
-      });
-    });
     it.each([undefined, null, -1, 1.5, "12", true, 2 ** 53])("refuses invalid/absent total_trades %s without falling back or altering openings", async (value) => {
       const payload = synthetic(value);
       for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
@@ -991,11 +976,16 @@ describe("evidenced position-opening headlines", () => {
     }));
   });
 
-  it("keeps native and historical opening counts separate in summaries, phases and comparison", async () => {
+  it("keeps each role's documented count beside its own openings in summaries, phases and comparison", async () => {
     const payload = structuredClone(capturedApiDto());
-    for (const [key, role, value, id] of [["exploratory_is", "initial_is", 109, 1],
-      ["selected_model4_is", "selected_is", 127, 2], ["final_oos", "final_oos", 10, 3]]) {
+    // UI-only mission003-shaped openings, not captured native execution evidence.
+    // Deliberately distinct report counts catch substitution from lifecycles or sibling roles.
+    const roles = [["exploratory_is", "exploratory-is", "initial_is", 109, 113, 1],
+      ["selected_model4_is", "selected-is", "selected_is", 127, 131, 2],
+      ["final_oos", "final-oos", "final_oos", 10, 12, 3]];
+    for (const [key, , role, value, documented, id] of roles) {
       const run = mockRecordedRun(role, id, 100);
+      run.metrics.total_trades = documented;
       run.snapshot = roleFixture(role, 100);
       run.snapshot.identity.candidate_id = payload.candidate_id;
       run.opened_operations = { ...count(value, role, payload.candidate_id), run_identity: run.snapshot.identity.run_identity };
@@ -1008,18 +998,36 @@ describe("evidenced position-opening headlines", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
-      expect(document.querySelector("#runview .result-view > .primary-summary [data-summary-field='opened_operation_count'] dd span").textContent).toBe("10");
+      const assertCounts = (host, run, openingSelector) => {
+        const opening = host.querySelector(openingSelector);
+        const tile = host.querySelector("[data-summary-field='documented_operation_count']");
+        expect(opening).not.toBeNull();
+        expect(tile).not.toBeNull();
+        expect(opening.textContent).toBe(formatSpanishNumber(run.opened_operations.value));
+        expect(tile.querySelector("dt").textContent).toBe("Operaciones documentadas");
+        expect(tile.querySelector("dd > span").textContent).toBe(formatSpanishNumber(run.metrics.total_trades));
+        expect(tile.querySelector("dd > span").textContent).not.toBe(opening.textContent);
+        expect(tile.querySelector(".documented-count-qualifier").textContent).toBe("operaciones según MT5 · informe documentado");
+        expect(tile.querySelector(".summary-source").textContent).toBe("Fuente: archivo nativo verificado");
+        expect(tile.querySelector(".documented-deals")).toBeNull();
+      };
+      const primaryOpening = "[data-summary-field='opened_operation_count'] dd > span";
+      assertCounts(document.querySelector("#runview .result-view > .primary-summary"), payload.final_oos, primaryOpening);
       expect(document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count'] dd span").textContent).toBe("3");
-      for (const [phase, value] of [["exploratory-is", "109"], ["selected-is", "127"], ["final-oos", "10"]]) {
-        expect(document.querySelector(`[data-phase='${phase}'] .phase-trades`).textContent).toBe(`Aperturas con evidencia de ciclo: ${value}`);
+      for (const [key, phase, , value] of roles) {
+        const host = document.querySelector(`[data-phase='${phase}']`);
+        expect(host.querySelector(".phase-trades").textContent).toBe(`Aperturas con evidencia de ciclo: ${value}`);
+        assertCounts(host, payload[key], ".phase-trades strong");
+        if (phase === "exploratory-is") assertCounts(host.querySelector(".primary-summary"), payload[key], primaryOpening);
       }
       document.querySelector("[data-view='is']").click();
-      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd span").textContent).toBe("127");
+      assertCounts(document.querySelector("#runview .result-view > .primary-summary"), payload.selected_is, primaryOpening);
       document.querySelector("[data-view='combined']").click();
-      const values = [...document.querySelectorAll(".comparison-card .comparison-metrics > div")]
-        .filter((row) => row.querySelector("dt").textContent === "Aperturas con evidencia de ciclo")
-        .map((row) => row.querySelector("dd").textContent);
-      expect(values).toEqual(["127", "10"]);
+      const cards = [...document.querySelectorAll(".comparison-card")];
+      expect(cards).toHaveLength(2);
+      for (const [index, run] of [payload.selected_is, payload.final_oos].entries()) {
+        assertCounts(cards[index], run, ".comparison-metrics > div:nth-child(3) dd");
+      }
       expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
     });
   });
