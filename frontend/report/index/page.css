@@ -127,11 +127,29 @@
  * string) offer no break opportunity, and a box that fits while its text does
  * not paints OUTSIDE it, so the box looked fine and the document still scrolled.
  * Identity data is wrapped at the character as a last resort; the text itself
- * is untouched. The listing tables already scroll inside their own `.scroll`. */
-.mc-distribution dt,
-.mc-distribution dd {
+ * is untouched. The listing tables already scroll inside their own `.scroll`.
+ * The retained records are now key/value tables, so the rule lives on their
+ * cells: the shared table keeps cells on one line, which would turn the same
+ * hash back into a horizontal scroll. */
+.mc-distribution .mc-facts th,
+.mc-distribution .mc-facts td {
   min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.mc-distribution .mc-facts {
+  margin: 0 0 var(--s2);
+}
+
+.mc-distribution .mc-facts th {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.mc-distribution > .scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 /* ---------- masthead tiles (counts only) ---------- */
@@ -284,4 +302,117 @@
 #index-body .tag.prov-exploratory {
   margin-left: var(--s1);
   color: var(--ink-2);
+}
+
+/* ---------- Monte Carlo ladder (I5) ----------
+ *
+ * One figure per stored metric. Colour comes from existing tokens only; the
+ * shapes differ as well (dot, rotated square, end bar), so no mark depends on
+ * hue alone. Position is a drawing transform of the persisted values. */
+.mc-distribution .mc-ladders {
+  margin: var(--s2) 0;
+}
+
+.mc-distribution .ladder-legend {
+  margin: 0 0 var(--s1);
+}
+
+.mc-distribution .ladder-key {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  background: var(--blue);
+  border-radius: 50%;
+}
+
+.mc-distribution .ladder-key-original {
+  background: var(--amber);
+  border-radius: 0;
+  transform: rotate(45deg) scale(0.85);
+}
+
+.mc-distribution .ladder-key-worst {
+  width: 3px;
+  height: 13px;
+  background: var(--ink);
+  border-radius: 0;
+  vertical-align: -2px;
+}
+
+.mc-ladder {
+  margin: var(--s1) 0 0;
+  padding: var(--s1) var(--s2);
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.mc-ladder figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--s2);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.mc-ladder figcaption span {
+  color: var(--ink-2);
+  font-size: 0.85em;
+}
+
+.mc-ladder .unavailable {
+  margin: var(--s1) 0 0;
+}
+
+.mc-ladder .ladder-readout {
+  margin: var(--s1) 0 0;
+  color: var(--ink-2);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ladder-plot {
+  display: block;
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  overflow: visible;
+}
+
+.ladder-range {
+  stroke: var(--ink-3);
+  stroke-width: 3;
+}
+
+.ladder-plot circle {
+  fill: var(--blue);
+}
+
+.ladder-original {
+  fill: var(--amber);
+  stroke: var(--panel-2);
+  stroke-width: 1;
+}
+
+.ladder-worst {
+  fill: var(--ink);
+}
+
+.ladder-label {
+  fill: var(--ink-2);
+  font: 12px var(--f-data, sans-serif);
+}
+
+/* The plot scales with its box (a 360-unit viewBox), so a 12-unit label is ~7px
+ * on a phone. A larger label there keeps the marker names legible; the two
+ * names sit on different rows and anchor to the nearer edge, so they cannot
+ * collide or leave the plot. */
+@media (max-width: 480px) {
+  .ladder-label {
+    font-size: 17px;
+  }
 }

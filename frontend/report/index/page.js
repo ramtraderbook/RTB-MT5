@@ -98,6 +98,12 @@
     "ruin_critical_loss_pct",
     "ruin_max_frequency_pct"
   ];
+  // I5: a plain number or percentage in a key/value cell, and the ladder geometry.
+  var MC_PLAIN_NUMBER = /^[-+\u2212]?\d[\d.,]*( %)?$/;
+  var LADDER_LEFT = 16;
+  var LADDER_RIGHT = 344;
+  var LADDER_TRACK = 30;
+  var LADDER_HEIGHT = 64;
 
   /* The filter state, DECLARED BEFORE THE FIRST RENDER for the hoisting reason
    * above. `allReports` is what the last render was handed, so a filter change
@@ -794,19 +800,122 @@
     return text;
   }
 
-  function mcPairs(node, pairs) {
-    var list = F.html("dl", null, node);
+  /* I5. A labelled record as a key/value table in the shared idiom: the key is
+   * the row head, a plain number or percentage is right-aligned, an absent
+   * value reads as null, and anything else (a hash, a JSON string, a range)
+   * stays left-aligned. The cells wrap at the character, so a 64-character
+   * identity never widens the page (S31). */
+  function mcPairs(node, pairs, name) {
+    var table = F.html("table", "data-table mc-facts", node);
+    table.setAttribute("aria-label", name);
+    var body = F.html("tbody", null, table);
+    var unavailable = F.label("mc_dist_unavailable");
     pairs.forEach(function (pair) {
-      F.html("dt", null, list).textContent = pair[0];
-      F.html("dd", null, list).textContent = pair[1];
+      var row = F.html("tr", null, body);
+      var head = F.html("th", "l", row);
+      head.setAttribute("scope", "row");
+      head.textContent = pair[0];
+      var cell = F.html("td", pair[1] === unavailable ? "num cell-null"
+        : (MC_PLAIN_NUMBER.test(pair[1]) ? "num" : "l"), row);
+      cell.textContent = pair[1];
     });
+  }
+
+  /* I5. One ladder per stored metric, in the shape of the final-results one: the
+   * levels are dots on the row's own axis, the original sequence is a rotated
+   * square and the worst observed value an end bar. Position is only a drawing
+   * transform of the persisted values (the row's own min..max, rounded to two
+   * decimals); every printed number is the one the table prints. A level with
+   * no value has no dot and is listed as unavailable, never placed at zero. The
+   * shared `RTBCharts.percentileLadder` draws ONE series into a host id with a
+   * single observed marker and no end marker, so it does not fit and this one
+   * stays page-local. */
+  function isNumber(value) {
+    return typeof value === "number" && isFinite(value);
+  }
+
+  function ladderAnchor(x) {
+    return x < 80 ? "start" : (x > 280 ? "end" : "middle");
+  }
+
+  function ladderLegend(node) {
+    var legend = F.html("p", "note ladder-legend", node);
+    [["ladder-key-level", "mc_dist_level"], ["ladder-key-original", "mc_dist_row_original"],
+      ["ladder-key-worst", "mc_dist_row_worst"]].forEach(function (entry, index) {
+      if (index) legend.appendChild(document.createTextNode(" \u00b7 "));
+      F.html("i", "ladder-key " + entry[0], legend).setAttribute("aria-hidden", "true");
+      legend.appendChild(document.createTextNode(F.label(entry[1])));
+    });
+  }
+
+  function renderLadder(node, metric, levels, head) {
+    var text = function (value) { return mcCell(value, metric.unit); };
+    var figure = F.html("figure", "mc-ladder", node);
+    figure.setAttribute("data-metric", metric.name);
+    var caption = F.html("figcaption", null, figure);
+    F.html("strong", null, caption).textContent = head;
+    F.html("span", null, caption).textContent =
+      F.label("mc_dist_row_coverage") + ": " + mcCoverage(metric);
+    var drawn = [];
+    var missing = [];
+    levels.forEach(function (level, index) {
+      (isNumber(metric.quantiles[index]) ? drawn : missing).push(index);
+    });
+    var values = drawn.map(function (index) { return metric.quantiles[index]; })
+      .concat([metric.original, metric.worst_observed]).filter(isNumber);
+    if (!values.length) {
+      F.html("p", "unavailable note", figure).textContent = F.label("mc_dist_unavailable");
+      return;
+    }
+    var low = Math.min.apply(null, values);
+    var high = Math.max.apply(null, values);
+    var x = function (value) {
+      var share = high === low ? 0.5 : (value - low) / (high - low);
+      return Number((LADDER_LEFT + share * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
+    };
+    var levelText = function (index) {
+      return F.label("mc_dist_level") + " " + levels[index] + " %: " + text(metric.quantiles[index]);
+    };
+    var plot = F.svg("svg", {
+      "class": "ladder-plot", viewBox: "0 0 360 " + LADDER_HEIGHT, role: "img",
+      "data-measure": /drawdown/.test(metric.name) ? "drawdown" : "balance",
+      "aria-label": head + ": " + F.label("mc_dist_row_original") + ": " + text(metric.original) +
+        "; " + levels.map(function (_level, index) { return levelText(index); }).join("; ") +
+        "; " + F.label("mc_dist_row_worst") + ": " + text(metric.worst_observed)
+    }, figure);
+    F.svg("line", { "class": "ladder-range", x1: x(low), x2: x(high), y1: LADDER_TRACK, y2: LADDER_TRACK }, plot);
+    drawn.forEach(function (index) {
+      F.svg("circle", { "data-level": levels[index], cx: x(metric.quantiles[index]), cy: LADDER_TRACK, r: 3.5 }, plot);
+    });
+    [[metric.original, "original", "ladder-original", "mc_dist_row_original", 12],
+      [metric.worst_observed, "worst_observed", "ladder-worst", "mc_dist_row_worst", LADDER_TRACK + 28]]
+      .forEach(function (mark) {
+        if (!isNumber(mark[0])) return;
+        var at = x(mark[0]);
+        var shape = mark[1] === "original"
+          ? F.svg("rect", { x: at - 4, y: LADDER_TRACK - 4, width: 8, height: 8,
+            transform: "rotate(45 " + at + " " + LADDER_TRACK + ")" }, plot)
+          : F.svg("rect", { x: at - 1.5, y: LADDER_TRACK - 9, width: 3, height: 18 }, plot);
+        shape.setAttribute("class", mark[2]);
+        shape.setAttribute("data-marker", mark[1]);
+        shape.setAttribute("data-x", at);
+        F.svg("text", { "class": "ladder-label", x: at, y: mark[4], "text-anchor": ladderAnchor(at) }, plot)
+          .textContent = F.label(mark[3]);
+      });
+    // The ends of the persisted range and every unavailable level, as printed text.
+    var shown = {};
+    [0, levels.length - 1].concat(missing).forEach(function (index) { shown[index] = true; });
+    var readout = [F.label("mc_dist_row_original") + ": " + text(metric.original)]
+      .concat(Object.keys(shown).map(Number).sort(function (a, b) { return a - b; }).map(levelText))
+      .concat([F.label("mc_dist_row_worst") + ": " + text(metric.worst_observed)]);
+    F.html("p", "ladder-readout", figure).textContent = readout.join(" \u00b7 ");
   }
 
   function renderMonteCarloDistribution(section, report) {
     var details = F.html("details", "mc-distribution", section);
     details.setAttribute("data-report", report.name);
-    F.html("summary", null, details).textContent =
-      F.label("mc_dist_title") + " · " + (report.generated_at || report.name);
+    var heading = F.label("mc_dist_title") + " · " + (report.generated_at || report.name);
+    F.html("summary", null, details).textContent = heading;
     var recorded = report.monte_carlo;
     if (!recorded) {
       F.html("p", "note", details).textContent = F.label("mc_dist_not_recorded");
@@ -839,15 +948,31 @@
     });
     rows.push([F.label("mc_dist_row_worst"), function (m) { return mcCell(m.worst_observed, m.unit); }]);
     rows.push([F.label("mc_dist_row_coverage"), mcCoverage]);
+    // The region is named like its summary (unique per run) and reachable by keyboard,
+    // so a table wider than the panel scrolls there and can be scrolled without a mouse.
     var scroll = F.html("div", "scroll", details);
-    var table = F.html("table", "mc-distribution-table", scroll);
+    scroll.setAttribute("tabindex", "0");
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", heading);
+    var table = F.html("table", "data-table mc-distribution-table", scroll);
+    var unavailable = F.label("mc_dist_unavailable");
     F.table(table, columns, rows.map(function (row) {
       return {
         cells: [{ text: row[0], className: "l" }].concat(
-          distribution.metrics.map(function (metric) { return { text: row[1](metric) }; })
+          distribution.metrics.map(function (metric) {
+            var text = row[1](metric);
+            return { text: text, className: text === unavailable ? "num cell-null" : "num" };
+          })
         )
       };
     }));
+    if (distribution.metrics.length) {
+      var ladders = F.html("div", "mc-ladders", details);
+      ladderLegend(ladders);
+      distribution.metrics.forEach(function (metric) {
+        renderLadder(ladders, metric, distribution.levels, mcHead(metric, recorded.currency, reference));
+      });
+    }
     F.html("h4", null, details).textContent = F.label("mc_dist_context");
     mcPairs(details, [
       [F.label("mc_dist_simulations"), String(recorded.n_simulations)],
@@ -856,7 +981,7 @@
         (recorded.currency || F.label("mc_dist_currency_unknown"))],
       [F.label("mc_dist_ruin"), F.nf(100 * recorded.risk_of_ruin, 2) + " %"],
       [F.label("mc_dist_prob_negative"), F.nf(100 * recorded.prob_end_negative, 2) + " %"]
-    ]);
+    ], F.label("mc_dist_context"));
     F.html("h4", null, details).textContent = F.label("mc_dist_policy");
     var policy = recorded.risk_policy;
     if (!policy) {
@@ -870,7 +995,7 @@
             ? F.label("mc_dist_unavailable")
             : F.nf(value, name === "drawdown_percentile" ? 0 : 2));
         return [F.label("mc_dist_policy_" + name), text];
-      }));
+      }), F.label("mc_dist_policy"));
     }
     F.html("h4", null, details).textContent = F.label("mc_dist_cost");
     var cost = recorded.cost_stress;
@@ -878,7 +1003,7 @@
     if (!declaration) {
       F.html("p", "note", details).textContent = F.label("mc_dist_cost_none");
     } else {
-      mcPairs(details, mcCostRows(cost));
+      mcPairs(details, mcCostRows(cost), F.label("mc_dist_cost"));
       if (Array.isArray(cost.limitations) && cost.limitations.length) {
         F.html("h4", null, details).textContent = F.label("mc_cost_limitations");
         var limits = F.html("ul", null, details);

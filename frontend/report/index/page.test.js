@@ -889,6 +889,11 @@ const MC_COPY = {
   mc_dist_policy: "Política de riesgo congelada",
   mc_dist_policy_none: "Sin política",
   mc_dist_policy_max_drawdown_pct: "Drawdown máximo permitido",
+  mc_dist_policy_drawdown_percentile: "Percentil de drawdown evaluado",
+  mc_dist_policy_min_profit_p10_pct: "Beneficio neto P10 mínimo (% capital inicial)",
+  mc_dist_policy_ruin_enabled: "Límite de ruina",
+  mc_dist_policy_ruin_critical_loss_pct: "Pérdida crítica (% capital inicial)",
+  mc_dist_policy_ruin_max_frequency_pct: "Frecuencia máxima de ruina (% simulaciones)",
   mc_dist_cost: "Estrés de costos congelado",
   mc_dist_cost_none: "Sin estrés de costos declarado.",
   mc_dist_yes: "sí",
@@ -949,7 +954,7 @@ describe("the Monte Carlo distribution in the catalogue", () => {
     renderWithCopy([mcReport({ monte_carlo: monteCarlo() })]);
     const details = document.querySelector("details.mc-distribution");
     expect(details.open).toBe(true);
-    const rows = Array.from(details.querySelectorAll("tbody tr"))
+    const rows = Array.from(details.querySelectorAll(".mc-distribution-table tbody tr"))
       .map((tr) => Array.from(tr.children).map((cell) => cell.textContent));
     expect(rows.map((row) => row[0])).toEqual([
       "Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado",
@@ -1003,8 +1008,8 @@ describe("the Monte Carlo distribution in the catalogue", () => {
     recorded.distribution.metrics.push(mcMetric("net_profit_pct", "percent_of_initial_capital", "lower"));
     renderWithCopy([mcReport({ monte_carlo: recorded })]);
     const details = document.querySelector("details.mc-distribution");
-    const pairs = Object.fromEntries(Array.from(details.querySelectorAll("dt"))
-      .map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    const pairs = Object.fromEntries(Array.from(details.querySelectorAll("th[scope=row]"))
+      .map((th) => [th.textContent, th.nextElementSibling.textContent]));
     expect(pairs[label]).toBe("1.000,00 USD");
     expect(Object.keys(pairs).filter((key) => key.startsWith("Capital"))).toEqual([label]);
     expect(Array.from(details.querySelectorAll("p.note")).map((p) => p.textContent)).toContain(note);
@@ -1077,7 +1082,7 @@ function costFacts(record) {
   new Function(PAGE_JS)();
   const details = document.querySelector("details.mc-distribution");
   const facts = {};
-  details.querySelectorAll("dt").forEach((dt) => { facts[dt.textContent] = dt.nextElementSibling.textContent; });
+  details.querySelectorAll("th[scope=row]").forEach((th) => { facts[th.textContent] = th.nextElementSibling.textContent; });
   return { details, facts };
 }
 
@@ -1412,7 +1417,7 @@ describe("sign tint only where the sign has one meaning (I2)", () => {
 
 describe("the index page stays inside the viewport (S31)", () => {
   it("breaks identity tokens inside the Monte Carlo and cost lists", () => {
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+d[dt][^{]*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+t[hd][^{]*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 
   it("lets the masthead tiles shrink and wrap instead of setting a floor", () => {
@@ -1889,5 +1894,163 @@ describe("the sort buttons look like header text, not page buttons (I3)", () => 
   it("states the order with a glyph that is not part of the head text", () => {
     expect(PAGE_CSS).toMatch(/th\[aria-sort="ascending"\]\s+\.sort-button::after\s*\{[^}]*content:/);
     expect(PAGE_CSS).toMatch(/th\[aria-sort="descending"\]\s+\.sort-button::after\s*\{[^}]*content:/);
+  });
+});
+
+/* ---------- I5: the Monte Carlo tables in the shared idiom, and a ladder per metric ---------- */
+
+function ladderDetails(recorded) {
+  renderWithCopy([mcReport({ monte_carlo: recorded || monteCarlo() })]);
+  return document.querySelector("details.mc-distribution");
+}
+
+describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
+  it("draws the distribution as a data-table with numeric and null cells inside a focusable region", () => {
+    const details = ladderDetails();
+    const table = details.querySelector("table.mc-distribution-table");
+    expect(table.classList.contains("data-table")).toBe(true);
+    const scroll = table.parentElement;
+    expect(scroll.classList.contains("scroll")).toBe(true);
+    expect(scroll.getAttribute("tabindex")).toBe("0");
+    expect(scroll.getAttribute("role")).toBe("region");
+    expect(scroll.getAttribute("aria-label")).toBe(details.querySelector("summary").textContent);
+    const first = table.querySelector("tbody tr").children;
+    expect(first[0].className).toBe("l");
+    expect(first[1].className).toBe("num");
+    expect(first[2].className).toBe("num cell-null");
+    expect(first[2].textContent).toBe("No disponible");
+  });
+
+  it("gives every region its own name so two runs never share one", () => {
+    renderWithCopy([
+      mcReport({ monte_carlo: monteCarlo() }),
+      mcReport({ name: "monte-carlo-20260803-140000.html", generated_at: "2026-08-03 14:00:00",
+        monte_carlo: monteCarlo() }),
+    ]);
+    const names = Array.from(document.querySelectorAll("details.mc-distribution > .scroll"))
+      .map((node) => node.getAttribute("aria-label"));
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("draws the context, policy and cost records as labelled key/value tables", () => {
+    const details = ladderDetails();
+    expect(details.querySelectorAll("dl")).toHaveLength(0);
+    const facts = Array.from(details.querySelectorAll("table.mc-facts"));
+    expect(facts.map((t) => t.getAttribute("aria-label"))).toEqual([
+      "Contexto", "Política de riesgo congelada", "Estrés de costos congelado"]);
+    facts.forEach((table) => {
+      expect(table.classList.contains("data-table")).toBe(true);
+      table.querySelectorAll("tbody tr").forEach((tr) => {
+        expect(tr.children[0].tagName).toBe("TH");
+        expect(tr.children[0].getAttribute("scope")).toBe("row");
+      });
+    });
+  });
+
+  it("right-aligns plain numbers and marks an unavailable policy value as null", () => {
+    const recorded = monteCarlo();
+    recorded.risk_policy.min_profit_p10_pct = null;
+    const details = ladderDetails(recorded);
+    const rows = Array.from(details.querySelectorAll("table.mc-facts tr"));
+    const row = (label) => rows.find((tr) => tr.children[0].textContent === label).children[1];
+    expect(row("Drawdown máximo permitido").className).toBe("num");
+    expect(row("Límite de ruina").className).toBe("l");
+    expect(row("Beneficio neto P10 mínimo (% capital inicial)").className).toBe("num cell-null");
+  });
+
+  it("breaks long identity tokens inside the key/value cells", () => {
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+th[^{]*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td[^{]*\{[^}]*white-space:\s*normal/);
+  });
+});
+
+describe("the Monte Carlo ladder per metric (I5)", () => {
+  it("draws one ladder per stored metric with only persisted values and existing labels", () => {
+    const details = ladderDetails();
+    const figures = Array.from(details.querySelectorAll("figure.mc-ladder"));
+    expect(figures.map((f) => f.getAttribute("data-metric"))).toEqual(["net_profit", "profit_factor"]);
+    const plot = figures[0].querySelector("svg.ladder-plot");
+    expect(plot.getAttribute("role")).toBe("img");
+    expect(plot.getAttribute("aria-label")).toBe(
+      "Beneficio neto (USD): Secuencia original: 12,50; " +
+      LEVELS.map((level) => `Nivel ${level} %: ${(100 - level).toFixed(2).replace(".", ",")}`).join("; ") +
+      "; Peor observado: -1,00");
+    expect(figures[0].querySelector("figcaption").textContent).toContain(
+      "Simulaciones definidas / evaluadas: 4 / 4");
+    const owned = details.querySelector(".mc-ladders");
+    expect(owned.textContent).not.toMatch(/\?mc_/);
+    owned.querySelectorAll("svg").forEach((svg) => expect(svg.getAttribute("aria-label")).not.toMatch(/\?mc_/));
+  });
+
+  it("puts one dot per available level and a distinct original and worst-observed marker", () => {
+    const plot = ladderDetails().querySelector("figure.mc-ladder svg.ladder-plot");
+    expect(plot.querySelectorAll("circle[data-level]")).toHaveLength(LEVELS.length);
+    expect(plot.querySelector("[data-marker=original]")).not.toBeNull();
+    expect(plot.querySelector("[data-marker=worst_observed]")).not.toBeNull();
+    // Axis = the row's own min..max: worst -1 is the left end, level 50 (value 50) the right end.
+    const x = (value) => Number((16 + ((value + 1) / 51) * 328).toFixed(2));
+    expect(Number(plot.querySelector("[data-marker=original]").getAttribute("data-x"))).toBe(x(12.5));
+    expect(Number(plot.querySelector("[data-marker=worst_observed]").getAttribute("data-x"))).toBe(x(-1));
+    expect(Number(plot.querySelector("circle[data-level='50']").getAttribute("cx"))).toBe(x(50));
+    const text = Array.from(plot.querySelectorAll("text")).map((t) => t.textContent);
+    expect(text).toEqual(["Secuencia original", "Peor observado"]);
+  });
+
+  it("draws no path, polygon or fan and carries no inline style", () => {
+    const details = ladderDetails();
+    expect(details.querySelectorAll("figure.mc-ladder path, figure.mc-ladder polygon, figure.mc-ladder polyline"))
+      .toHaveLength(0);
+    expect(details.querySelector("[style]")).toBeNull();
+    expect(PAGE_JS).not.toMatch(/setAttribute\(\s*"style"/);
+  });
+
+  it("states an unavailable level explicitly and draws no dot for it", () => {
+    const recorded = monteCarlo();
+    recorded.distribution.metrics[0].quantiles[1] = null;
+    const figure = ladderDetails(recorded).querySelector("figure.mc-ladder");
+    expect(figure.querySelectorAll("circle[data-level]")).toHaveLength(LEVELS.length - 1);
+    expect(figure.querySelector("circle[data-level='60']")).toBeNull();
+    expect(figure.querySelector("svg").getAttribute("aria-label")).toContain("Nivel 60 %: No disponible");
+    expect(figure.querySelector(".ladder-readout").textContent).toContain("Nivel 60 %: No disponible");
+  });
+
+  it("shows No disponible and no svg for a row without values", () => {
+    const figures = Array.from(ladderDetails().querySelectorAll("figure.mc-ladder"));
+    expect(figures[1].querySelector("svg")).toBeNull();
+    expect(figures[1].querySelector("p.unavailable").textContent).toBe("No disponible");
+    expect(figures[1].querySelector("figcaption").textContent).toContain("0 / 4");
+  });
+
+  it("explains the three marks with the existing labels", () => {
+    const legend = ladderDetails().querySelector("p.ladder-legend");
+    expect(legend.textContent).toBe("Nivel · Secuencia original · Peor observado");
+    legend.querySelectorAll("i").forEach((key) => expect(key.getAttribute("aria-hidden")).toBe("true"));
+  });
+
+  it("renders hostile metric names as an attribute, never as markup", () => {
+    const recorded = monteCarlo();
+    recorded.distribution.metrics[0] = mcMetric("<script>alert(1)</script>", "ratio", "lower");
+    const details = ladderDetails(recorded);
+    expect(details.querySelector("script")).toBeNull();
+    expect(details.querySelector("figure.mc-ladder").getAttribute("data-metric"))
+      .toBe("<script>alert(1)</script>");
+  });
+
+  it("keeps a single-valued row on the middle of the axis instead of dividing by zero", () => {
+    const recorded = monteCarlo();
+    recorded.distribution.metrics[0] = mcMetric("net_profit", "account_currency", "lower", {
+      original: 5, worst_observed: 5, quantiles: LEVELS.map(() => 5) });
+    const plot = ladderDetails(recorded).querySelector("svg.ladder-plot");
+    expect(plot.querySelector("[data-marker=original]").getAttribute("data-x")).toBe("180");
+  });
+
+  it("styles the ladder with classes and existing tokens only", () => {
+    for (const selector of [".ladder-plot", ".ladder-range", ".ladder-original", ".ladder-worst",
+      ".ladder-label", ".mc-ladder"]) {
+      expect(PAGE_CSS).toContain(selector);
+    }
+    const block = PAGE_CSS.slice(PAGE_CSS.indexOf("/* ---------- Monte Carlo ladder"));
+    expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 });
