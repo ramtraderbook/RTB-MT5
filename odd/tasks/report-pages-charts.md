@@ -448,6 +448,33 @@ S73. D6 (verbatim):
 S74. Order after D1-D6 (verbatim):
 > Orden: D1 y D3 tocan charts.mjs en funciones distintas, un commit cada uno; D4 un commit solo de tests. Test primero en D1 y D3. Después corré vitest completo de frontend (sin instalar nada), registrá L51 y la lista de commits nuevos en la sección de commits del ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/. Después de tu reporte corro la re-judgment acotada con mis dos jueces sobre el delta de correcciones completo.
 
+S75. K1 (verbatim):
+> K1 (ambos jueces) index/page.js:187 + index/page.css: padTo 8 completa la fila de 4 columnas pero deja una fila entera vacía a 2 columnas (351-559 px) y tres filas vacías a 1 columna (350 px o menos), porque cada .kpi de relleno conserva fondo y padding. Un solo número no sirve para los tres anchos. Fix en CSS por breakpoint: por defecto (2 columnas) ocultar los tiles aria-hidden a partir del séptimo; a 350 px o menos ocultar todos los aria-hidden; desde 560 px mostrar los tres. Test de CSS que pinea las tres reglas y chequeo en Chromium a 320, 390, 768 y 1440 sin celdas vacías. Commit fix(report): hide surplus KPI padding below four columns.
+
+S76. K2 (verbatim):
+> K2 (ambos) final-results/presentation.mjs:255-275: la regla de 17 px cayó sobre carriles de 11 unidades (LADDER_LANE) y "Original" comparte la línea base y=10 del carril 0, así que a 480 px o menos las etiquetas se pisan y el carril superior sale del viewBox. El gemelo del índice solo tiene dos etiquetas separadas 28 unidades. Fix de geometría en ladderSvg: separación de carril mayor o igual al tamaño máximo de etiqueta (18 o más), carril propio para "Original", primera línea base por debajo del borde superior, altura del viewBox recalculada. Test que afirme separación entre líneas base mayor o igual a 17, y mayor que 0 en la primera, con cuantiles coincidentes. La regla CSS queda. Commit fix(report): ladder lanes fit the phone label size.
+
+S77. K3 (verbatim):
+> K3 (juez A, honestidad) charts.mjs:208 y aria-label: "la apertura" es incondicional, pero las ejecuciones con capital derivado no tienen apertura documentada y el propio módulo las llama "primer balance conservado (derivado)" (isDerived, baselineLabelFor, test de charts.test.mjs:131). Fix: la frase del eje sale del mismo predicado isDerived: derivado => "una posición por muestra registrada: el primer balance conservado y cada operación cerrada"; documentado => la frase actual con "la apertura"; combinado mixto => "el primer balance conservado de cada ejecución y cada operación cerrada". Aplica a la nota visible y al aria-label. Tests con ejecución derivada, documentada y combinada mixta. Commit fix(report): axis wording follows the capital provenance.
+
+S78. K4 (verbatim):
+> K4 (juez B, honestidad) charts.mjs:333-361: la exclusión de muestras sin fecha legible solo está en el aria-label y en el resumen visually-hidden; un lector vidente ve una nota de eje que afirma una posición por cada muestra registrada. Fix: cuando excluded es mayor que 0, la misma excludedNote se agrega también a la nota de eje visible (figcaption o nota existente, sin elemento nuevo con copy nueva). Test: texto visible contiene la nota con exclusión y no la contiene sin exclusión. Commit fix(report): show excluded samples to sighted readers.
+
+S79. K5 (verbatim):
+> K5 (juez A) final-results/page.css:42: la regla h1, h2, h3 da serif y peso 600, y el h4 nuevo del resumen queda en sans por defecto. Fix CSS: incluir h4 en la regla de tipografía de encabezados (o scoped a .primary-summary .snapshot-head). Pin de CSS. Commit fix(report): give the level-four summary heading the heading type.
+
+S80. K6 (verbatim):
+> K6 (ambos) index/page.js:928,968: si falta generated_at el heading ya cae a report.name y el nombre de región lo repite. Fix: armar el nombre con partes únicas (título, fecha si existe, slug, nombre) filtrando duplicados. Test con generated_at ausente => report.name una sola vez. Commit fix(report): index Monte Carlo region names without repeats.
+
+S81. K7 (verbatim):
+> K7 (ambos) page.js DIRECTION_DEFINITIONS y el title del th de fila: "favorable" sigue siendo una lectura evaluativa y el title no se alcanza por teclado ni táctil, al lado del aviso "no hay umbral, mejora, ventaja ni veredicto". Decisión: quitar el title y DIRECTION_DEFINITIONS; METRIC_DIRECTION y deltaReading quedan como datos sin ningún render. Actualizá el pin. Commit fix(report): drop the direction tooltip.
+
+S82. K8 (verbatim):
+> K8 (juez B) presentation.mjs:38: localeCompare sin locale hace que el orden de texto dependa del navegador. Fix: localeCompare(b, "es", { numeric: true }). Test con dos cadenas cuyo orden cambia entre code units y collation es. Commit fix(report): deterministic text collation in sortable tables.
+
+S83. After K1-K8 (verbatim):
+> Después: vitest completo de frontend sin instalar nada, pytest de los módulos de reporting como en V10, Chromium en los dos temas y 320/390/768/1440 con axe y CSP (capturas en .acceptance-screenshots/jd2/), honestidad vs main, registrá V11 y la lista de commits en el ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/. Después corro la segunda y última re-judgment.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -487,6 +514,15 @@ S74. Order after D1-D6 (verbatim):
 | L51-D1 | S68, S57 | gentle-ai-worker | done | ea5ee035 |
 | L51-D3 | S70, S65 | gentle-ai-worker | done | a2f8b8b3 |
 | L51-D4 | S71, S55, S57, S61, S62 | gentle-ai-worker | done | feb1c772 |
+| RJ1-K1 | S75, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K2 | S76, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K3 | S77, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K4 | S78, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K5 | S79, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K6 | S80, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K7 | S81, S36, L54 rules | gentle-ai-worker | pending | - |
+| RJ1-K8 | S82, S36, L54 rules | gentle-ai-worker | pending | - |
+| V11 | S83, S36, S37 | gentle-ai-verify | pending | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -687,6 +723,29 @@ L51. Orchestrator review of J1-J12 + V10 (verbatim):
 L52. Outcome of L51: decisions recorded as S68-S73 and the order as S74. D2 (S69) and D5 (S72) need no change; D6 (S73) stays out of this round. D1, D3 and D4 run sequentially in one worker (D1 and D3 share charts.mjs), one commit each, test first for D1 and D3.
 
 L53. L51 decisions applied (one worker, sequential, committed by the parent after each). D1 (ea5ee035): one excluded sample reads "1 muestra persistida sin fecha legible excluida del dibujo y del resumen", two or more keep the plural, zero gives no note (label and hidden summary share the string); the J3 test (one exclusion) now pins the singular and the absence of "1 muestras…"; new test "keeps the plural declaration when two or more samples are excluded"; RED `expected … not to contain '1 muestras persistidas sin fecha legi…'`, GREEN. D3 (a2f8b8b3): frame aria-label axis sentence "eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario"; AXIS_NOTE unchanged; pins at charts.test.mjs:245/249 updated; RED 1 failed ("states in a visible caption and in the label that the horizontal axis is one position per sample"), GREEN; no old form left in report/. D4 (feb1c772, tests only): "declares unreadable-date samples excluded from a combined chart, keeps the inputs intact and stops observing after disposal" in charts.test.mjs (existing withFakeAsync/frameOf helpers) and "mixed numeric, text and absent cells restore default-order ties in both directions and on reset" in presentation.test.mjs (existing table/names/press helpers); every verifier assertion kept; both pass on current code (131 passed in the two files). Full frontend vitest (no installs): 74 files, 1653 passed / 7 skipped; final-results 511 passed / 3 skipped after D1 and D3; lint only `snapshot-renderer.js:283`. No copy keys, no `style=`, no JS hex; honesty strings and counts unchanged. An empty `.rtb-oos-visual-check/delivery-commits-01` reappeared after the full run even with the proof-core variable set and was removed (not traced). Stops here for the orchestrator's scoped re-judgment.
+
+L54. Orchestrator's round-1 scoped re-judgment result and authorized corrections (verbatim):
+> Re-judgment acotada ronda 1 (mis dos jueces, Fable 5.1 y Opus 5.5, sobre el delta 853603ea..e31478bc): 0 CRITICAL, las 12 atendidas, APROBADO formal, pero 8 hallazgos causados por los fixes que verifiqué uno por uno y el operador AUTORIZÓ corregir todos. Registrá este mensaje verbatim como log nuevo y los ítems como specs nuevas. Reglas iguales: test primero (RED/GREEN), un commit por ítem, sin claves de copy nuevas, sin style= ni hex en JS, honestidad intacta, nada recomputado. Workers secuenciales por archivo compartido.
+>
+> K1 (ambos jueces) index/page.js:187 + index/page.css: padTo 8 completa la fila de 4 columnas pero deja una fila entera vacía a 2 columnas (351-559 px) y tres filas vacías a 1 columna (350 px o menos), porque cada .kpi de relleno conserva fondo y padding. Un solo número no sirve para los tres anchos. Fix en CSS por breakpoint: por defecto (2 columnas) ocultar los tiles aria-hidden a partir del séptimo; a 350 px o menos ocultar todos los aria-hidden; desde 560 px mostrar los tres. Test de CSS que pinea las tres reglas y chequeo en Chromium a 320, 390, 768 y 1440 sin celdas vacías. Commit fix(report): hide surplus KPI padding below four columns.
+>
+> K2 (ambos) final-results/presentation.mjs:255-275: la regla de 17 px cayó sobre carriles de 11 unidades (LADDER_LANE) y "Original" comparte la línea base y=10 del carril 0, así que a 480 px o menos las etiquetas se pisan y el carril superior sale del viewBox. El gemelo del índice solo tiene dos etiquetas separadas 28 unidades. Fix de geometría en ladderSvg: separación de carril mayor o igual al tamaño máximo de etiqueta (18 o más), carril propio para "Original", primera línea base por debajo del borde superior, altura del viewBox recalculada. Test que afirme separación entre líneas base mayor o igual a 17, y mayor que 0 en la primera, con cuantiles coincidentes. La regla CSS queda. Commit fix(report): ladder lanes fit the phone label size.
+>
+> K3 (juez A, honestidad) charts.mjs:208 y aria-label: "la apertura" es incondicional, pero las ejecuciones con capital derivado no tienen apertura documentada y el propio módulo las llama "primer balance conservado (derivado)" (isDerived, baselineLabelFor, test de charts.test.mjs:131). Fix: la frase del eje sale del mismo predicado isDerived: derivado => "una posición por muestra registrada: el primer balance conservado y cada operación cerrada"; documentado => la frase actual con "la apertura"; combinado mixto => "el primer balance conservado de cada ejecución y cada operación cerrada". Aplica a la nota visible y al aria-label. Tests con ejecución derivada, documentada y combinada mixta. Commit fix(report): axis wording follows the capital provenance.
+>
+> K4 (juez B, honestidad) charts.mjs:333-361: la exclusión de muestras sin fecha legible solo está en el aria-label y en el resumen visually-hidden; un lector vidente ve una nota de eje que afirma una posición por cada muestra registrada. Fix: cuando excluded es mayor que 0, la misma excludedNote se agrega también a la nota de eje visible (figcaption o nota existente, sin elemento nuevo con copy nueva). Test: texto visible contiene la nota con exclusión y no la contiene sin exclusión. Commit fix(report): show excluded samples to sighted readers.
+>
+> K5 (juez A) final-results/page.css:42: la regla h1, h2, h3 da serif y peso 600, y el h4 nuevo del resumen queda en sans por defecto. Fix CSS: incluir h4 en la regla de tipografía de encabezados (o scoped a .primary-summary .snapshot-head). Pin de CSS. Commit fix(report): give the level-four summary heading the heading type.
+>
+> K6 (ambos) index/page.js:928,968: si falta generated_at el heading ya cae a report.name y el nombre de región lo repite. Fix: armar el nombre con partes únicas (título, fecha si existe, slug, nombre) filtrando duplicados. Test con generated_at ausente => report.name una sola vez. Commit fix(report): index Monte Carlo region names without repeats.
+>
+> K7 (ambos) page.js DIRECTION_DEFINITIONS y el title del th de fila: "favorable" sigue siendo una lectura evaluativa y el title no se alcanza por teclado ni táctil, al lado del aviso "no hay umbral, mejora, ventaja ni veredicto". Decisión: quitar el title y DIRECTION_DEFINITIONS; METRIC_DIRECTION y deltaReading quedan como datos sin ningún render. Actualizá el pin. Commit fix(report): drop the direction tooltip.
+>
+> K8 (juez B) presentation.mjs:38: localeCompare sin locale hace que el orden de texto dependa del navegador. Fix: localeCompare(b, "es", { numeric: true }). Test con dos cadenas cuyo orden cambia entre code units y collation es. Commit fix(report): deterministic text collation in sortable tables.
+>
+> Después: vitest completo de frontend sin instalar nada, pytest de los módulos de reporting como en V10, Chromium en los dos temas y 320/390/768/1440 con axe y CSP (capturas en .acceptance-screenshots/jd2/), honestidad vs main, registrá V11 y la lista de commits en el ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/. Después corro la segunda y última re-judgment.
+
+L55. Outcome of L54: K1-K8 recorded as S75-S82 and the closing step as S83 (tasks RJ1-K1..RJ1-K8, V11). Four parallel tracks by file, each item one at a time: index (K1, K6: index/page.js, index/page.css, index/page.test.js); charts (K3, K4: charts.mjs, charts.test.mjs); presentation (K2, K8: presentation.mjs, presentation.test.mjs); page (K5, K7: page.css, page.js, page.test.mjs, palette.test.mjs).
 
 ## Judgment Day
 
