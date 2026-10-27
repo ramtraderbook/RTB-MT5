@@ -1368,21 +1368,22 @@ describe("evidenced position-opening headlines", () => {
 
   describe("T7 catalogue cards, toolbar, tiles and coverage callout", () => {
     const opening = (value) => ({ status: "available", value, role: "final_oos", candidate_id: "c1", run_identity: "synthetic-run", count_basis: "opening_position_lifecycles" });
-    const richItem = () => ({ ...pagedItem("c1", "EURUSD", "Estrategia uno"), metrics: { total_net_profit: 10, return_to_max_drawdown: 2.5, max_drawdown_percent: 3.2, max_drawdown: 40 }, opened_operations: opening(7) });
+    const richItem = () => ({ ...pagedItem("c1", "EURUSD", "Estrategia uno"), metrics: { total_net_profit: 10, return_to_max_drawdown: 2.5, max_drawdown_percent: 3.2, max_drawdown: 40, total_trades: 12 }, opened_operations: opening(7) });
     const serve = (items, extra = {}) => () => vi.fn(() => Promise.resolve(jsonResponse({ ...pagedCatalogue(items, items.length), ...extra })));
 
-    it("gives each card the stored verdict badge, asset eyebrow, four KPIs, mini chart, source and date", () => withShell(serve([richItem()]), async (document) => {
+    it("gives each card the stored verdict badge, asset eyebrow, opening and documented KPIs, mini chart, source and date", () => withShell(serve([richItem()]), async (document) => {
       await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
       const card = document.querySelector("#cards .card");
       expect(card.querySelector(".card-eyebrow").textContent).toBe("EURUSD · H1");
       expect(card.querySelector(".card-verdict .badge.approved").textContent).toBe("Aprobada para demo");
       expect([...card.querySelectorAll(".card-stats > div dt")].map((node) => node.textContent)).toEqual([
-        "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo"]);
+        "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo", "Operaciones documentadas"]);
       const values = [...card.querySelectorAll(".card-stats > div dd")].map((node) => node.textContent);
       expect(values[0]).toBe(formatSpanishNumber(10));
       expect(values[1]).toBe(`${formatSpanishNumber(2.5)} ×`);
       expect(values[2]).toContain(`${formatSpanishNumber(3.2)} %`);
       expect(values[3]).toBe("7");
+      expect(card.querySelector("[data-summary-field='documented_operation_count'] dd > span").textContent).toBe("12");
       expect(card.querySelector(".card-stats .metric").textContent).toBe(formatSpanishNumber(10));
       expect(card.querySelector(".card-middle .mini-chart-host")).not.toBeNull();
       expect(card.querySelector(".card-source").textContent).toBe("Fuente: Base operativa");
@@ -1390,6 +1391,39 @@ describe("evidenced position-opening headlines", () => {
       expect(card.querySelector(".card-bottom .card-link").textContent).toContain("Ver informe");
       expect(card.outerHTML).not.toMatch(/\sstyle=/);
     }));
+
+    it.each([7, 0, undefined, null, -1, 2.5, "7", true])("renders only catalogue metrics.total_trades as the documented count (%s)", (value) => withShell(
+      serve([{ ...richItem(),
+        // Same metrics shape asserted by the real catalogue API test at
+        // backend/tests/test_api_final_results_report.py:274-292; not a new backend field.
+        metrics: { total_net_profit: -25, return_to_max_drawdown: null, max_drawdown: 0,
+          max_drawdown_percent: null, profit_factor: null, total_trades: value },
+        significance: { trade_count: 99 }, by_side: { long: { trade_count: 40 }, short: { trade_count: 59 } },
+      }]), async (document) => {
+        await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+        const card = document.querySelector("#cards .card"), tile = card.querySelector("[data-summary-field='documented_operation_count']");
+        expect(tile, "catalogue must expose the documented trade count separately").not.toBeNull();
+        expect(tile.querySelector("dt").textContent).toBe("Operaciones documentadas");
+        const available = Number.isInteger(value) && value >= 0;
+        expect(tile.querySelector("dd > span").textContent).toBe(available ? formatSpanishNumber(value) : "No documentado");
+        expect(tile.querySelector("dd small").textContent).toBe(available ? "deals de cierre (bruto) · informe documentado" : "No documentado: el informe no declara un conteo de operaciones.");
+        expect(tile.previousElementSibling.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
+        expect(tile.previousElementSibling.querySelector("dd").textContent).toBe("7");
+        expect(card.querySelector(".card-source").textContent).toBe("Fuente: Base operativa");
+      },
+    ));
+
+    it("escapes the display name when rendering a catalogue card with documented operations", () => withShell(
+      serve([{ ...richItem(), display_name: "<script>window.pwned=1</script>" }]), async (document, window) => {
+        await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
+        const card = document.querySelector("#cards .card");
+        expect(card.querySelector("[data-summary-field='documented_operation_count'] dd > span").textContent).toBe("12");
+        expect(card.querySelector("h3 a").textContent).toBe("<script>window.pwned=1</script>");
+        expect(card.querySelector("script")).toBeNull();
+        expect(window.pwned).toBeUndefined();
+        expect(card.outerHTML).not.toMatch(/\sstyle=/);
+      },
+    ));
 
     it("keeps the catalogue's missing values on their existing wording", () => withShell(serve([{ ...pagedItem("c2", "EURUSD", "Sin datos"), metrics: {} }]), async (document) => {
       await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
@@ -1452,7 +1486,8 @@ describe("evidenced position-opening headlines", () => {
         await vi.waitFor(() => expect(document.querySelectorAll("#cards .card")).toHaveLength(2));
         const added = document.querySelectorAll("#cards .card")[1];
         expect(added.querySelector(".card-eyebrow").textContent).toBe("EURUSD · H1");
-        expect(added.querySelectorAll(".card-stats > div")).toHaveLength(4);
+        expect(added.querySelectorAll(".card-stats > div")).toHaveLength(5);
+        expect(added.querySelector("[data-summary-field='documented_operation_count'] dd > span").textContent).toBe("12");
         expect(added.querySelector(".card-source")).not.toBeNull();
       },
     ));
@@ -1997,7 +2032,7 @@ describe("final-results visual DOM contracts", () => {
     await vi.waitFor(() => expect(document.querySelector(".card-middle")).not.toBeNull());
     // The column header row is gone: every KPI now names itself with its own label.
     expect(document.querySelector("#cards .catalogue-columns")).toBeNull();
-    expect([...document.querySelector("#cards .card-stats").children].map((cell) => cell.querySelector("dt").textContent)).toEqual(["Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo"]);
+    expect([...document.querySelector("#cards .card-stats").children].map((cell) => cell.querySelector("dt").textContent)).toEqual(["Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo", "Operaciones documentadas"]);
     expect(document.querySelectorAll("#cards .card-identity")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-verdict .badge")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-middle .mini-chart-host")).toHaveLength(2);
