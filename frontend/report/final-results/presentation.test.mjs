@@ -14,7 +14,7 @@ function expectLabelLanesFit(plot) {
   const height = Number(plot.getAttribute("viewBox").split(" ")[3]);
   const baselines = [...plot.querySelectorAll("text.ladder-label")].map((text) => Number(text.getAttribute("y"))).sort((x, y) => x - y);
   expect(baselines.length).toBeGreaterThan(0);
-  expect(baselines[0]).toBeGreaterThanOrEqual(13);
+  expect(baselines[0]).toBeGreaterThanOrEqual(21);
   for (let index = 1; index < baselines.length; index += 1) expect(baselines[index] - baselines[index - 1]).toBeGreaterThanOrEqual(17);
   expect(baselines.at(-1) + 4).toBeLessThanOrEqual(height);
 }

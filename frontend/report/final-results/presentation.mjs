@@ -253,8 +253,9 @@ function walkForward(row, currency) {
 // drawing transform (the row's own min..max); every printed value is the persisted one and
 // nothing is interpolated. A level without a value has no dot -- it is listed as unavailable.
 // A lane is one label line: the phone rule draws labels at 17px, so lanes are 18 units apart and
-// the first baseline sits 14 units under the top edge, which leaves room for the label ascent.
-const LADDER_LEFT = 16, LADDER_RIGHT = 344, LADDER_LANE = 18, LADDER_TOP = 14;
+// the first baseline sits 22 units under the top edge. Measured in Chromium, the 17px ascent
+// reaches ~19 viewBox units above the baseline at 320px, so 14 clipped it; 22 leaves margin.
+const LADDER_LEFT = 16, LADDER_RIGHT = 344, LADDER_LANE = 18, LADDER_TOP = 22;
 const ladderAnchor = (x) => x < 80 ? "start" : x > 280 ? "end" : "middle";
 function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, keyed = false }) {
   const drawn = dots.filter((dot) => Number.isFinite(dot.value));
@@ -263,7 +264,7 @@ function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, ke
   const low = minOf(values), high = maxOf(values);
   const x = (value) => Number((LADDER_LEFT + (high === low ? 0.5 : (value - low) / (high - low)) * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
   const trackY = LADDER_TOP + Math.max(keyed ? drawn.length : 1, 1) * LADDER_LANE;
-  const height = keyed ? trackY + 10 : trackY + 30;
+  const height = keyed ? trackY + 10 : trackY + 34;
   const dotMarks = keyed
     ? drawn.map((dot, index) => {
       const laneY = LADDER_TOP + index * LADDER_LANE, at = x(dot.value);
