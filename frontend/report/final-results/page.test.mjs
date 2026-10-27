@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
@@ -6,6 +7,8 @@ import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, 
 import { applyFakeTokens, createFakeCharts } from "./chart-fake.mjs";
 import { formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
+
+const finalResultsDirectory = fileURLToPath(pathToFileURL(`${process.cwd()}/report/final-results/`));
 
 const samples = [
   { time_utc: "2024-01-01T00:00:00Z", balance: 100, drawdown: 0 },
@@ -253,7 +256,7 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector("#historical-oos-panel").getAttribute("tabindex")).toBe("-1");
       expect(document.querySelectorAll("#historical-oos-panel .summary-card").length).toBeGreaterThan(0);
       const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
-      expect(historicalOperations.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(historicalOperations.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
       expect(historicalOperations.dataset.summaryField).toBe("opened_operation_count");
       expect(historicalOperations.querySelector("dd span").textContent).toBe("No documentado");
       expect(historicalOperations.querySelector("dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
@@ -274,7 +277,7 @@ describe("final-results routes and chart inspection", () => {
       expect(focusTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview").textContent).toContain("3.046,61");
-      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dt").textContent).toBe("Operaciones abiertas");
+      expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dt").textContent).toBe("Aperturas con evidencia de ciclo");
       expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd span").textContent).toBe("No documentado");
       expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
       expect(payload.historical_reported_is.balance.samples).toHaveLength(166);
@@ -428,7 +431,7 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#historical-oos-panel .primary-summary")).not.toBeNull());
       const card = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
-      expect(card.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(card.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
       expect(card.querySelector("dd span").textContent).toBe("No documentado");
       expect(document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']")).toBeNull();
       expect(document.querySelector("#historical-oos-panel .phase-trades")).toBeNull();
@@ -468,7 +471,7 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
       const card = document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count']");
-      expect(card.querySelector("dt").textContent).toBe("Operaciones abiertas");
+      expect(card.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
       expect(card.querySelector("dd span").textContent).toBe("No documentado");
       expect(card.querySelector("dd small").textContent).toBe("No documentado: falta evidencia de aperturas de esta ejecución.");
       const historicalPanel = document.querySelector("#historical-oos-panel");
@@ -581,6 +584,68 @@ describe("final-results routes and chart inspection", () => {
 
 
 describe("evidenced position-opening headlines", () => {
+  it("keeps the opening qualifiers and all honesty-string counts unchanged", () => {
+    const source = ["page.js", "charts.mjs", "presentation.mjs", "comparability.mjs"]
+      .map((name) => readFileSync(`${finalResultsDirectory}${name}`, "utf8")).join("\n");
+    // Absent paraphrases and the runtime-composed capital legend stay absent from source.
+    for (const [text, count] of [
+      ["No documentado: falta evidencia de aperturas de esta ejecución.", 1],
+      ["Una por apertura de posición; los cierres parciales no suman.", 1],
+      ["Percentiles persistidos, no una distribución reconstruida.", 1],
+      ["La comparación requiere ambas series persistidas; no se fabrica una curva combinada.", 1],
+      ["Se conservan las métricas disponibles; no se fabrica una curva combinada.", 1],
+      ["No hay muestras vinculadas; no se fabrica una curva combinada.", 1],
+      ["Solo se muestra la serie disponible; no se reconstruye la fase ausente.", 1],
+      ["Distribución no registrada", 1],
+      ["Cada columna se resume por separado; una fila no es una simulación conjunta.", 1],
+      ["Peor racha observada en las simulaciones registradas; no es un máximo garantizado.", 1],
+      ["no equivale a pruebas fallidas", 0], ["no hay umbral ni veredicto", 0],
+      ["no hay umbral, mejora, ventaja ni veredicto", 1],
+      ["Inicio OOS", 2], ["línea fina continua: capital inicial", 0],
+    ]) expect(source.split(text).length - 1, text).toBe(count);
+  });
+
+  it.each(["primary IS", "primary OOS", "phase cards", "combined view", "recorded summary"])(
+    "replaces the old opening label in %s without changing its value or qualifier", async (surface) => {
+      const payload = capturedApiDto();
+      for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
+        const run = mockRecordedRun(role, id, 100);
+        run.snapshot = roleFixture(role, 100);
+        run.snapshot.identity.candidate_id = payload.candidate_id;
+        run.opened_operations = { status: "available", value: 10, role, candidate_id: payload.candidate_id,
+          run_identity: run.snapshot.identity.run_identity, count_basis: "opening_position_lifecycles" };
+        payload[key] = run;
+      }
+      payload.selected_is = payload.selected_model4_is;
+      payload.recorded_summary ||= { metrics: { total_trades: 75 } };
+      await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+        window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+        if (surface === "primary IS") document.querySelector("[data-view='is']").click();
+        if (surface === "combined view") document.querySelector("[data-view='combined']").click();
+        const selector = surface === "phase cards" ? ".phase-trades"
+          : surface === "combined view" ? ".comparison-card .comparison-metrics"
+          : surface === "recorded summary" ? ".recorded-summary"
+          : "#runview .result-view > .primary-summary [data-summary-field='opened_operation_count']";
+        const nodes = [...document.querySelectorAll(selector)];
+        expect(nodes.length).toBeGreaterThan(0);
+        for (const node of nodes) {
+          expect(node.textContent).toContain("Aperturas con evidencia de ciclo");
+          if (surface.startsWith("primary")) {
+            expect(node.querySelector("dd span").textContent).toBe("10");
+            expect(node.querySelector("dd small").textContent).toBe("Una por apertura de posición; los cierres parciales no suman.");
+          }
+        }
+        expect(document.querySelector("#detail").textContent).not.toContain("Operaciones abiertas");
+      });
+    });
+
+  it("removes the old opening label from every page template", () => {
+    const source = readFileSync(`${finalResultsDirectory}page.js`, "utf8");
+    expect(source).not.toContain("Operaciones abiertas");
+    expect(source.split("Aperturas con evidencia de ciclo")).toHaveLength(6);
+  });
   const count = (value, role, candidate_id) => ({ status: "available", value, role, candidate_id,
     run_identity: "synthetic-opening-run", count_basis: "opening_position_lifecycles" });
 
@@ -591,7 +656,7 @@ describe("evidenced position-opening headlines", () => {
         opened_operations: value === null ? undefined : count(value, "final_oos", "synthetic") }] };
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(catalogue)))), async (document) => {
       await vi.waitFor(() => expect(document.querySelector(".card-stats")).not.toBeNull());
-      const row = [...document.querySelectorAll(".card-stats > div")].find((el) => el.querySelector("dt").textContent === "Operaciones abiertas");
+      const row = [...document.querySelectorAll(".card-stats > div")].find((el) => el.querySelector("dt").textContent === "Aperturas con evidencia de ciclo");
       expect(row).not.toBeUndefined();
       expect(row.querySelector("dd").textContent).toBe(value === null ? "No documentado" : "3");
     });
@@ -766,13 +831,13 @@ describe("evidenced position-opening headlines", () => {
       expect(document.querySelector("#runview .result-view > .primary-summary [data-summary-field='opened_operation_count'] dd span").textContent).toBe("10");
       expect(document.querySelector("#historical-oos-panel [data-summary-field='opened_operation_count'] dd span").textContent).toBe("3");
       for (const [phase, value] of [["exploratory-is", "109"], ["selected-is", "127"], ["final-oos", "10"]]) {
-        expect(document.querySelector(`[data-phase='${phase}'] .phase-trades`).textContent).toBe(`Operaciones abiertas: ${value}`);
+        expect(document.querySelector(`[data-phase='${phase}'] .phase-trades`).textContent).toBe(`Aperturas con evidencia de ciclo: ${value}`);
       }
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview [data-summary-field='opened_operation_count'] dd span").textContent).toBe("127");
       document.querySelector("[data-view='combined']").click();
       const values = [...document.querySelectorAll(".comparison-card .comparison-metrics > div")]
-        .filter((row) => row.querySelector("dt").textContent === "Operaciones abiertas")
+        .filter((row) => row.querySelector("dt").textContent === "Aperturas con evidencia de ciclo")
         .map((row) => row.querySelector("dd").textContent);
       expect(values).toEqual(["127", "10"]);
       expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
@@ -851,7 +916,7 @@ describe("evidenced position-opening headlines", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".phase-card")).not.toBeNull());
       const phase = document.querySelector('.phase-card[data-phase="final-oos"]');
-      expect(phase.querySelector(".phase-trades").textContent).toContain("Operaciones abiertas: 1");
+      expect(phase.querySelector(".phase-trades").textContent).toContain("Aperturas con evidencia de ciclo: 1");
       expect(phase.querySelector(".phase-trades").textContent).not.toContain("2");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dt').textContent).toContain("DD monetario máximo");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9 %");
@@ -889,7 +954,7 @@ describe("evidenced position-opening headlines", () => {
       expect(output).not.toMatch(/\bUTC\b|USD/);
       expect(document.querySelector("#runview .chart-note").textContent).not.toContain("fechas UTC");
       expect(document.querySelector("#runview").textContent).not.toContain("USD");
-      expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Operaciones abiertas: 65");
+      expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Aperturas con evidencia de ciclo: 65");
     },
   ));
 
@@ -1191,7 +1256,7 @@ describe("evidenced position-opening headlines", () => {
       expect(card.querySelector(".card-eyebrow").textContent).toBe("EURUSD · H1");
       expect(card.querySelector(".card-verdict .badge.approved").textContent).toBe("Aprobada para demo");
       expect([...card.querySelectorAll(".card-stats > div dt")].map((node) => node.textContent)).toEqual([
-        "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Operaciones abiertas"]);
+        "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo"]);
       const values = [...card.querySelectorAll(".card-stats > div dd")].map((node) => node.textContent);
       expect(values[0]).toBe(formatSpanishNumber(10));
       expect(values[1]).toBe(`${formatSpanishNumber(2.5)} ×`);
@@ -1811,7 +1876,7 @@ describe("final-results visual DOM contracts", () => {
     await vi.waitFor(() => expect(document.querySelector(".card-middle")).not.toBeNull());
     // The column header row is gone: every KPI now names itself with its own label.
     expect(document.querySelector("#cards .catalogue-columns")).toBeNull();
-    expect([...document.querySelector("#cards .card-stats").children].map((cell) => cell.querySelector("dt").textContent)).toEqual(["Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Operaciones abiertas"]);
+    expect([...document.querySelector("#cards .card-stats").children].map((cell) => cell.querySelector("dt").textContent)).toEqual(["Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo"]);
     expect(document.querySelectorAll("#cards .card-identity")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-verdict .badge")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-middle .mini-chart-host")).toHaveLength(2);
@@ -1862,9 +1927,9 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelectorAll(".phase-card [data-open-view]")).toHaveLength(2);
     const phaseCards = [...document.querySelectorAll(".phase-card")];
     expect(phaseCards.map((card) => card.querySelector(".phase-trades").textContent)).toEqual([
-      "Operaciones abiertas: 65",
-      "Operaciones abiertas: 65",
-      "Operaciones abiertas: 65",
+      "Aperturas con evidencia de ciclo: 65",
+      "Aperturas con evidencia de ciclo: 65",
+      "Aperturas con evidencia de ciclo: 65",
     ]);
     expect(phaseCards.map((card) => card.dataset.phase)).toEqual(["exploratory-is", "selected-is", "final-oos"]);
     const roleSentinel = { "exploratory-is": 4111.5, "selected-is": 4222.5, "final-oos": 4333.5 };
