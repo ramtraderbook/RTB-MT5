@@ -205,7 +205,10 @@ const HEIGHTS = { regular: { balance: 320, drawdown: 150 }, compact: { balance: 
 const COMPACT_BELOW = 480;
 // Time axis (28) + pane separator (1) + the frame's own 1 px borders (2), measured in Chromium.
 const FRAME_CHROME = 31;
-const AXIS_NOTE = "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.";
+// The first sample is only an opening when the capital is documented; the wording follows isDerived.
+const axisPositions = (runs) => runs.some(isDerived)
+  ? runs.every(isDerived) ? "el primer balance conservado y cada operación cerrada" : "el primer balance conservado de cada ejecución y cada operación cerrada"
+  : "la apertura y cada operación cerrada";
 
 // Only plain hex literals feed the canvas: a token that is a color-mix() or var() chain
 // is left out so the library keeps its own default instead of failing to parse it.
@@ -342,14 +345,14 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   drawdownTitle.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`;
   // Plain text: the library spaces points by position, so the axis must say so.
   const axisNote = element("p", "chart-axis-note");
-  axisNote.textContent = AXIS_NOTE;
+  axisNote.textContent = `Eje horizontal: una posición por muestra registrada: ${axisPositions(runs)}; no es proporcional al tiempo calendario.`;
   titles.append(balanceTitle, drawdownTitle, axisNote);
   const reset = element("button", "chart-reset", { type: "button" });
   reset.textContent = "Restablecer zoom";
   heading.append(titles, reset);
   const frame = element("div", "chart-frame", {
     role: "img", tabindex: 0, "data-phase": segments.map((segment) => segment.phase).join(" "),
-    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario; ${total} muestras${excludedNote ? `; ${excludedNote}` : ""}`,
+    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra registrada (${axisPositions(runs)}), no proporcional al tiempo calendario; ${total} muestras${excludedNote ? `; ${excludedNote}` : ""}`,
   });
   const tip = element("div", "chart-floating-tip", { "aria-hidden": "true" }); tip.hidden = true;
   const output = element("output", "chart-tooltip chart-readout", { "aria-live": "polite" }); output.hidden = true;

@@ -249,6 +249,34 @@ describe("run chart composition through the injected factory", () => {
     expect(frameOf(host).getAttribute("aria-label")).toContain("eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada)");
   }));
 
+  it("words the horizontal axis from the same capital provenance as the baseline label", () => withFake((document) => {
+    const host = document.getElementById("host");
+    const derived = (label, offset) => { const run = sampleRun(label, offset); run.capital.derived = true; return run; };
+    const noteOf = () => host.querySelector(".chart-axis-note").textContent;
+    const labelOf = () => frameOf(host).getAttribute("aria-label");
+    const note = (list) => `Eje horizontal: una posición por muestra registrada: ${list}; no es proporcional al tiempo calendario.`;
+    const label = (list) => `eje horizontal: una posición por muestra registrada (${list}), no proporcional al tiempo calendario`;
+    const derivedList = "el primer balance conservado y cada operación cerrada";
+    const mixedList = "el primer balance conservado de cada ejecución y cada operación cerrada";
+    const documentedList = "la apertura y cada operación cerrada";
+    renderRunChart(host, derived("OOS", 0));
+    expect(noteOf()).toBe(note(derivedList));
+    expect(labelOf()).toContain(label(derivedList));
+    expect(noteOf()).not.toContain("apertura"); expect(labelOf()).not.toContain("apertura");
+    renderCombinedChart(host, derived("IS", 0), derived("OOS", 3));
+    expect(noteOf()).toBe(note(derivedList));
+    expect(labelOf()).toContain(label(derivedList));
+    renderRunChart(host, sampleRun("IS"));
+    expect(noteOf()).toBe(note(documentedList));
+    expect(labelOf()).toContain(label(documentedList));
+    renderCombinedChart(host, sampleRun("IS", 0), sampleRun("OOS", 3));
+    expect(noteOf()).toBe(note(documentedList));
+    renderCombinedChart(host, sampleRun("IS", 0), derived("OOS", 3));
+    expect(noteOf()).toBe(note(mixedList));
+    expect(labelOf()).toContain(label(mixedList));
+    expect(noteOf()).not.toContain("apertura"); expect(labelOf()).not.toContain("apertura");
+  }));
+
   it("emits whitespace, not zeros, for a sample without a measured value", () => withFake((document, window, fake) => {
     const host = document.getElementById("host");
     const run = sampleRun("IS");
