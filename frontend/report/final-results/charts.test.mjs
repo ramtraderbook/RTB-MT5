@@ -750,6 +750,74 @@ describe("module contract", () => {
   });
 });
 
+describe("mini chart unreadable dates", () => {
+  it.each([0, 1, 2])("excludes a garbage sample at position %i from drawing and inspection", (index) => withDom((document, window) => {
+    const host = document.getElementById("host");
+    for (const reportedCalendar of [true, false]) {
+      const run = sampleRun("IS");
+      run.balance.samples.splice(index, 0, { time_utc: "garbage", balance: -999, drawdown: -1099 });
+      const before = JSON.stringify(run);
+      renderMiniChart(host, run, { reportedCalendar });
+      const chart = host.querySelector("svg.mini-chart");
+      const assertFiniteAttributes = () => {
+        for (const node of [chart, ...chart.querySelectorAll("*")]) {
+          for (const attribute of node.attributes) expect(attribute.value, `${node.tagName}.${attribute.name}`).not.toContain("NaN");
+        }
+      };
+      assertFiniteAttributes();
+      expect(chart.querySelector(".balance-path").getAttribute("d")).toBe("M12.00 19.00 L682.00 80.00");
+      expect(chart.querySelector(".capital-baseline").getAttribute("x1")).toBe("12");
+      expect(chart.querySelector(".capital-baseline").getAttribute("x2")).toBe("682");
+      const output = host.querySelector("output");
+      for (const [name, time, balance] of [
+        ["Home", "2024-01-01T00:00:00Z", "100"],
+        ["ArrowRight", "2024-01-02T00:00:00Z", "92"],
+        ["End", "2024-01-02T00:00:00Z", "92"],
+        ["ArrowLeft", "2024-01-01T00:00:00Z", "100"],
+      ]) {
+        key(window, chart, name);
+        expect(output.dataset.sampleTime).toBe(time);
+        expect(output.textContent).toContain(`Balance realizado: ${balance} `);
+        assertFiniteAttributes();
+      }
+      expect(JSON.stringify(run)).toBe(before);
+    }
+  }));
+
+  it("renders unavailable without throwing when every sample date is unreadable", () => withDom((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.forEach((sample) => { sample.time_utc = "garbage"; });
+    for (const reportedCalendar of [true, false]) {
+      renderMiniChart(host, sampleRun("IS"));
+      let result;
+      expect(() => { result = renderMiniChart(host, run, { reportedCalendar }); }).not.toThrow();
+      expect(result).toBeNull();
+      expect(host.querySelector("p.unavailable").textContent).toBe("No hay muestras de balance vinculadas para este gráfico.");
+      expect(host.querySelector("svg, output")).toBeNull();
+    }
+  }));
+
+  it.each([
+    [1, "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"],
+    [2, "2 muestras persistidas sin fecha legible excluidas del dibujo y del resumen"],
+  ])("declares %i excluded samples in the mini chart label and visible note", (count, declaration) => withDom((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.push(...Array.from({ length: count }, () => ({ time_utc: "garbage", balance: 50, drawdown: -50 })));
+    renderMiniChart(host, run);
+    expect(host.querySelector("svg").getAttribute("aria-label")).toContain(`; ${declaration}`);
+    const note = host.querySelector("p.chart-axis-note");
+    expect(note.textContent).toBe(`${declaration}.`);
+    expect(note.hidden).toBe(false);
+    expect(note.classList.contains("visually-hidden")).toBe(false);
+    expect(note.getAttribute("style")).toBeNull();
+    renderMiniChart(host, sampleRun("IS"));
+    expect(host.querySelector("svg").getAttribute("aria-label")).not.toContain("sin fecha legible");
+    expect(host.querySelector(".chart-axis-note")).toBeNull();
+  }));
+});
+
 // Mini charts stay SVG: these cases are unchanged by the library move.
 it("anchors the compact preview tooltip within its plot rather than below the catalogue card", () => withDom((document, window) => {
   const host = document.getElementById("host");

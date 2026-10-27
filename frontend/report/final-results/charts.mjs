@@ -58,6 +58,8 @@ function unavailable(container, reason) {
 function readSamples(run) {
   return run?.balance?.available && Array.isArray(run.balance.samples) ? run.balance.samples : [];
 }
+const excludedSamplesNote = (excluded) => excluded === 1 ? "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"
+  : excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
 const isDerived = (run) => run?.capital?.derived === true || run?.capital?.source === "first_recorded_curve_sample";
 function baselineLabelFor(runs) {
   return runs.some(isDerived)
@@ -169,6 +171,10 @@ function render(container, run, { phase = "is", currencyLabel = "divisa no docum
   const segment = { run, phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) };
   const baselineLabel = baselineLabelFor([run]);
   if (!segment.samples.length) { unavailable(container, run?.balance?.unavailable_reason); return null; }
+  const allSamples = segment.samples;
+  segment.samples = allSamples.filter((sample) => Number.isFinite(timeValue(sample)));
+  if (!segment.samples.length) { unavailable(container); return null; }
+  const excludedNote = excludedSamplesNote(allSamples.length - segment.samples.length);
   container.innerHTML = ""; container.classList.remove("chart-stack");
   const width = container.clientWidth || DEFAULT_WIDTH;
   const height = MINI_HEIGHT;
@@ -178,7 +184,7 @@ function render(container, run, { phase = "is", currencyLabel = "divisa no docum
   const x = (instant) => MINI_LEFT + ((instant - start) / Math.max(1, end - start)) * (width - MINI_LEFT - RIGHT);
   const y = (value) => 19 + (high - value) / (high - low) * (height - 51);
   const balanceHost = document.createElement("div"); balanceHost.className = "balance-panel"; container.append(balanceHost);
-  const chart = chartSvg(balanceHost, width, height, MINI_LEFT, `${segment.label}: mini curva de balance realizado; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}`);
+  const chart = chartSvg(balanceHost, width, height, MINI_LEFT, `${segment.label}: mini curva de balance realizado; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${excludedNote ? `; ${excludedNote}` : ""}`);
   chart.classList.add("mini-chart");
   const classes = phase === "oos" ? "oos-path" : "is-path";
   if (Number.isFinite(run.capital?.initial)) chart.append(svg("line", { x1: x(timeValue(segment.samples[0])), x2: x(timeValue(segment.samples.at(-1))), y1: y(run.capital.initial), y2: y(run.capital.initial), class: "capital-baseline" }));
@@ -186,6 +192,11 @@ function render(container, run, { phase = "is", currencyLabel = "divisa no docum
   text(chart, { x: MINI_LEFT, y: height - 5, class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(start).toISOString()));
   text(chart, { x: width - RIGHT, y: height - 5, "text-anchor": "end", class: "chart-tick", "data-axis-label": "date" }, dateFormatter(new Date(end).toISOString()));
   const balanceMarker = svg("circle", { r: 5, class: "chart-marker" }); chart.append(balanceMarker);
+  if (excludedNote) {
+    const note = element("p", "chart-axis-note");
+    note.textContent = `${excludedNote}.`;
+    container.append(note);
+  }
   const output = miniTooltip(container);
   miniInspection(chart, container, output, segment, x, y, balanceMarker, start, end, width, currencyLabel, clockLabel, dateFormatter, timeValue);
   watchSize(container, () => render(container, run, { phase, currencyLabel, clockLabel, dateFormatter, reportedCalendar }), width);
@@ -333,8 +344,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   // Only drawn samples (a readable date) are counted; the rest are declared, never dated.
   const total = segments.reduce((sum, segment) => sum + segment.entries.length, 0);
   const excluded = segments.reduce((sum, segment) => sum + segment.samples.length - segment.entries.length, 0);
-  const excludedNote = excluded === 1 ? "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"
-    : excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
+  const excludedNote = excludedSamplesNote(excluded);
 
   container.replaceChildren(); container.classList.add("chart-stack");
   const heading = element("div", "chart-heading");
