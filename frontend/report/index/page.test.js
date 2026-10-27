@@ -108,6 +108,9 @@ const COPY = {
   index_block_pipeline: "Del pipeline",
   index_block_pipeline_note: "Etapas del flujo, cada una detrás de su gate.",
   index_block_exploratory: "Exploración",
+  index_kpi_candidates: "Candidatos",
+  index_mc_ladder_note:
+    "La posición usa el rango propio de cada fila y solo es dibujo: los valores impresos son los registrados.",
   index_block_exploratory_note: "Corridas a mano; no gatean nada.",
   index_search_cost:
     "{n} corridas a mano. Mejor {best}, MEDIANO {median}, {above} de {measured} por encima de 1.",
@@ -1247,8 +1250,33 @@ describe("the masthead tiles are counts of the rows the page holds (I1)", () => 
       ["informes", "5"],
       ["Del pipeline", "3"],
       ["Exploración", "2"],
+      ["Candidatos", "0"],
       ["Generado", "2026-08-04 09:30:00"],
     ]);
+  });
+
+  it("S30: counts distinct candidates, not reports or design-only groups", () => {
+    renderPage([
+      report({ slug: "candidate-a", phase: "candidate" }),
+      report({ slug: "candidate-a", phase: "candidate", name: "second.html" }),
+      report({ slug: "candidate-a", phase: "candidate", name: "third.html" }),
+      report({ slug: "candidate-b", phase: "candidate" }),
+      report({ slug: "design-only", phase: "design" }),
+    ]);
+    expect(tiles()).toHaveLength(5);
+    expect(tiles().map(([, value]) => value)).toContain("2");
+    expect(tiles()[3]).toEqual(["Candidatos", "2"]);
+  });
+
+  it("S45: the candidate count covers the whole listing, not the filtered one", () => {
+    renderPage([
+      report({ slug: "candidate-a", phase: "candidate" }),
+      report({ slug: "candidate-b", phase: "candidate", kind: "exploratory", stage: "tanteo" }),
+    ]);
+    const select = document.getElementById("filter-kind");
+    select.value = "exploratory";
+    select.dispatchEvent(new Event("change"));
+    expect(tiles()[3]).toEqual(["Candidatos", "2"]);
   });
 
   it("uses the singular count label for one report", () => {
@@ -1275,7 +1303,7 @@ describe("the masthead tiles are counts of the rows the page holds (I1)", () => 
 
   it("shows a dash for the latest time when no row is stamped", () => {
     renderPage([report({ generated_at: "" })]);
-    expect(tiles()[3]).toEqual(["Generado", "—"]);
+    expect(tiles()[4]).toEqual(["Generado", "—"]);
   });
 
   it("invents no verdict", () => {
@@ -2035,6 +2063,22 @@ describe("the Monte Carlo ladder per metric (I5)", () => {
     const legend = ladderDetails().querySelector("p.ladder-legend");
     expect(legend.textContent).toBe("Nivel · Secuencia original · Peor observado");
     legend.querySelectorAll("i").forEach((key) => expect(key.getAttribute("aria-hidden")).toBe("true"));
+  });
+
+  it("S46: states the per-row axis once per Monte Carlo block, from the label", () => {
+    const note = "La posición usa el rango propio de cada fila y solo es dibujo: los valores impresos son los registrados.";
+    const details = ladderDetails();
+    const notes = details.querySelectorAll(".mc-ladders .ladder-note");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toBe(note);
+    expect(details.querySelector(".mc-ladders").firstElementChild.classList.contains("ladder-legend")).toBe(true);
+    renderWithCopy([
+      mcReport({ monte_carlo: monteCarlo() }),
+      mcReport({ name: "monte-carlo-20260803-140000.html", generated_at: "2026-08-03 14:00:00", monte_carlo: monteCarlo() }),
+    ]);
+    const blocks = document.querySelectorAll("details.mc-distribution");
+    expect(blocks).toHaveLength(2);
+    blocks.forEach((block) => expect(block.querySelectorAll(".ladder-note")).toHaveLength(1));
   });
 
   it("renders hostile metric names as an attribute, never as markup", () => {

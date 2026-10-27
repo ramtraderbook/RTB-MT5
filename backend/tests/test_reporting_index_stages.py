@@ -191,6 +191,57 @@ def test_the_final_results_journey_uses_the_same_cost_wording() -> None:
             assert text in module, key
 
 
+_NEW_INDEX_COPY = {
+    "index_kpi_candidates": "Candidatos",
+    "index_mc_ladder_note": (
+        "La posición usa el rango propio de cada fila y solo es dibujo: los valores "
+        "impresos son los registrados."
+    ),
+}
+
+_EXISTING_INDEX_ACCESSIBILITY_KEYS = {
+    "index_metric_legend", "index_defs_title", "index_filter_label",
+    "index_filter_stage", "index_filter_kind", "index_filter_all",
+    "index_filter_summary", "index_filter_empty", "index_filter_clear",
+}
+
+
+def test_the_index_embeds_exactly_two_new_copy_keys_and_changes_no_existing_one() -> None:
+    """S45/S46: two keys, only in the index's own dict; every other value as shipped."""
+    import json
+    from datetime import datetime
+
+    from rtb.reporting.copy_es import (
+        COPY,
+        MONTE_CARLO_COST_COPY,
+        MONTE_CARLO_DISTRIBUTION_COPY,
+    )
+    from rtb.reporting.index_page import _INDEX_ACCESSIBILITY_COPY, render_index_page
+
+    page = render_index_page((), generated_at=datetime(2026, 1, 1), root_label="reports")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      page, re.S)
+    assert match is not None
+    copy = json.loads(match.group(1))["copy"]
+    for key, value in _NEW_INDEX_COPY.items():
+        assert copy[key] == value
+        assert _INDEX_ACCESSIBILITY_COPY[key] == value
+        for shared in (COPY, MONTE_CARLO_DISTRIBUTION_COPY, MONTE_CARLO_COST_COPY):
+            assert key not in shared
+    assert set(_INDEX_ACCESSIBILITY_COPY) == (
+        _EXISTING_INDEX_ACCESSIBILITY_KEYS | set(_NEW_INDEX_COPY)
+    )
+    shipped = {**COPY, **MONTE_CARLO_DISTRIBUTION_COPY, **MONTE_CARLO_COST_COPY}
+    existing = {k: v for k, v in _INDEX_ACCESSIBILITY_COPY.items() if k not in _NEW_INDEX_COPY}
+    assert {k: v for k, v in copy.items() if k not in _NEW_INDEX_COPY} == {**shipped, **existing}
+
+
+def test_the_ladder_note_is_byte_identical_to_the_final_results_sentence() -> None:
+    module = (_REPO / "frontend" / "report" / "final-results" / "presentation.mjs").read_text(
+        encoding="utf-8")
+    assert _NEW_INDEX_COPY["index_mc_ladder_note"] in module
+
+
 def test_the_index_declares_a_theme_color_for_each_color_scheme() -> None:
     """The browser chrome follows the same light/dark grounds as `tokens.css`."""
     from datetime import datetime

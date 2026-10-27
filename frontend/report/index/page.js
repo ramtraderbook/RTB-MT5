@@ -165,6 +165,15 @@
     host.hidden = false;
     var pipeline = reports.filter(isPipeline).length;
     var newest = newestStamp(reports);
+    /* Distinct groups that carry the "Candidato" phase badge, judged by the
+     * group's first row like the heading is; design-only groups do not count. */
+    var seen = {};
+    var candidates = 0;
+    reports.forEach(function (report) {
+      if (seen[report.slug]) return;
+      seen[report.slug] = true;
+      if (report.phase === "candidate") candidates += 1;
+    });
     F.kpis(host, [
       [
         F.label(reports.length === 1 ? "index_count_one" : "index_count_many")
@@ -173,6 +182,7 @@
       ],
       [F.label("index_block_pipeline"), String(pipeline)],
       [F.label("index_block_exploratory"), String(reports.length - pipeline)],
+      [F.label("index_kpi_candidates"), String(candidates)],
       [F.label("index_col_generated"), newest || F.DASH]
     ]);
   }
@@ -846,6 +856,7 @@
       F.html("i", "ladder-key " + entry[0], legend).setAttribute("aria-hidden", "true");
       legend.appendChild(document.createTextNode(F.label(entry[1])));
     });
+    F.html("p", "note ladder-note", node).textContent = F.label("index_mc_ladder_note");
   }
 
   function renderLadder(node, metric, levels, head) {

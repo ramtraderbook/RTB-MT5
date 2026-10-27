@@ -230,6 +230,12 @@ _INDEX_ACCESSIBILITY_COPY = {
         "{total} en total, ocultos por este filtro."
     ),
     "index_filter_clear": "Limpiar filtros",
+    "index_kpi_candidates": "Candidatos",
+    # Byte-identical to the sentence in `final-results/presentation.mjs`.
+    "index_mc_ladder_note": (
+        "La posición usa el rango propio de cada fila y solo es dibujo: los valores "
+        "impresos son los registrados."
+    ),
 }
 
 

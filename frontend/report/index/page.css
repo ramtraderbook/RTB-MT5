@@ -339,6 +339,10 @@
   margin: 0 0 var(--s1);
 }
 
+.mc-distribution .ladder-note {
+  margin: 0 0 var(--s1);
+}
+
 .mc-distribution .ladder-key {
   display: inline-block;
   width: 9px;
