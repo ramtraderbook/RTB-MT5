@@ -167,6 +167,8 @@ function watchSize(container, render, width) {
 function render(container, run, { phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
   if (!container) return null;
   container._chartDispose?.();
+  container._chartObserver?.disconnect();
+  container._chartObserver = null;
   const timeValue = (sample) => time(sample, reportedCalendar);
   const segment = { run, phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) };
   const baselineLabel = baselineLabelFor([run]);

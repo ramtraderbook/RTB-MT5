@@ -750,6 +750,59 @@ describe("module contract", () => {
   });
 });
 
+describe("mini chart resize lifecycle", () => {
+  function withResizeObserver(run) {
+    const previous = globalThis.ResizeObserver;
+    const observers = [];
+    globalThis.ResizeObserver = class {
+      constructor(callback) { this.callback = callback; this.active = false; observers.push(this); }
+      observe() { this.active = true; }
+      disconnect() { this.active = false; }
+      trigger() { if (this.active) this.callback(); }
+    };
+    try { return withDom((document) => run(document, observers)); }
+    finally { globalThis.ResizeObserver = previous; }
+  }
+
+  it.each(["no samples", "no readable dates", "no readable balances"])("keeps the unavailable notice after resize with %s", (kind) => withResizeObserver((document, observers) => {
+    const host = document.getElementById("host");
+    let width = 700;
+    Object.defineProperty(host, "clientWidth", { get: () => width });
+    renderMiniChart(host, sampleRun("IS"));
+    const [observer] = observers;
+    const run = sampleRun("IS");
+    if (kind === "no samples") run.balance.samples = [];
+    else if (kind === "no readable dates") run.balance.samples.forEach((sample) => { sample.time_utc = "garbage"; });
+    else run.balance.samples.forEach((sample) => { sample.balance = null; });
+    expect(renderMiniChart(host, run)).toBeNull();
+    const notice = host.querySelector(".unavailable");
+    expect(notice.textContent).toBe("No hay muestras de balance vinculadas para este gráfico.");
+    width = 320;
+    observer.trigger();
+    expect(host.querySelector(".unavailable") === notice, "resize must preserve the unavailable notice").toBe(true);
+    expect(host.querySelector("svg")).toBeNull();
+    expect(observers).toHaveLength(1);
+    expect(observer.active).toBe(false);
+    expect(host._chartObserver).toBeNull();
+  }));
+
+  it("still redraws a valid mini chart when its host changes width", () => withResizeObserver((document, observers) => {
+    const host = document.getElementById("host");
+    let width = 700;
+    Object.defineProperty(host, "clientWidth", { get: () => width });
+    renderMiniChart(host, sampleRun("IS"));
+    const [observer] = observers;
+    expect(host.querySelector("svg").getAttribute("viewBox")).toBe("0 0 700 112");
+    width = 320;
+    observer.trigger();
+    expect(host.querySelector("svg").getAttribute("viewBox")).toBe("0 0 320 112");
+    expect(host.querySelectorAll("svg")).toHaveLength(1);
+    expect(observer.active).toBe(false);
+    expect(observers).toHaveLength(2);
+    expect(host._chartObserver).toBe(observers[1]);
+  }));
+});
+
 describe("mini chart unreadable balances", () => {
   const invalidBalances = [null, "92", Number.NaN, undefined];
   it.each(invalidBalances.flatMap((balance) => [0, 1, 2].map((index) => [balance, index])))("excludes balance %s at position %i from drawing and inspection", (balance, index) => withDom((document, window) => {
