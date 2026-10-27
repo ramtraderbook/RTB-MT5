@@ -1278,17 +1278,20 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   };
   const openingDisplay = (item) => item.status === "available" ? number(item.value) : "No documentado";
 
-  function documentedOperationTile(run, _phase, className = "summary-card tone-neutral documented-operations") {
+  function documentedOperationTile(run, phase, className = "summary-card tone-neutral documented-operations") {
     // The report's count is distinct from lifecycle evidence. Never borrow another
     // population (significance, side breakdowns, or snapshot lifecycle counts).
     const value = run?.metrics?.total_trades;
     const available = Number.isInteger(value) && value >= 0;
-    const summary = run?.documented_metrics?.summary;
-    const deals = summary?.deal_count ?? summary?.values?.find((item) => item.field === "deal_count" && item.status === "available")?.value;
+    const admitted = admittedSummarySource(run, phase);
+    const dealItem = admitted.source === "documented"
+      ? admitted.summary.values?.find((item) => item.field === "deal_count") : null;
+    const deals = available && dealItem?.status === "available"
+      && Number.isSafeInteger(dealItem.value) && dealItem.value >= 0 ? dealItem.value : null;
     const { source, label } = runMetricsProvenance(run);
     const qualifier = available ? "operaciones según MT5 · informe documentado"
       : "No documentado: el informe no declara un conteo de operaciones.";
-    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${escape(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
+    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${number(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
   }
 
   function phaseTradeCount(run, phase) {

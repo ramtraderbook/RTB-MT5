@@ -734,7 +734,7 @@ describe("evidenced position-opening headlines", () => {
       const payload = capturedApiDto();
       delete payload.historical_reported_oos.metrics.total_trades;
       await open(payload, (document) => {
-        checkTile(document.querySelector("#historical-oos-panel .primary-summary"), null, "métricas históricas documentadas", 150);
+        checkTile(document.querySelector("#historical-oos-panel .primary-summary"), null, "métricas históricas documentadas");
       });
     });
     it.each(["primary IS", "primary OOS", "phase cards", "combined view"])("shows distinct admitted openings and documented counts in %s", async (surface) => {
@@ -770,18 +770,56 @@ describe("evidenced position-opening headlines", () => {
         }
       });
     });
-    it("renders zero and escapes the optional API deal-count text in every new template", async () => {
-      const payload = synthetic(0), hostile = "<script>alert(1)</script>";
-      for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
-        run.documented_metrics = { summary: { deal_count: hostile } };
+    it.each([
+      // Keep number()'s es-ES grouping rule: four digits stay ungrouped.
+      [1500, "available", "1500"], [15000, "available", "15.000"], [0, "available", "0"],
+      ["<script>alert(1)</script>", "available", null],
+      [1500, "unavailable", null], [-1, "available", null],
+      [1.5, "available", null], [2 ** 53, "available", null], [true, "available", null],
+    ])("gates and formats the admitted documented deal-count item %s (%s)", async (value, status, printed) => {
+      const payload = capturedApiDto();
+      const run = payload.historical_reported_oos;
+      Object.assign(run.documented_metrics.summary.values.find((item) => item.field === "deal_count"), { value, status });
+      // A legacy direct property never overrides the typed zero.
+      if (value === 0) run.documented_metrics.summary.deal_count = 999;
+      payload.final_oos = run;
+      await open(payload, (document) => {
+        for (const view of ["oos", "combined"]) {
+          document.querySelector(`[data-view='${view}']`).click();
+          const host = document.querySelector(view === "oos" ? "#runview .primary-summary" : ".comparison-card:last-child");
+          checkTile(host, 75, "métricas históricas documentadas", printed);
+          checkTile(document.querySelector("[data-phase='final-oos'] .phase-documented-count"), 75, "métricas históricas documentadas", printed);
+          expect(host.querySelector("script")).toBeNull();
+        }
+      });
+    });
+    it.each(["absent container", "unavailable container", "unavailable summary", "direct property only"])(
+      "omits deals when documented evidence has %s", async (condition) => {
+        const payload = capturedApiDto(), run = structuredClone(payload.historical_reported_oos);
+        if (condition === "absent container") delete run.documented_metrics;
+        if (condition === "unavailable container") run.documented_metrics.available = false;
+        if (condition === "unavailable summary") run.documented_metrics.summary.available = false;
+        if (condition === "direct property only") {
+          run.documented_metrics.summary.values = run.documented_metrics.summary.values.filter((item) => item.field !== "deal_count");
+          run.documented_metrics.summary.deal_count = 150;
+        }
+        payload.exploratory_is = run;
+        await open(payload, (document) => {
+          checkTile(document.querySelector("[data-phase='exploratory-is'] .phase-documented-count"), 75, "métricas históricas documentadas");
+        });
+      });
+    it.each([false, true])("keeps snapshot counts without borrowing an unadmitted documented deal count (container=%s)", async (hasContainer) => {
+      const payload = synthetic(0);
+      if (hasContainer) for (const run of [payload.exploratory_is, payload.selected_is, payload.final_oos]) {
+        run.documented_metrics = { available: true, summary: { available: true,
+          values: [{ field: "deal_count", status: "available", value: 1500 }], timestamps: [] }, groups: [] };
       }
       await open(payload, (document) => {
         for (const view of ["oos", "is", "combined"]) {
           document.querySelector(`[data-view='${view}']`).click();
           const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
           for (const host of [...hosts, ...document.querySelectorAll(".phase-card")]) {
-            checkTile(host, 0, "archivo nativo verificado", hostile);
-            expect(host.querySelector("script")).toBeNull();
+            checkTile(host, 0, "archivo nativo verificado");
           }
         }
       });
