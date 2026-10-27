@@ -25,6 +25,24 @@ S6. W5 (verbatim):
 S7. Order and final verify (verbatim):
 > Orden: W1 y W2 en paralelo por archivo (page.js y charts.mjs), W3 aparte; W4 y después W5 al final, secuenciales porque tocan el lock. Verify final: vitest completo, pytest de test_dev_script.py y los módulos de reporting, lint y build, Chromium dos temas y cuatro anchos sobre final-results (catálogo, detalle XAUUSD 20260805-xauusd-h4-macd-rsi-c001, mission003) e índice con axe y CSP, honestidad vs main, capturas en .acceptance-screenshots/ del worktree. Registrá todo en el ODD con la lista de commits y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG.
 
+S8. Q1 (verbatim):
+> Q1 (juez A, preexistente) charts.mjs render ~175 y linePath 86-88: el filtro solo mira la fecha; una muestra con fecha legible y balance no finito o ausente sigue llegando a linePath y produce "NaN" en el path y en el dominio. Fix: tratar el valor no finito como el chart principal (seriesData ~330, que lo omite): excluirlo del dibujo y de la inspección y contarlo en la declaración de exclusión con su propia causa, por ejemplo "N muestras persistidas sin balance legible excluidas del dibujo"; nunca interpolar ni reemplazar por cero. Test con balance null, string y NaN en primera, media y última posición: ningún NaN en ningún atributo, declaración correcta.
+
+S9. Q2 (verbatim):
+> Q2 (juez B, preexistente) charts.mjs 173 y 176: las ramas que llaman unavailable(container) retornan sin desconectar container._chartObserver de un render anterior, así que un resize posterior puede redibujar el run viejo encima del aviso. Fix: desconectar y limpiar el observer antes de salir en ambas ramas. Test: render válido, luego render sin muestras en el mismo host, disparar el callback del observer falso => el aviso permanece y no hay svg nuevo.
+
+S10. Q3 (verbatim):
+> Q3 (juez B) charts.mjs 61-62: la frase compartida dice "excluidas del dibujo y del resumen", pero el minigráfico no tiene resumen. Fix: el helper recibe qué superficies aplican (dibujo y resumen para el chart principal; solo dibujo para el minigráfico) y arma la frase en singular y plural sin inventar nada. Actualizá los pins.
+
+S11. Q4 (verbatim):
+> Q4 (juez A) charts.mjs 176: con todas las fechas ilegibles el minigráfico muestra el aviso genérico "No hay muestras de balance vinculadas" sin informar cuántas muestras persistidas quedaron excluidas. Fix: unavailable(container, reason) con la declaración de exclusión (misma frase de Q3) cuando existían muestras; el aviso genérico queda solo para cero muestras. Test de los dos casos.
+
+S12. Q5 (verbatim):
+> Q5 (juez A) scripts/dev.py ~157: el strip de caracteres C0 es redundante con json.loads(raw, strict=False) y es el único paso que normaliza una línea de comando antes de la comparación exacta de identidad. Fix: quitar el strip y dejar solo strict=False más el aviso por stderr; el test del \x1a sigue pasando y agregá un test de que una línea de comando que difiere del comando exacto solo por un carácter de control NO se reconoce como la API. Commit fix(dev): parse the inventory without normalising command lines.
+
+S13. After Q1-Q5 (verbatim):
+> Después: vitest completo, pytest test_dev_script.py, lint y build, Chromium sobre final-results (detalle XAUUSD y mission003) e índice con axe y CSP, honestidad vs main, capturas en .acceptance-screenshots/ del worktree. Registrá el verify, Q6 como límite documentado y la lista de commits en el ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -36,6 +54,12 @@ S7. Order and final verify (verbatim):
 | W4 | S5, S1 | gentle-ai-worker | done | 37fda44b |
 | W5 | S6, S1 | gentle-ai-worker | done | f4bed7d2 |
 | V1 | S7, S1 | gentle-ai-verify | done: functional PASS (L4) | - |
+| Q1 | S8, S1 | gentle-ai-worker | pending | - |
+| Q2 | S9, S1 | gentle-ai-worker | pending | - |
+| Q3 | S10, S1 | gentle-ai-worker | pending | - |
+| Q4 | S11, S1 | gentle-ai-worker | pending | - |
+| Q5 | S12, S1 | gentle-ai-worker | pending | - |
+| V2 | S13, S1 | gentle-ai-verify | pending | - |
 
 SETUP is `npm ci` in frontend (no commit). Push, merge, main and server restarts belong to the orchestrator.
 
@@ -62,6 +86,23 @@ L3. SETUP and W1-W5 (workers; one commit per item by the parent). SETUP: `npm ci
 
 L4. V1 (verify mvqz37yx-2h-hhdt, HEAD 0f91af25): functional PASS. S1 PASS (branch/HEAD, bounded commits, no repository or git-state changes); S2 PASS (full scalar admission at page.js:16,364,1296; wrong-role refusal covered; on real data catalogue and snapshot-run tiles omit Fuente, historical and recorded_only sources stay correct); S3 PASS (filtering and shared exclusion wording at charts.mjs:61,174,188,195,347; malformed-date and keyboard-boundary probes pass); S4 PASS (UTF-8, C0 cleanup, permissive parsing and warning at scripts/dev.py:85,157; all 32 raw C0 probes pass); S5 PASS (four packages and imports absent; 236 lock entries removed, none added, zero retained version changes vs 21acfb26); S6 versions and manifest ranges match L3, but the verifier's no-network rule prevented a fresh `npm audit`; the parent then ran it read-only with a scratch npm cache: "found 0 vulnerabilities", exit 0. S7 PASS. Gates (scratch copy, confined env): vitest focused 242 / 3, full 1727 passed / 7 skipped; oxlint only `report/shared/snapshot-renderer.js:283`; tsc -b and vite build (scratch outDir) exit 0; ruff clean on backend and scripts; pytest test_dev_script.py 11 passed; seven reporting modules 362 passed / 3 failed on both HEAD and a git-archive of 21acfb26 (the same three baseline failures). Independent probes: 45 passed, baseline control 44 failed / 1 passed. Chromium, real API-served CSP page on 8011 with copied databases and original artifacts read-only (no DTO fulfilment, nothing fabricated): 64/64 cases (catalogue, both candidates' OOS/IS/combined views and the index, both themes x 320/390/768/1440): axe `[]`, zero console/page errors, CSP violations, overflow or SVG NaN; 48 detail cases keep nonzero canvases; index zero network requests; six catalogue records, both DTOs, 1,524 index rows and the generated index HTML equal the baseline. Honesty counts unchanged [1,1,1,1,1,1,1,1,0,0,2,0]; copy dictionaries unchanged; no `style=`, no chart-JS hex. Confinement: no outside-scratch writes observed (npm logs, session Temp tree and git status unchanged); temp DBs and 2,629 main files byte-identical; API stopped (no listener on 8011); 8010/5183 untouched. 64 screenshots copied to the worktree `.acceptance-screenshots/` (untracked); scratch removed by the parent (580 reparse points deleted non-recursively first; worktree node_modules intact). The verifier offers two regression files (frontend followups-regression.test.mjs, 13 tests; backend test_dev_script_followups.py, 32 C0 cases); not added. Stops here for the orchestrator.
 
+L5. Orchestrator's dual review of W1-W5 and the last mini round (verbatim):
+> Revisión dual de W1-W5 (main..0f91af25, mis dos jueces Fable y Opus): 0 CRITICAL, los cinco cumplidos, y los dos juzgan honesto que los runs con snapshot retenido queden sin línea Fuente. El operador AUTORIZÓ una última mini ronda con cinco observaciones informativas; Q6 (round-trip real con PowerShell en el test de dev.py) queda documentado como límite, no se implementa. Registrá este mensaje verbatim como log nuevo y los ítems como specs nuevas. Mismas reglas: test primero, un commit por ítem (Q1-Q4 pueden ir en un solo commit si tocan la misma función render; decilo en el mensaje), sin claves de copy nuevas, sin style=, honestidad intacta.
+>
+> Q1 (juez A, preexistente) charts.mjs render ~175 y linePath 86-88: el filtro solo mira la fecha; una muestra con fecha legible y balance no finito o ausente sigue llegando a linePath y produce "NaN" en el path y en el dominio. Fix: tratar el valor no finito como el chart principal (seriesData ~330, que lo omite): excluirlo del dibujo y de la inspección y contarlo en la declaración de exclusión con su propia causa, por ejemplo "N muestras persistidas sin balance legible excluidas del dibujo"; nunca interpolar ni reemplazar por cero. Test con balance null, string y NaN en primera, media y última posición: ningún NaN en ningún atributo, declaración correcta.
+>
+> Q2 (juez B, preexistente) charts.mjs 173 y 176: las ramas que llaman unavailable(container) retornan sin desconectar container._chartObserver de un render anterior, así que un resize posterior puede redibujar el run viejo encima del aviso. Fix: desconectar y limpiar el observer antes de salir en ambas ramas. Test: render válido, luego render sin muestras en el mismo host, disparar el callback del observer falso => el aviso permanece y no hay svg nuevo.
+>
+> Q3 (juez B) charts.mjs 61-62: la frase compartida dice "excluidas del dibujo y del resumen", pero el minigráfico no tiene resumen. Fix: el helper recibe qué superficies aplican (dibujo y resumen para el chart principal; solo dibujo para el minigráfico) y arma la frase en singular y plural sin inventar nada. Actualizá los pins.
+>
+> Q4 (juez A) charts.mjs 176: con todas las fechas ilegibles el minigráfico muestra el aviso genérico "No hay muestras de balance vinculadas" sin informar cuántas muestras persistidas quedaron excluidas. Fix: unavailable(container, reason) con la declaración de exclusión (misma frase de Q3) cuando existían muestras; el aviso genérico queda solo para cero muestras. Test de los dos casos.
+>
+> Q5 (juez A) scripts/dev.py ~157: el strip de caracteres C0 es redundante con json.loads(raw, strict=False) y es el único paso que normaliza una línea de comando antes de la comparación exacta de identidad. Fix: quitar el strip y dejar solo strict=False más el aviso por stderr; el test del \x1a sigue pasando y agregá un test de que una línea de comando que difiere del comando exacto solo por un carácter de control NO se reconoce como la API. Commit fix(dev): parse the inventory without normalising command lines.
+>
+> Después: vitest completo, pytest test_dev_script.py, lint y build, Chromium sobre final-results (detalle XAUUSD y mission003) e índice con axe y CSP, honestidad vs main, capturas en .acceptance-screenshots/ del worktree. Registrá el verify, Q6 como límite documentado y la lista de commits en el ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG.
+
+L6. Outcome of L5: W1-W5 approved (0 CRITICAL; retained-snapshot runs without a Fuente line judged honest). Q1-Q5 recorded as S8-S12, the closing step as S13; Q6 is a documented limit (Limitations), not implemented. Two parallel workers: charts.mjs (Q1-Q4, one at a time; one commit allowed if they share render) and scripts/dev.py (Q5).
+
 ## Branch commits
 
 Oldest first, from main 21acfb26; this list's own recording commit follows them.
@@ -73,3 +114,7 @@ Oldest first, from main 21acfb26; this list's own recording commit follows them.
 - 37fda44b build(frontend): drop unused grid and plot dependencies
 - f4bed7d2 build(frontend): apply non breaking audit fixes
 - 0f91af25 docs(odd): record the report pages follow-ups W1-W5
+
+## Limitations
+
+- Q6 (L5, documented, not implemented): the dev.py inventory tests feed `_running` through a monkeypatched `_powershell`; there is no real PowerShell round trip (Get-CimInstance -> ConvertTo-Json -> UTF-8 decoding) in the test suite.
