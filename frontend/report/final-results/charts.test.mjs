@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
-import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
 import { applyFakeTokens, createFakeCharts, FAKE_TOKENS } from "./chart-fake.mjs";
 
 function withDom(run) {
@@ -575,6 +575,27 @@ describe("theme and lifecycle", () => {
     applyFakeTokens(document, "light");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fake.charts[1].removed).toBe(true);
+  }));
+
+  it("disposeCharts releases every live chart under a root and disconnects their theme observers", () => withFakeAsync(async (document, window, fake) => {
+    const root = document.createElement("section");
+    document.body.append(root);
+    const first = document.createElement("div");
+    const second = document.createElement("div");
+    root.append(first, second);
+    renderRunChart(first, sampleRun("IS"));
+    renderCombinedChart(second, sampleRun("IS"), sampleRun("OOS", 3));
+    expect(fake.charts.map((chart) => chart.removed)).toEqual([false, false]);
+    disposeCharts(root);
+    expect(fake.charts.map((chart) => chart.removed)).toEqual([true, true]);
+    expect(first._chartDispose).toBeNull();
+    expect(second._chartDispose).toBeNull();
+    const calls = fake.charts.map((chart) => chart.optionCalls.length);
+    applyFakeTokens(document, "light");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.charts.map((chart) => chart.optionCalls.length)).toEqual(calls);
+    expect(() => disposeCharts(root)).not.toThrow();
+    expect(() => disposeCharts(null)).not.toThrow();
   }));
 
   function combinedWithMarker(host) {

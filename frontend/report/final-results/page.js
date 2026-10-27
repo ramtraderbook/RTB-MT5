@@ -1,5 +1,5 @@
 import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, bindHeatmapNavigation, bindSortableTables, sortHead, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
-import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
+import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
@@ -1453,6 +1453,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const reason = payload.recorded_reason || payload.verdict_reason || payload.reason;
     detail.hidden = false; byId("catalogue").hidden = true;
     const title = strategyTitle(payload.identity);
+    disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
       <header class="detail-head"><div><p class="kicker">Informe de estrategia · ${escape(sourceLabel(payload.source))}</p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(payload.verdict)}</header>
       <div class="notice ${escape(payload.verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
@@ -1469,6 +1470,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const show = (view) => {
       const selectedRun = view === "is" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, verdict: payload.verdict };
       detail.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === view)));
+      disposeCharts(byId("runview"));
       byId("runview").innerHTML = view === "combined" ? combined(payload) : runCard(selectedRun, view === "is" ? selectedTitle(selectedRun) : runTitle("OOS final", selectedRun), view === "oos" ? payload.recorded_summary : null, view, view === "oos" ? payload.historical_reported_oos : payload.historical_reported_is);
       if (view === "combined") {
         const host = detail.querySelector(".combined-chart-host");
@@ -1544,7 +1546,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");
-    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
+    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
   }
 
   byId("filters").addEventListener("submit", (event) => { event.preventDefault(); state.query = catalogueQuery(new FormData(event.currentTarget)); state.items = []; updateUrl(); showRoute(); });

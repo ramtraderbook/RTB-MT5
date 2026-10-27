@@ -558,6 +558,13 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   return { chart, frame, tooltip: output, reset };
 }
 
+// Releases every live chart under `root` (and `root` itself) before the host's markup is replaced.
+export function disposeCharts(root) {
+  if (!root) return;
+  const hosts = [root, ...(root.querySelectorAll ? root.querySelectorAll("*") : [])];
+  hosts.forEach((element) => { if (typeof element._chartDispose === "function") element._chartDispose(); });
+}
+
 export function renderRunChart(container, run, options = {}) { return renderLightweight(container, [run], options); }
 export function renderMiniChart(container, run, options = {}) { return render(container, run, options); }
 export function renderCombinedChart(container, selected, final, options = {}) { return renderLightweight(container, [selected, final], { ...options, combined: true }); }

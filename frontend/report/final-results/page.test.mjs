@@ -627,6 +627,52 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  it("disposes live charts when #runview or #detail is replaced, without waiting for a theme change", async () => {
+    const payload = capturedApiDto();
+    const stub = () => vi.fn((url) => String(url).includes("missing")
+      ? Promise.reject(new Error("offline"))
+      : Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })));
+    await withShell(stub, async (document, window) => {
+      const go = (candidate) => {
+        window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${candidate}`);
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+      };
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+      // A chart is "released" when remove() ran AND a theme flip no longer reaches it.
+      const expectReleased = async (charts) => {
+        expect(charts.length).toBeGreaterThan(0);
+        expect(charts.map((chart) => chart.removed)).toEqual(charts.map(() => true));
+        const calls = charts.map((chart) => chart.optionCalls.length);
+        applyFakeTokens(document, document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light");
+        await tick();
+        expect(charts.map((chart) => chart.optionCalls.length)).toEqual(calls);
+      };
+      go(payload.candidate_id);
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']").getAttribute("aria-pressed")).toBe("true"));
+      const inRunview = shellFake.charts.filter((chart) => chart.container.closest("#runview"));
+      expect(inRunview.length).toBeGreaterThan(0);
+      expect(inRunview.some((chart) => chart.removed)).toBe(false);
+      document.querySelector("[data-view='oos']").click();
+      await vi.waitFor(() => expect(document.querySelector("[data-view='oos']").getAttribute("aria-pressed")).toBe("true"));
+      await expectReleased(inRunview);
+
+      const beforeRender = shellFake.charts.filter((chart) => !chart.removed && chart.container.closest("#detail"));
+      expect(beforeRender.length).toBeGreaterThan(0);
+      const totalBefore = shellFake.charts.length;
+      go(`${payload.candidate_id}-second`);
+      await vi.waitFor(() => expect(shellFake.charts.length).toBeGreaterThan(totalBefore));
+      await expectReleased(beforeRender);
+
+      const beforeError = shellFake.charts.filter((chart) => !chart.removed && chart.container.closest("#detail"));
+      expect(beforeError.length).toBeGreaterThan(0);
+      go("missing");
+      await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("Resultado final no disponible"));
+      await expectReleased(beforeError);
+    });
+  });
+
   describe("T8 detail layout", () => {
     const openDetail = (run) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto()), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${capturedApiDto().candidate_id}`);
