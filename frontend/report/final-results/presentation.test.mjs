@@ -725,6 +725,20 @@ describe("T5 Monte Carlo ladders and the shared table idiom", () => {
     expect(labels[0][1]).toBeLessThan(trackY - 17);
   });
 
+  it("preserves coincident values and horizontal positions (S76)", () => {
+    const data = {
+      key: "monte_carlo", available: true, passed: true,
+      result_json: { n_simulations: 10, profit_p10: 1, profit_p50: 1, profit_p90: 1, dd_p50: 1, dd_p80: 1, dd_p90: 1, dd_p95: 1 },
+      distribution: { status: "recorded", value: { capital: { amount: 100 }, levels: [50, 90, 95],
+        metrics: [{ name: "net_profit", unit: "account_currency", original: 1, quantiles: [1, 1, 1], worst_observed: 1, defined: 10, evaluated: 10, unavailable: 0 }] } },
+    };
+    const node = host(journeyPresentation([data]));
+    expect(node.querySelectorAll("svg.ladder-plot")).toHaveLength(3);
+    for (const dot of node.querySelectorAll(".ladder-plot circle")) expect(Number(dot.getAttribute("cx"))).toBe(180);
+    for (const marker of node.querySelectorAll("[data-marker]")) expect(Number(marker.dataset.x)).toBe(180);
+    expect(node.querySelector(".ladder-readout").textContent).toBe("Original: 1 · Nivel 50 %: 1 · Nivel 95 %: 1 · Peor observado: 1");
+  });
+
   it("draws one ladder per stored metric, in order, with an accessible name", () => {
     const node = mount();
     const figures = [...node.querySelectorAll(".mc-distribution figure.mc-ladder")];
