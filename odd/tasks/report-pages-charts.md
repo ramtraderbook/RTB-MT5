@@ -450,19 +450,19 @@ S67. After J1-J12 (verbatim):
 | X2 | S52, S49 | gentle-ai-worker | done | 8a5b4af1 |
 | V9 | S53, S36, S37 | gentle-ai-verify | done: functional PASS (L44) | - |
 | CLOSE | S53, S38 | parent | done (L45) | closure commit |
-| J1 | S55, S36, L48 rules | gentle-ai-worker | pending | - |
-| J2 | S56, S36, L48 rules | gentle-ai-worker | pending | - |
-| J3 | S57, S36, L48 rules | gentle-ai-worker | pending | - |
-| J4 | S58, S36, L48 rules | gentle-ai-worker | pending | - |
-| J5 | S59, S36, L48 rules | gentle-ai-worker | pending | - |
-| J6 | S60, S36, L48 rules | gentle-ai-worker | pending | - |
-| J7 | S61, S36, L48 rules | gentle-ai-worker | pending | - |
-| J8 | S62, S36, L48 rules | gentle-ai-worker | pending | - |
-| J9 | S63, S36, L48 rules | gentle-ai-worker | pending | - |
-| J10 | S64, S36, L48 rules | gentle-ai-worker | pending | - |
-| J11 | S65, S36, L48 rules | gentle-ai-worker | pending | - |
-| J12 | S66, S36, L48 rules | gentle-ai-worker | pending | - |
-| V10 | S67, S36, S37 | gentle-ai-verify | pending | - |
+| J1 | S55, S36, L48 rules | gentle-ai-worker | done | 02db8c08 |
+| J2 | S56, S36, L48 rules | gentle-ai-worker | done | 4d5a60a7 |
+| J3 | S57, S36, L48 rules | gentle-ai-worker | done | 6a4e1795 |
+| J4 | S58, S36, L48 rules | gentle-ai-worker | done | c3fe92bd |
+| J5 | S59, S36, L48 rules | gentle-ai-worker | done | 4900a285 |
+| J6 | S60, S36, L48 rules | gentle-ai-worker | done | d61a91b5 |
+| J7 | S61, S36, L48 rules | gentle-ai-worker | done | 8b5bc5a1 |
+| J8 | S62, S36, L48 rules | gentle-ai-worker | done | 8b5bc5a1 |
+| J9 | S63, S36, L48 rules | gentle-ai-worker | done | 11d6a1fe |
+| J10 | S64, S36, L48 rules | gentle-ai-worker | done | 1980d262 |
+| J11 | S65, S36, L48 rules | gentle-ai-worker | done | e166d2fd |
+| J12 | S66, S36, L48 rules | gentle-ai-worker | done | e5ea0221 |
+| V10 | S67, S36, S37 | gentle-ai-verify | in progress | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -638,6 +638,8 @@ L48. Orchestrator's consolidated Judgment Day result and authorized corrections 
 > J12 (S66) index/page.css:67: actualizar el comentario a la regla real (abierto desde 768 px, cerrado debajo; title como respaldo). Commit docs(report): correct the definitions panel comment.
 >
 > Después: verify completo V10 (S36, S37 ambos temas y 4 anchos, axe, CSP, file:// sin red, honestidad vs main, 1524 filas idénticas, copy intacta, screenshots .acceptance-screenshots/jd/), registrá todo en el ODD con la lista de commits y frená con el reporte. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/.
+
+L49. Judgment Day corrections J1-J12 (three parallel tracks by file; one worker item at a time, committed by the parent after each). J1 (02db8c08): `disposeCharts(root)` exported from charts.mjs and called before replacing #detail (renderDetail), #runview (show) and in the error path; charts test RED `disposeCharts is not a function`; page-level test switches phase, renders a second candidate and the error path with no theme change and asserts `removed` and disconnected observers; removing each call fails its step (page.test.mjs:659/666/672). Noted for V10: in those RED runs vitest also reported an unhandled `TypeError: Cannot set properties of null (setting 'hidden')` at page.js:1549 in the error-path catch (absent in GREEN runs). J2 (4d5a60a7): `F.kpis(..., 8)` pads 5 tiles with 3 aria-hidden cells; RED `cells.length % 4` = 1; the `tiles()` helper excludes padding. J3 (6a4e1795): the label counts only drawn samples; when samples are excluded the label and the hidden summary state "N muestras persistidas sin fecha legible excluidas del dibujo y del resumen"; judge case RED (label said 3), GREEN (2 drawn, exclusion declared, -50 absent, the real -8 kept); with one exclusion the decided wording reads "1 muestras …" (singular form is an open question). J4 (c3fe92bd): `primarySummaryCards(..., headingLevel)`: h2 in #resultado, h3 under the historical card h2, h4 under the phase card h3 (S58 "según corresponda"; a literal h3 would equal its parent); CSS selectors `:is(h2, h3, h4)`; RED 4 mismatches. J5 (4900a285): the judgment suffix and the sign tint removed from IS/OOS delta cells (signed number, "OOS mayor/menor que IS"/"Sin diferencia", unit and "OOS final − IS seleccionado" stay); the decided sentence "para este indicador un valor más alto se lee como favorable" is only the `title` of the declared metric row header; METRIC_DIRECTION/deltaReading kept as data; "no hay umbral, mejora, ventaja ni veredicto" verbatim; pins in the test "states each delta's sign and direction in words only from the declared direction table" replaced. J6 (d61a91b5): index MC region name = summary + report slug + report name (slug alone misses two runs of one candidate in the same second; name alone misses equal file names across candidates); judge case RED (1 name), GREEN (2); one label pin replaced (the summary is now a prefix). J7+J8 (8b5bc5a1, one comparator): per-cell typing number/text/absent, absent last in both directions, every tie by default order; RED c,b,a and 10 before 9; GREEN c,a,b and -100,-5,9,10,n/a. J9 (11d6a1fe): final-results `@media (max-width: 480px) { .ladder-label { font-size: 17px } }`; palette test RED/GREEN; Chromium label 15.1 px at 320 and 18.4 at 390 (about 8.9 before). J10 (1980d262): `"playwright": "1.62.1"` exact devDependency (same as @playwright/test); the lock adds only that root line, no version changes; clean `npm ci`; `npm ls` deduped; command-level RED/GREEN. J11 (e166d2fd): AXIS_NOTE "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario."; two pins updated; the aria-label axis sentence is unchanged (S65 names only AXIS_NOTE). J12 (e5ea0221): the index definitions comment states the real rule (comment only, no RED). Gates after J10: vitest 1650 passed / 7 skipped (74 files); lint only `snapshot-renderer.js:283`; build exit 0. No copy keys added, no `style=`, no JS hex. Leftover `.rtb-oos-visual-check/` and stray /tmp files removed by the parent.
 
 ## Judgment Day
 
