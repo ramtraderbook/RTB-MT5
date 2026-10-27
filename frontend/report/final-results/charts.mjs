@@ -349,7 +349,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   heading.append(titles, reset);
   const frame = element("div", "chart-frame", {
     role: "img", tabindex: 0, "data-phase": segments.map((segment) => segment.phase).join(" "),
-    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra, no proporcional al tiempo calendario; ${total} muestras${excludedNote ? `; ${excludedNote}` : ""}`,
+    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario; ${total} muestras${excludedNote ? `; ${excludedNote}` : ""}`,
   });
   const tip = element("div", "chart-floating-tip", { "aria-hidden": "true" }); tip.hidden = true;
   const output = element("output", "chart-tooltip chart-readout", { "aria-live": "polite" }); output.hidden = true;

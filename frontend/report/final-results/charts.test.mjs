@@ -242,11 +242,11 @@ describe("run chart composition through the injected factory", () => {
     const titles = host.querySelector(".chart-pane-titles");
     expect([...titles.children].map((node) => node.className)).toEqual(["chart-pane-title", "chart-pane-title drawdown-label", "chart-axis-note"]);
     const label = frameOf(host).getAttribute("aria-label");
-    expect(label).toContain("eje horizontal: una posición por muestra, no proporcional al tiempo calendario");
+    expect(label).toContain("eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario");
     expect(label).toContain("2 muestras");
     renderCombinedChart(host, sampleRun("IS"), sampleRun("OOS", 3));
     expect(host.querySelector(".chart-axis-note").textContent).toBe(caption);
-    expect(frameOf(host).getAttribute("aria-label")).toContain("eje horizontal: una posición por muestra");
+    expect(frameOf(host).getAttribute("aria-label")).toContain("eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada)");
   }));
 
   it("emits whitespace, not zeros, for a sample without a measured value", () => withFake((document, window, fake) => {
