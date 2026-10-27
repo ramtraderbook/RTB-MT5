@@ -543,8 +543,10 @@ describe("inspection and accessibility", () => {
     run.balance.samples.splice(1, 0, { time_utc: "garbage", balance: 50, drawdown: -50 });
     expect(run.balance.samples).toHaveLength(3);
     renderRunChart(host, run);
-    const declaration = "1 muestras persistidas sin fecha legible excluidas del dibujo y del resumen";
+    const declaration = "1 muestra persistida sin fecha legible excluida del dibujo y del resumen";
+    const legacyPlural = "1 muestras persistidas sin fecha legible excluidas del dibujo y del resumen";
     const label = frameOf(host).getAttribute("aria-label");
+    expect(label).not.toContain(legacyPlural);
     expect(label).toContain("2 muestras");
     expect(label).not.toContain("3 muestras");
     expect(label).toContain(declaration);
@@ -556,6 +558,18 @@ describe("inspection and accessibility", () => {
     renderRunChart(host, sampleRun("IS"));
     expect(frameOf(host).getAttribute("aria-label")).not.toContain("sin fecha legible");
     expect(host.querySelector(".chart-data-summary").textContent).not.toContain("sin fecha legible");
+  }));
+
+  it("keeps the plural declaration when two or more samples are excluded", () => withFake((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.splice(1, 0, { time_utc: "garbage", balance: 50, drawdown: -50 }, { time_utc: "bad", balance: 40, drawdown: -60 });
+    renderRunChart(host, run);
+    const declaration = "2 muestras persistidas sin fecha legible excluidas del dibujo y del resumen";
+    expect(frameOf(host).getAttribute("aria-label")).toContain(declaration);
+    const summary = host.querySelector(".chart-data-summary").textContent;
+    expect(summary).toContain(declaration);
+    expect(summary).not.toMatch(/-50|-60/);
   }));
 
   it("exposes a visually hidden summary of the first and last sample, final balance and deepest drawdown", () => withFake((document) => {

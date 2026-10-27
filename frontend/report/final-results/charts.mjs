@@ -330,7 +330,8 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   // Only drawn samples (a readable date) are counted; the rest are declared, never dated.
   const total = segments.reduce((sum, segment) => sum + segment.entries.length, 0);
   const excluded = segments.reduce((sum, segment) => sum + segment.samples.length - segment.entries.length, 0);
-  const excludedNote = excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
+  const excludedNote = excluded === 1 ? "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"
+    : excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
 
   container.replaceChildren(); container.classList.add("chart-stack");
   const heading = element("div", "chart-heading");
