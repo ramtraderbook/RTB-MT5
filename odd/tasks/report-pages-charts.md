@@ -400,7 +400,7 @@ S53. Closure authorization (verbatim):
 | T1-T9 | S19-S28, S36, S41 | gentle-ai-explore, gentle-ai-worker, gentle-ai-verify (authorized by S41) | done, V5 PASS (L25) | 07198e55, 0857078f, 243cac29, 6aff5276, 79a741c8, 564f55b3, ebbc5b15, 57244a2d |
 | F4 | S42, S36 | gentle-ai-worker (vitest + lint only, per S42) | done | e330c7c9 |
 | X1 | S43, S25 | gentle-ai-worker | done | 1ef00794 |
-| I1-I6 | S29-S35, S36, S44 | gentle-ai-explore, gentle-ai-worker, gentle-ai-verify (authorized by S44, after F4 and X1) | implemented; V7: B2 fixed, B1 (S30 candidate tile) awaits decision (L35) | f25208fe, cb589922, 9d6e59e5, 788fe9b0 |
+| I1-I6 | S29-S35, S36, S44 | gentle-ai-explore, gentle-ai-worker, gentle-ai-verify (authorized by S44, after F4 and X1) | done: B2 fixed (L35), B1 resolved by K1 (S45, L38), V8/V9 PASS | f25208fe, cb589922, 9d6e59e5, 788fe9b0, db989441, c2696cdb, 6ed19cdf |
 | F5 | S49, S36 | gentle-ai-worker (vitest + lint) | done | 3c703429 |
 | K1 | S45, S46, S29, S36 | gentle-ai-worker | done | db989441 |
 | DP | S47, S33 | gentle-ai-worker | done | c2696cdb |
@@ -408,9 +408,9 @@ S53. Closure authorization (verbatim):
 | V8 | S36, S37, S50 | gentle-ai-verify | done: no change-caused blocker; pre-existing landmark-unique (L40) | - |
 | F6 | S51, S37 | gentle-ai-worker | done | 909da293 |
 | X2 | S52, S49 | gentle-ai-worker | done | 8a5b4af1 |
-| V9 | S53, S36, S37 | gentle-ai-verify | in progress | - |
-| CLOSE | S53, S38 | parent | pending | - |
-| V-close | S36, S37, S38 | gentle-ai-verify | pending | - |
+| V9 | S53, S36, S37 | gentle-ai-verify | done: functional PASS (L44) | - |
+| CLOSE | S53, S38 | parent | done (L45) | closure commit |
+| V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
 
@@ -545,3 +545,93 @@ L41. Orchestrator review of V8 (verbatim):
 L42. Outcome of L41: V8 approved. F6 (S51) and X2 (S52) run in parallel (disjoint: page.js/page.test.mjs vs a new test file; commits land F6 then X2), then V9 (S53), then the closure (S53): ODD log, tasks, one-line commit list since 1d2014d6, evidence and limitations, and a final branch report. Screenshots stay untracked; no merge, no main, no server restarts.
 
 L43. F6 + X2. F6 (worker mvq6ii7v-y-18bw): `summaryTablesHtml(run, phase, host)` takes the host panel label; group regions are named "<host> · <label>: métricas locales" and the `.summary-tables` wrapper section (also a landmark with the same duplicate) "Detalle resumido de métricas · <host>", through `escapeText`; the three callers pass the historical card h2 title ("OOS histórico documentado"/"IS histórico documentado"), the native `runCard` title (the text of its "Resumen principal · …" h2) and `phaseCard` "IS exploratorio M1"; no copy keys, h3 and caption unchanged. Other regions checked and already distinct ("Resumen principal · <title>", "<title>: registros históricos", "desglose histórico" by key, "Mapa de configuraciones medidas", "Detalle de puntos de sensibilidad", "Ubicación", "Secciones del informe"). Before: "Rentabilidad/Riesgo/Operaciones y duración: métricas locales" and "Detalle resumido de métricas" twice each; after, distinct per host (e.g. "OOS histórico documentado · Rentabilidad: métricas locales" vs "OOS final · autenticación no disponible · Rentabilidad: métricas locales"). Test "gives every summary region of a detail with historical and native summaries its own accessible name": RED `expected [ Array(4) ] to deeply equal []`, GREEN; visible headings unchanged and the names never appear in textContent. Chromium with the real historical artifact of `20260805-xauusd-h4-macd-rsi-c001` (API from worktree code on 8011, temp DB copy; the artifact directory copied temporarily into the gitignored worktree `backend/var/reports/` and removed afterwards), light/dark x 320/1440: axe `[]` including `landmark-unique`, 21 landmarks with unique names, zero console/CSP errors, no overflow; API PID 358100 stopped. Committed 909da293. X2 (worker mvq6ii7y-z-ff94): `v8-verifier.test.mjs` exactly as given, 3 passed; scratch copy with the pre-F5 row expression fails 1 ("keeps header approved separate from recorded verdict pending": `expected 'Rechazada para demo' to be 'Veredicto no documentado'`) / 2 passed. Committed 8a5b4af1. Gates: final-results 502 passed / 3 skipped (12 files); full vitest 1640 passed / 7 skipped (74 files); lint only `snapshot-renderer.js:283` (rechecked by the parent after both workers). Scratch removed.
+
+L44. V9 (verify mvq6zhir-10-otyd, HEAD 4708e97b): functional PASS. Vitest 1640 passed / 7 skipped; lint only `snapshot-renderer.js:283`; build and ruff OK; pytest over the seven reporting modules 362 passed / 3 known failures (L8 environmental read-path + the two S36 `monte_carlo`-key failures), baseline 358 passed / the same 3. Chromium, real CSP, API from worktree code on 8011 with a temp DB copy: detail of `20260805-xauusd-h4-macd-rsi-c001` with its real historical artifact plus the catalogue, both themes x 320/390/768/1440: 16/16 axe `[]` (incl. `landmark-unique`), zero console/CSP errors, no overflow. Honesty counts vs 1d2014d6 identical [1,1,1,1,1,1,1,1,0,0,2,0]; 823 existing copy keys intact plus exactly the two S45 keys; 112 `F.label` keys executed over the 1,524 real reports, none missing. S51 resolved (`page.js:1303-1347`), S52 green. API stopped (8011 refuses), temp DB byte-identical (8d064860...), worktree untouched. Confinement incident (verifier harness, not the branch): a missing `decodeURIComponent` on `import.meta.url` wrote 8 PNG and `browser-results.json` to a literal `C:/Users/ADMINI%7E1/AppData/Local/Temp/2/rtb-v9-0cYVnB/` tree (created 23:41, 16 entries, no reparse points) outside the real scratch; nothing in the repo, main checkout or protected ports was touched; the parent removed that tree and the real scratch (553 pytest reparse points deleted non-recursively first; worktree `node_modules` intact, 304 entries). 16 screenshots copied to `.acceptance-screenshots/slice-3/v9/`. The verifier offers `backend/tests/test_report_v9_copy_integrity.py` (copy hash of the 823 keys and honesty counts); not added.
+
+L45. Closure (S53, parent). All tracked tasks are done; push, merge, main and server restarts are the orchestrator's (S1, S53). The operator's `rtb.api` on 8010 still serves the old report JS until it is restarted by the orchestrator; it was not restarted. Screenshots under `.acceptance-screenshots/` (slice-1/{,v2,v3}, slice-2/{,v5}, slice-3/{u2,u3,v6,v7,v8,v9}) stay untracked; no PNG is committed.
+
+## Branch commits
+
+One line per commit from 1d2014d6, oldest first; the closure commit that adds this section follows them.
+
+- b047fe58 docs(odd): open the report pages charts feature
+- 106ec929 chore(frontend): record charting and grid dependencies
+- 82236172 docs(odd): record report charts dependencies and slice 1 map
+- 8fb4ba35 feat(report): vendor lightweight charts for the final results page
+- d5cb4867 feat(report): draw run curves with lightweight charts
+- 0cdc21c0 style(report): drop obsolete svg run chart rules
+- d0d87289 chore(frontend): exclude the vendored chart bundle from lint
+- fe718020 docs(odd): record report charts slice 1 implementation
+- 9b8db126 fix(report): hash the vendored chart bundle as raw bytes
+- c1084820 fix(report): keep inspection crosshairs solid
+- b4662c40 fix(report): stop result detail headings from skipping levels
+- c064d98f docs(odd): record report charts slice 1 verification fixes
+- dd857b94 docs(odd): close report charts slice 1 verification
+- fc9730ea docs(odd): open task C13 for the sample-ordinal chart axis
+- 4dd4ae39 fix(report): give every chart sample its own axis position
+- 2cd8e7f3 docs(odd): record task C13 implementation
+- dae5a2e3 docs(odd): record task C13 verification
+- 31596ca8 docs(odd): record C13 approval and authorize slice 2
+- 06b09c89 docs(odd): map report charts slice 2
+- ab60119a feat(report): show the time of day on chart axis ticks
+- 35354320 test(report): pin ordinal axis measurement integrity
+- fde401d2 docs(odd): close report charts slice 1
+- 07198e55 feat(report): declare comparison metric directions
+- 0857078f feat(report): shared table idiom, sortable tables and comparison delta words
+- d3a8025d docs(odd): record slice 2 unit A
+- 243cac29 feat(report): KPI card provenance and Monte Carlo ladders
+- b1d549db docs(odd): record slice 2 unit B
+- 6aff5276 feat(report): heatmap legend and evidence bar idiom
+- 6fe934d7 docs(odd): record slice 2 unit C
+- 79a741c8 test(report): close the palette checks for evidence-bar fills
+- 564f55b3 feat(report): redesign catalogue cards and detail layout
+- ac3ec18e docs(odd): record slice 2 unit D
+- 51913e65 docs(odd): record slice 2 verification blockers
+- ebbc5b15 fix(report): keep score-tint labels legible in the light theme
+- 57244a2d fix(report): draw evidence bar references when every metric is missing
+- e6e7c63d docs(odd): record slice 2 blocker fixes
+- f1e18e6c docs(odd): close report charts slice 2 verification
+- bba67714 docs(odd): record slice 2 approval, F4 and slice 3 authorization
+- e330c7c9 fix(report): show undocumented verdicts as such in the result detail
+- 1ef00794 test(report): pin evidence bar references for all-null metrics
+- 106fc1b6 docs(odd): record F4, X1 and the slice 3 map
+- f25208fe feat(report): index masthead tiles, provenance chips and table idiom
+- 7889a26a docs(odd): record slice 3 unit 1
+- cb589922 feat(report): sortable index metric columns and filter toolbar
+- 239c15f8 docs(odd): record slice 3 unit 2
+- 9d6e59e5 feat(report): index Monte Carlo tables in the shared idiom with a ladder per metric
+- 80cb8a2d docs(odd): record slice 3 unit 3
+- 86e6b2fe docs(odd): record slice 3 verification blockers
+- 788fe9b0 fix(report): keep index cost labels readable on narrow screens
+- 2bf48f78 docs(odd): record the index cost layout fix
+- d777053e docs(odd): record slice 3 re-verification
+- cdaea7e4 docs(odd): record slice 3 review and decisions S45-S49
+- 3c703429 fix(report): show undocumented recorded verdicts as such
+- db989441 feat(report): count candidates and disclose the ladder axis on the index
+- f701c812 docs(odd): record F5 and K1
+- c2696cdb fix(report): collapse the index definitions below 768px
+- 6ed19cdf test(report): check every index cost label word in real Chromium
+- 156a9c10 docs(odd): record DP and W1
+- eb231925 docs(odd): record V8 verification
+- 87061d0d docs(odd): record V8 review and decisions S51-S53
+- 909da293 fix(report): give each summary table region a unique accessible name
+- 8a5b4af1 test(report): pin that the header badge and recorded row read their own verdict
+- 4708e97b docs(odd): record F6 and X2
+
+## Evidence summary
+
+- Final gates (V9, 4708e97b): vitest 1640 passed / 7 skipped (74 files; main baseline 1329 / 7); lint only the known `report/shared/snapshot-renderer.js:283` warning; build exit 0; ruff clean; reporting pytest 362 passed with the 3 documented baseline failures.
+- Browser acceptance with the real CSP: slice 1 V3 (L14), slice 2 V5 (L25), slice 3 V8 (L40) and V9 (L44); final state 16/16 axe-clean final-results cases with the real historical artifact, index axe-clean at 8 combinations (V8), no page overflow at 320/390/768/1440 in both themes, zero console errors and CSP violations, `file://` index with zero network requests.
+- Data integrity: no value recomputed or fabricated; all 1,524 index rows and default order equal the 1d2014d6 renderer (V7, V8); honesty strings identical to main; copy keys unchanged except the two authorized by S45; vendored Lightweight Charts 5.2.1 byte-identical (sha256 1bb1ee79...).
+
+## Limitations
+
+- Pre-existing backend failures kept as the brief requires: the L8 environmental read-path module-graph test (its subprocess imports `rtb` from the main checkout's editable install) and the two S36 `monte_carlo`-key failures; all reproduce on 1d2014d6.
+- Real data could not reach every branch: no real result allows a combined IS/OOS curve (covered synthetically, L8/L14); the real catalogue has 5-6 cards, so "Cargar más" was covered with synthetic pagination; only one real candidate retains a Monte Carlo distribution; historical record tables were covered synthetically.
+- The run-chart horizontal axis is one position per sample (S39), disclosed by the caption; it is not proportional to calendar time.
+- `cost-label-words.test.js` needs Playwright's Chromium; without it the 8 cases skip with an explicit reason (S48).
+- The definitions panel starts closed below 768 px; there, column descriptions reach assistive technology through `title` (S47).
+- AG Grid and Plotly are recorded in `frontend/package.json` (D1-D2) but unused on these pages; `npm ci` reported 5 audit vulnerabilities that were not acted on.
+- Test runs without the proof-core environment variable create an untracked `.rtb-oos-visual-check/` gate-capture directory; it was removed before every commit and is not part of the branch.
+- Offered verifier regressions not adopted: V9 copy-integrity test (L44).
+- The orchestrator must restart the operator's `rtb.api` (8010) for it to serve the new report assets; integration needs operator authorization.
