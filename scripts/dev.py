@@ -84,9 +84,14 @@ class Process:
 
 def _powershell(script: str) -> str:
     completed = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script,
+        ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     return completed.stdout
@@ -149,9 +154,11 @@ def _running() -> list[Process]:
         "Where-Object { $_.CommandLine } | "
         "Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
     )
+    raw = "".join(char for char in raw if ord(char) >= 32 or char in "\t\n\r")
     try:
-        rows = json.loads(raw) if raw.strip() else []
-    except json.JSONDecodeError:
+        rows = json.loads(raw, strict=False) if raw.strip() else []
+    except json.JSONDecodeError as error:
+        print(f"warning: could not parse process inventory: {error}", file=sys.stderr)
         return []
     if isinstance(rows, dict):  # PowerShell emits a bare object for one row
         rows = [rows]

@@ -94,6 +94,52 @@ def test_running_selects_only_the_exact_serving_api_command(monkeypatch) -> None
     assert [(process.pid, process.kind) for process in module._running()] == [(41, "api")]
 
 
+def test_running_tolerates_control_characters_in_foreign_command(monkeypatch) -> None:
+    module = _module()
+    raw = json.dumps([
+        {"ProcessId": 40, "CommandLine": "foreign.exe control\x1a"},
+        {
+            "ProcessId": 41,
+            "CommandLine": subprocess.list2cmdline(module._api_command()),
+        },
+    ]).replace("\\u001a", "\x1a")
+    monkeypatch.setattr(module, "os_pid", lambda: 999)
+    monkeypatch.setattr(module, "_powershell", lambda _script: raw)
+
+    assert [(process.pid, process.kind) for process in module._running()] == [(41, "api")]
+
+
+def test_running_warns_when_inventory_cannot_be_parsed(monkeypatch, capsys) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_powershell", lambda _script: "not JSON")
+
+    assert module._running() == []
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "warning: could not parse process inventory: Expecting value: line 1 column 1 (char 0)\n"
+    )
+
+
+def test_powershell_uses_utf8_output_and_replaces_decode_errors(monkeypatch) -> None:
+    module = _module()
+    run = Mock(return_value=SimpleNamespace(stdout="inventory"))
+    monkeypatch.setattr(module.subprocess, "run", run)
+
+    assert module._powershell("inventory-command") == "inventory"
+    run.assert_called_once_with(
+        [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;inventory-command",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
 def test_running_matches_vite_server_but_not_vitest(monkeypatch) -> None:
     module = _module()
     frontend = str(module.FRONTEND)
