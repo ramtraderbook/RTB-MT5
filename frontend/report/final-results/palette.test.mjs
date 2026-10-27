@@ -261,3 +261,12 @@ describe("score tint label ink", () => {
     }
   }
 });
+
+describe("percentile ladder labels on phones", () => {
+  it("raises .ladder-label to 17 viewBox units at max-width 480px, as the index does", () => {
+    const media = css.match(/@media \(max-width:\s*480px\)\s*\{\s*\.ladder-label\s*\{([^}]*)\}\s*\}/);
+    expect(media, "a 480px media rule scoped to .ladder-label").not.toBeNull();
+    expect(media[1]).toMatch(/font-size:\s*17px/);
+    expect(media[1]).not.toMatch(/#[0-9a-fA-F]{3,8}\b|style=/);
+  });
+});

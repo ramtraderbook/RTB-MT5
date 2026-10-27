@@ -736,6 +736,9 @@ table.data-table {
 .ladder-original { fill: var(--heading); stroke: var(--paper); stroke-width: 1; }
 .ladder-worst { fill: var(--text); }
 .ladder-label { fill: var(--text); font: 10px "Segoe UI", sans-serif; }
+/* The plot scales with its box (a 360-unit viewBox), so a 10-unit label is ~6px on a phone;
+ * same rule as the report index. */
+@media (max-width: 480px) { .ladder-label { font-size: 17px; } }
 .percentile-row .cell-null strong { color: var(--muted); font-size: 13px; }
 
 /* Slice 2 unit D: catalogue cards, toolbar, tiles and detail layout. Tokens only (colors and --space-n); no new color. */
