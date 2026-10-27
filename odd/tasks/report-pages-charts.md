@@ -484,9 +484,9 @@ S74. Order after D1-D6 (verbatim):
 | J11 | S65, S36, L48 rules | gentle-ai-worker | done | e166d2fd |
 | J12 | S66, S36, L48 rules | gentle-ai-worker | done | e5ea0221 |
 | V10 | S67, S36, S37 | gentle-ai-verify | done: functional PASS (L50) | - |
-| L51-D1 | S68, S57 | gentle-ai-worker | in progress | - |
-| L51-D3 | S70, S65 | gentle-ai-worker | pending | - |
-| L51-D4 | S71, S55, S57, S61, S62 | gentle-ai-worker | pending | - |
+| L51-D1 | S68, S57 | gentle-ai-worker | done | ea5ee035 |
+| L51-D3 | S70, S65 | gentle-ai-worker | done | a2f8b8b3 |
+| L51-D4 | S71, S55, S57, S61, S62 | gentle-ai-worker | done | feb1c772 |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -686,6 +686,8 @@ L51. Orchestrator review of J1-J12 + V10 (verbatim):
 
 L52. Outcome of L51: decisions recorded as S68-S73 and the order as S74. D2 (S69) and D5 (S72) need no change; D6 (S73) stays out of this round. D1, D3 and D4 run sequentially in one worker (D1 and D3 share charts.mjs), one commit each, test first for D1 and D3.
 
+L53. L51 decisions applied (one worker, sequential, committed by the parent after each). D1 (ea5ee035): one excluded sample reads "1 muestra persistida sin fecha legible excluida del dibujo y del resumen", two or more keep the plural, zero gives no note (label and hidden summary share the string); the J3 test (one exclusion) now pins the singular and the absence of "1 muestras…"; new test "keeps the plural declaration when two or more samples are excluded"; RED `expected … not to contain '1 muestras persistidas sin fecha legi…'`, GREEN. D3 (a2f8b8b3): frame aria-label axis sentence "eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario"; AXIS_NOTE unchanged; pins at charts.test.mjs:245/249 updated; RED 1 failed ("states in a visible caption and in the label that the horizontal axis is one position per sample"), GREEN; no old form left in report/. D4 (feb1c772, tests only): "declares unreadable-date samples excluded from a combined chart, keeps the inputs intact and stops observing after disposal" in charts.test.mjs (existing withFakeAsync/frameOf helpers) and "mixed numeric, text and absent cells restore default-order ties in both directions and on reset" in presentation.test.mjs (existing table/names/press helpers); every verifier assertion kept; both pass on current code (131 passed in the two files). Full frontend vitest (no installs): 74 files, 1653 passed / 7 skipped; final-results 511 passed / 3 skipped after D1 and D3; lint only `snapshot-renderer.js:283`. No copy keys, no `style=`, no JS hex; honesty strings and counts unchanged. An empty `.rtb-oos-visual-check/delivery-commits-01` reappeared after the full run even with the proof-core variable set and was removed (not traced). Stops here for the orchestrator's scoped re-judgment.
+
 ## Judgment Day
 
 Read-only run of L47 over `1d2014d6..853603ea` (frozen diff sha256 `ba4bb963909ddbcdf2cd3692283c7508198e351e1cc154fde5f87b496fa98f5f`), Pi judges `jd-judge-a` and `jd-judge-b`; full report `.jd/pi-judgment-report.md` (untracked). Frozen ledger (sha256 `f042551d43a77e9799f9cf833ed59760ee123b42200cdcf0ed0495c52d037472`), verbatim:
@@ -790,6 +792,16 @@ The first closure commit is 09999824 (docs(odd): close the report pages charts f
 - f02d0bce docs(odd): record judgment day corrections J1-J12
 
 This list's own recording commit follows them.
+
+### Commits after V10 (L51 decisions)
+
+Oldest first; this list's own recording commit follows them.
+
+- 199d82b2 docs(odd): record V10 verification of the judgment day corrections
+- 45c39f85 docs(odd): record the J1-J12 review and decisions S68-S74
+- ea5ee035 fix(report): singular wording for one excluded sample
+- a2f8b8b3 fix(report): axis label names the opening sample too
+- feb1c772 test(report): pin combined-view disposal, exclusions and mixed sort reset
 
 ## Evidence summary
 
