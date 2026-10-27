@@ -109,6 +109,28 @@ def test_running_tolerates_control_characters_in_foreign_command(monkeypatch) ->
     assert [(process.pid, process.kind) for process in module._running()] == [(41, "api")]
 
 
+def test_running_does_not_normalise_control_characters_in_api_command(
+    monkeypatch, capsys,
+) -> None:
+    module = _module()
+    serving = subprocess.list2cmdline(module._api_command())
+    altered = serving.replace("research.db", "research\x1a.db")
+    raw = json.dumps([
+        {"ProcessId": 41, "CommandLine": serving},
+        {"ProcessId": 42, "CommandLine": altered},
+    ]).replace("\\u001a", "\x1a")
+    monkeypatch.setattr(module, "os_pid", lambda: 999)
+    monkeypatch.setattr(module, "_powershell", lambda _script: raw)
+
+    running = module._running()
+
+    assert [(process.pid, process.kind) for process in running] == [(41, "api")]
+    assert running[0].command == serving
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
 def test_running_warns_when_inventory_cannot_be_parsed(monkeypatch, capsys) -> None:
     module = _module()
     monkeypatch.setattr(module, "_powershell", lambda _script: "not JSON")

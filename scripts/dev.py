@@ -154,7 +154,6 @@ def _running() -> list[Process]:
         "Where-Object { $_.CommandLine } | "
         "Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
     )
-    raw = "".join(char for char in raw if ord(char) >= 32 or char in "\t\n\r")
     try:
         rows = json.loads(raw, strict=False) if raw.strip() else []
     except json.JSONDecodeError as error:
