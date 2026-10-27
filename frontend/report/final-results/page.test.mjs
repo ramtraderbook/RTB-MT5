@@ -682,9 +682,10 @@ describe("evidenced position-opening headlines", () => {
       payload.selected_is = payload.selected_model4_is;
       return payload;
     };
-    it.each(["historical", "recorded"])("labels the %s run metrics without changing its native-count table row", async (kind) => {
+    it.each(["historical", "archive", "recorded"])("labels the %s run metrics without changing its native-count table row", async (kind) => {
       const payload = capturedApiDto();
-      const run = kind === "historical" ? payload.historical_reported_is : mockAuthenticatedArchiveRun();
+      const run = kind === "historical" ? payload.historical_reported_is
+        : kind === "archive" ? mockAuthenticatedArchiveRun() : mockRecordedRun("selected_is", 22, 1000);
       if (kind === "historical") {
         // UI-only native-row spelling; the captured metrics count is not changed.
         const item = run.documented_metrics.summary.values.find((item) => item.field === "trade_count");
@@ -698,9 +699,29 @@ describe("evidenced position-opening headlines", () => {
         const host = document.querySelector("#runview");
         const row = host.querySelector("[data-summary-table-field='native_total_trades']");
         expect(row.innerHTML).toBe(`<th scope="row">Operaciones según MT5</th><td class="num"><strong>${formatSpanishNumber(run.metrics.total_trades)}</strong><small>resultado documentado</small></td>`);
-        const expected = kind === "historical" ? "métricas históricas documentadas" : "archivo nativo verificado";
+        const expected = kind === "historical" ? "métricas históricas documentadas"
+          : kind === "archive" ? "archivo nativo verificado" : "resultados registrados de esta ejecución";
         expect(runMetricsProvenance(run).label).toBe(expected);
         expect(host.querySelector(`${field} .summary-source`).textContent).toBe(`Fuente: ${runMetricsProvenance(run).label}`);
+      });
+    });
+    it.each(["historical", "archive", "recorded"])("keeps the %s tile provenance aligned with its own results header", async (kind) => {
+      const payload = capturedApiDto();
+      const run = kind === "historical" ? payload.historical_reported_is
+        : kind === "archive" ? mockAuthenticatedArchiveRun() : mockRecordedRun("selected_is", 22, 1000);
+      payload.selected_is = payload.selected_model4_is = run;
+      payload.historical_reported_is = { available: false };
+      await open(payload, (document) => {
+        document.querySelector("[data-view='is']").click();
+        const host = document.querySelector("#runview");
+        const heading = host.querySelector(kind === "historical" ? ".historical-metrics h3" : ".scalar-detail-notice h3");
+        expect(heading).not.toBeNull();
+        const headerSource = kind === "historical" ? "métricas históricas documentadas"
+          : heading.textContent === "Resultados del archivo nativo verificado" ? "archivo nativo verificado"
+            : heading.textContent === "Resultados registrados de esta ejecución" ? "resultados registrados de esta ejecución" : null;
+        if (kind === "historical") expect(heading.textContent).toContain("histórico");
+        else expect(heading.textContent).toBe(kind === "archive" ? "Resultados del archivo nativo verificado" : "Resultados registrados de esta ejecución");
+        expect(host.querySelector(`${field} .summary-source`).textContent).toBe(`Fuente: ${headerSource}`);
       });
     });
     it.each(["is", "oos"])("keeps the captured historical %s count beside undocumented openings", async (view) => {
@@ -747,9 +768,9 @@ describe("evidenced position-opening headlines", () => {
         for (const view of ["oos", "is", "combined"]) {
           document.querySelector(`[data-view='${view}']`).click();
           const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
-          for (const host of hosts) checkTile(host, null, "archivo nativo verificado");
+          for (const host of hosts) checkTile(host, null, "resultados registrados de esta ejecución");
           for (const host of document.querySelectorAll(".phase-card")) {
-            checkTile(host, null, "archivo nativo verificado");
+            checkTile(host, null, "resultados registrados de esta ejecución");
             expect(host.querySelector(".phase-trades strong").textContent).toBe("10");
           }
         }
@@ -804,7 +825,7 @@ describe("evidenced position-opening headlines", () => {
           document.querySelector(`[data-view='${view}']`).click();
           const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
           for (const host of [...hosts, ...document.querySelectorAll(".phase-card")]) {
-            checkTile(host, 0, "archivo nativo verificado");
+            checkTile(host, 0, "resultados registrados de esta ejecución");
           }
         }
       });
@@ -1008,7 +1029,7 @@ describe("evidenced position-opening headlines", () => {
         expect(tile.querySelector("dd > span").textContent).toBe(formatSpanishNumber(run.metrics.total_trades));
         expect(tile.querySelector("dd > span").textContent).not.toBe(opening.textContent);
         expect(tile.querySelector(".documented-count-qualifier").textContent).toBe("operaciones según MT5 · informe documentado");
-        expect(tile.querySelector(".summary-source").textContent).toBe("Fuente: archivo nativo verificado");
+        expect(tile.querySelector(".summary-source").textContent).toBe("Fuente: resultados registrados de esta ejecución");
         expect(tile.querySelector(".documented-deals")).toBeNull();
       };
       const primaryOpening = "[data-summary-field='opened_operation_count'] dd > span";
@@ -1459,7 +1480,7 @@ describe("evidenced position-opening headlines", () => {
       expect(card.outerHTML).not.toMatch(/\sstyle=/);
     }));
 
-    it.each([7, 0, undefined, null, -1, 2.5, "7", true])("renders only catalogue metrics.total_trades as the documented count (%s)", (value) => withShell(
+    it.each([7, 0, undefined, null, -1, 2.5, "7", true, 2 ** 53])("renders only catalogue metrics.total_trades as the documented count (%s)", (value) => withShell(
       serve([{ ...richItem(),
         // Same metrics shape asserted by the real catalogue API test at
         // backend/tests/test_api_final_results_report.py:274-292; not a new backend field.
@@ -1470,8 +1491,9 @@ describe("evidenced position-opening headlines", () => {
         await vi.waitFor(() => expect(document.querySelector("#cards .card")).not.toBeNull());
         const card = document.querySelector("#cards .card"), tile = card.querySelector("[data-summary-field='documented_operation_count']");
         expect(tile, "catalogue must expose the documented trade count separately").not.toBeNull();
+        expect(tile.querySelector(".summary-source").textContent).toBe("Fuente: resultados registrados de esta ejecución");
         expect(tile.querySelector("dt").textContent).toBe("Operaciones documentadas");
-        const available = Number.isInteger(value) && value >= 0;
+        const available = Number.isSafeInteger(value) && value >= 0;
         expect(tile.querySelector("dd > span").textContent).toBe(available ? formatSpanishNumber(value) : "No documentado");
         expect(tile.querySelector("dd small").textContent).toBe(available ? "operaciones según MT5 · informe documentado" : "No documentado: el informe no declara un conteo de operaciones.");
         expect(tile.previousElementSibling.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");

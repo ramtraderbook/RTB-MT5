@@ -15,7 +15,8 @@ const SUMMARY_SOURCE_LABELS = {
 
 export function runMetricsProvenance(run) {
   // run.metrics holds the report's native scalars, not the admitted summary.
-  const source = ["historical_reported_is", "historical_reported_oos"].includes(run?.kind) ? "documented" : "archive";
+  const source = ["historical_reported_is", "historical_reported_oos"].includes(run?.kind) ? "documented"
+    : hasAuthenticatedNativeArchive(run) ? "archive" : "scalars";
   return { source, label: SUMMARY_SOURCE_LABELS[source] };
 }
 
@@ -348,6 +349,17 @@ function snapshotAdmission(phase, run) {
   return { accepted: supported, expectedRole, snapshot, identity, declaredRole };
 }
 
+function hasAuthenticatedNativeArchive(run, detail = run?.archive_detail || run?.recorded_detail) {
+  const digest = detail?.report_sha256;
+  // Display admission only: cryptographic/native archive checks belong to the backend.
+  return detail?.source === "receipt_hash_bound_native_archive"
+    && run.authentication?.status === "authenticated" && run.curve_authentication?.status === "authenticated"
+    && run.receipt_context?.available && /^[0-9a-f]{64}$/.test(digest || "")
+    && digest === run.artifact_provenance?.sha256 && digest === run.receipt_context.report_sha256
+    && detail.source === run.artifact_provenance?.kind && /^[0-9a-f]{64}$/.test(detail.attempt_id || "")
+    && detail.attempt_id === run.attempt?.attempt_id;
+}
+
 export function ownRunScalarDetail(phase, run) {
   const expectedRole = snapshotExpectedRole(phase), snapshot = run?.snapshot;
   // Only an ABSENT extension permits fallback. A corrupt, mismatched or unsupported
@@ -360,15 +372,7 @@ export function ownRunScalarDetail(phase, run) {
   if (detail.source === "persisted_backtest_scalars") {
     return Number.isSafeInteger(run.backtest_id) && run.backtest_id > 0 && detail.backtest_id === run.backtest_id ? detail : null;
   }
-  const digest = detail.report_sha256;
-  // Display admission only: cryptographic/native archive checks belong to the backend.
-  if (detail.source !== "receipt_hash_bound_native_archive"
-    || run.authentication?.status !== "authenticated" || run.curve_authentication?.status !== "authenticated"
-    || !run.receipt_context?.available || !/^[0-9a-f]{64}$/.test(digest || "")
-    || digest !== run.artifact_provenance?.sha256 || digest !== run.receipt_context.report_sha256
-    || detail.source !== run.artifact_provenance?.kind || !/^[0-9a-f]{64}$/.test(detail.attempt_id || "")
-    || detail.attempt_id !== run.attempt?.attempt_id) return null;
-  return detail;
+  return hasAuthenticatedNativeArchive(run, detail) ? detail : null;
 }
 
 export function snapshotExpectedRole(phase) {
