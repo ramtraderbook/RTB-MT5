@@ -58,8 +58,8 @@ function unavailable(container, reason) {
 function readSamples(run) {
   return run?.balance?.available && Array.isArray(run.balance.samples) ? run.balance.samples : [];
 }
-const excludedSamplesNote = (excluded) => excluded === 1 ? "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"
-  : excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
+const excludedSamplesNote = (excluded, surfaces) => excluded
+  ? `${excluded} ${excluded === 1 ? "muestra persistida sin fecha legible excluida" : "muestras persistidas sin fecha legible excluidas"} ${surfaces.map((surface) => `del ${surface}`).join(" y ")}` : "";
 const isDerived = (run) => run?.capital?.derived === true || run?.capital?.source === "first_recorded_curve_sample";
 function baselineLabelFor(runs) {
   return runs.some(isDerived)
@@ -180,7 +180,7 @@ function render(container, run, { phase = "is", currencyLabel = "divisa no docum
   const excludedBalances = datedSamples.length - segment.samples.length;
   const balanceNote = excludedBalances === 1 ? "1 muestra persistida sin balance legible excluida del dibujo"
     : excludedBalances ? `${excludedBalances} muestras persistidas sin balance legible excluidas del dibujo` : "";
-  const excludedNote = [excludedSamplesNote(allSamples.length - datedSamples.length), balanceNote].filter(Boolean).join("; ");
+  const excludedNote = [excludedSamplesNote(allSamples.length - datedSamples.length, ["dibujo"]), balanceNote].filter(Boolean).join("; ");
   container.innerHTML = ""; container.classList.remove("chart-stack");
   const width = container.clientWidth || DEFAULT_WIDTH;
   const height = MINI_HEIGHT;
@@ -350,7 +350,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   // Only drawn samples (a readable date) are counted; the rest are declared, never dated.
   const total = segments.reduce((sum, segment) => sum + segment.entries.length, 0);
   const excluded = segments.reduce((sum, segment) => sum + segment.samples.length - segment.entries.length, 0);
-  const excludedNote = excludedSamplesNote(excluded);
+  const excludedNote = excludedSamplesNote(excluded, ["dibujo", "resumen"]);
 
   container.replaceChildren(); container.classList.add("chart-stack");
   const heading = element("div", "chart-heading");

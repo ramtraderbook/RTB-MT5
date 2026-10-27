@@ -848,7 +848,7 @@ describe("mini chart unreadable balances", () => {
       { time_utc: "garbage", balance: 50 },
     );
     renderMiniChart(host, run);
-    const dateNote = "1 muestra persistida sin fecha legible excluida del dibujo y del resumen";
+    const dateNote = "1 muestra persistida sin fecha legible excluida del dibujo";
     const balanceNote = "2 muestras persistidas sin balance legible excluidas del dibujo";
     expect(host.querySelector(".chart-axis-note").textContent).toBe(`${dateNote}; ${balanceNote}.`);
     expect(host.querySelector("svg").getAttribute("aria-label")).toContain(`; ${dateNote}; ${balanceNote}`);
@@ -907,16 +907,18 @@ describe("mini chart unreadable dates", () => {
   }));
 
   it.each([
-    [1, "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"],
-    [2, "2 muestras persistidas sin fecha legible excluidas del dibujo y del resumen"],
+    [1, "1 muestra persistida sin fecha legible excluida del dibujo"],
+    [2, "2 muestras persistidas sin fecha legible excluidas del dibujo"],
   ])("declares %i excluded samples in the mini chart label and visible note", (count, declaration) => withDom((document) => {
     const host = document.getElementById("host");
     const run = sampleRun("IS");
     run.balance.samples.push(...Array.from({ length: count }, () => ({ time_utc: "garbage", balance: 50, drawdown: -50 })));
     renderMiniChart(host, run);
     expect(host.querySelector("svg").getAttribute("aria-label")).toContain(`; ${declaration}`);
+    expect(host.querySelector("svg").getAttribute("aria-label")).not.toContain("resumen");
     const note = host.querySelector("p.chart-axis-note");
     expect(note.textContent).toBe(`${declaration}.`);
+    expect(note.textContent).not.toContain("resumen");
     expect(note.hidden).toBe(false);
     expect(note.classList.contains("visually-hidden")).toBe(false);
     expect(note.getAttribute("style")).toBeNull();
