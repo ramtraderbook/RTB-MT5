@@ -1158,12 +1158,16 @@
     if (!box) {
       box = document.createElement("details");
       box.id = "metric-definitions";
-      /* OPEN WHEN FIRST DRAWN, collapsible afterwards. Measured in Chromium:
-       * while a `<details>` is closed its content is not in the accessibility
-       * tree and the heads' `aria-describedby` stops resolving (only their
-       * `title` is left). Opening it keeps the relation live; the reader's own
-       * collapse is kept, because this element is reused by every re-render. */
-      box.open = true;
+      /* DECIDED ONCE, WHEN FIRST DRAWN, by viewport width: open from 768 px,
+       * closed below it, where the open panel pushes the table off the first
+       * screen. Measured in Chromium: while a `<details>` is closed its
+       * content is not in the accessibility tree and the heads'
+       * `aria-describedby` stops resolving, so a closed panel leans on the
+       * `title` of each head and sort button, which carries the same text.
+       * This element is reused by every re-render, so neither a later media
+       * change nor a re-render overrides the reader's own toggle. A browser
+       * without `matchMedia` gets the open panel. */
+      box.open = !window.matchMedia || window.matchMedia("(min-width: 768px)").matches;
       legend.parentNode.insertBefore(box, legend.nextSibling);
     }
     box.textContent = "";

@@ -26,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /* Resolved from the Vitest root (`frontend/`), NOT from
  * `import.meta.url`: under the jsdom environment that is not a `file:`
@@ -1906,6 +1906,100 @@ describe("the column key is a collapsible panel (I4)", () => {
     expect(PAGE_CSS).toMatch(
       /@media\s*\(max-width:\s*\d+px\)\s*\{[^@]*#metric-definitions\s+dl\s*\{[^}]*grid-template-columns:\s*1fr/,
     );
+  });
+});
+
+describe("the column key opens by viewport width, once (S47)", () => {
+  const measured = (o = {}) => report({ profit_factor: 1.2, trade_count: 40, ...o });
+
+  /* A matchMedia stub that answers a min-width query from a chosen width and
+   * records every call, so the tests can tell "asked once" from "asked again". */
+  function stubViewport(width) {
+    const calls = [];
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query) => {
+        calls.push(query);
+        const min = /min-width:\s*(\d+)px/.exec(query);
+        const max = /max-width:\s*(\d+)px/.exec(query);
+        const matches = min ? width >= Number(min[1]) : max ? width <= Number(max[1]) : false;
+        return { matches, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} };
+      }),
+    );
+    return calls;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("is open from 768 px", () => {
+    stubViewport(768);
+    renderPage([measured()]);
+    expect(document.getElementById("metric-definitions").open).toBe(true);
+  });
+
+  it("is open on a wide viewport", () => {
+    stubViewport(1440);
+    renderPage([measured()]);
+    expect(document.getElementById("metric-definitions").open).toBe(true);
+  });
+
+  it("is closed below 768 px", () => {
+    stubViewport(767);
+    renderPage([measured()]);
+    expect(document.getElementById("metric-definitions").open).toBe(false);
+    stubViewport(320);
+    renderPage([measured()]);
+    expect(document.getElementById("metric-definitions").open).toBe(false);
+  });
+
+  it("decides on the first render only: a re-render keeps the reader's choice", () => {
+    const calls = stubViewport(1440);
+    renderPage([measured(), measured({ name: "q.html", stage: "smoke", stage_base: "smoke" })]);
+    const panel = document.getElementById("metric-definitions");
+    expect(calls.length).toBe(1);
+    panel.open = false;
+    stubViewport(320);
+    const select = document.getElementById("filter-stage");
+    select.value = "smoke";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.getElementById("metric-definitions")).toBe(panel);
+    expect(panel.open).toBe(false);
+    panel.open = true;
+    select.value = "";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(panel.open).toBe(true);
+  });
+
+  it("does not follow a later media change", () => {
+    const calls = stubViewport(320);
+    renderPage([measured()]);
+    const panel = document.getElementById("metric-definitions");
+    expect(panel.open).toBe(false);
+    stubViewport(1440);
+    const select = document.getElementById("filter-stage");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(panel.open).toBe(false);
+    expect(calls.length).toBe(1);
+  });
+
+  it("keeps the description on the th and the sort button when closed", () => {
+    stubViewport(320);
+    renderPage([measured()]);
+    const heads = Array.from(document.querySelectorAll("#index-body thead th[aria-describedby]"));
+    expect(heads).toHaveLength(5);
+    heads.forEach((th) => {
+      expect(th.getAttribute("title")).toBeTruthy();
+      const button = th.querySelector("button");
+      expect(button.getAttribute("title")).toBe(th.getAttribute("title"));
+    });
+  });
+
+  it("opens when the browser has no matchMedia", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    renderPage([measured()]);
+    expect(document.getElementById("metric-definitions").open).toBe(true);
   });
 });
 
