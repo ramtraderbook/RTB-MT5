@@ -537,6 +537,27 @@ describe("inspection and accessibility", () => {
     expect(label).toMatch(/balance realizado/);
   }));
 
+  it("counts only drawn samples in the label and declares the excluded ones in label and summary", () => withFake((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.splice(1, 0, { time_utc: "garbage", balance: 50, drawdown: -50 });
+    expect(run.balance.samples).toHaveLength(3);
+    renderRunChart(host, run);
+    const declaration = "1 muestras persistidas sin fecha legible excluidas del dibujo y del resumen";
+    const label = frameOf(host).getAttribute("aria-label");
+    expect(label).toContain("2 muestras");
+    expect(label).not.toContain("3 muestras");
+    expect(label).toContain(declaration);
+    const summary = host.querySelector(".chart-data-summary").textContent;
+    expect(summary).toContain(declaration);
+    expect(summary).not.toContain("-50");
+    expect(summary).toContain("-8");
+    // Nothing excluded: no declaration.
+    renderRunChart(host, sampleRun("IS"));
+    expect(frameOf(host).getAttribute("aria-label")).not.toContain("sin fecha legible");
+    expect(host.querySelector(".chart-data-summary").textContent).not.toContain("sin fecha legible");
+  }));
+
   it("exposes a visually hidden summary of the first and last sample, final balance and deepest drawdown", () => withFake((document) => {
     const host = document.getElementById("host");
     renderRunChart(host, sampleRun("IS"), { currencyLabel: "divisa no declarada" });

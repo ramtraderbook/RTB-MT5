@@ -327,7 +327,10 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   if (segments.some((segment) => !segment.entries.length)) { unavailable(container); return null; }
   const baselineLabel = baselineLabelFor(runs);
   const doc = container.ownerDocument;
-  const total = segments.reduce((sum, segment) => sum + segment.samples.length, 0);
+  // Only drawn samples (a readable date) are counted; the rest are declared, never dated.
+  const total = segments.reduce((sum, segment) => sum + segment.entries.length, 0);
+  const excluded = segments.reduce((sum, segment) => sum + segment.samples.length - segment.entries.length, 0);
+  const excludedNote = excluded ? `${excluded} muestras persistidas sin fecha legible excluidas del dibujo y del resumen` : "";
 
   container.replaceChildren(); container.classList.add("chart-stack");
   const heading = element("div", "chart-heading");
@@ -345,7 +348,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   heading.append(titles, reset);
   const frame = element("div", "chart-frame", {
     role: "img", tabindex: 0, "data-phase": segments.map((segment) => segment.phase).join(" "),
-    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra, no proporcional al tiempo calendario; ${total} muestras`,
+    "aria-label": `${segments.map((segment) => segment.label).join(" y ")}: balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar; ${segments.map((segment) => segment.phase.toUpperCase()).join(" y ")}; ${currencyLabel}; ${clockLabel}; línea fina continua: ${baselineLabel}${combined ? "; barra vertical: inicio OOS" : ""}; eje horizontal: una posición por muestra, no proporcional al tiempo calendario; ${total} muestras${excludedNote ? `; ${excludedNote}` : ""}`,
   });
   const tip = element("div", "chart-floating-tip", { "aria-hidden": "true" }); tip.hidden = true;
   const output = element("output", "chart-tooltip chart-readout", { "aria-live": "polite" }); output.hidden = true;
@@ -354,7 +357,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
     const first = segment.entries[0].point; const last = segment.entries.at(-1).point;
     const deepest = minOf(segment.entries.map((entry) => entry.point.drawdown).filter(Number.isFinite));
     return `${segment.label}: primera muestra ${dateFormatter(first.time_utc)}, última muestra ${dateFormatter(last.time_utc)}; último balance conservado ${measure(last.balance, currencyLabel)}; drawdown monetario más profundo entre las muestras ${Number.isFinite(deepest) ? measure(deepest, currencyLabel) : "no disponible"}.`;
-  }).join(" ");
+  }).join(" ") + (excludedNote ? ` ${excludedNote}.` : "");
   // The library's license asks for its notice plus a link to tradingview.com; the notice
   // keeps the wording of the vendored file's header, only the lead-in is Spanish.
   const attribution = element("p", "chart-attribution");
