@@ -673,6 +673,40 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  it("nests the primary-summary heading under its container's heading in #resultado, the phase card and the historical card", async () => {
+    const payload = structuredClone(capturedApiDto());
+    for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
+      const run = mockRecordedRun(role, id, 100);
+      run.snapshot = roleFixture(role, 100);
+      run.snapshot.identity.candidate_id = payload.candidate_id;
+      payload[key] = run;
+    }
+    payload.selected_is = payload.selected_model4_is;
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview .primary-summary")).not.toBeNull());
+      const level = (node) => Number(node.tagName[1]);
+      const seen = new Set();
+      const problems = [];
+      for (const view of ["is", "oos"]) {
+        document.querySelector(`[data-view='${view}']`).click();
+        await vi.waitFor(() => expect(document.querySelector(`[data-view='${view}']`).getAttribute("aria-pressed")).toBe("true"));
+        const headings = [...document.querySelectorAll("#detail h1, #detail h2, #detail h3, #detail h4, #detail h5, #detail h6")];
+        for (const summary of document.querySelectorAll("#detail .primary-summary")) {
+          const own = summary.querySelector(".snapshot-head [id], .snapshot-head h2, .snapshot-head h3, .snapshot-head h4");
+          const context = summary.closest(".historical-run-card") ? "historical" : summary.closest(".phase-card") ? "phase" : "resultado";
+          seen.add(context);
+          const parent = headings.slice(0, headings.indexOf(own)).reverse().find((heading) => !summary.contains(heading));
+          const expected = context === "resultado" ? 2 : level(parent) + 1;
+          if (level(own) !== expected) problems.push(`${view}/${context}: h${level(own)} after h${level(parent)}, expected h${expected}`);
+        }
+      }
+      expect([...seen].sort()).toEqual(["historical", "phase", "resultado"]);
+      expect(problems).toEqual([]);
+    });
+  });
+
   describe("T8 detail layout", () => {
     const openDetail = (run) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(capturedApiDto()), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${capturedApiDto().candidate_id}`);

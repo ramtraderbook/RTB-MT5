@@ -1279,7 +1279,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `Operaciones abiertas: <strong>${openingDisplay(operationMetric(run, phase))}</strong>`;
   }
 
-  function primarySummaryCards(run, title, phase) {
+  function primarySummaryCards(run, title, phase, headingLevel = 2) {
     const { summary, source: summarySource } = admittedSummarySource(run, phase);
     if (!summary?.available) return "";
     const values = new Map((summary.values || []).map((item) => [item.field, item]));
@@ -1297,7 +1297,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const unit = summaryUnitLabel(item);
       return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small>${unit ? `<small class="summary-unit">Unidad: ${unit}</small>` : ""}${origin ? `<small class="summary-source" data-source="${origin}">Fuente: ${SUMMARY_SOURCE_LABELS[origin]}</small>` : ""}</dd></div>`;
     }).filter(Boolean).join("");
-    return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h2>Resumen principal · ${escape(title)}</h2></div><dl class="summary-cards">${cards}</dl></section>` : "";
+    return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h${headingLevel}>Resumen principal · ${escape(title)}</h${headingLevel}></div><dl class="summary-cards">${cards}</dl></section>` : "";
   }
 
   function summaryTablesHtml(run, phase, host) {
@@ -1328,7 +1328,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const isOos = phase === "oos";
     const title = isOos ? "OOS histórico documentado" : "IS histórico documentado";
     const relation = isOos ? "OOS registrado" : "IS seleccionado";
-    return `<section id="${isOos ? "historical-oos-panel" : "historical-is-panel"}" tabindex="-1" class="panel historical-run-card" data-historical-role="${isOos ? "final_oos" : "selected_is"}" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><div class="panel-heading"><div><h2>${title}</h2><p>${escape(windowText(window))} · ejecución separada de ${relation}</p></div><span class="chart-unit">${amountUnit(run)}</span></div><p class="selected-context">Este informe conserva su propia curva, ventana y métricas. No sustituye la ejecución registrada ni se combina con ella. Su identidad de bytes no autentica una ejecución; ${currencyContext(run)} · reloj original conservado.</p>${primarySummaryCards(run, title, phase)}<div class="chart-layout"><div class="historical-run-chart-host" data-historical-kind="${escapeText(run.kind || "historical_reported")}"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, run.metrics?.final_balance)}</strong><p>Resultado del informe histórico</p></div><div class="context-block"><span class="kicker">Ventana propia</span><strong>${escape(windowText(window))}</strong><p>Identidad declarada por el informe · reloj original conservado</p></div></aside></div>${summaryTablesHtml(run, phase, title)}${documentedMetricsHtml(run, `Métricas históricas del ${isOos ? "OOS" : "IS"}`)}</section>`;
+    return `<section id="${isOos ? "historical-oos-panel" : "historical-is-panel"}" tabindex="-1" class="panel historical-run-card" data-historical-role="${isOos ? "final_oos" : "selected_is"}" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><div class="panel-heading"><div><h2>${title}</h2><p>${escape(windowText(window))} · ejecución separada de ${relation}</p></div><span class="chart-unit">${amountUnit(run)}</span></div><p class="selected-context">Este informe conserva su propia curva, ventana y métricas. No sustituye la ejecución registrada ni se combina con ella. Su identidad de bytes no autentica una ejecución; ${currencyContext(run)} · reloj original conservado.</p>${primarySummaryCards(run, title, phase, 3)}<div class="chart-layout"><div class="historical-run-chart-host" data-historical-kind="${escapeText(run.kind || "historical_reported")}"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, run.metrics?.final_balance)}</strong><p>Resultado del informe histórico</p></div><div class="context-block"><span class="kicker">Ventana propia</span><strong>${escape(windowText(window))}</strong><p>Identidad declarada por el informe · reloj original conservado</p></div></aside></div>${summaryTablesHtml(run, phase, title)}${documentedMetricsHtml(run, `Métricas históricas del ${isOos ? "OOS" : "IS"}`)}</section>`;
   }
 
   function runCard(run, title, summary = null, phase = "is", documentedSibling = null) {
@@ -1376,7 +1376,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ? `<a href="#ejecuciones">Métricas iniciales documentadas en esta tarjeta</a>`
       : `<a href="#resultado" data-open-view="${phase === "final-oos" ? "oos" : "is"}">Ver curva y métricas de esta ejecución</a>`;
     if (!run?.available) return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>—</h3><p class="unavailable">La ejecución de esta fase no está disponible. No se sustituyen sus métricas ni su extensión retenida.</p><p class="phase-snapshot-reference">${reference}</p></section>`;
-    const initialDetail = phase === "exploratory-is" ? `<details class="initial-run-results"><summary>Ver resultados propios del IS exploratorio</summary>${primarySummaryCards(run, title, phase)}${summaryTablesHtml(run, phase, title)}${snapshotDisclosure(phase, run)}</details>` : "";
+    const initialDetail = phase === "exploratory-is" ? `<details class="initial-run-results"><summary>Ver resultados propios del IS exploratorio</summary>${primarySummaryCards(run, title, phase, 4)}${summaryTablesHtml(run, phase, title)}${snapshotDisclosure(phase, run)}</details>` : "";
     return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>${historicalAmount(run, run.metrics?.total_net_profit)}</h3><p>${escape(windowText(runWindow(run)))}</p><p class="phase-trades">${phaseTradeCount(run, phase)}</p>${phase === "exploratory-is" && hasCurve(run) ? `<div class="phase-mini-chart-host" data-phase="${phase}"></div><p class="mini-caption">${escape(amountUnit(run))}<br>${escape(capitalLabel(run, true))}: ${historicalAmount(run, run.capital?.initial)}</p>` : !hasCurve(run) ? '<p class="unavailable">Métricas disponibles; curva no conservada.</p>' : ''}<p class="muted">${escape(runProof(run))}</p>${initialDetail}<p class="phase-snapshot-reference">${reference}</p></section>`;
   }
 
