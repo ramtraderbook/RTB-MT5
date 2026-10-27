@@ -233,7 +233,7 @@ describe("run chart composition through the injected factory", () => {
 
   it("states in a visible caption and in the label that the horizontal axis is one position per sample", () => withFake((document) => {
     const host = document.getElementById("host");
-    const caption = "Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.";
+    const caption = "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.";
     renderRunChart(host, sampleRun("IS"));
     const note = host.querySelector(".chart-heading .chart-axis-note");
     expect(note.textContent).toBe(caption);
@@ -460,7 +460,7 @@ describe("combined chart composition", () => {
     expect(localization.timeFormatter(3)).toContain("2025-06-30T00:00:00Z");
     expect(oosBalance.markers).toEqual([expect.objectContaining({ time: 3, text: "Inicio OOS" })]);
     expect(oosBalance.primitives[0].position).toBe(3);
-    expect(host.querySelector(".chart-axis-note").textContent).toBe("Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.");
+    expect(host.querySelector(".chart-axis-note").textContent).toBe("Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.");
     chart.moveCrosshair(3);
     expect(host.querySelector("output").dataset.sampleTime).toBe("2025-06-30T00:00:00Z");
   }));

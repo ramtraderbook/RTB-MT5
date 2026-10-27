@@ -205,7 +205,7 @@ const HEIGHTS = { regular: { balance: 320, drawdown: 150 }, compact: { balance: 
 const COMPACT_BELOW = 480;
 // Time axis (28) + pane separator (1) + the frame's own 1 px borders (2), measured in Chromium.
 const FRAME_CHROME = 31;
-const AXIS_NOTE = "Eje horizontal: una posición por muestra (operación cerrada); no es proporcional al tiempo calendario.";
+const AXIS_NOTE = "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.";
 
 // Only plain hex literals feed the canvas: a token that is a color-mix() or var() chain
 // is left out so the library keeps its own default instead of failing to parse it.
