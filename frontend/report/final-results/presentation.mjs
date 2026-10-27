@@ -252,7 +252,9 @@ function walkForward(row, currency) {
 // the original sequence and an end marker for the worst observed value. Position is only a
 // drawing transform (the row's own min..max); every printed value is the persisted one and
 // nothing is interpolated. A level without a value has no dot -- it is listed as unavailable.
-const LADDER_LEFT = 16, LADDER_RIGHT = 344, LADDER_LANE = 11;
+// A lane is one label line: the phone rule draws labels at 17px, so lanes are 18 units apart and
+// the first baseline sits 14 units under the top edge, which leaves room for the label ascent.
+const LADDER_LEFT = 16, LADDER_RIGHT = 344, LADDER_LANE = 18, LADDER_TOP = 14;
 const ladderAnchor = (x) => x < 80 ? "start" : x > 280 ? "end" : "middle";
 function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, keyed = false }) {
   const drawn = dots.filter((dot) => Number.isFinite(dot.value));
@@ -260,16 +262,16 @@ function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, ke
   if (!values.length) return "";
   const low = minOf(values), high = maxOf(values);
   const x = (value) => Number((LADDER_LEFT + (high === low ? 0.5 : (value - low) / (high - low)) * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
-  const trackY = (keyed ? drawn.length : 1) * LADDER_LANE + 16;
-  const height = keyed ? trackY + 10 : trackY + 28;
+  const trackY = LADDER_TOP + Math.max(keyed ? drawn.length : 1, 1) * LADDER_LANE;
+  const height = keyed ? trackY + 10 : trackY + 30;
   const dotMarks = keyed
     ? drawn.map((dot, index) => {
-      const laneY = 10 + index * LADDER_LANE, at = x(dot.value);
+      const laneY = LADDER_TOP + index * LADDER_LANE, at = x(dot.value);
       return `<g data-quantile="${e(dot.key)}"><line class="ladder-stem" x1="${at}" x2="${at}" y1="${laneY + 3}" y2="${trackY}"/><text class="ladder-label" x="${at}" y="${laneY}" text-anchor="${ladderAnchor(at)}">${e(dot.key)}</text><circle cx="${at}" cy="${trackY}" r="4"/></g>`;
     }).join("")
     : drawn.map((dot) => `<circle data-level="${e(dot.key)}" cx="${x(dot.value)}" cy="${trackY}" r="3.5"/>`).join("");
   const originalMark = Number.isFinite(original)
-    ? `<rect class="ladder-original" data-marker="original" data-x="${x(original)}" x="${x(original) - 4}" y="${trackY - 4}" width="8" height="8" transform="rotate(45 ${x(original)} ${trackY})"/><text class="ladder-label" x="${x(original)}" y="10" text-anchor="${ladderAnchor(x(original))}">Original</text>` : "";
+    ? `<rect class="ladder-original" data-marker="original" data-x="${x(original)}" x="${x(original) - 4}" y="${trackY - 4}" width="8" height="8" transform="rotate(45 ${x(original)} ${trackY})"/><text class="ladder-label" x="${x(original)}" y="${LADDER_TOP}" text-anchor="${ladderAnchor(x(original))}">Original</text>` : "";
   const worstMark = Number.isFinite(worst)
     ? `<rect class="ladder-worst" data-marker="worst_observed" data-x="${x(worst)}" x="${x(worst) - 1.5}" y="${trackY - 9}" width="3" height="18"/><text class="ladder-label" x="${x(worst)}" y="${trackY + 24}" text-anchor="${ladderAnchor(x(worst))}">Peor observado</text>` : "";
   return `<svg class="ladder-plot" data-measure="${measure}" viewBox="0 0 360 ${height}" role="img" aria-label="${e(ariaLabel)}"><line class="ladder-range" x1="${x(low)}" x2="${x(high)}" y1="${trackY}" y2="${trackY}"/>${dotMarks}${originalMark}${worstMark}</svg>`;

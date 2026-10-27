@@ -8,6 +8,17 @@ import { nearestInRange } from "./helpers.mjs";
 const parameters = { InpAtrPeriod: 20, InpEntryChannelBars: 20, InpExitChannelBars: 20, InpSmaPeriod: 200, InpStopAtrMultiple: 2 };
 function host(html) { const node = document.createElement("div"); node.innerHTML = html; return node; }
 
+// The phone rule sets .ladder-label to 17px, so every label baseline must be at least that far
+// from the next one and the first must clear the top edge; nothing may leave the viewBox.
+function expectLabelLanesFit(plot) {
+  const height = Number(plot.getAttribute("viewBox").split(" ")[3]);
+  const baselines = [...plot.querySelectorAll("text.ladder-label")].map((text) => Number(text.getAttribute("y"))).sort((x, y) => x - y);
+  expect(baselines.length).toBeGreaterThan(0);
+  expect(baselines[0]).toBeGreaterThanOrEqual(13);
+  for (let index = 1; index < baselines.length; index += 1) expect(baselines[index] - baselines[index - 1]).toBeGreaterThanOrEqual(17);
+  expect(baselines.at(-1) + 4).toBeLessThanOrEqual(height);
+}
+
 describe("typed final report presentation", () => {
   it("preserves all authenticated requested and effective values in separate tables", () => {
     const node = host(parameterDisclosure({ receipt_context: { available: true, requested_parameters: parameters, effective_parameters: { ...parameters, InpStopAtrMultiple: 2.25 } } }));
@@ -304,6 +315,7 @@ describe("typed final report presentation", () => {
       expect(new Set(laneY).size).toBe(laneY.length);
       const dotX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
       expect(new Set(dotX).size).toBe(1);
+      expectLabelLanesFit(plot);
     }
     // A narrow spread keeps one distinct, ordered position per measured value.
     const close = { n_simulations: 1000, profit_p10: 0, profit_p50: 0.001, profit_p90: 0.002, dd_p50: 0, dd_p80: 0.001, dd_p90: 0.002, dd_p95: 10 };
@@ -703,6 +715,15 @@ describe("T5 Monte Carlo ladders and the shared table idiom", () => {
     distribution: { status: "recorded", value: distribution(metrics) }, risk_policy: { status: "declared", value: policy }, ...extra });
   const mount = (data = row()) => host(journeyPresentation([data], { monteCarloCurrency: "EUR" }));
   const X = (value, values) => { const low = Math.min(...values), high = Math.max(...values); return 16 + (high === low ? 0.5 : (value - low) / (high - low)) * 328; };
+
+  it("gives Original its own lane and keeps every label inside the viewBox at the phone label size", () => {
+    for (const plot of mount().querySelectorAll(".mc-distribution svg.ladder-plot")) expectLabelLanesFit(plot);
+    const marked = mount().querySelector('.mc-distribution svg.ladder-plot');
+    const labels = [...marked.querySelectorAll("text.ladder-label")].map((text) => [text.textContent, Number(text.getAttribute("y"))]);
+    expect(labels.map(([name]) => name)).toEqual(["Original", "Peor observado"]);
+    const trackY = Number(marked.querySelector(".ladder-range").getAttribute("y1"));
+    expect(labels[0][1]).toBeLessThan(trackY - 17);
+  });
 
   it("draws one ladder per stored metric, in order, with an accessible name", () => {
     const node = mount();
