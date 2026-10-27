@@ -369,8 +369,13 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .summary-card dd > span { color: var(--heading); font: 18px/1.25 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .summary-card dd small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 .summary-card dd .snapshot-id { font-size: 9px; }
-.phase-documented-count { margin: 10px 0 0; }
-.phase-documented-count .documented-operations { border: 1px solid var(--line); border-radius: 6px; }
+/* Phase counts are supporting text, not another primary-summary headline. */
+.phase-documented-count { margin: 8px 0 0; font-size: 12px; }
+.phase-documented-count .documented-operations { min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.phase-documented-count .documented-operations dt { display: inline; margin-right: 4px; font-size: 12px; line-height: inherit; }
+.phase-documented-count .documented-operations dd { display: inline; margin: 0; }
+.phase-documented-count .documented-operations dd > span { display: inline; font-size: 12px; line-height: inherit; }
+.phase-documented-count .documented-operations dd small { display: block; font-size: 12px; line-height: inherit; }
 .comparison-metrics .documented-operations { padding: 0; background: transparent; }
 .historical-oos-notice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 14px; align-items: baseline; margin: 0 0 18px; padding: 12px 15px; border-left: 3px solid var(--drawdown); background: var(--negative-ground); color: var(--text); font-size: 12px; }
 .historical-oos-notice strong { color: var(--heading); }
@@ -763,6 +768,9 @@ table.data-table {
 .card-head .card-verdict { flex: 0 0 auto; max-width: 100%; }
 .card-eyebrow { color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; overflow-wrap: anywhere; }
 .card-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--grid); }
+/* An odd final metric fills the row instead of leaving an orphan half-cell.
+ * Even catalogue populations keep their existing two-column placement. */
+.card-stats > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .card-stats dd { margin: 0; }
 .card-middle { display: block; min-width: 0; margin: 0; }
 .card-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); margin-top: auto; padding-top: var(--space-2); border-top: 1px solid var(--grid); }

@@ -271,6 +271,42 @@ describe("percentile ladder labels on phones", () => {
   });
 });
 
+describe("documented operation count layout", () => {
+  const rule = (selector) => {
+    const body = css.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[1];
+    expect(body, selector).toBeDefined();
+    return body;
+  };
+
+  it("keeps the phase documented count at the openings line's text size, without a headline tile", () => {
+    expect(rule(".phase-documented-count .documented-operations")).toMatch(/min-height:\s*0/);
+    expect(rule(".phase-documented-count .documented-operations")).toMatch(/padding:\s*0/);
+    expect(rule(".phase-documented-count .documented-operations")).toMatch(/border:\s*0/);
+    for (const selector of [".phase-documented-count .documented-operations dt", ".phase-documented-count .documented-operations dd > span"]) {
+      expect(rule(selector)).toMatch(/font-size:\s*12px/);
+      expect(rule(selector)).toMatch(/display:\s*inline/);
+    }
+    expect(rule(".phase-documented-count .documented-operations dd")).toMatch(/display:\s*inline/);
+    expect(rule(".phase-documented-count .documented-operations dd")).toMatch(/margin:\s*0/);
+    expect(rule(".phase-documented-count .documented-operations dd small")).toMatch(/display:\s*block/);
+    expect(rule(".phase-documented-count .documented-operations dd small")).toMatch(/font-size:\s*12px/);
+    // The governing openings line and the main summary headline retain their existing rules.
+    expect(css).toMatch(/\.phase-card p\s*\{[^}]*font-size:\s*12px/);
+    expect(css).toMatch(/\.summary-card dd > span\s*\{[^}]*font-size:\s*29px/);
+  });
+
+  it("fills the last catalogue row with an odd fifth cell, leaving even four-cell grids unchanged", () => {
+    const selector = ".card-stats > div:last-child:nth-child(odd)";
+    expect(rule(selector)).toMatch(/grid-column:\s*1\s*\/\s*-1/);
+    const document = themedDocument("dark");
+    for (const count of [4, 5]) {
+      document.getElementById("host").innerHTML = `<dl class="card-stats">${"<div><dt>Count</dt><dd>75</dd></div>".repeat(count)}</dl>`;
+      expect(document.querySelectorAll(selector)).toHaveLength(count % 2);
+    }
+    expect(css).toMatch(/\.card-stats\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  });
+});
+
 describe("the primary summary level-four heading", () => {
   it("takes the heading typography the level-one to level-three rule gives", () => {
     const shared = css.match(/(?:^|\n)([^{}\n]*\bh3\b[^{}\n]*)\{([^}]*)\}/);
