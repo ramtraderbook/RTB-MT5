@@ -15,10 +15,9 @@ const sortAttr = (raw) => (typeof raw === "number" ? Number.isFinite(raw) : type
 const numericCell = (raw) => `class="num${Number.isFinite(raw) ? "" : " cell-null"}"${sortAttr(raw)}`;
 export const sortHead = (label, attributes = "") => `<th scope="col" aria-sort="none"${attributes}><button type="button" class="sort-button">${label}</button>`;
 const SORT_BOUND = new WeakSet();
-const comparableValues = (cells) => {
-  const present = cells.filter(({ raw }) => raw !== undefined);
-  return present.length > 0 && present.every(({ raw }) => raw.trim() !== "" && Number.isFinite(Number(raw)));
-};
+// A cell is numeric when its stored value reads as a finite number; anything else present is
+// text (booleans and JSON strings as the tables store them). Decided per cell, never per column.
+const isNumericRaw = (raw) => raw.trim() !== "" && Number.isFinite(Number(raw));
 function sortTable(table, head) {
   const body = table.tBodies[0];
   if (!body) return;
@@ -32,10 +31,11 @@ function sortTable(table, head) {
   if (next === "none") { body.append(...rows.sort((a, b) => origin(a) - origin(b))); return; }
   const column = head.cellIndex, direction = next === "ascending" ? 1 : -1;
   const cells = rows.map((row) => ({ row, raw: row.cells[column]?.dataset.sortValue }));
-  const numeric = comparableValues(cells);
+  const kind = (raw) => raw === undefined ? 2 : isNumericRaw(raw) ? 0 : 1;
   const compare = (a, b) => {
-    if (a.raw === undefined || b.raw === undefined) return a.raw === b.raw ? 0 : a.raw === undefined ? 1 : -1;
-    const order = numeric ? Number(a.raw) - Number(b.raw) : a.raw < b.raw ? -1 : a.raw > b.raw ? 1 : 0;
+    const rank = kind(a.raw) - kind(b.raw);
+    if (rank) return rank;
+    const order = a.raw === undefined ? 0 : kind(a.raw) === 0 ? Number(a.raw) - Number(b.raw) : a.raw.localeCompare(b.raw);
     return order * direction || origin(a.row) - origin(b.row);
   };
   body.append(...cells.sort(compare).map(({ row }) => row));

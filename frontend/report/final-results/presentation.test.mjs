@@ -901,3 +901,40 @@ describe("evidence bars (T6)", () => {
     expect(html).not.toMatch(/\sstyle=/);
   });
 });
+
+describe("J7/J8 sortable comparator: ties and mixed cell types", () => {
+  const table = (rows) => {
+    const node = document.createElement("div");
+    node.innerHTML = `<table data-sortable><thead><tr><th scope="col" aria-sort="none"><button type="button" class="sort-button">ID</button></th><th scope="col" aria-sort="none"><button type="button" class="sort-button">Value</button></th></tr></thead><tbody>${rows.map(([id, value], index) => `<tr data-name="${id}"><td data-sort-value="${index + 1}">${id}</td><td${value === undefined ? "" : ` data-sort-value="${value}"`}>${value ?? ""}</td></tr>`).join("")}</tbody></table>`;
+    bindSortableTables(node);
+    return node;
+  };
+  const names = (node) => [...node.querySelectorAll("tbody tr")].map((tr) => tr.dataset.name);
+  const press = (node, index) => node.querySelectorAll("button.sort-button")[index].click();
+
+  it("J7: ties among absent values resolve by default order, like finite ties", () => {
+    const node = table([["a", undefined], ["b", undefined], ["c", "10"]]);
+    press(node, 0); press(node, 0);
+    expect(names(node)).toEqual(["c", "b", "a"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["c", "a", "b"]);
+  });
+
+  it("J8: numbers sort by value, then strings, then absent, whatever the other cells hold", () => {
+    const node = table([["m5", "-5"], ["p10", "10"], ["m100", "-100"], ["p9", "9"], ["na", "n/a"], ["gap", undefined]]);
+    press(node, 1);
+    expect(names(node)).toEqual(["m100", "m5", "p9", "p10", "na", "gap"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["p10", "p9", "m5", "m100", "na", "gap"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["m5", "p10", "m100", "p9", "na", "gap"]);
+  });
+
+  it("J8: booleans and JSON strings are strings, ordered by localeCompare among themselves", () => {
+    const node = table([["t", "true"], ["n", "7"], ["j", "{&quot;a&quot;:1}"], ["f", "false"]]);
+    press(node, 1);
+    expect(names(node)).toEqual(["n", "j", "f", "t"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["n", "t", "f", "j"]);
+  });
+});
