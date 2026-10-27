@@ -962,6 +962,16 @@ describe("J7/J8 sortable comparator: ties and mixed cell types", () => {
     expect(names(node)).toEqual(rows.map((row) => row[0]));
   });
 
+  it("orders text with the Spanish collation and numeric substrings, not by code units or browser locale", () => {
+    // Code units put "item10" before "item9" and "é" after "f"; es collation with numeric
+    // reads item9 < item10 and e < é < f.
+    const node = table([["i10", "item10"], ["i9", "item9"], ["f", "f"], ["acc", "é"], ["e", "e"]]);
+    press(node, 1);
+    expect(names(node)).toEqual(["e", "acc", "f", "i9", "i10"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["i10", "i9", "f", "acc", "e"]);
+  });
+
   it("J8: booleans and JSON strings are strings, ordered by localeCompare among themselves", () => {
     const node = table([["t", "true"], ["n", "7"], ["j", "{&quot;a&quot;:1}"], ["f", "false"]]);
     press(node, 1);

@@ -35,7 +35,7 @@ function sortTable(table, head) {
   const compare = (a, b) => {
     const rank = kind(a.raw) - kind(b.raw);
     if (rank) return rank;
-    const order = a.raw === undefined ? 0 : kind(a.raw) === 0 ? Number(a.raw) - Number(b.raw) : a.raw.localeCompare(b.raw);
+    const order = a.raw === undefined ? 0 : kind(a.raw) === 0 ? Number(a.raw) - Number(b.raw) : a.raw.localeCompare(b.raw, "es", { numeric: true });
     return order * direction || origin(a.row) - origin(b.row);
   };
   body.append(...cells.sort(compare).map(({ row }) => row));
