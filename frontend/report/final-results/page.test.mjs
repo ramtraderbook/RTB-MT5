@@ -4196,8 +4196,10 @@ describe("shared table idiom on the comparison, summary and historical tables", 
     expect(factor.querySelector(".comparison-direction").textContent).toBe("OOS mayor que IS");
     expect(factor.className).not.toMatch(/sign-/);
     expect(factor.textContent).not.toMatch(/mejor para|peor para/);
-    // The declared direction lives only on the metric definition, never on the row delta.
-    expect(host.querySelector("tr[data-comparison-metric='profit_factor'] th[scope='row']").getAttribute("title")).toBe("para este indicador un valor más alto se lee como favorable");
+    // The declared direction is data only: the row header has no title and no rendered markup says "favorable".
+    expect(host.querySelector("tr[data-comparison-metric='profit_factor'] th[scope='row']").hasAttribute("title")).toBe(false);
+    expect(host.querySelector("[title]")).toBeNull();
+    expect(host.innerHTML).not.toMatch(/favorable/i);
     const gross = delta("win_rate_percent");
     expect(gross.querySelector(".comparison-value").textContent).toBe(formatSpanishNumber(-61.5) + " pp");
     expect(gross.querySelector(".comparison-direction").textContent).toBe("OOS menor que IS");

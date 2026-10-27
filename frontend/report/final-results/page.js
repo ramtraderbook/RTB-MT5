@@ -4,7 +4,7 @@ import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
-import { comparisonGroups, comparisonSummary, deltaReading, METRIC_DIRECTION, snapshotMetric, windowOverlap } from "./comparability.mjs";
+import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
 // The vendored library is injected once; charts.mjs never imports it (see its header).
 configureCharts(lightweightCharts);
@@ -634,9 +634,6 @@ function comparisonSideCell(metric, side) {
 }
 
 const DELTA_DIRECTION_WORDS = Object.freeze({ positive: "OOS mayor que IS", negative: "OOS menor que IS", zero: "Sin diferencia" });
-// The declared direction is metric-definition text only; it is never attached to a row's delta.
-const DIRECTION_DEFINITIONS = Object.freeze({ higher_is_better: "para este indicador un valor más alto se lee como favorable" });
-
 export function comparisonDeltaCell(row) {
   if (row.status === "comparable" && typeof row.delta === "number" && Number.isFinite(row.delta)) {
     // Percentage points are spelled out; a ratio difference carries no suffix because its
@@ -668,7 +665,7 @@ function comparisonGroupRow(label, key) {
 }
 
 function comparisonGroupsHtml(groups) {
-  return groups.map((group) => `${comparisonGroupRow(group.label, group.key)}${group.metrics.map((row) => `<tr data-comparison-metric="${escapeText(row.identifier)}" data-comparison-group="${escapeText(group.key)}" data-comparison-status="${escapeText(row.status)}" data-comparison-kind="${escapeText(row.kind || "unregistered")}"><th scope="row"${DIRECTION_DEFINITIONS[METRIC_DIRECTION[row.identifier]] ? ` title="${escapeText(DIRECTION_DEFINITIONS[METRIC_DIRECTION[row.identifier]])}"` : ""}>${escapeText(row.meaning)}<small class="snapshot-id">${escapeText(row.identifier)}</small></th>${comparisonSideCell(row.left, "left")}${comparisonSideCell(row.right, "right")}${comparisonDeltaCell(row)}</tr>`).join("")}`).join("");
+  return groups.map((group) => `${comparisonGroupRow(group.label, group.key)}${group.metrics.map((row) => `<tr data-comparison-metric="${escapeText(row.identifier)}" data-comparison-group="${escapeText(group.key)}" data-comparison-status="${escapeText(row.status)}" data-comparison-kind="${escapeText(row.kind || "unregistered")}"><th scope="row">${escapeText(row.meaning)}<small class="snapshot-id">${escapeText(row.identifier)}</small></th>${comparisonSideCell(row.left, "left")}${comparisonSideCell(row.right, "right")}${comparisonDeltaCell(row)}</tr>`).join("")}`).join("");
 }
 
 function comparisonSummaryHtml(rows) {
