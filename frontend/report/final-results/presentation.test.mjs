@@ -930,6 +930,17 @@ describe("J7/J8 sortable comparator: ties and mixed cell types", () => {
     expect(names(node)).toEqual(["m5", "p10", "m100", "p9", "na", "gap"]);
   });
 
+  it("mixed numeric, text and absent cells restore default-order ties in both directions and on reset", () => {
+    const rows = [["a", undefined], ["b", undefined], ["c", "10"], ["d", "-5"], ["e", "n/a"], ["f", "9"], ["g", "9"]];
+    const node = table(rows);
+    press(node, 0); press(node, 0); press(node, 1);
+    expect(names(node)).toEqual(["d", "f", "g", "c", "e", "a", "b"]);
+    press(node, 1);
+    expect(names(node)).toEqual(["c", "f", "g", "d", "e", "a", "b"]);
+    press(node, 1);
+    expect(names(node)).toEqual(rows.map((row) => row[0]));
+  });
+
   it("J8: booleans and JSON strings are strings, ordered by localeCompare among themselves", () => {
     const node = table([["t", "true"], ["n", "7"], ["j", "{&quot;a&quot;:1}"], ["f", "false"]]);
     press(node, 1);

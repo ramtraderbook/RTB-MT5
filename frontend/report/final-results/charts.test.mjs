@@ -633,6 +633,29 @@ describe("theme and lifecycle", () => {
     expect(() => disposeCharts(null)).not.toThrow();
   }));
 
+  it("declares unreadable-date samples excluded from a combined chart, keeps the inputs intact and stops observing after disposal", () => withFakeAsync(async (document, window, fake) => {
+    const run = (label, samples) => ({ label, capital: { initial: 100 }, balance: { available: true, samples } });
+    const sample = (time_utc, balance, drawdown) => ({ time_utc, balance, drawdown });
+    const isRun = run("IS", [sample("2024-01-01T00:00:00Z", 100, 0), sample("bad", 50, -50)]);
+    const oosRun = run("OOS", [sample("bad", 40, -60), sample("2025-01-01T00:00:00Z", 90, -10)]);
+    const before = JSON.stringify([isRun, oosRun]);
+    const host = document.getElementById("host");
+    renderCombinedChart(host, isRun, oosRun);
+    const note = "2 muestras persistidas sin fecha legible excluidas del dibujo y del resumen";
+    expect(frameOf(host).getAttribute("aria-label")).toContain(`; 2 muestras; ${note}`);
+    const summary = host.querySelector(".chart-data-summary").textContent;
+    expect(summary).toContain(note);
+    expect(summary).not.toMatch(/-50|-60/);
+    expect(fake.charts[0].series.flatMap((series) => series.data).every((point) => point.time === 1 || point.time === 2)).toBe(true);
+    expect(JSON.stringify([isRun, oosRun])).toBe(before);
+    disposeCharts(document.querySelector("main"));
+    expect(fake.charts[0].removed).toBe(true);
+    const calls = fake.charts[0].optionCalls.length;
+    applyFakeTokens(document, "light");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.charts[0].optionCalls.length).toBe(calls);
+  }));
+
   function combinedWithMarker(host) {
     const oos = sampleRun("OOS", 3);
     renderCombinedChart(host, sampleRun("IS"), oos);
