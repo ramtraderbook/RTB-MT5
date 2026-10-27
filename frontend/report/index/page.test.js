@@ -2047,7 +2047,8 @@ describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
     expect(scroll.classList.contains("scroll")).toBe(true);
     expect(scroll.getAttribute("tabindex")).toBe("0");
     expect(scroll.getAttribute("role")).toBe("region");
-    expect(scroll.getAttribute("aria-label")).toBe(details.querySelector("summary").textContent);
+    expect(scroll.getAttribute("aria-label")).toBe(
+      details.querySelector("summary").textContent + " · cand-001 · monte-carlo-20260803-130000.html");
     const first = table.querySelector("tbody tr").children;
     expect(first[0].className).toBe("l");
     expect(first[1].className).toBe("num");
@@ -2065,6 +2066,23 @@ describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
       .map((node) => node.getAttribute("aria-label"));
     expect(names).toHaveLength(2);
     expect(new Set(names).size).toBe(2);
+  });
+
+  it("names the region by report identity when two candidates share a second", () => {
+    const stamp = "2026-01-01 12:00:00";
+    renderWithCopy([
+      mcReport({ slug: "a", name: "monte-carlo-20260101-120000.html", generated_at: stamp,
+        monte_carlo: monteCarlo() }),
+      mcReport({ slug: "b", name: "monte-carlo-20260101-120000.html", generated_at: stamp,
+        monte_carlo: monteCarlo() }),
+    ]);
+    const names = Array.from(document.querySelectorAll("details.mc-distribution > .scroll"))
+      .map((node) => node.getAttribute("aria-label"));
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    expect(names[0]).toContain(stamp);
+    expect(names[0]).toContain("a");
+    expect(names[1]).toContain("b");
   });
 
   it("draws the context, policy and cost records as labelled key/value tables", () => {

@@ -959,12 +959,13 @@
     });
     rows.push([F.label("mc_dist_row_worst"), function (m) { return mcCell(m.worst_observed, m.unit); }]);
     rows.push([F.label("mc_dist_row_coverage"), mcCoverage]);
-    // The region is named like its summary (unique per run) and reachable by keyboard,
+    // The region is named like its summary plus the report identity (candidate and file),
+    // so two runs generated in the same second still differ, and is reachable by keyboard,
     // so a table wider than the panel scrolls there and can be scrolled without a mouse.
     var scroll = F.html("div", "scroll", details);
     scroll.setAttribute("tabindex", "0");
     scroll.setAttribute("role", "region");
-    scroll.setAttribute("aria-label", heading);
+    scroll.setAttribute("aria-label", heading + " · " + [report.slug, report.name].filter(Boolean).join(" · "));
     var table = F.html("table", "data-table mc-distribution-table", scroll);
     var unavailable = F.label("mc_dist_unavailable");
     F.table(table, columns, rows.map(function (row) {
