@@ -345,7 +345,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   drawdownTitle.textContent = `Drawdown monetario · ${currencyLabel} · cero: línea fina continua · propio de cada ejecución`;
   // Plain text: the library spaces points by position, so the axis must say so.
   const axisNote = element("p", "chart-axis-note");
-  axisNote.textContent = `Eje horizontal: una posición por muestra registrada: ${axisPositions(runs)}; no es proporcional al tiempo calendario.`;
+  axisNote.textContent = `Eje horizontal: una posición por muestra registrada: ${axisPositions(runs)}; no es proporcional al tiempo calendario.${excludedNote ? ` ${excludedNote}.` : ""}`;
   titles.append(balanceTitle, drawdownTitle, axisNote);
   const reset = element("button", "chart-reset", { type: "button" });
   reset.textContent = "Restablecer zoom";

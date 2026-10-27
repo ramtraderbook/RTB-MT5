@@ -588,6 +588,22 @@ describe("inspection and accessibility", () => {
     expect(host.querySelector(".chart-data-summary").textContent).not.toContain("sin fecha legible");
   }));
 
+  it("shows the excluded-sample declaration in the visible axis note only when samples are excluded", () => withFake((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.splice(1, 0, { time_utc: "garbage", balance: 50, drawdown: -50 });
+    renderRunChart(host, run);
+    const axis = "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.";
+    expect(host.querySelector(".chart-axis-note").textContent).toBe(`${axis} 1 muestra persistida sin fecha legible excluida del dibujo y del resumen.`);
+    expect(host.querySelectorAll(".chart-axis-note")).toHaveLength(1);
+    run.balance.samples.push({ time_utc: "bad", balance: 40, drawdown: -60 });
+    renderRunChart(host, run);
+    expect(host.querySelector(".chart-axis-note").textContent).toContain("2 muestras persistidas sin fecha legible excluidas del dibujo y del resumen");
+    renderRunChart(host, sampleRun("IS"));
+    expect(host.querySelector(".chart-axis-note").textContent).toBe(axis);
+    expect(host.querySelector(".chart-axis-note").textContent).not.toContain("sin fecha legible");
+  }));
+
   it("keeps the plural declaration when two or more samples are excluded", () => withFake((document) => {
     const host = document.getElementById("host");
     const run = sampleRun("IS");
