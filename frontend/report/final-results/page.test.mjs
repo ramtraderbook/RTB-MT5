@@ -4239,6 +4239,41 @@ describe("shared table idiom on the captured historical report", () => {
     });
   });
 
+  it("gives every summary region of a detail with historical and native summaries its own accessible name", async () => {
+    await openHistorical((document) => {
+      const detail = document.querySelector("#detail");
+      const named = [...detail.querySelectorAll("[role='region'], section[aria-label], nav[aria-label], aside[aria-label], header[aria-label]")]
+        .filter((node) => !node.closest("[hidden]"));
+      const names = named.map((node) => node.getAttribute("aria-label"));
+      expect(named.every((node) => names[named.indexOf(node)])).toBe(true);
+      const duplicated = names.filter((name, index) => names.indexOf(name) !== index);
+      expect(duplicated).toEqual([]);
+      const groups = [...detail.querySelectorAll(".summary-table-group")];
+      expect(groups.some((group) => group.closest("#historical-oos-panel"))).toBe(true);
+      expect(groups.some((group) => !group.closest("#historical-oos-panel"))).toBe(true);
+      const nativeHost = [...detail.querySelectorAll("#runview .primary-summary h2")].find((heading) => !heading.closest("#historical-oos-panel")).textContent.replace(/^Resumen principal · /, "");
+      for (const group of groups) {
+        const host = group.closest("#historical-oos-panel") ? detail.querySelector("#historical-oos-panel h2").textContent : nativeHost;
+        expect(host).not.toBe("");
+        expect(group.getAttribute("aria-label")).toBe(`${host} · ${group.querySelector("h3").textContent}: métricas locales`);
+        expect(group.querySelector("h3").textContent).toBe(group.querySelector("caption").textContent);
+      }
+      for (const wrapper of detail.querySelectorAll(".summary-tables")) {
+        expect(wrapper.getAttribute("aria-label")).toMatch(/^Detalle resumido de métricas · .+/);
+      }
+      // The context lives in the accessible name only: the visible labels are unchanged.
+      for (const historical of [true, false]) {
+        const headings = [...detail.querySelectorAll("#runview .summary-table-group h3")].filter((heading) => Boolean(heading.closest("#historical-oos-panel")) === historical);
+        expect(headings.map((heading) => heading.textContent)).toEqual(["Rentabilidad", "Riesgo", "Operaciones y duración"]);
+      }
+      expect(detail.textContent).not.toContain("métricas locales");
+      expect(detail.textContent).not.toContain("Detalle resumido de métricas");
+    }, (payload) => {
+      const { snapshot } = snapshotPayload();
+      payload.final_oos.snapshot = { ...snapshot, identity: { ...snapshot.identity, role: "final_oos", stage: "out-of-sample" } };
+    });
+  });
+
   it("sorts the documented trades by their exact number, with the default order one click cycle away", async () => {
     await openHistorical((document, records) => {
       const details = [...document.querySelectorAll("#historical-oos-panel details.historical-records")].find((node) => node.querySelector("summary").textContent.startsWith("Operaciones documentadas"));
