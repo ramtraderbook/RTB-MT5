@@ -6,6 +6,19 @@ import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
+// Wording reuses the page's existing summary-container provenance labels.
+const SUMMARY_SOURCE_LABELS = {
+  snapshot: "detalle ampliado retenido", documented: "métricas históricas documentadas",
+  scalars: "resultados registrados de esta ejecución", archive: "archivo nativo verificado",
+  openings: "aperturas registradas de la ejecución",
+};
+
+export function runMetricsProvenance(run) {
+  // run.metrics holds the report's native scalars, not the admitted summary.
+  const source = ["historical_reported_is", "historical_reported_oos"].includes(run?.kind) ? "documented" : "archive";
+  return { source, label: SUMMARY_SOURCE_LABELS[source] };
+}
+
 // The vendored library is injected once; charts.mjs never imports it (see its header).
 configureCharts(lightweightCharts);
 
@@ -1216,13 +1229,6 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return { summary: scalar.summary, source: scalar.source === "receipt_hash_bound_native_archive" ? "archive" : "scalars" };
   };
   const admittedSummary = (run, phase) => admittedSummarySource(run, phase).summary;
-  // Wording reuses the page's own terms: "detalle ampliado" / "extensión retenida" (snapshot),
-  // "Métricas históricas" (documented), and the two scalar headings of `phaseSnapshotHtml`.
-  const SUMMARY_SOURCE_LABELS = {
-    snapshot: "detalle ampliado retenido", documented: "métricas históricas documentadas",
-    scalars: "resultados registrados de esta ejecución", archive: "archivo nativo verificado",
-    openings: "aperturas registradas de la ejecución",
-  };
   const summaryUnitLabel = (item) => {
     if (item.status !== "available") return "";
     if (item.unit === "account_currency") return item.currency ? escape(item.currency) : "divisa no documentada";
@@ -1272,17 +1278,17 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   };
   const openingDisplay = (item) => item.status === "available" ? number(item.value) : "No documentado";
 
-  function documentedOperationTile(run, phase, className = "summary-card tone-neutral documented-operations") {
+  function documentedOperationTile(run, _phase, className = "summary-card tone-neutral documented-operations") {
     // The report's count is distinct from lifecycle evidence. Never borrow another
     // population (significance, side breakdowns, or snapshot lifecycle counts).
     const value = run?.metrics?.total_trades;
     const available = Number.isInteger(value) && value >= 0;
     const summary = run?.documented_metrics?.summary;
     const deals = summary?.deal_count ?? summary?.values?.find((item) => item.field === "deal_count" && item.status === "available")?.value;
-    const { source } = admittedSummarySource(run, phase);
-    const qualifier = available ? "deals de cierre (bruto) · informe documentado"
+    const { source, label } = runMetricsProvenance(run);
+    const qualifier = available ? "operaciones según MT5 · informe documentado"
       : "No documentado: el informe no declara un conteo de operaciones.";
-    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${escape(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(SUMMARY_SOURCE_LABELS[source])}</small>` : ""}</dd></div>`;
+    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${escape(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
   }
 
   function phaseTradeCount(run, phase) {

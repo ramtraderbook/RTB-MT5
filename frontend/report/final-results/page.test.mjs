@@ -648,7 +648,7 @@ describe("evidenced position-opening headlines", () => {
   });
   describe("documented-operation tiles", () => {
     const label = "Operaciones documentadas";
-    const qualifier = "deals de cierre (bruto) · informe documentado";
+    const qualifier = "operaciones según MT5 · informe documentado";
     const reason = "No documentado: el informe no declara un conteo de operaciones.";
     const field = "[data-summary-field='documented_operation_count']";
     const open = (payload, check) => withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
@@ -682,6 +682,27 @@ describe("evidenced position-opening headlines", () => {
       payload.selected_is = payload.selected_model4_is;
       return payload;
     };
+    it.each(["historical", "recorded"])("labels the %s run metrics without changing its native-count table row", async (kind) => {
+      const payload = capturedApiDto();
+      const run = kind === "historical" ? payload.historical_reported_is : mockAuthenticatedArchiveRun();
+      if (kind === "historical") {
+        // UI-only native-row spelling; the captured metrics count is not changed.
+        const item = run.documented_metrics.summary.values.find((item) => item.field === "trade_count");
+        Object.assign(item, { field: "native_total_trades", basis: "native_report_summary", population: "not_applicable" });
+      }
+      payload.selected_is = payload.selected_model4_is = run;
+      payload.historical_reported_is = { available: false };
+      await open(payload, async (document) => {
+        const { runMetricsProvenance } = await import("./page.js");
+        document.querySelector("[data-view='is']").click();
+        const host = document.querySelector("#runview");
+        const row = host.querySelector("[data-summary-table-field='native_total_trades']");
+        expect(row.innerHTML).toBe(`<th scope="row">Operaciones según MT5</th><td class="num"><strong>${formatSpanishNumber(run.metrics.total_trades)}</strong><small>resultado documentado</small></td>`);
+        const expected = kind === "historical" ? "métricas históricas documentadas" : "archivo nativo verificado";
+        expect(runMetricsProvenance(run).label).toBe(expected);
+        expect(host.querySelector(`${field} .summary-source`).textContent).toBe(`Fuente: ${runMetricsProvenance(run).label}`);
+      });
+    });
     it.each(["is", "oos"])("keeps the captured historical %s count beside undocumented openings", async (view) => {
       const payload = capturedApiDto();
       await open(payload, (document) => {
@@ -724,7 +745,7 @@ describe("evidenced position-opening headlines", () => {
         const hosts = [...document.querySelectorAll(selector)];
         expect(hosts).toHaveLength(surface === "phase cards" ? 3 : surface === "combined view" ? 2 : 1);
         for (const host of hosts) {
-          checkTile(host, 12, "detalle ampliado retenido");
+          checkTile(host, 12, "archivo nativo verificado");
           const opening = host.querySelector("[data-summary-field='opened_operation_count'] dd > span, .phase-trades strong")
             || [...host.querySelectorAll(".comparison-metrics > div")].find((row) => row.querySelector("dt").textContent === "Aperturas con evidencia de ciclo")?.querySelector("dd");
           expect(opening.textContent).toBe("10");
@@ -741,9 +762,9 @@ describe("evidenced position-opening headlines", () => {
         for (const view of ["oos", "is", "combined"]) {
           document.querySelector(`[data-view='${view}']`).click();
           const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
-          for (const host of hosts) checkTile(host, null, "detalle ampliado retenido");
+          for (const host of hosts) checkTile(host, null, "archivo nativo verificado");
           for (const host of document.querySelectorAll(".phase-card")) {
-            checkTile(host, null, "detalle ampliado retenido");
+            checkTile(host, null, "archivo nativo verificado");
             expect(host.querySelector(".phase-trades strong").textContent).toBe("10");
           }
         }
@@ -759,7 +780,7 @@ describe("evidenced position-opening headlines", () => {
           document.querySelector(`[data-view='${view}']`).click();
           const hosts = document.querySelectorAll(view === "combined" ? ".comparison-card" : "#runview .result-view > .primary-summary");
           for (const host of [...hosts, ...document.querySelectorAll(".phase-card")]) {
-            checkTile(host, 0, "detalle ampliado retenido", hostile);
+            checkTile(host, 0, "archivo nativo verificado", hostile);
             expect(host.querySelector("script")).toBeNull();
           }
         }
@@ -1406,7 +1427,7 @@ describe("evidenced position-opening headlines", () => {
         expect(tile.querySelector("dt").textContent).toBe("Operaciones documentadas");
         const available = Number.isInteger(value) && value >= 0;
         expect(tile.querySelector("dd > span").textContent).toBe(available ? formatSpanishNumber(value) : "No documentado");
-        expect(tile.querySelector("dd small").textContent).toBe(available ? "deals de cierre (bruto) · informe documentado" : "No documentado: el informe no declara un conteo de operaciones.");
+        expect(tile.querySelector("dd small").textContent).toBe(available ? "operaciones según MT5 · informe documentado" : "No documentado: el informe no declara un conteo de operaciones.");
         expect(tile.previousElementSibling.querySelector("dt").textContent).toBe("Aperturas con evidencia de ciclo");
         expect(tile.previousElementSibling.querySelector("dd").textContent).toBe("7");
         expect(card.querySelector(".card-source").textContent).toBe("Fuente: Base operativa");
