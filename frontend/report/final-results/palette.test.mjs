@@ -270,3 +270,14 @@ describe("percentile ladder labels on phones", () => {
     expect(media[1]).not.toMatch(/#[0-9a-fA-F]{3,8}\b|style=/);
   });
 });
+
+describe("the primary summary level-four heading", () => {
+  it("takes the heading typography the level-one to level-three rule gives", () => {
+    const shared = css.match(/(?:^|\n)([^{}\n]*\bh3\b[^{}\n]*)\{([^}]*)\}/);
+    expect(shared, "the shared heading rule").not.toBeNull();
+    const scoped = css.match(/\.primary-summary \.snapshot-head h4\s*\{([^}]*)\}/);
+    const sharedCovers = /\bh4\b/.test(shared[1]) && /var\(--serif\)/.test(shared[2]) && /font-weight:\s*600/.test(shared[2]);
+    const scopedCovers = scoped !== null && /font-family:\s*var\(--serif\)/.test(scoped[1]) && /font-weight:\s*600/.test(scoped[1]);
+    expect(sharedCovers || scopedCovers).toBe(true);
+  });
+});
