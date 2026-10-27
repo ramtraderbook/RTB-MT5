@@ -427,6 +427,27 @@ S66. J12 (verbatim):
 S67. After J1-J12 (verbatim):
 > Después: verify completo V10 (S36, S37 ambos temas y 4 anchos, axe, CSP, file:// sin red, honestidad vs main, 1524 filas idénticas, copy intacta, screenshots .acceptance-screenshots/jd/), registrá todo en el ODD con la lista de commits y frená con el reporte. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/.
 
+S68. D1 (verbatim):
+> D1 (J3 singular): SÍ. Con una sola exclusión la frase es "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"; con dos o más queda la forma plural actual. Test con exactamente una muestra excluida pineando la forma singular, y el test plural existente intacto. Commit fix(report): singular wording for one excluded sample.
+
+S69. D2 (verbatim):
+> D2 (J4 h4): ACEPTADO tal como está. h4 bajo la tarjeta de fase es el "según corresponda" correcto porque su encabezado ya es h3. Sin cambios.
+
+S70. D3 (verbatim):
+> D3 (J11 aria-label del eje): SÍ, alinealo con la nota. En el aria-label del frame la frase pasa a "eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario". Actualizá el pin que la cubre. Commit fix(report): axis label names the opening sample too.
+
+S71. D4 (verbatim):
+> D4 (test extra de V10): SÍ, pero NO como archivo nuevo con nombre de ronda. Repartí esos casos en los archivos de test existentes del comportamiento que cubren: exclusiones y liberación en la vista combinada van a charts.test.mjs o page.test.mjs según dónde vive el caso; orden mixto en ambas direcciones con reset va a presentation.test.mjs. Nombres de test que describan el comportamiento, nada de "v10" ni "verifier". Commit test(report): pin combined-view disposal, exclusions and mixed sort reset.
+
+S72. D5 (verbatim):
+> D5 (npm ci de J10): CERRADO con mi verificación independiente de arriba. Sin cambios.
+
+S73. D6 (verbatim):
+> D6 (LNaN en el minigráfico SVG con fecha inválida): es preexistente en 1d2014d6, así que queda FUERA de esta ronda; no lo toques. Lo anoto como follow-up para el operador en Limitations si no está ya.
+
+S74. Order after D1-D6 (verbatim):
+> Orden: D1 y D3 tocan charts.mjs en funciones distintas, un commit cada uno; D4 un commit solo de tests. Test primero en D1 y D3. Después corré vitest completo de frontend (sin instalar nada), registrá L51 y la lista de commits nuevos en la sección de commits del ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/. Después de tu reporte corro la re-judgment acotada con mis dos jueces sobre el delta de correcciones completo.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Commit |
@@ -463,6 +484,9 @@ S67. After J1-J12 (verbatim):
 | J11 | S65, S36, L48 rules | gentle-ai-worker | done | e166d2fd |
 | J12 | S66, S36, L48 rules | gentle-ai-worker | done | e5ea0221 |
 | V10 | S67, S36, S37 | gentle-ai-verify | done: functional PASS (L50) | - |
+| L51-D1 | S68, S57 | gentle-ai-worker | in progress | - |
+| L51-D3 | S70, S65 | gentle-ai-worker | pending | - |
+| L51-D4 | S71, S55, S57, S61, S62 | gentle-ai-worker | pending | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
 Delivery strategy: `ask-on-risk`; push, PR shape and merge belong to the orchestrator (S1), so the oversized-delivery menu is not asked here; slice boundaries are recorded in the Log for the orchestrator. Push and merge belong to the orchestrator. Slice 1 stops after V1 for orchestrator review.
@@ -643,6 +667,25 @@ L49. Judgment Day corrections J1-J12 (three parallel tracks by file; one worker 
 
 L50. V10 (verify mvqi6unc-1f-hyvu, HEAD f02d0bce): functional PASS, no branch-code blocker. Gates: vitest 1650 passed / 7 skipped; lint only `snapshot-renderer.js:283`; build and ruff pass; seven reporting pytest modules 362 passed / 3 known failures (baseline 1d2014d6: 358 / the same 3); `npm ls playwright` 1.62.1 deduped. S55-S66 met: J1 immediate disposal with bounded live charts on repeated phase switches and a clean real error replacement; the L49 null-`hidden` TypeError did not reproduce on the real error flow (`page.js:1549`); J2 eight cells, five tiles, complete 1/2/4-column rows; J3 drawn counts and exact exclusion declaration, no fabricated dates; J4 h2/h3/h4 by context, outline and axe clean; J5 descriptive deltas, direction only in the metric title, caveat intact; J6 distinct names for three same-second candidate/file combinations; J7/J8 default-order ties, number/text/absent partition, both directions and reset; J9 labels about 11.6 px at 320 and 14.9 px at 390 in the real page; J10 exact 1.62.1 and a one-line lock delta (the verifier's no-install rule prevented an independent `npm ci`; the clean `npm ci` evidence is the J10 worker's, L49); J11 exact axis note; J12 comment matches behaviour. Browser (real CSP, API from worktree code on 8011, temp DB): 695 primary + 58 controlled checks, 72 axe scans `[]` in both themes x 320/390/768/1440, no overflow, no unexpected console/page errors (only deliberate 404 probes), no CSP violations; zoom/reset, keyboard readout, Solid crosshair, recolour, attribution and axis note pass; real comparison DTOs lack comparable retained metrics, so positive-delta and combined cases used controlled inputs. Index via `file://`: zero network requests, 1,524 scalar rows and default order identical to the baseline renderer, tiles 1524 / 1269 / 255 / 28 / 2026-10-25 22:52:56. Honesty counts identical to main [1,1,1,1,1,1,1,1,0,0,2,0]; 823 copy entries unchanged plus the two S45 keys; 112 `F.label` keys resolve; zero literal `style=`; no chart-JS hex; vendor sha256 1bb1ee79.... Advisory, pre-existing: malformed dates produce `LNaN` in SVG mini-chart paths, byte-identical at baseline (run and combined charts disclose exclusions). Verifier incident (harness, not branch): a wrong relative depth wrote 24 PNG outside its scratch child under `C:/Users/Administrator/AppData/Local/Temp/2/gpNeWKGI/ga9PzBVk/` (its manifest also listed three JSON files, not present at that path); the parent removed the 24 listed files and the empty directory, and the scratch (553 test-created reparse points deleted non-recursively first; worktree `node_modules` intact). API stopped (8011 refuses), temp DB unchanged (8d064860...), 2,623 main report files byte-identical, ports 8010/5183 untouched. 51 screenshots copied to `.acceptance-screenshots/jd/` (untracked). The verifier offers `v10-verifier.test.mjs` (S55/S57 combined exclusions and disposal, S61/S62 mixed sort both directions and reset; 2 passed), not added.
 
+L51. Orchestrator review of J1-J12 + V10 (verbatim):
+> Revisión del orquestador de J1-J12 + V10 (HEAD 199d82b2). Registrá este mensaje verbatim como L51 y las decisiones como specs nuevas (numeración siguiente a la última usada). Verifiqué por mi cuenta: 14 commits desde 853603ea, status limpio salvo .acceptance-screenshots/ y .jd/, cadenas de honestidad con los mismos conteos que main, cero style= en fuentes, sin atribución en commits, delta de package.json y lock de una línea cada uno, npm ls deduplicado a 1.62.1 y npm ci en modo dry run responde up to date. Decisiones sobre tus seis preguntas:
+>
+> D1 (J3 singular): SÍ. Con una sola exclusión la frase es "1 muestra persistida sin fecha legible excluida del dibujo y del resumen"; con dos o más queda la forma plural actual. Test con exactamente una muestra excluida pineando la forma singular, y el test plural existente intacto. Commit fix(report): singular wording for one excluded sample.
+>
+> D2 (J4 h4): ACEPTADO tal como está. h4 bajo la tarjeta de fase es el "según corresponda" correcto porque su encabezado ya es h3. Sin cambios.
+>
+> D3 (J11 aria-label del eje): SÍ, alinealo con la nota. En el aria-label del frame la frase pasa a "eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario". Actualizá el pin que la cubre. Commit fix(report): axis label names the opening sample too.
+>
+> D4 (test extra de V10): SÍ, pero NO como archivo nuevo con nombre de ronda. Repartí esos casos en los archivos de test existentes del comportamiento que cubren: exclusiones y liberación en la vista combinada van a charts.test.mjs o page.test.mjs según dónde vive el caso; orden mixto en ambas direcciones con reset va a presentation.test.mjs. Nombres de test que describan el comportamiento, nada de "v10" ni "verifier". Commit test(report): pin combined-view disposal, exclusions and mixed sort reset.
+>
+> D5 (npm ci de J10): CERRADO con mi verificación independiente de arriba. Sin cambios.
+>
+> D6 (LNaN en el minigráfico SVG con fecha inválida): es preexistente en 1d2014d6, así que queda FUERA de esta ronda; no lo toques. Lo anoto como follow-up para el operador en Limitations si no está ya.
+>
+> Orden: D1 y D3 tocan charts.mjs en funciones distintas, un commit cada uno; D4 un commit solo de tests. Test primero en D1 y D3. Después corré vitest completo de frontend (sin instalar nada), registrá L51 y la lista de commits nuevos en la sección de commits del ODD y frená con el reporte corto. Sin merge, sin tocar main, sin reiniciar servidores, sin commitear PNG ni .jd/. Después de tu reporte corro la re-judgment acotada con mis dos jueces sobre el delta de correcciones completo.
+
+L52. Outcome of L51: decisions recorded as S68-S73 and the order as S74. D2 (S69) and D5 (S72) need no change; D6 (S73) stays out of this round. D1, D3 and D4 run sequentially in one worker (D1 and D3 share charts.mjs), one commit each, test first for D1 and D3.
+
 ## Judgment Day
 
 Read-only run of L47 over `1d2014d6..853603ea` (frozen diff sha256 `ba4bb963909ddbcdf2cd3692283c7508198e351e1cc154fde5f87b496fa98f5f`), Pi judges `jd-judge-a` and `jd-judge-b`; full report `.jd/pi-judgment-report.md` (untracked). Frozen ledger (sha256 `f042551d43a77e9799f9cf833ed59760ee123b42200cdcf0ed0495c52d037472`), verbatim:
@@ -765,3 +808,4 @@ This list's own recording commit follows them.
 - Test runs without the proof-core environment variable create an untracked `.rtb-oos-visual-check/` gate-capture directory; it was removed before every commit and is not part of the branch.
 - Offered verifier regressions not adopted: V9 copy-integrity test (L44).
 - The orchestrator must restart the operator's `rtb.api` (8010) for it to serve the new report assets; integration needs operator authorization.
+- Follow-up for the operator (S73, pre-existing at 1d2014d6): a malformed sample date produces `LNaN` in the SVG mini-chart path of the catalogue cards; the run and combined charts already disclose excluded samples.
