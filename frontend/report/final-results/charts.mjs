@@ -172,9 +172,13 @@ function render(container, run, { phase = "is", currencyLabel = "divisa no docum
   const baselineLabel = baselineLabelFor([run]);
   if (!segment.samples.length) { unavailable(container, run?.balance?.unavailable_reason); return null; }
   const allSamples = segment.samples;
-  segment.samples = allSamples.filter((sample) => Number.isFinite(timeValue(sample)));
+  const datedSamples = allSamples.filter((sample) => Number.isFinite(timeValue(sample)));
+  segment.samples = datedSamples.filter((sample) => Number.isFinite(sample.balance));
   if (!segment.samples.length) { unavailable(container); return null; }
-  const excludedNote = excludedSamplesNote(allSamples.length - segment.samples.length);
+  const excludedBalances = datedSamples.length - segment.samples.length;
+  const balanceNote = excludedBalances === 1 ? "1 muestra persistida sin balance legible excluida del dibujo"
+    : excludedBalances ? `${excludedBalances} muestras persistidas sin balance legible excluidas del dibujo` : "";
+  const excludedNote = [excludedSamplesNote(allSamples.length - datedSamples.length), balanceNote].filter(Boolean).join("; ");
   container.innerHTML = ""; container.classList.remove("chart-stack");
   const width = container.clientWidth || DEFAULT_WIDTH;
   const height = MINI_HEIGHT;

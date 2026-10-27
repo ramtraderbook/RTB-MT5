@@ -750,6 +750,61 @@ describe("module contract", () => {
   });
 });
 
+describe("mini chart unreadable balances", () => {
+  const invalidBalances = [null, "92", Number.NaN, undefined];
+  it.each(invalidBalances.flatMap((balance) => [0, 1, 2].map((index) => [balance, index])))("excludes balance %s at position %i from drawing and inspection", (balance, index) => withDom((document, window) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.splice(index, 0, { time_utc: "2024-01-01T12:00:00Z", balance, drawdown: -999 });
+    const before = structuredClone(run);
+    renderMiniChart(host, run);
+    const chart = host.querySelector("svg.mini-chart");
+    const assertFiniteAttributes = () => {
+      for (const node of [chart, ...chart.querySelectorAll("*")]) {
+        for (const attribute of node.attributes) expect(attribute.value, `${node.tagName}.${attribute.name}`).not.toMatch(/NaN|Infinity/);
+      }
+    };
+    assertFiniteAttributes();
+    expect(chart.querySelector(".balance-path").getAttribute("d")).toBe("M12.00 19.00 L682.00 80.00");
+    expect(chart.querySelector(".capital-baseline").getAttribute("x1")).toBe("12");
+    expect(chart.querySelector(".capital-baseline").getAttribute("x2")).toBe("682");
+    const declaration = "1 muestra persistida sin balance legible excluida del dibujo";
+    expect(chart.getAttribute("aria-label")).toContain(`; ${declaration}`);
+    expect(host.querySelector(".chart-axis-note").textContent).toBe(`${declaration}.`);
+    const output = host.querySelector("output");
+    for (const [name, time, value] of [
+      ["Home", "2024-01-01T00:00:00Z", "100"],
+      ["ArrowRight", "2024-01-02T00:00:00Z", "92"],
+      ["End", "2024-01-02T00:00:00Z", "92"],
+      ["ArrowLeft", "2024-01-01T00:00:00Z", "100"],
+    ]) {
+      key(window, chart, name);
+      expect(output.dataset.sampleTime).toBe(time);
+      expect(output.textContent).toContain(`Balance realizado: ${value} `);
+      assertFiniteAttributes();
+    }
+    expect(run).toEqual(before);
+  }));
+
+  it("declares plural unreadable balances separately from unreadable dates", () => withDom((document) => {
+    const host = document.getElementById("host");
+    const run = sampleRun("IS");
+    run.balance.samples.push(
+      { time_utc: "2024-01-03T00:00:00Z", balance: null },
+      { time_utc: "2024-01-04T00:00:00Z", balance: "bad" },
+      { time_utc: "garbage", balance: 50 },
+    );
+    renderMiniChart(host, run);
+    const dateNote = "1 muestra persistida sin fecha legible excluida del dibujo y del resumen";
+    const balanceNote = "2 muestras persistidas sin balance legible excluidas del dibujo";
+    expect(host.querySelector(".chart-axis-note").textContent).toBe(`${dateNote}; ${balanceNote}.`);
+    expect(host.querySelector("svg").getAttribute("aria-label")).toContain(`; ${dateNote}; ${balanceNote}`);
+    renderMiniChart(host, sampleRun("IS"));
+    expect(host.querySelector(".chart-axis-note")).toBeNull();
+    expect(host.querySelector("svg").getAttribute("aria-label")).not.toContain("sin balance legible");
+  }));
+});
+
 describe("mini chart unreadable dates", () => {
   it.each([0, 1, 2])("excludes a garbage sample at position %i from drawing and inspection", (index) => withDom((document, window) => {
     const host = document.getElementById("host");
