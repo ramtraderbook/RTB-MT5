@@ -4,7 +4,7 @@ import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
-import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
+import { comparisonGroups, comparisonSummary, deltaReading, METRIC_DIRECTION, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
 // The vendored library is injected once; charts.mjs never imports it (see its header).
 configureCharts(lightweightCharts);
@@ -634,7 +634,8 @@ function comparisonSideCell(metric, side) {
 }
 
 const DELTA_DIRECTION_WORDS = Object.freeze({ positive: "OOS mayor que IS", negative: "OOS menor que IS", zero: "Sin diferencia" });
-const DELTA_JUDGMENT_WORDS = Object.freeze({ better: " · mejor para este indicador", worse: " · peor para este indicador" });
+// The declared direction is metric-definition text only; it is never attached to a row's delta.
+const DIRECTION_DEFINITIONS = Object.freeze({ higher_is_better: "para este indicador un valor más alto se lee como favorable" });
 
 export function comparisonDeltaCell(row) {
   if (row.status === "comparable" && typeof row.delta === "number" && Number.isFinite(row.delta)) {
@@ -642,13 +643,12 @@ export function comparisonDeltaCell(row) {
     // own unit label says so. Money and count deltas are never rendered here: every
     // cumulative metric refuses its difference with `observation_basis_not_proven`.
     const suffix = row.deltaUnit === "percentage_points" ? " pp" : "";
-    // Direction is stated in words and sign. A better/worse reading (and its tint) exists only
-    // where the metric's direction is declared in comparability.mjs; otherwise the signed
-    // difference stands alone. The delta itself is the policy's number, only formatted here.
+    // Direction is stated in words and sign only: no better/worse word and no tint, because the
+    // comparison carries no threshold, improvement, advantage or verdict. The delta itself is
+    // the policy's number, only formatted here.
     const reading = deltaReading(row.identifier, row.delta);
-    const tint = reading.judgment === "better" ? " sign-positive" : reading.judgment === "worse" ? " sign-negative" : "";
     const sign = reading.sign === "positive" ? "+" : "";
-    return `<td class="comparison-delta num${tint}" data-comparison-status="comparable" data-comparison-delta-unit="${escapeText(row.deltaUnit || "none")}"><span class="comparison-value">${sign}${formatSpanishNumber(row.delta)}${suffix}</span><small class="comparison-direction">${DELTA_DIRECTION_WORDS[reading.sign]}${DELTA_JUDGMENT_WORDS[reading.judgment] || ""}</small><small class="snapshot-unit">${escapeText(deltaUnitLabel(row.deltaUnit))}</small><small class="snapshot-id">OOS final − IS seleccionado</small></td>`;
+    return `<td class="comparison-delta num" data-comparison-status="comparable" data-comparison-delta-unit="${escapeText(row.deltaUnit || "none")}"><span class="comparison-value">${sign}${formatSpanishNumber(row.delta)}${suffix}</span><small class="comparison-direction">${DELTA_DIRECTION_WORDS[reading.sign]}</small><small class="snapshot-unit">${escapeText(deltaUnitLabel(row.deltaUnit))}</small><small class="snapshot-id">OOS final − IS seleccionado</small></td>`;
   }
   return `<td class="comparison-delta num cell-null" data-comparison-status="not_comparable"><span class="comparison-value">—</span>${comparisonReasonHtml(row.reason)}<small class="snapshot-id">OOS final − IS seleccionado</small></td>`;
 }
@@ -668,7 +668,7 @@ function comparisonGroupRow(label, key) {
 }
 
 function comparisonGroupsHtml(groups) {
-  return groups.map((group) => `${comparisonGroupRow(group.label, group.key)}${group.metrics.map((row) => `<tr data-comparison-metric="${escapeText(row.identifier)}" data-comparison-group="${escapeText(group.key)}" data-comparison-status="${escapeText(row.status)}" data-comparison-kind="${escapeText(row.kind || "unregistered")}"><th scope="row">${escapeText(row.meaning)}<small class="snapshot-id">${escapeText(row.identifier)}</small></th>${comparisonSideCell(row.left, "left")}${comparisonSideCell(row.right, "right")}${comparisonDeltaCell(row)}</tr>`).join("")}`).join("");
+  return groups.map((group) => `${comparisonGroupRow(group.label, group.key)}${group.metrics.map((row) => `<tr data-comparison-metric="${escapeText(row.identifier)}" data-comparison-group="${escapeText(group.key)}" data-comparison-status="${escapeText(row.status)}" data-comparison-kind="${escapeText(row.kind || "unregistered")}"><th scope="row"${DIRECTION_DEFINITIONS[METRIC_DIRECTION[row.identifier]] ? ` title="${escapeText(DIRECTION_DEFINITIONS[METRIC_DIRECTION[row.identifier]])}"` : ""}>${escapeText(row.meaning)}<small class="snapshot-id">${escapeText(row.identifier)}</small></th>${comparisonSideCell(row.left, "left")}${comparisonSideCell(row.right, "right")}${comparisonDeltaCell(row)}</tr>`).join("")}`).join("");
 }
 
 function comparisonSummaryHtml(rows) {

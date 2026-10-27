@@ -4193,12 +4193,16 @@ describe("shared table idiom on the comparison, summary and historical tables", 
     const delta = (identifier) => host.querySelector(`tr[data-comparison-metric='${identifier}'] td.comparison-delta`);
     const factor = delta("profit_factor");
     expect(factor.querySelector(".comparison-value").textContent).toBe("+" + formatSpanishNumber(0.5));
-    expect(factor.querySelector(".comparison-direction").textContent).toBe("OOS mayor que IS · mejor para este indicador");
-    expect(factor.classList.contains("sign-positive")).toBe(true);
+    expect(factor.querySelector(".comparison-direction").textContent).toBe("OOS mayor que IS");
+    expect(factor.className).not.toMatch(/sign-/);
+    expect(factor.textContent).not.toMatch(/mejor para|peor para/);
+    // The declared direction lives only on the metric definition, never on the row delta.
+    expect(host.querySelector("tr[data-comparison-metric='profit_factor'] th[scope='row']").getAttribute("title")).toBe("para este indicador un valor más alto se lee como favorable");
     const gross = delta("win_rate_percent");
     expect(gross.querySelector(".comparison-value").textContent).toBe(formatSpanishNumber(-61.5) + " pp");
-    expect(gross.querySelector(".comparison-direction").textContent).toBe("OOS menor que IS · peor para este indicador");
-    expect(gross.classList.contains("sign-negative")).toBe(true);
+    expect(gross.querySelector(".comparison-direction").textContent).toBe("OOS menor que IS");
+    expect(gross.className).not.toMatch(/sign-/);
+    expect(gross.textContent).not.toMatch(/mejor para|peor para/);
     // The existing difference label and unit stay.
     expect(gross.textContent).toContain("OOS final − IS seleccionado");
     expect(gross.textContent).toContain("Puntos porcentuales");
