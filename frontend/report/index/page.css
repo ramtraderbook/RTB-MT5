@@ -64,9 +64,11 @@
   outline-offset: 2px;
 }
 
-/* The column key is a collapsible panel, open when first drawn so the heads'
- * `aria-describedby` resolves (a closed `<details>` hides its content from the
- * accessibility tree). Collapsing it keeps the definitions in the document. */
+/* The column key is a collapsible panel. It is drawn open from 768px up, so the
+ * heads' `aria-describedby` resolves (a closed `<details>` hides its content from
+ * the accessibility tree), and closed below that width. When closed, the `title`
+ * on each head and sort button carries the definition as a fallback. Only the
+ * first render decides; a reader's toggle survives later renders. */
 #metric-definitions {
   margin: var(--s1) 0 var(--s2);
   color: var(--ink-2);
