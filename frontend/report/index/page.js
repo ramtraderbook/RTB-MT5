@@ -184,7 +184,7 @@
       [F.label("index_block_exploratory"), String(reports.length - pipeline)],
       [F.label("index_kpi_candidates"), String(candidates)],
       [F.label("index_col_generated"), newest || F.DASH]
-    ]);
+    ], 8);
   }
 
   /* The live list, when there is a server to ask. `D.api_path` is the

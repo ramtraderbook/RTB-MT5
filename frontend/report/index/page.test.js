@@ -1227,7 +1227,7 @@ const BASE_CSS = readFileSync(join(REPORT, "shared", "base.css"), "utf-8");
 const PAGE_CSS = readFileSync(join(REPORT, "index", "page.css"), "utf-8");
 
 function tiles() {
-  return Array.from(document.querySelectorAll("#index-kpis .kpi")).map((tile) => [
+  return Array.from(document.querySelectorAll('#index-kpis .kpi:not([aria-hidden="true"])')).map((tile) => [
     tile.querySelector(".k").textContent,
     tile.querySelector(".v").textContent,
   ]);
@@ -1299,6 +1299,18 @@ describe("the masthead tiles are counts of the rows the page holds (I1)", () => 
       report({ kind: undefined, stage: "sig-long-only", name: "x.html" }),
     ]);
     expect(tiles().slice(1, 3)).toEqual([["Del pipeline", "1"], ["Exploración", "1"]]);
+  });
+
+  it("pads the five tiles to complete rows at 1, 2 and 4 columns", () => {
+    renderPage(tileRows());
+    const cells = Array.from(document.querySelectorAll("#index-kpis .kpi"));
+    const padding = cells.filter((cell) => cell.getAttribute("aria-hidden") === "true");
+    expect(tiles()).toHaveLength(5);
+    expect(cells.length % 4).toBe(0);
+    expect(cells.length % 2).toBe(0);
+    expect(padding).toHaveLength(cells.length - 5);
+    padding.forEach((cell) => expect(cell.textContent).toBe(""));
+    expect(cells.slice(0, 5).every((cell) => cell.getAttribute("aria-hidden") === null)).toBe(true);
   });
 
   it("shows a dash for the latest time when no row is stamped", () => {
