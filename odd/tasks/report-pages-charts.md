@@ -568,11 +568,11 @@ S96. After O1-O5 (verbatim):
 | OPS-T3 | S84, S87, S36 | gentle-ai-worker | done | 04580ce6 |
 | OPS-T4 | S84, S88 | gentle-ai-worker (with T1-T3) | done | c861d8b0, 0b3763c1, 04580ce6 |
 | OPS-T5 | S89, S36, S37 | gentle-ai-verify | done: functional PASS, harness confinement incident (L63) | - |
-| OPS-O1 | S91, S84, S36, L64 rules | gentle-ai-worker | pending | - |
-| OPS-O2 | S92, S84, S36, L64 rules | gentle-ai-worker | pending | - |
-| OPS-O3 | S93, S84, S36, L64 rules | gentle-ai-worker | pending | - |
-| OPS-O4 | S94, S84, S36, L64 rules | gentle-ai-worker | pending | - |
-| OPS-O5 | S95, S84, S36, L64 rules | gentle-ai-worker | pending | - |
+| OPS-O1 | S91, S84, S36, L64 rules | gentle-ai-worker | done | 05664e31 |
+| OPS-O2 | S92, S84, S36, L64 rules | gentle-ai-worker | done | 71318af4 |
+| OPS-O3 | S93, S84, S36, L64 rules | gentle-ai-worker | done | 0a8ad6c6 |
+| OPS-O4 | S94, S84, S36, L64 rules | gentle-ai-worker | done | 384b674f |
+| OPS-O5 | S95, S84, S36, L64 rules | gentle-ai-worker | done | 8f57dd82 |
 | OPS-V2 | S96, S36, S37 | gentle-ai-verify | in progress | - |
 | V-close | S36, S37, S38 | gentle-ai-verify | done: V8 (L40) full, V9 (L44) bounded after F6 | - |
 
