@@ -6408,6 +6408,108 @@ BEGIN SELECT RAISE(ABORT,'post-mint claim link is immutable'); END;
 """
 
 
+_MIGRATION_096_COST_CONVERSION_EVIDENCE = """
+-- T2 / FX2: append-only historical FX evidence for the Monte Carlo cost stress.
+-- One digest-identified batch holds only the quotes selected for the closes of
+-- one evaluated input (rtb.robustness.conversion); a binding attaches it to the
+-- exact candidate and the backtest whose deals were resampled. Closes become known
+-- only after each run, so nothing is frozen per campaign and no raw tick window is
+-- kept. CREATE-only on new names: no existing row is migrated or backfilled, and a
+-- same-currency campaign never writes or reads these tables.
+--
+-- The digest proves integrity only; `authority_signature` (the program evidence
+-- authority) proves this program recorded the row. Neither proves genuine broker
+-- data: only the capture that read the terminal may sign a batch.
+CREATE TABLE cost_conversion_evidence (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    evidence_sha256 TEXT NOT NULL UNIQUE CHECK (
+        length(evidence_sha256) = 64 AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'),
+    profile_id INTEGER NOT NULL REFERENCES tester_execution_profiles (id),
+    profile_sha256 TEXT NOT NULL CHECK (
+        length(profile_sha256) = 64 AND profile_sha256 NOT GLOB '*[^0-9a-f]*'),
+    account_currency TEXT NOT NULL CHECK (length(trim(account_currency)) > 0),
+    profit_currency TEXT NOT NULL CHECK (length(trim(profit_currency)) > 0),
+    profile_symbol TEXT NOT NULL CHECK (length(trim(profile_symbol)) > 0),
+    window_from_utc TEXT NOT NULL CHECK (window_from_utc GLOB '????-??-??T??:??:??*Z'),
+    window_to_utc TEXT NOT NULL CHECK (window_to_utc GLOB '????-??-??T??:??:??*Z'),
+    document_json TEXT NOT NULL CHECK (
+        json_valid(document_json) AND json_type(document_json) IS 'object'),
+    provenance_json TEXT NOT NULL CHECK (
+        json_valid(provenance_json) AND json_type(provenance_json) IS 'object'),
+    authority_signature TEXT NOT NULL CHECK (
+        length(authority_signature) = 64 AND authority_signature NOT GLOB '*[^0-9a-f]*'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (evidence_sha256 = rtb_sha256(document_json)),
+    CHECK (profit_currency <> account_currency),
+    CHECK (json_extract(document_json, '$.profile_sha256') IS profile_sha256),
+    CHECK (json_extract(document_json, '$.account_currency') IS account_currency),
+    CHECK (json_extract(document_json, '$.profit_currency') IS profit_currency),
+    CHECK (json_extract(document_json, '$.profile_symbol') IS profile_symbol),
+    CHECK (json_extract(document_json, '$.window_from_utc') IS window_from_utc),
+    CHECK (json_extract(document_json, '$.window_to_utc') IS window_to_utc)
+) STRICT;
+
+CREATE TRIGGER cost_conversion_evidence_no_update
+BEFORE UPDATE ON cost_conversion_evidence
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence is write-once'); END;
+CREATE TRIGGER cost_conversion_evidence_no_delete
+BEFORE DELETE ON cost_conversion_evidence
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence is append-only'); END;
+CREATE TRIGGER cost_conversion_evidence_no_reinsert
+BEFORE INSERT ON cost_conversion_evidence
+WHEN EXISTS (
+    SELECT 1 FROM cost_conversion_evidence
+    WHERE (NEW.id > 0 AND id = NEW.id) OR evidence_sha256 = NEW.evidence_sha256)
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence identity is write-once'); END;
+
+CREATE TABLE cost_conversion_evidence_bindings (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    candidate_id INTEGER NOT NULL REFERENCES candidates (id),
+    backtest_id INTEGER NOT NULL REFERENCES backtests (id),
+    evidence_id INTEGER NOT NULL REFERENCES cost_conversion_evidence (id),
+    closes_json TEXT NOT NULL CHECK (
+        json_valid(closes_json) AND json_type(closes_json) IS 'array'
+        AND json_array_length(closes_json) > 0),
+    closes_sha256 TEXT NOT NULL CHECK (closes_sha256 = rtb_sha256(closes_json)),
+    authority_signature TEXT NOT NULL CHECK (
+        length(authority_signature) = 64 AND authority_signature NOT GLOB '*[^0-9a-f]*'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    UNIQUE (candidate_id, backtest_id)
+) STRICT;
+
+-- Native ownership and the campaign/profile relation are enforced here too, so a
+-- raw INSERT cannot attach evidence to an input the candidate never evaluated or
+-- to a profile its campaign is not bound to.
+CREATE TRIGGER cost_conversion_evidence_bindings_native_owner
+BEFORE INSERT ON cost_conversion_evidence_bindings
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidate_backtests
+    WHERE candidate_id = NEW.candidate_id AND backtest_id = NEW.backtest_id)
+BEGIN SELECT RAISE(ABORT,'the candidate does not own this backtest'); END;
+CREATE TRIGGER cost_conversion_evidence_bindings_campaign_profile
+BEFORE INSERT ON cost_conversion_evidence_bindings
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates AS c
+    JOIN campaign_execution_profiles AS b ON b.campaign_id = c.campaign_id
+    JOIN cost_conversion_evidence AS e ON e.profile_id = b.profile_id
+    WHERE c.id = NEW.candidate_id AND e.id = NEW.evidence_id)
+BEGIN SELECT RAISE(ABORT,'the evidence profile is not the candidate campaign profile'); END;
+CREATE TRIGGER cost_conversion_evidence_bindings_no_update
+BEFORE UPDATE ON cost_conversion_evidence_bindings
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence bindings are write-once'); END;
+CREATE TRIGGER cost_conversion_evidence_bindings_no_delete
+BEFORE DELETE ON cost_conversion_evidence_bindings
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence bindings are append-only'); END;
+CREATE TRIGGER cost_conversion_evidence_bindings_no_reinsert
+BEFORE INSERT ON cost_conversion_evidence_bindings
+WHEN EXISTS (
+    SELECT 1 FROM cost_conversion_evidence_bindings
+    WHERE (NEW.id > 0 AND id = NEW.id)
+       OR (candidate_id = NEW.candidate_id AND backtest_id = NEW.backtest_id))
+BEGIN SELECT RAISE(ABORT,'cost conversion evidence binding identity is write-once'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6504,6 +6606,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (93, _MIGRATION_093_MISSION_OAT_SUBJECT_STORAGE),
                     (94, _MIGRATION_094_POST_MINT_VALIDATION),
                     (95, _MIGRATION_095_POST_MINT_VALIDATION_CLAIM_LINKS),
+                    (96, _MIGRATION_096_COST_CONVERSION_EVIDENCE),
 )
 
 

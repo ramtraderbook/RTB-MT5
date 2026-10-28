@@ -1470,8 +1470,31 @@ unchanged.
     spread is converted: net P&L and the declared account-currency swap are not. A
     converted result retains model `additional_adverse_cost_v2` with the evidence digest,
     policy, route and per-trade selected quotes; the operator declaration stays version
-    1 and same-currency bytes are unchanged. Capture, storage, admission and reporting of
-    this evidence are later units, so production still refuses unequal currencies.
+    1 and same-currency bytes are unchanged. Storage of this evidence is FX2 below;
+    admission, capture and reporting remain later units, so production still refuses
+    unequal currencies.
+  - Stored conversion evidence (T2 subunit FX2, migration 096): closes exist only after
+    each evaluated run, so evidence is one immutable batch per evaluated Monte Carlo
+    input, never a campaign-wide quote set frozen in advance nor a raw tick window.
+    `cost_conversion_evidence` keeps the FX1 document (its sha256 checked by SQL),
+    the bound profile and currencies, provenance and a program evidence-authority
+    signature; `cost_conversion_evidence_bindings` attaches one batch to the candidate
+    and the backtest whose deals Monte Carlo resamples. `rtb.storage.cost_conversion`
+    records both together: it derives the closes from those native deals and the
+    profile's broker clock, requires native ownership (`candidate_backtests`) and the
+    campaign's bound profile, and accepts only a compact batch, one that answers every
+    close and holds no quote that no close selects. Both rows are write-once and signed
+    over durable identities, never local row numbers: the evidence attestation covers
+    the evidence digest, profile sha256 and provenance; the input binding covers the
+    profile sha256, public campaign and candidate ids, backtest run hash, closes digest
+    and evidence digest, so a binding copied into another database does not
+    authenticate a different input there. Re-recording returns the original, and a
+    bound input is never rebound. Loading repeats every check. The digest proves
+    integrity and the signatures that this program recorded the rows; neither proves
+    genuine broker data, which only the later capture may sign. The two inserts are one
+    savepoint unit: on the autocommit connection with no outer transaction it commits
+    on success, while inside `db.transaction(conn)` or an explicit `BEGIN` the caller's
+    rollback undoes both rows. Admission, driver use and capture remain later units.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and
