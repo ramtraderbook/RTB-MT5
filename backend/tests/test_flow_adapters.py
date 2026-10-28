@@ -110,6 +110,67 @@ def test_failed_smoke_captures_only_new_agent_payloads(tmp_path, monkeypatch, en
     assert '"geometry": 0.0' in text
 
 
+_SPARSE_ALLOCATION_CEILING = 1024 * 1024
+"""Physical bytes a 1 GiB sparse journal may occupy: only its head and tail
+are written, so anything near the logical size means the hole was allocated."""
+
+
+def _allocated_bytes(path: Path) -> int:
+    """Bytes the filesystem actually allocated for `path` (not its logical size)."""
+    if os.name != "nt":
+        return path.stat().st_blocks * 512
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_size = kernel32.GetCompressedFileSizeW
+    get_size.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    get_size.restype = wintypes.DWORD
+    high = wintypes.DWORD(0)
+    low = get_size(str(path), ctypes.byref(high))
+    if low == 0xFFFFFFFF and ctypes.get_last_error() != 0:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return (high.value << 32) + low
+
+
+def _mark_sparse(stream) -> None:
+    """Make an open, still-empty file sparse so a seek past its end is a hole.
+
+    Windows needs FSCTL_SET_SPARSE BEFORE the file is extended, or NTFS
+    allocates every skipped byte. A volume without sparse support is an
+    explicit skip, never a silent 1 GiB allocation; a failed request on a
+    supporting volume raises. Elsewhere the seek already leaves a hole and
+    the caller's allocation assertion is the check.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    flags = wintypes.DWORD(0)
+    volume = os.path.splitdrive(os.path.abspath(stream.name))[0] + "\\"
+    if not kernel32.GetVolumeInformationW(
+        volume, None, 0, None, None, ctypes.byref(flags), None, 0
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not flags.value & 0x00000040:  # FILE_SUPPORTS_SPARSE_FILES
+        pytest.skip(f"volume {volume} does not support sparse files")
+    device_io_control = kernel32.DeviceIoControl
+    device_io_control.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+    ]
+    device_io_control.restype = wintypes.BOOL
+    returned = wintypes.DWORD(0)
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+    if not device_io_control(
+        handle, 0x000900C4, None, 0, None, 0, ctypes.byref(returned), None  # FSCTL_SET_SPARSE
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 @pytest.mark.parametrize("semantic", [False, True])
 def test_smoke_sparse_history_uses_bounded_anchors(tmp_path, monkeypatch, semantic):
     approved = _research_terminal_under(tmp_path)
@@ -117,9 +178,12 @@ def test_smoke_sparse_history_uses_bounded_anchors(tmp_path, monkeypatch, semant
     path = root / "Tester/Agent-127.0.0.1-3000/logs" / f"{datetime.now(UTC):%Y%m%d}.log"
     path.parent.mkdir(parents=True)
     with path.open("wb") as stream:
+        _mark_sparse(stream)
         stream.write(b"\xff\xfe" + "old\n".encode("utf-16-le"))
         stream.seek(1024**3 - 8)
         stream.write("old\n".encode("utf-16-le"))
+    assert path.stat().st_size == 1024**3
+    assert _allocated_bytes(path) <= _SPARSE_ALLOCATION_CEILING
     original_open = Path.open
     reads = []
 

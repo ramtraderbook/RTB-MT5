@@ -72,3 +72,6 @@ markers = [
     "real_terminal: requires a real, installed research MT5 terminal + MetaEditor for a genuine end-to-end run (skipped by default)",
 ]
 addopts = "-m 'not mt5live and not real_terminal'"
+# Keep tmp_path only for failing tests; see backend/tests/test_test_storage_hygiene.py
+# for what this does NOT remove (factory dirs, a custom --basetemp).
+tmp_path_retention_policy = "failed"

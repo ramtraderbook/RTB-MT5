@@ -951,6 +951,19 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
+**Test temporaries stay in the system TEMP, and only failures keep them.**
+`pyproject.toml` sets `tmp_path_retention_policy = "failed"`: a passing
+test's `tmp_path` is removed when it finishes, and the session basetemp is
+removed when every test passed. That does NOT remove `tmp_path_factory.mktemp`
+directories before session end, files written outside `tmp_path`, or a
+custom `--basetemp` (never removed at session end), so it is test hygiene,
+not production cleanup. Never pass a permanent `--basetemp` under the
+repository, `backend/var` or an evidence directory: a basetemp left under
+`backend/var/diagnostics/` escaped retention entirely. A test that needs a
+huge LOGICAL file must make it sparse before extending it (see
+`test_smoke_sparse_history_uses_bounded_anchors`), and assert the allocated
+bytes, because NTFS otherwise allocates every skipped byte.
+
 Local gates are the sole ordinary authority. GitHub is source-code backup only;
 hosted Actions is intentionally disabled and must not be treated as delivery
 evidence.
