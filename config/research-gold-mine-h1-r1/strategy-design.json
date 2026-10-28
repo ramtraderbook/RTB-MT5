@@ -1,0 +1,171 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261021-xauusd-h1-gold-mine-001",
+  "market": {
+    "symbol": "XAUUSD",
+    "timeframe": "H1"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "Gold Mine revision 1 (library name Gold Mine), explicitly approved before authoring. Reusable mean-reversion EA: the traded symbol is the runtime chart symbol and the evaluation timeframe is the chart/tester timeframe (PERIOD_CURRENT semantics); no asset, timeframe, price-scale or date window is declared or inferred in source. One evaluation per bar on the first tick that sees a new bar, reading only closed data (shift 1 versus shift 2). Market execution only through checked kernel wrappers consumed directly in OnTick; at most one own position and no own pending exposure; no pending orders, no trailing, no early exit, no stop loosening, no OCO, no retry. Positions leave only through their broker stop or target. This EA never calls a close wrapper, emits NO exit key, and makes no claim about whether a broker release has occurred; it never infers exits from aggregate counts. SIGNAL_EVAL long/short denotes an entry dispatch decision, not broker acceptance.",
+  "signals": {
+    "entry_description": "Bollinger(bb_period, bb_deviation, applied to CLOSE) and Stochastic(stoch_k, stoch_d, stoch_smoothing, MODE_SMA, Low/High), all read closed at shift 1 with shift 2 for the rise/fall comparison, after the mechanical warmup of bb_period + stoch_k + stoch_d + stoch_smoothing bars (31 at the approved base 20/5/3/3). Long: closed bullish candle (close > open) whose low touches or crosses the shift-1 lower band, %K and %D both strictly below 20, and %K1 > %K2 and %D1 > %D2. Short: mirrored - closed bearish candle whose high touches or crosses the shift-1 upper band, %K and %D both strictly above 80, and %K1 < %K2 and %D1 < %D2. Entry is market execution at the executable Ask (long) or Bid (short). Stop: one tick size beyond the signal candle low (long) or high (short), expressed outward on the observed tick grid, refused if not representable - the old BB-ATR 3..20 stop-distance band is deliberately absent. Target: the shift-1 middle band passed EXACTLY as measured; the target must already land on the observed tick grid (representation tolerance only, never a half-tick admission) or the entry is refused - the target is never rounded or moved. Entry is refused unless the target is ahead of the executable price and the reward distance is at least min_reward_risk (3.0) times the stop distance. Volume from kernel Risk_LotForCashRisk at InpRiskPerTrade USD (50 for this run) projected price-stop risk, floored to the RUNTIME BROKER's own observed volume bounds (design lot clamps disabled in source, 0.0 per the kernel contract), refused - never clamped up - when even the broker minimum lot would exceed the declared risk.",
+    "exit_description": "No code-driven exit exists and no close wrapper is ever called. Positions leave only through the broker stop placed at entry or the broker target at the middle band; there is no trailing, breakeven, early exit or stop loosening. The EA emits no exit key and makes no claim about whether a broker release has occurred: exit evidence is neither asserted nor inferred from aggregate counts, and the absence of an exit key is evidence for neither side. No maximum-exposure bar cap is declared."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "One evaluation per bar on the first tick that sees a new bar through Context_IsNewBar, reading only closed shift-1/shift-2 data; static and semantic verification required."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel Risk_LotForCashRisk sizing at 50 USD nominal projected price-stop risk plus costs/gaps, at most one own position, refused never clamped up at the minimum lot; checked Trade_OpenLong/Trade_OpenShort market wrappers consumed directly in OnTick. Not a realized-loss ceiling."
+    }
+  ],
+  "parameters": [
+    {
+      "name": "bb_period",
+      "type": "int",
+      "default": 20,
+      "minimum": 19,
+      "maximum": 21,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "bb_deviation",
+      "type": "double",
+      "default": 2.0,
+      "minimum": 2.0,
+      "maximum": 2.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_k",
+      "type": "int",
+      "default": 5,
+      "minimum": 5,
+      "maximum": 5,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_d",
+      "type": "int",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_smoothing",
+      "type": "int",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "min_reward_risk",
+      "type": "double",
+      "default": 3.0,
+      "minimum": 3.0,
+      "maximum": 3.0,
+      "step": 0.1,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "The traded symbol is the runtime chart symbol and the evaluation timeframe is the chart/tester timeframe (PERIOD_CURRENT semantics bound through Context_Init); the kernel input contract reserves the native input namespace, so the timeframe is configured through the chart/tester binding, never a source constant. THIS run is XAUUSD H1 through run configuration only.",
+    "Mechanical warmup is bb_period + stoch_k + stoch_d + stoch_smoothing = 31 bars at the approved base, a pure function of declared parameters with no data-dependent choice and therefore no holdout leak; the gate also requires two additional bars so shift-2 closed data exists.",
+    "bb_period is declared 19..21 so the test-only sensitivity dispatch of 19 or 21 runs without changing the approved base 20; the base stays the default and the perturbations never become optimization axes.",
+    "The stop is one tick size beyond the signal candle extreme, expressed outward on the observed tick grid; grid handling is representability only, never a price policy, and a non-representable stop refuses the entry instead of clamping.",
+    "The target is the shift-1 middle band passed EXACTLY as measured and must already land on the observed tick grid (representation tolerance only, never a half-tick admission); an off-grid target refuses the entry rather than being rounded, snapped or moved. Server acceptance of the unchanged request remains the checked response, and a refused request is one unconfirmed entry with no retry.",
+    "Risk_LotForCashRisk bounds the PROJECTED initial price-stop risk at 50 USD for this run; gaps, slippage and costs are not capped by it and it is not a realized-loss ceiling.",
+    "Positions leave only through their broker stop or target; there is no code-driven exit, no close wrapper is ever called, and no exit key is emitted, so the EA never asserts whether a broker release has occurred and never infers one from aggregate counts.",
+    "risk.min_lot 0.01 / risk.max_lot 100.0 are declarations for THIS XAUUSD typed run only, bound to validated profile evidence: the source imposes NO design lot bounds (kernel 0.0 disables each clamp) and sizes strictly from the runtime broker's own SYMBOL_VOLUME_MIN/MAX/STEP. GM-3 revalidates these declared bounds fresh against the captured profile's observed broker limits; no epsilon or substitute bound is invented.",
+    "The stop-distance band 3..20 from the earlier BB-ATR family is deliberately NOT inherited; the only entry geometry refusals are the reward/stop ratio, representability and cash-risk sizing.",
+    "The start of the bar open at EA initialization is never backfilled; the first evaluation is the first genuinely new bar after the gate seed."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "approved-long-entry-decision",
+      "given": "A closed H1 bar that is bullish (close above open) with its low at or below the shift-1 lower Bollinger band; %K and %D both below 20 and both above their shift-2 values; warmup satisfied; checked book read flat with no own pending; executable quote available; the shift-1 middle band ahead of the Ask, landing exactly on the observed tick grid, with reward at least 3.0 times the stop distance; runtime broker sizing returns a positive lot; kernel trade gate open.",
+      "expect": "One long entry decision: SIGNAL_EVAL signal=long with a positive lot, followed by one checked market Trade_OpenLong dispatch carrying the exact middle-band target; broker acceptance remains a separate fact.",
+      "conditions": {
+        "warmup_ok": 1,
+        "data_ok": 1,
+        "book_ok": 1,
+        "flat_ok": 1,
+        "candle_bull": 1,
+        "low_band_touch": 1,
+        "k_low_zone": 1,
+        "d_low_zone": 1,
+        "k_rising": 1,
+        "d_rising": 1,
+        "long_setup": 1,
+        "geometry_ok": 1,
+        "target_ahead": 1,
+        "target_grid_ok": 1,
+        "reward_risk_ok": 1,
+        "lot_positive": 1,
+        "gate_open": 1
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "approved-short-entry-decision",
+      "given": "A closed H1 bar that is bearish (close below open) with its high at or above the shift-1 upper Bollinger band; %K and %D both above 80 and both below their shift-2 values; warmup satisfied; checked book read flat with no own pending; executable quote available; the shift-1 middle band below the Bid, landing exactly on the observed tick grid, with reward at least 3.0 times the stop distance; runtime broker sizing returns a positive lot; kernel trade gate open.",
+      "expect": "One short entry decision: SIGNAL_EVAL signal=short with a positive lot, followed by one checked market Trade_OpenShort dispatch carrying the exact middle-band target; broker acceptance remains a separate fact.",
+      "conditions": {
+        "warmup_ok": 1,
+        "data_ok": 1,
+        "book_ok": 1,
+        "flat_ok": 1,
+        "candle_bear": 1,
+        "high_band_touch": 1,
+        "k_high_zone": 1,
+        "d_high_zone": 1,
+        "k_falling": 1,
+        "d_falling": 1,
+        "short_setup": 1,
+        "geometry_ok": 1,
+        "target_ahead": 1,
+        "target_grid_ok": 1,
+        "reward_risk_ok": 1,
+        "lot_positive": 1,
+        "gate_open": 1
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "stochastic-zone-no-action",
+      "given": "A closed H1 bar that is bullish with its low at or below the shift-1 lower band, but %K and %D outside the low zone (the approved illustrative K=25 case: above 20 while below 80), so no rising-from-oversold condition holds. This no-action case is prose-only by policy: a structured example expecting both signals false would carry no discriminating evidence (validator finding B5).",
+      "expect": "No action: the bar evaluates to SIGNAL_EVAL signal=none with lot=0; neither entry condition set is complete, and no exit claim arises because no entry decision exists."
+    },
+    {
+      "example_id": "reward-risk-refusal-no-action",
+      "given": "A closed H1 bar meeting every long condition (bullish candle, low at or below the shift-1 lower band, %K and %D below 20 and both rising), but the shift-1 middle band target is not at least 3.0 times the stop distance ahead of the executable Ask - the approved illustrative refusal where a 60-tick target against a 30-tick stop gives ratio 2, below the declared 3. Prose-only for the same B5 policy reason as stochastic-zone-no-action.",
+      "expect": "No action: the bar evaluates to SIGNAL_EVAL signal=none with lot=0 and reward_risk_ok=0; the reward/stop-distance ratio guard refuses the entry and never widens the target or tightens the stop to force it."
+    }
+  ]
+}
