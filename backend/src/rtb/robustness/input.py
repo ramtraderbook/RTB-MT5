@@ -53,6 +53,7 @@ from rtb.storage.repositories import Deal
 __all__ = [
     "PnLSeries",
     "cost_facts_for_campaign",
+    "cost_inputs_for_evaluation",
     "derive_seed",
     "extract_pnl_series",
     "opening_balance_for",
@@ -185,6 +186,14 @@ def cost_facts_for_campaign(
     """
     if config.cost_stress is None:
         return None
+    projection = _bound_profile_projection(conn, campaign_row_id)
+    return cost_facts_from_profile(
+        projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256
+    )
+
+
+def _bound_profile_projection(conn: object, campaign_row_id: int):
+    """The campaign's immutable bound profile projection, or a coverage refusal."""
     from rtb.storage.campaigns import ExecutionProfileRepository
 
     profiles = ExecutionProfileRepository(conn)
@@ -195,14 +204,104 @@ def cost_facts_for_campaign(
                 "the campaign has no bound execution profile; a declared cost stress "
                 "cannot be applied"
             )
-        projection = profiles.runtime_projection(binding.profile_id)
+        return profiles.runtime_projection(binding.profile_id)
     except (KeyError, TypeError, ValueError) as exc:
         raise CostCoverageError(
             f"the campaign's bound execution profile is unreadable: {exc}"
         ) from exc
-    return cost_facts_from_profile(
-        projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256
+
+
+def _row_id(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise TypeError(f"{name} must be a positive integer row id, got {value!r}")
+    return value
+
+
+def cost_inputs_for_evaluation(
+    conn: object,
+    campaign_row_id: int,
+    config: MonteCarloConfig,
+    *,
+    candidate_row_id: int,
+    backtest_id: int,
+    authority: object | None = None,
+) -> tuple[CostFacts | None, ConversionEvidence | None]:
+    """Cost facts and conversion evidence for one evaluated Monte Carlo input (FX3).
+
+    The single source for the driver measurement, the driver reload and the gate
+    re-derive, each passing the candidate and the `sensitivity_stage(0)` baseline
+    it already selected. Returns what `extract_pnl_series` needs:
+
+    - no declared cost stress: `(None, None)`;
+    - profit currency equal to the account currency: `(cost_facts_for_campaign
+      facts, None)`, the prior path exactly, with no conversion or authority read;
+    - unequal currencies: the facts plus the authenticated exact-close evidence
+      bound to this candidate and backtest (`rtb.storage.cost_conversion`). A
+      missing authority or binding is a `CostCoverageError` naming the input and
+      the capture it needs -- never an empty, default or current rate.
+
+    Identity is checked, not assumed: the candidate must belong to the campaign
+    and the backtest must be its `sensitivity_stage(0)` baseline, else
+    `ValueError` (a caller invariant, deliberately not a coverage refusal).
+    """
+    _row_id("campaign_row_id", campaign_row_id)
+    _row_id("candidate_row_id", candidate_row_id)
+    _row_id("backtest_id", backtest_id)
+    if authority is not None and not (
+        callable(getattr(authority, "verify", None)) and callable(getattr(authority, "sign", None))
+    ):
+        raise TypeError("authority must be an evidence authority (sign/verify)")
+    if config.cost_stress is None:
+        return None, None
+    from rtb.sensitivity.models import sensitivity_stage
+    from rtb.storage.campaigns import CandidateBacktestRepository
+
+    owner = conn.execute(  # type: ignore[attr-defined]
+        "SELECT campaign_id, candidate_id FROM candidates WHERE id = ?", (candidate_row_id,)
+    ).fetchone()
+    if owner is None or owner[0] != campaign_row_id:
+        raise ValueError(
+            f"candidate row {candidate_row_id} does not belong to campaign row {campaign_row_id}"
+        )
+    baseline = CandidateBacktestRepository(conn).get(candidate_row_id, sensitivity_stage(0))
+    if baseline != backtest_id:
+        raise ValueError(
+            f"backtest {backtest_id} is not candidate {owner[1]!r}'s sensitivity_stage(0) "
+            f"baseline {baseline!r}"
+        )
+    projection = _bound_profile_projection(conn, campaign_row_id)
+    profile = projection.runtime_profile
+    if getattr(profile, "currency_profit", None) == getattr(profile, "currency", None):
+        return cost_facts_for_campaign(conn, campaign_row_id, config), None
+    facts = cost_facts_from_profile(
+        profile,
+        profile_sha256=projection.campaign_profile_sha256,
+        allow_currency_conversion=True,
     )
+    if authority is None:
+        from rtb.storage.evidence import load_professional_evidence_authority
+
+        authority = load_professional_evidence_authority()
+    if authority is None:
+        raise CostCoverageError(
+            f"candidate {owner[1]!r} backtest {backtest_id}: no professional evidence "
+            "authority is available to authenticate its conversion evidence; configure the "
+            "authority and capture the exact-close conversion evidence for this evaluated "
+            "input before Monte Carlo can run"
+        )
+    from rtb.storage.cost_conversion import load_bound_evidence
+
+    evidence = load_bound_evidence(
+        conn, candidate_id=candidate_row_id, backtest_id=backtest_id, authority=authority
+    )
+    if evidence is None:
+        raise CostCoverageError(
+            f"candidate {owner[1]!r} backtest {backtest_id}: profit currency "
+            f"{facts.currency_profit!r} differs from account currency "
+            f"{facts.account_currency!r} and no exact-close conversion evidence is bound; "
+            "capture it for this evaluated input before Monte Carlo can run"
+        )
+    return facts, evidence
 
 
 def opening_balance_for(conn: object, backtest_id: int) -> float | None:

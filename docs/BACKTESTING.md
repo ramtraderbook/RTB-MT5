@@ -1494,7 +1494,19 @@ unchanged.
     genuine broker data, which only the later capture may sign. The two inserts are one
     savepoint unit: on the autocommit connection with no outer transaction it commits
     on success, while inside `db.transaction(conn)` or an explicit `BEGIN` the caller's
-    rollback undoes both rows. Admission, driver use and capture remain later units.
+    rollback undoes both rows. Monte Carlo use is FX3 below; admission and capture remain
+    later units.
+  - Monte Carlo use of the evidence (T2 subunit FX3): the driver measurement, the driver
+    reload and the gate re-derive all obtain their cost inputs from
+    `rtb.robustness.input.cost_inputs_for_evaluation`, with the candidate and its
+    `sensitivity_stage(0)` baseline (the candidate must belong to the campaign and the
+    backtest must be that baseline). No declared stress and a profit currency equal to
+    the account currency keep the prior path and bytes and read no conversion evidence
+    or authority. An unequal currency loads the authenticated evidence bound to that
+    exact input; without it the stage stops INCONCLUSIVE at `SENSITIVITY_PASSED` with no
+    Monte Carlo row or OOS work, a resumable preparation pause rather than a strategy
+    verdict. Admission still refuses unequal currencies until capture exists, so no
+    production campaign reaches this path yet.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and

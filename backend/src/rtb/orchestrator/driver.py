@@ -213,7 +213,7 @@ from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, asses
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import (
-    cost_facts_for_campaign,
+    cost_inputs_for_evaluation,
     derive_seed,
     extract_pnl_series,
     opening_balance_for,
@@ -3659,11 +3659,15 @@ def _load_persisted_monte_carlo_result(
             ),
         )
         deals = DealRepository(conn).list_for_backtest(baseline_id)
+        cost_facts, cost_conversion = cost_inputs_for_evaluation(
+            conn, campaign.id, config, candidate_row_id=candidate.id, backtest_id=baseline_id
+        )
         series = extract_pnl_series(
             deals,
             config,
             opening_balance=opening_balance_for(conn, baseline_id),
-            cost_facts=cost_facts_for_campaign(conn, campaign.id, config),
+            cost_facts=cost_facts,
+            cost_conversion=cost_conversion,
         )
         baseline = BacktestRepository(conn).get(baseline_id)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError, DegradedInputError) as exc:
@@ -4486,11 +4490,18 @@ def _measure_monte_carlo(
         )
     # A declared cost stress binds the campaign's immutable profile facts once,
     # here; a missing or unsupported fact refuses before any simulation.
+    # An unequal profit/account currency also needs the exact-close conversion
+    # evidence bound to this baseline; a missing proof is a coverage refusal
+    # (INCONCLUSIVE), never a strategy verdict.
+    cost_facts, cost_conversion = cost_inputs_for_evaluation(
+        conn, campaign.id, mc_config, candidate_row_id=candidate.id, backtest_id=baseline_id
+    )
     series = extract_pnl_series(
         deals,
         mc_config,
         opening_balance=opening_balance_for(conn, baseline_id),
-        cost_facts=cost_facts_for_campaign(conn, campaign.id, mc_config),
+        cost_facts=cost_facts,
+        cost_conversion=cost_conversion,
     )
     result, visualization = run_monte_carlo_with_visualization(series, mc_config)
     baseline = BacktestRepository(conn).get(baseline_id)

@@ -222,7 +222,7 @@ from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
 from rtb.robustness.input import (
     PnLSeries,
-    cost_facts_for_campaign,
+    cost_inputs_for_evaluation,
     extract_pnl_series,
     opening_balance_for,
 )
@@ -492,12 +492,19 @@ def _validate_monte_carlo_evidence(
     try:
         deals = DealRepository(conn).list_for_backtest(baseline_backtest_id)
         # A declared cost stress re-binds the campaign's own immutable profile
-        # facts; a missing or unsupported fact is a coverage refusal here.
+        # facts (and, for an unequal currency, the exact-close conversion
+        # evidence bound to this baseline); a missing or unsupported fact is a
+        # coverage refusal here.
+        cost_facts, cost_conversion = cost_inputs_for_evaluation(
+            conn, campaign.id, config, candidate_row_id=candidate.id,
+            backtest_id=baseline_backtest_id,
+        )
         derived_series = extract_pnl_series(
             deals,
             config,
             opening_balance=opening_balance_for(conn, baseline_backtest_id),
-            cost_facts=cost_facts_for_campaign(conn, campaign.id, config),
+            cost_facts=cost_facts,
+            cost_conversion=cost_conversion,
         )
     except (DegradedInputError, EmptyInputError, InsufficientTradesError) as exc:
         raise MonteCarloEvidenceError(
