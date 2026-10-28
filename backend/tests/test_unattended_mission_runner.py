@@ -1102,6 +1102,16 @@ def test_load_config_rejects_unknown_and_identity_override_fields(tmp_path: Path
         raise AssertionError("protected identity override was accepted")
 
 
+def _assert_single_origin_for(library_root: Path, database: Path) -> None:
+    """The mint registered exactly this test's database as a catalogue origin."""
+    descriptors = sorted((library_root / "origins").glob("*.json"))
+    assert len(descriptors) == 1, descriptors
+    recorded = json.loads(descriptors[0].read_text(encoding="utf-8"))["database_path"]
+    assert os.path.normcase(os.path.realpath(recorded)) == os.path.normcase(
+        os.path.realpath(database)
+    )
+
+
 @pytest.mark.parametrize("config_form", ("full", "compact"))
 def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_fake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_form: str
@@ -1219,6 +1229,13 @@ adapters.make_real_compile_fn = compile_factory
 adapters.make_real_smoke_fn = smoke_factory
 adapters.make_real_diagnostic_fn = diagnostic_factory
 supervisor.launch_job = fake_launch
+
+# Root-only relocation: `python -m rtb.mcp` passes this constant explicitly as
+# its library_artifact_root, and this runs before that module's import reads it.
+# Publication itself is untouched; only WHERE it writes moves out of the real
+# program library into this test's own directory.
+from rtb.mcp import session
+session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT'])
 """.lstrip(),
         encoding="utf-8",
     )
@@ -1308,6 +1325,7 @@ supervisor.launch_job = fake_launch
             }
         }
     config_path.write_text(json.dumps(config), encoding="utf-8")
+    library_root = tmp_path / "strategy-library"
     global_binding = checkout / "config" / "active-research.json"
     before = global_binding.read_bytes() if global_binding.exists() else None
     completed = subprocess.run(
@@ -1324,6 +1342,7 @@ supervisor.launch_job = fake_launch
                 (str(site_dir), str(checkout / "backend" / "src"), str(checkout / "backend"))
             ),
             "RTB_RUNNER_LAUNCH_MARKER": str(marker),
+            "RTB_RUNNER_LIBRARY_ROOT": str(library_root),
             "RTB_PROFESSIONAL_EVIDENCE_KEY": "ab" * 32,
         },
         capture_output=True,
@@ -1331,6 +1350,7 @@ supervisor.launch_job = fake_launch
         timeout=30,
     )
     assert completed.returncode == 0, completed.stderr
+    _assert_single_origin_for(library_root, database)
     evidence = json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))
     assert evidence["status"] == "success"
     assert evidence["outcome"]["mission_state"] == "REJECTED"

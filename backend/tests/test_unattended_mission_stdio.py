@@ -497,6 +497,15 @@ def test_connected_stdio_mission_authoring_mint_drive_and_restart(tmp_path: Path
     ).split(":", maxsplit=1)
     assert launch_job_id == drive_job_id
     assert launch_candidate_id == candidate_id
+    # The mint registered this test's own database as an origin, in the helper's
+    # isolated library root beside its generation root -- never the real program
+    # library (the conftest guard fails any test that writes there).
+    descriptors = sorted((tmp_path / "strategy-library" / "origins").glob("*.json"))
+    assert len(descriptors) == 1, descriptors
+    recorded = json.loads(descriptors[0].read_text(encoding="utf-8"))["database_path"]
+    assert os.path.normcase(os.path.realpath(recorded)) == os.path.normcase(
+        os.path.realpath(database)
+    )
     conn = sqlite3.connect(database)
     try:
         assert conn.execute("SELECT count(*) FROM campaigns").fetchone() == (1,)

@@ -71,6 +71,25 @@ def assert_binding_file_unchanged(path: Path, expected: BindingFileSnapshot) -> 
     )
 
 
+PROGRAM_LIBRARY_ROOT = Path(__file__).resolve().parents[1] / "var" / "strategy-library"
+"""The real program strategy library, `rtb.mcp.session.DEFAULT_STRATEGY_LIBRARY_ROOT`.
+
+Spelled from this file rather than imported so the guard below does not load
+`rtb.mcp` for every test; `test_library_test_isolation.py` pins that the two
+paths agree."""
+
+
+def snapshot_library_root(root: Path) -> dict[str, tuple[int, int]]:
+    """Every file under `root` as `relative path -> (size, mtime_ns)`; empty if absent."""
+    if not root.is_dir():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
 def read_kernel_version() -> str:
     """The audited kernel's own `RTB_KERNEL_VERSION`.
 
@@ -323,3 +342,29 @@ def _no_machine_wide_research_binding(
         yield
     finally:
         assert_binding_file_unchanged(global_binding, before)
+
+
+@pytest.fixture(autouse=True)
+def _program_library_root_untouched() -> object:
+    """Fail any test that writes into the real program strategy library.
+
+    That root is durable evidence: every origin descriptor and source blob
+    under it is read by later RUNs. A test that let `library_artifact_root`
+    default to it registered pytest temp databases as catalogue origins,
+    which then dangle once pytest removes the temp directory. This guard only
+    DETECTS such a write; it reroutes nothing, so a test that means to
+    exercise the library still passes its own explicit root and is checked
+    by its own assertions.
+    """
+    before = snapshot_library_root(PROGRAM_LIBRARY_ROOT)
+    yield
+    after = snapshot_library_root(PROGRAM_LIBRARY_ROOT)
+    if after != before:
+        changed = sorted(
+            name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+        )
+        pytest.fail(
+            f"test wrote into the real program strategy library {PROGRAM_LIBRARY_ROOT}: "
+            f"{changed}; pass an explicit isolated library_artifact_root",
+            pytrace=False,
+        )

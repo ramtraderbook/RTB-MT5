@@ -30,6 +30,7 @@ from rtb.registry.loader import load_registry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.strategy_library.preview import default_library_artifact_root
 
 HELPER_MARKER = "unattended-mission-stdio"
 
@@ -140,7 +141,11 @@ def _server(database: Path, generation_root: Path, registry_path: Path, profile_
     infrastructure = ResearchSessionInfrastructure(
         conn=conn, approved=object(), binding_path=generation_root / "active-research.json",
         workspace_root=generation_root, kernel_root=kernel_root, report_base_url="", reports_enabled=False,
-        now_fn=_now_utc_iso, compile_factory=lambda *_args, **_kwargs: _compile,
+        now_fn=_now_utc_iso,
+        # The production sibling rule, under this test's own generation root:
+        # never the real program library, which outlives every test.
+        library_artifact_root=default_library_artifact_root(generation_root),
+        compile_factory=lambda *_args, **_kwargs: _compile,
         smoke_factory=_smoke, diagnostic_factory=lambda *_args, **_kwargs: _diagnostic(diagnostic_record),
     )
     live = LiveResearchSessionRef(_initial_live(conn, generation_root, kernel_root, diagnostic_record))
