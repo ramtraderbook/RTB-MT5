@@ -2338,21 +2338,24 @@ minutes (178 in the MT5 backtest), and final OOS took 66 minutes (55 in the
 MT5 backtest). Grid exploration, sensitivity, walk-forward, full in-sample,
 and smoke already use Model1.
 
-### An EA is registered in the strategy library ONCE. Re-runs use `source_mode: "library"`.
+### An EA is registered in the strategy library ONCE. Library reuse does NOT yet work for isolated missions.
 
 Operator rule (2026-10-28): "la EA se debe registrar una sola vez". A generic
 EA gets one library entry; every later RUN of it — another symbol, timeframe or
 window — is evaluation evidence linked to that entry, never a new registration.
+Today the program cannot meet that rule for missions on an isolated database
+(see the blockers below), so it is a target, not current behavior.
 
-The mechanism already exists. The shared runner accepts `source_mode`
-`"authored"` (the default) or `"library"`:
+The shared runner accepts `source_mode` `"authored"` (the default) or
+`"library"`:
 
 - **`authored`** writes new MQL5 source. `freeze_and_mint` then registers a
   library entry keyed `strategy-{design_id}`
   (`StrategyLibraryPublicationService.library_strategy_id`). A pending
   registration without operator-confirmed metadata still appears in
-  `/strategies`. Use it only for a NEW interpretation or a materially changed
-  revision.
+  `/strategies`. It is the path for a NEW interpretation or a materially
+  changed revision, and today also the only working path for a re-run (see
+  below).
 - **`library`** forbids `source_path`/source text and requires an exact
   `library_declaration` with these fields: `version_id`,
   `expected_manifest_sha256`, `symbol`, `timeframe`, `direction`, `profile_id`,
@@ -2360,9 +2363,10 @@ The mechanism already exists. The shared runner accepts `source_mode`
   calls `materialize_strategy_version` on the immutable published version, and
   the mint must return `publication.status == "linked"` with
   `evaluation_link_id` `reuse-<design_id>-candidate-<candidate_id>`. No new
-  entry is created.
+  entry is created — when its preconditions hold, which they do not yet for
+  isolated missions.
 
-The trap that produced a duplicate: re-running a published EA in `authored`
+What produces a duplicate entry: re-running a published EA in `authored`
 mode with only the per-run `RTB_DEPENDENCY ... PERIOD_<tf>` comment lines edited.
 Those bytes change the source digest and the design id, so the library
 receives a second, pending entry (`strategy-20261027-eurusd-h4-ema-lwma-macd-001`
@@ -2372,10 +2376,28 @@ earlier macd-rsi runs show the same pattern). Do not "fix" this by relaxing
 own native evidence. Library entries and pending rows are write-once; never
 delete or rewrite them to tidy the list.
 
-Before preparing a re-run, look the EA up in `GET /strategy-library` and use
-its published `version_id`. `library` mode had not been exercised by an
-operational mission as of 2026-10-28; treat the first such run as the
-proof and report any refusal verbatim.
+**Why `library` mode cannot be used yet (verified 2026-10-28, XTIUSD re-run).**
+Three independent blockers, each enough on its own:
+
+- **Cross-origin reuse is unsupported.** A published version lives in the
+  database of the mission that minted it (an external catalogue origin).
+  Preview and materialization read only their own connection. An EMPTY
+  isolated mission database therefore never contains the version, and
+  seeding it is forbidden (see "An isolated campaign database is created
+  EMPTY").
+- **Only a qualified version can be reused.** Preview refuses
+  `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
+  check is `stale` after mint instrumentation is unqualified.
+- **`supported_inputs` must be the complete effective input contract,**
+  kernel-owned inputs included (`InpRiskPerTrade`, `InpFixedLot`,
+  `InpMaxPositions`, `InpDiagnosticMode`). Published metadata is immutable, so
+  a version published without them can never be materialized. When proposing
+  publication metadata, list every input.
+
+Until the reuse path is fixed (tracked as pending maintenance), a re-run on an
+isolated mission uses `authored` mode with byte-identical trading source. It
+leaves one more unpublished pending entry: do not publish it as a new version,
+and tell the operator it is there.
 
 ### Default: run the whole pipeline, stop only at a real decision
 
