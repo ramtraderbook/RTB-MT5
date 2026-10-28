@@ -1552,6 +1552,17 @@ unchanged.
     capture whose `currency_conversion_route` field is observed by its own terminal and
     verified. A profile without the route keeps the prior refusal unchanged. The route
     is metadata; the exact-close quotes captured by FX4b are the price evidence.
+  - Reporting (T2 subunit FX5): the Monte Carlo page's cost panel, the report index and
+    the final-results journey add one compact, labelled conversion summary to a converted
+    (`additional_adverse_cost_v2`) record: profit and account currencies, each route leg
+    with its base/profit currency and the price it pays (`ask` or `1/bid`), the recorded
+    quote policy, the evidence sha256 and the converted-trade count, plus Spanish labels
+    for the three conversion limitations. Everything is read from the retained record
+    (no symbol table, no recomputed rate); the per-trade quotes stay in the embedded
+    payload and the sidecar but are not listed, and any other stored field still appears
+    as unlabelled. A record without conversion renders as before. A missing-evidence
+    refusal writes no Monte Carlo row, so it appears only as the INCONCLUSIVE outcome's
+    failure text, never on a report page.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and

@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 
 import pytest
 
@@ -469,3 +470,114 @@ def test_conversion_evidence_without_a_declared_stress_is_refused() -> None:
     with pytest.raises(CostCoverageError, match="conversion"):
         extract_pnl_series(deals, dataclasses.replace(config, cost_stress=None),
                            cost_conversion=evidence)
+
+
+# --------------------------------------------------------------------------
+# FX5: the retained conversion summarized on the Monte Carlo page
+# --------------------------------------------------------------------------
+
+
+def _converted_result():
+    profile, deals, evidence, config = TestPublicSeriesAndEngine()._inputs()
+    series = extract_pnl_series(deals, config, cost_facts=_facts(profile),
+                                cost_conversion=evidence)
+    return run_monte_carlo(series, config), config
+
+
+def _with_route(result, *, profit: str, route: list[dict[str, object]], **conversion):
+    """The real retained v2 record with another (synthetic) route and profit currency."""
+    record = json.loads(json.dumps(result.cost_stress))
+    record["instrument"]["currency_profit"] = profit
+    record["conversion"]["route"] = route
+    record["conversion"].update(conversion)
+    return dataclasses.replace(result, cost_stress=record)
+
+
+def _page(result, config):
+    from datetime import datetime
+
+    from rtb.reporting import RunIdentity
+    from rtb.reporting.html_robustness import build_monte_carlo_payload, render_monte_carlo_page
+    from rtb.reporting.robustness import monte_carlo_view
+
+    view = monte_carlo_view(result, config, RunIdentity(symbol="X", candidate_id="cand"))
+    page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
+    visible = re.sub(r'<script id="report-data"[^>]*>.*?</script>', "", page, flags=re.S)
+    return page, visible, build_monte_carlo_payload(view, datetime(2020, 1, 1))
+
+
+def _leg(symbol, base, profit, side):
+    return {"symbol": symbol, "currency_base": base, "currency_profit": profit, "side": side}
+
+
+class TestConversionReport:
+    def test_an_inverse_conversion_is_summarized_without_its_quotes(self) -> None:
+        result, config = _converted_result()
+        page, visible, payload = _page(result, config)
+        conversion = result.cost_stress["conversion"]
+        assert "Conversión del costo (beneficio → cuenta)</dt><dd>JPY → USD" in visible
+        assert "<dd>USDJPY (USD/JPY, 1/bid)</dd>" in visible
+        assert ("<dd>última registrada al cierre o antes, como máximo 60 s antes; "
+                "sin relleno fuera de la ventana de evidencia</dd>") in visible
+        assert f"<dd>{conversion['evidence_sha256']}</dd>" in visible
+        assert "Operaciones convertidas</dt><dd>3</dd>" in visible
+        for text in ("Solo se convierte el spread adicional",
+                     "no prueba que se hayan observado todos los ticks",
+                     "El resultado neto y el swap en moneda de la cuenta no se convierten"):
+            assert text in visible
+        assert "2020-03-04T09:59:30Z" not in visible  # no per-trade quote list
+        assert payload["cost_stress"] == result.cost_stress  # the payload stays complete
+        assert "2020-03-04T09:59:30Z" in page
+
+    def test_direct_and_suffixed_cross_routes_are_read_from_metadata(self) -> None:
+        result, config = _converted_result()
+        direct = _with_route(result, profit="EUR", route=[_leg("EURUSD.m", "EUR", "USD", "ask")])
+        assert "<dd>EUR → USD</dd>" in _page(direct, config)[1]
+        assert "<dd>EURUSD.m (EUR/USD, ask)</dd>" in _page(direct, config)[1]
+        cross = _with_route(result, profit="CAD", route=[
+            _leg("USDCAD.x", "USD", "CAD", "bid_inverse"), _leg("GBPUSD.x", "GBP", "USD", "ask")])
+        assert ("<dd>USDCAD.x (USD/CAD, 1/bid) × GBPUSD.x (GBP/USD, ask)</dd>"
+                in _page(cross, config)[1])
+
+    def test_untrusted_metadata_is_escaped_and_unknown_fields_stay_visible(self) -> None:
+        result, config = _converted_result()
+        hostile = _with_route(result, profit="JPY", route=[
+            _leg("<b>X</b>", "USD", "JPY", "sideways")], future_key="kept")
+        visible = _page(hostile, config)[1]
+        assert "<b>X</b>" not in visible
+        assert "&lt;b&gt;X&lt;/b&gt; (USD/JPY, sideways)" in visible
+        assert "Dato registrado sin etiqueta · conversion.future_key</dt><dd>kept</dd>" in visible
+
+    @pytest.mark.parametrize("change", [
+        lambda c: c["route"][0].update(broker_note="FX5-KEEP-ME"),
+        lambda c: c.update(route=[["FX5-KEEP-ME"]]),
+        lambda c: c["policy"].update(quote={"custom": "FX5-KEEP-ME"}),
+        lambda c: c["route"][0].update(side={"custom": "FX5-KEEP-ME"}),
+        lambda c: c.update(evidence_sha256={"custom": "FX5-KEEP-ME"}),
+        lambda c: c.update(converted_trades={"custom": "FX5-KEEP-ME"}),
+    ], ids=["leg-key", "array-leg", "quote", "side", "evidence", "count"])
+    def test_an_unexpected_conversion_shape_stays_visible(self, change) -> None:
+        """Independent-verification regression (FX5): no stored value is lost."""
+        result, config = _converted_result()
+        record = json.loads(json.dumps(result.cost_stress))
+        change(record["conversion"])
+        visible = _page(dataclasses.replace(result, cost_stress=record), config)[1]
+        assert "FX5-KEEP-ME" in visible
+
+    def test_a_non_object_conversion_stays_visible(self) -> None:
+        result, config = _converted_result()
+        record = {**json.loads(json.dumps(result.cost_stress)), "conversion": ["FX5-KEEP-ME"]}
+        visible = _page(dataclasses.replace(result, cost_stress=record), config)[1]
+        assert "FX5-KEEP-ME" in visible
+
+    def test_a_same_currency_page_has_no_conversion_rows(self) -> None:
+        from tests.test_monte_carlo_costs import TestBackendReport
+
+        view = TestBackendReport()._view(declared=True)
+        from datetime import datetime
+
+        from rtb.reporting.html_robustness import render_monte_carlo_page
+
+        page = render_monte_carlo_page(view, generated_at=datetime(2020, 1, 1))
+        assert "Estrés de costos declarado" in page
+        assert "Ruta de conversión" not in page and "Operaciones convertidas" not in page

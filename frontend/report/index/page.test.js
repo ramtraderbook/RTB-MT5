@@ -1054,6 +1054,97 @@ const COST_COPY = {
   mc_cost_unlabelled: "Dato registrado sin etiqueta",
 };
 
+/* FX5: the retained exact-close conversion, summarized from its own metadata. */
+const CONVERSION_COPY = {
+  mc_cost_conv_currencies: "Conversión del costo (beneficio → cuenta)",
+  mc_cost_conv_route: "Ruta de conversión (tramo y precio usado)",
+  mc_cost_conv_side_ask: "ask",
+  mc_cost_conv_side_bid_inverse: "1/bid",
+  mc_cost_conv_policy: "Cotización aplicada en cada cierre",
+  mc_cost_conv_quote_latest_at_or_before_close: "última registrada al cierre o antes, como máximo {seconds} s antes",
+  mc_cost_conv_fill_none_outside_evidence_window: "sin relleno fuera de la ventana de evidencia",
+  mc_cost_conv_evidence: "Evidencia de conversión (sha256)",
+  mc_cost_conv_trades: "Operaciones convertidas",
+  mc_cost_lim_extra_spread_converted_at_close_quote_only: "Solo se convierte el spread adicional, con la cotización vigente al cierre de cada operación.",
+};
+
+function conversionRecord(route, overrides = {}) {
+  return costRecord({
+    model: "additional_adverse_cost_v2",
+    instrument: { account_currency: "USD", currency_profit: "JPY", trade_calc_mode: 0,
+      profile_sha256: "f".repeat(64) },
+    limitations: ["not_a_historical_reconstruction", "extra_spread_converted_at_close_quote_only"],
+    conversion: {
+      evidence_sha256: "a".repeat(64),
+      policy: { version: 1, quote: "latest_at_or_before_close", max_quote_age_seconds: 60,
+        pay_profit_currency: "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg",
+        forward_fill: "none_outside_evidence_window" },
+      route,
+      trades: [{ close_utc: "2020-03-02T11:00:00Z", rate: 0.008,
+        legs: [{ symbol: "USDJPY", side: "bid_inverse", quote_time_utc: "2020-03-02T10:59:30Z", price: 125 }] }],
+      converted_trades: 1,
+      ...overrides,
+    },
+  });
+}
+
+const conversionLeg = (symbol, base, profit, side) => ({ symbol, currency_base: base, currency_profit: profit, side });
+
+describe("FX5 the retained conversion in the catalogue is a compact summary", () => {
+  const ROUTE = "Ruta de conversión (tramo y precio usado)";
+
+  it("names currencies, route side, quote policy, evidence and count", () => {
+    const { details, facts } = costFacts(conversionRecord([conversionLeg("USDJPY", "USD", "JPY", "bid_inverse")]));
+    expect(facts["Conversión del costo (beneficio → cuenta)"]).toBe("JPY → USD");
+    expect(facts[ROUTE]).toBe("USDJPY (USD/JPY, 1/bid)");
+    expect(facts["Cotización aplicada en cada cierre"]).toBe(
+      "última registrada al cierre o antes, como máximo 60 s antes; sin relleno fuera de la ventana de evidencia");
+    expect(facts["Evidencia de conversión (sha256)"]).toBe("a".repeat(64));
+    expect(facts["Operaciones convertidas"]).toBe("1");
+    expect(details.textContent).not.toContain("2020-03-02T10:59:30Z");
+    expect(Object.keys(facts).some((key) => key.includes("conversion"))).toBe(false);
+    const items = [...details.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toContain("Solo se convierte el spread adicional, con la cotización vigente al cierre de cada operación.");
+  });
+
+  it("reads direct and suffixed cross legs from metadata", () => {
+    expect(costFacts(conversionRecord([conversionLeg("EURUSD.m", "EUR", "USD", "ask")])).facts[ROUTE])
+      .toBe("EURUSD.m (EUR/USD, ask)");
+    expect(costFacts(conversionRecord([conversionLeg("USDCAD.x", "USD", "CAD", "bid_inverse"),
+      conversionLeg("GBPUSD.x", "GBP", "USD", "ask")])).facts[ROUTE])
+      .toBe("USDCAD.x (USD/CAD, 1/bid) × GBPUSD.x (GBP/USD, ask)");
+  });
+
+  it("keeps hostile symbols as text and unknown conversion fields visible", () => {
+    const { details, facts } = costFacts(conversionRecord(
+      [conversionLeg("<img src=x onerror=alert(1)>", "USD", "JPY", "sideways")], { future_key: "kept" }));
+    expect(details.querySelector("img")).toBeNull();
+    expect(facts[ROUTE]).toBe("<img src=x onerror=alert(1)> (USD/JPY, sideways)");
+    expect(facts["Dato registrado sin etiqueta · conversion.future_key"]).toBe("kept");
+  });
+
+  it("adds no conversion row to a same-currency record", () => {
+    const { facts } = costFacts(costRecord());
+    expect(Object.keys(facts)).not.toContain(ROUTE);
+  });
+
+  // Independent-verification regressions (FX5): an unexpected shape stays visible.
+  const probeRecord = () => conversionRecord([conversionLeg("USDJPY", "USD", "JPY", "bid_inverse")]);
+  const probeNode = (cost) => costFacts(cost).details;
+
+  it.each(["leg-key", "quote", "forward_fill", "side", "evidence_sha256",
+    "converted_trades", "toString", "array-leg"])("FX5 retains %s", (key) => {
+    const cost = probeRecord(), c = cost.conversion, marker = "FX5-KEEP-ME";
+    if (key === "leg-key") c.route[0].broker_note = marker;
+    else if (key === "array-leg") c.route = [[marker]];
+    else if (key === "toString") c.policy[key] = marker;
+    else if (["quote", "forward_fill"].includes(key)) c.policy[key] = { custom: marker };
+    else if (key === "side") c.route[0].side = { custom: marker };
+    else c[key] = { custom: marker };
+    expect(probeNode(cost).textContent).toContain(marker);
+  });
+});
+
 function costRecord(overrides = {}) {
   return {
     model: "additional_adverse_cost_v1",
@@ -1077,7 +1168,7 @@ function costRecord(overrides = {}) {
 function costFacts(record) {
   document.body.innerHTML = SKELETON;
   document.getElementById("report-data").textContent = JSON.stringify({
-    copy: { ...COPY, ...MC_COPY, ...COST_COPY }, generated_at: "2026-08-04 07:51:02",
+    copy: { ...COPY, ...MC_COPY, ...COST_COPY, ...CONVERSION_COPY }, generated_at: "2026-08-04 07:51:02",
     root: "reports", api_path: "../reports",
     reports: [mcReport({ monte_carlo: monteCarlo({ cost_stress: record }) })],
   });

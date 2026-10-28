@@ -1629,6 +1629,32 @@ MONTE_CARLO_COST_COPY: dict[str, str] = {
     "mc_cost_contract_size": "Tamaño de contrato (perfil vinculado)",
     "mc_cost_clock_reference": "Reloj del bróker (perfil vinculado)",
     "mc_cost_unlabelled": "Dato registrado sin etiqueta",
+    # FX5: the retained exact-close conversion of a converted (v2) record, read
+    # from its own metadata; a record without conversion uses none of these.
+    "mc_cost_conv_currencies": "Conversión del costo (beneficio → cuenta)",
+    "mc_cost_conv_route": "Ruta de conversión (tramo y precio usado)",
+    "mc_cost_conv_side_ask": "ask",
+    "mc_cost_conv_side_bid_inverse": "1/bid",
+    "mc_cost_conv_policy": "Cotización aplicada en cada cierre",
+    "mc_cost_conv_quote_latest_at_or_before_close": (
+        "última registrada al cierre o antes, como máximo {seconds} s antes"
+    ),
+    "mc_cost_conv_fill_none_outside_evidence_window": (
+        "sin relleno fuera de la ventana de evidencia"
+    ),
+    "mc_cost_conv_evidence": "Evidencia de conversión (sha256)",
+    "mc_cost_conv_trades": "Operaciones convertidas",
+    "mc_cost_lim_extra_spread_converted_at_close_quote_only": (
+        "Solo se convierte el spread adicional, con la cotización vigente al cierre de cada "
+        "operación."
+    ),
+    "mc_cost_lim_quote_freshness_limit_not_tick_completeness": (
+        "El límite de antigüedad de la cotización no prueba que se hayan observado todos "
+        "los ticks."
+    ),
+    "mc_cost_lim_net_pnl_and_account_currency_swap_not_converted": (
+        "El resultado neto y el swap en moneda de la cuenta no se convierten."
+    ),
 }
 
 

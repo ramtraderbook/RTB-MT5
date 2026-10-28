@@ -21,6 +21,7 @@ substitution, same JSON embedding that cannot terminate its own
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
@@ -262,6 +263,81 @@ def _monte_carlo_copy(view: MonteCarloView) -> dict[str, object]:
     }
 
 
+_CONVERSION_KNOWN = frozenset({"evidence_sha256", "policy", "route", "trades",
+                               "converted_trades"})
+_ROUTE_LEG_KEYS = frozenset({"symbol", "currency_base", "currency_profit", "side"})
+_POLICY_IMPLIED = {
+    "version": 1,
+    "pay_profit_currency": "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg",
+}
+
+
+def _summarizable(conversion: object) -> bool:
+    """Whether a retained conversion has exactly the shape the compact summary reads."""
+    if not isinstance(conversion, dict):
+        return False
+    route, policy = conversion.get("route"), conversion.get("policy")
+    return (
+        isinstance(route, list) and bool(route)
+        and all(isinstance(leg, dict) and set(leg) == _ROUTE_LEG_KEYS
+                and all(isinstance(value, str) for value in leg.values()) for leg in route)
+        and isinstance(policy, dict)
+        and all(isinstance(policy.get(key), str) for key in ("quote", "forward_fill"))
+        and type(policy.get("max_quote_age_seconds")) in (int, float)
+        and isinstance(conversion.get("evidence_sha256"), str)
+        and type(conversion.get("converted_trades")) is int
+        and isinstance(conversion.get("trades"), list)
+    )
+
+
+def _conversion_rows(record: dict[str, object], copy: dict[str, str]) -> list[tuple[str, str]]:
+    """FX5: a converted record's conversion as compact labelled rows.
+
+    Read only from the retained metadata: currencies, each route leg with its
+    side, the recorded quote policy, the evidence digest and the converted-trade
+    count. The per-trade quotes stay in the payload and sidecar, not here; any
+    other stored field is still shown as unlabelled, and a conversion whose
+    shape is not exactly the expected one is shown whole, as stored.
+    """
+    if "conversion" not in record:
+        return []
+    conversion = record["conversion"]
+    unlabelled = copy["mc_cost_unlabelled"]
+    if not _summarizable(conversion):
+        return [(f"{unlabelled} · conversion", json.dumps(conversion, ensure_ascii=False))]
+    assert isinstance(conversion, dict)
+    instrument = record.get("instrument") if isinstance(record.get("instrument"), dict) else {}
+    policy = conversion["policy"]
+    legs = " × ".join(
+        f"{leg['symbol']} ({leg['currency_base']}/{leg['currency_profit']}, "
+        f"{copy.get('mc_cost_conv_side_' + leg['side'], leg['side'])})"
+        for leg in conversion["route"]
+    )
+    template = copy.get(f"mc_cost_conv_quote_{policy['quote']}")
+    quote = (policy["quote"] if template is None
+             else template.replace("{seconds}", str(policy["max_quote_age_seconds"])))
+    fill = copy.get(f"mc_cost_conv_fill_{policy['forward_fill']}", policy["forward_fill"])
+    rows = [
+        (copy["mc_cost_conv_currencies"],
+         f"{instrument.get('currency_profit')} → {instrument.get('account_currency')}"),
+        (copy["mc_cost_conv_route"], legs),
+        (copy["mc_cost_conv_policy"], f"{quote}; {fill}"),
+        (copy["mc_cost_conv_evidence"], conversion["evidence_sha256"]),
+        (copy["mc_cost_conv_trades"], str(conversion["converted_trades"])),
+    ]
+    used = {"quote", "forward_fill"} | ({"max_quote_age_seconds"} if template else set())
+    for key in sorted(policy):
+        if key in used or (key in _POLICY_IMPLIED and _POLICY_IMPLIED[key] == policy[key]):
+            continue
+        rows.append((f"{unlabelled} · conversion.policy.{key}",
+                     json.dumps(policy[key], ensure_ascii=False)))
+    for key in sorted(set(conversion) - _CONVERSION_KNOWN):
+        value = conversion[key]
+        rows.append((f"{unlabelled} · conversion.{key}",
+                     value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)))
+    return rows
+
+
 def _cost_stress_section(view: MonteCarloView) -> str:
     """Server-rendered, escaped record of a declared cost stress; empty without one."""
     record = view.cost_stress
@@ -294,9 +370,10 @@ def _cost_stress_section(view: MonteCarloView) -> str:
         ("mc_cost_profile", instrument["profile_sha256"]),
     )
     newline = "\n"
+    labelled = [(copy[key], value) for key, value in rows] + _conversion_rows(record, copy)
     items = "".join(
-        f"{newline}      <dt>{escape_html(copy[key])}</dt><dd>{escape_html(str(value))}</dd>"
-        for key, value in rows
+        f"{newline}      <dt>{escape_html(label)}</dt><dd>{escape_html(str(value))}</dd>"
+        for label, value in labelled
     )
     limits = "".join(
         f"{newline}      <li>{escape_html(copy.get('mc_cost_lim_' + str(code), str(code)))}</li>"

@@ -375,10 +375,73 @@ const MC_COST_LIMITATIONS = {
   current_instrument_facts_not_historical: "Los datos del símbolo son observaciones actuales: convierten unidades, no prueban el historial.",
   not_a_historical_reconstruction: "No es una reconstrucción del historial de spread ni de swap.",
   no_additional_tester_runs: "No ejecuta pruebas adicionales en el tester.",
+  extra_spread_converted_at_close_quote_only: "Solo se convierte el spread adicional, con la cotización vigente al cierre de cada operación.",
+  quote_freshness_limit_not_tick_completeness: "El límite de antigüedad de la cotización no prueba que se hayan observado todos los ticks.",
+  net_pnl_and_account_currency_swap_not_converted: "El resultado neto y el swap en moneda de la cuenta no se convierten.",
 };
 const mcCostNumber = (value) => typeof value === "number" && Number.isFinite(value)
   ? value.toLocaleString("es-ES", { maximumFractionDigits: 10 })
   : value == null ? "No disponible" : String(value);
+// FX5. A converted (v2) record's conversion as compact labelled rows, read from the
+// retained metadata only (same wording as `copy_es.MONTE_CARLO_COST_COPY`). The per-trade
+// quotes stay in the stored record, not in this list; any other stored field is still
+// shown as unlabelled.
+const MC_CONVERSION_LABELS = {
+  currencies: "Conversión del costo (beneficio → cuenta)",
+  route: "Ruta de conversión (tramo y precio usado)",
+  policy: "Cotización aplicada en cada cierre",
+  evidence: "Evidencia de conversión (sha256)",
+  trades: "Operaciones convertidas",
+};
+const MC_CONVERSION_SIDES = { ask: "ask", bid_inverse: "1/bid" };
+const MC_CONVERSION_QUOTES = {
+  latest_at_or_before_close: "última registrada al cierre o antes, como máximo {seconds} s antes",
+};
+const MC_CONVERSION_FILLS = { none_outside_evidence_window: "sin relleno fuera de la ventana de evidencia" };
+const MC_CONVERSION_KNOWN = ["evidence_sha256", "policy", "route", "trades", "converted_trades"];
+const MC_ROUTE_LEG_KEYS = ["currency_base", "currency_profit", "side", "symbol"];
+const MC_POLICY_IMPLIED = { version: 1,
+  pay_profit_currency: "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg" };
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// Whether a retained conversion has exactly the shape the compact summary reads.
+const isSummarizable = (conversion) => isPlainObject(conversion) && Array.isArray(conversion.route)
+  && conversion.route.length > 0
+  && conversion.route.every((leg) => isPlainObject(leg) && Object.keys(leg).sort().join() === MC_ROUTE_LEG_KEYS.join()
+    && MC_ROUTE_LEG_KEYS.every((key) => typeof leg[key] === "string"))
+  && isPlainObject(conversion.policy) && typeof conversion.policy.quote === "string"
+  && typeof conversion.policy.forward_fill === "string" && typeof conversion.policy.max_quote_age_seconds === "number"
+  && typeof conversion.evidence_sha256 === "string" && Number.isInteger(conversion.converted_trades)
+  && Array.isArray(conversion.trades);
+function mcConversionRows(record) {
+  if (!Object.hasOwn(record, "conversion")) return [];
+  const conversion = record.conversion;
+  const unlabelled = MC_COST_LABELS.unlabelled;
+  if (!isSummarizable(conversion)) return [[`${unlabelled} · conversion`, JSON.stringify(conversion)]];
+  const instrument = record.instrument || {};
+  const policy = conversion.policy;
+  const known = (table, key, fallback) => (Object.hasOwn(table, key) ? table[key] : fallback);
+  const template = known(MC_CONVERSION_QUOTES, policy.quote, null);
+  const quote = template ? template.replace("{seconds}", String(policy.max_quote_age_seconds)) : policy.quote;
+  const rows = [
+    [MC_CONVERSION_LABELS.currencies, `${instrument.currency_profit} → ${instrument.account_currency}`],
+    [MC_CONVERSION_LABELS.route, conversion.route.map((leg) =>
+      `${leg.symbol} (${leg.currency_base}/${leg.currency_profit}, ${known(MC_CONVERSION_SIDES, leg.side, leg.side)})`).join(" × ")],
+    [MC_CONVERSION_LABELS.policy, `${quote}; ${known(MC_CONVERSION_FILLS, policy.forward_fill, policy.forward_fill)}`],
+    [MC_CONVERSION_LABELS.evidence, conversion.evidence_sha256],
+    [MC_CONVERSION_LABELS.trades, mcCostNumber(conversion.converted_trades)],
+  ];
+  const used = new Set(["quote", "forward_fill", ...(template ? ["max_quote_age_seconds"] : [])]);
+  for (const key of Object.keys(policy).sort()) {
+    if (used.has(key) || (Object.hasOwn(MC_POLICY_IMPLIED, key) && MC_POLICY_IMPLIED[key] === policy[key])) continue;
+    rows.push([`${unlabelled} · conversion.policy.${key}`, JSON.stringify(policy[key])]);
+  }
+  for (const key of Object.keys(conversion).sort()) {
+    if (MC_CONVERSION_KNOWN.includes(key)) continue;
+    const raw = conversion[key];
+    rows.push([`${unlabelled} · conversion.${key}`, typeof raw === "string" ? raw : JSON.stringify(raw)]);
+  }
+  return rows;
+}
 function mcCostRows(record) {
   const sections = { declaration: record.declaration || {}, coverage: record.coverage || {}, instrument: record.instrument || {} };
   const used = { declaration: new Set(), coverage: new Set(), instrument: new Set() };
@@ -404,6 +467,7 @@ function mcCostRows(record) {
   add("trades", "coverage", ["covered_trades", "trades"], ([a, b]) => `${mcCostNumber(a)} / ${mcCostNumber(b)}`);
   for (const [label, key] of [["charged", "charged_trades"], ["nights", "total_charge_nights"], ["lot_nights", "total_lot_charge_nights"]]) add(label, "coverage", [key], ([v]) => mcCostNumber(v));
   for (const [label, key] of [["calc_mode", "trade_calc_mode"], ["profit_currency", "currency_profit"], ["profile", "profile_sha256"], ["profile_currency", "account_currency"], ["symbol", "symbol"], ["symbol_suffix", "symbol_suffix"], ["point", "point"], ["contract_size", "contract_size"], ["clock_reference", "clock_reference"]]) add(label, "instrument", [key], ([v]) => mcCostNumber(v));
+  rows.push(...mcConversionRows(record));
   if (record.model !== undefined) rows.push([MC_COST_LABELS.model, String(record.model)]);
   for (const section of ["declaration", "coverage", "instrument"]) {
     for (const key of Object.keys(sections[section]).sort()) {
@@ -413,6 +477,7 @@ function mcCostRows(record) {
     }
   }
   for (const key of Object.keys(record).sort()) {
+    if (key === "conversion") continue;
     if (!["model", "declaration", "coverage", "instrument", "limitations"].includes(key)) rows.push([`${MC_COST_LABELS.unlabelled} · ${key}`, JSON.stringify(record[key])]);
   }
   return rows;

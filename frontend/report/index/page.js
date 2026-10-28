@@ -1044,6 +1044,61 @@
       : (value === null || value === undefined ? F.label("mc_dist_unavailable") : String(value));
   }
 
+  /* FX5. A converted (v2) record's conversion as compact labelled rows, read
+   * from the retained metadata only: currencies, each route leg with its side,
+   * the recorded quote policy, the evidence digest and the converted-trade
+   * count. The per-trade quotes stay in the stored record, not in this list;
+   * any other stored field is still shown as unlabelled. */
+  function mcConversionRows(record) {
+    if (!Object.prototype.hasOwnProperty.call(record, "conversion")) return [];
+    var conversion = record.conversion;
+    var unlabelled = F.label("mc_cost_unlabelled");
+    var own = function (object, key) { return Object.prototype.hasOwnProperty.call(object, key); };
+    var plain = function (value) { return value !== null && typeof value === "object" && !Array.isArray(value); };
+    var legKeys = ["currency_base", "currency_profit", "side", "symbol"];
+    var policy = plain(conversion) ? conversion.policy : undefined;
+    var summarizable = plain(conversion) && Array.isArray(conversion.route) && conversion.route.length > 0 &&
+      conversion.route.every(function (leg) {
+        return plain(leg) && Object.keys(leg).sort().join() === legKeys.join() &&
+          legKeys.every(function (key) { return typeof leg[key] === "string"; });
+      }) && plain(policy) && typeof policy.quote === "string" &&
+      typeof policy.forward_fill === "string" && typeof policy.max_quote_age_seconds === "number" &&
+      typeof conversion.evidence_sha256 === "string" && Number.isInteger(conversion.converted_trades) &&
+      Array.isArray(conversion.trades);
+    if (!summarizable) return [[unlabelled + " · conversion", JSON.stringify(conversion)]];
+    var known = ["evidence_sha256", "policy", "route", "trades", "converted_trades"];
+    var implied = { version: 1,
+      pay_profit_currency: "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg" };
+    var instrument = record.instrument || {};
+    var template = mcKnown("mc_cost_conv_quote_" + policy.quote, "");
+    var quote = template ? template.replace("{seconds}", String(policy.max_quote_age_seconds))
+      : policy.quote;
+    var rows = [
+      [F.label("mc_cost_conv_currencies"),
+        String(instrument.currency_profit) + " → " + String(instrument.account_currency)],
+      [F.label("mc_cost_conv_route"), conversion.route.map(function (leg) {
+        return leg.symbol + " (" + leg.currency_base + "/" + leg.currency_profit + ", " +
+          mcKnown("mc_cost_conv_side_" + leg.side, leg.side) + ")";
+      }).join(" × ")],
+      [F.label("mc_cost_conv_policy"), quote + "; " +
+        mcKnown("mc_cost_conv_fill_" + policy.forward_fill, policy.forward_fill)],
+      [F.label("mc_cost_conv_evidence"), conversion.evidence_sha256],
+      [F.label("mc_cost_conv_trades"), mcNumber(conversion.converted_trades)]
+    ];
+    var used = ["quote", "forward_fill"].concat(template ? ["max_quote_age_seconds"] : []);
+    Object.keys(policy).sort().forEach(function (key) {
+      if (used.indexOf(key) >= 0 || (own(implied, key) && implied[key] === policy[key])) return;
+      rows.push([unlabelled + " · conversion.policy." + key, JSON.stringify(policy[key])]);
+    });
+    Object.keys(conversion).sort().forEach(function (key) {
+      if (known.indexOf(key) >= 0) return;
+      var raw = conversion[key];
+      rows.push([unlabelled + " · conversion." + key,
+        typeof raw === "string" ? raw : JSON.stringify(raw)]);
+    });
+    return rows;
+  }
+
   function mcCostRows(record) {
     var sections = {
       declaration: record.declaration || {},
@@ -1108,6 +1163,7 @@
       ["mc_cost_clock_reference", "clock_reference"]].forEach(function (pair) {
       add(pair[0], "instrument", [pair[1]], function (v) { return mcNumber(v[0]); });
     });
+    rows = rows.concat(mcConversionRows(record));
     if (record.model !== undefined) rows.push([F.label("mc_cost_model"), String(record.model)]);
     ["declaration", "coverage", "instrument"].forEach(function (section) {
       Object.keys(sections[section]).sort().forEach(function (key) {
@@ -1120,7 +1176,8 @@
       });
     });
     Object.keys(record).sort().forEach(function (key) {
-      if (["model", "declaration", "coverage", "instrument", "limitations"].indexOf(key) >= 0) {
+      if (["model", "declaration", "coverage", "instrument", "limitations", "conversion"]
+        .indexOf(key) >= 0) {
         return;
       }
       rows.push([F.label("mc_cost_unlabelled") + " · " + key, JSON.stringify(record[key])]);

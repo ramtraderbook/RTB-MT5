@@ -593,6 +593,82 @@ describe("T4.4 the retained cost record in the journey is readable", () => {
   });
 });
 
+describe("FX5 the retained conversion in the journey is a compact summary", () => {
+  const LEVELS = [50, 60, 70, 80, 90, 92, 95, 97, 98, 99];
+  const metric = { name: "net_profit", unit: "account_currency", tail: "lower", original: 1,
+    original_unavailable_reason: null, quantiles: LEVELS.map((level) => 100 - level),
+    worst_observed: -1, evaluated: 4, defined: 4, unavailable: 0, unavailable_reasons: {} };
+  const ROUTE = "Ruta de conversión (tramo y precio usado)";
+  const leg = (symbol, base, profit, side) => ({ symbol, currency_base: base, currency_profit: profit, side });
+  const record = (route, extra = {}) => ({
+    model: "additional_adverse_cost_v2",
+    declaration: { version: 1, account_currency: "USD", source: "fuente" },
+    instrument: { account_currency: "USD", currency_profit: "JPY", trade_calc_mode: 0, profile_sha256: "f".repeat(64) },
+    coverage: { trades: 1, covered_trades: 1 },
+    limitations: ["quote_freshness_limit_not_tick_completeness", "net_pnl_and_account_currency_swap_not_converted"],
+    conversion: {
+      evidence_sha256: "a".repeat(64),
+      policy: { version: 1, quote: "latest_at_or_before_close", max_quote_age_seconds: 60,
+        pay_profit_currency: "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg",
+        forward_fill: "none_outside_evidence_window" },
+      route,
+      trades: [{ close_utc: "2020-03-02T11:00:00Z", rate: 0.008,
+        legs: [{ symbol: "USDJPY", side: "bid_inverse", quote_time_utc: "2020-03-02T10:59:30Z", price: 125 }] }],
+      converted_trades: 1,
+      ...extra,
+    },
+  });
+  const facts = (cost) => {
+    const row = { key: "monte_carlo", available: true, real_max_drawdown: 12, passed: true,
+      result_json: { available: true, value: { n_simulations: 4, prob_end_negative: 0.25, cost_stress: cost } },
+      distribution: { status: "recorded", value: { version: 1, levels: LEVELS,
+        capital: { amount: 1000, basis: "initial_capital" }, metrics: [metric] } },
+      risk_policy: { status: "not_declared", value: null } };
+    const node = host(journeyPresentation([row])).querySelector(".mc-cost-context");
+    const pairs = Object.fromEntries([...node.querySelectorAll("tbody th[scope='row']")].map((th) => [th.textContent, th.nextElementSibling.textContent]));
+    return { node, pairs };
+  };
+
+  it("names currencies, route side, quote policy, evidence and count without quotes", () => {
+    const { node, pairs } = facts(record([leg("USDJPY", "USD", "JPY", "bid_inverse")]));
+    expect(pairs["Conversión del costo (beneficio → cuenta)"]).toBe("JPY → USD");
+    expect(pairs[ROUTE]).toBe("USDJPY (USD/JPY, 1/bid)");
+    expect(pairs["Cotización aplicada en cada cierre"]).toBe(
+      "última registrada al cierre o antes, como máximo 60 s antes; sin relleno fuera de la ventana de evidencia");
+    expect(pairs["Evidencia de conversión (sha256)"]).toBe("a".repeat(64));
+    expect(pairs["Operaciones convertidas"]).toBe("1");
+    expect(node.textContent).not.toContain("2020-03-02T10:59:30Z");
+    const items = [...node.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toContain("El límite de antigüedad de la cotización no prueba que se hayan observado todos los ticks.");
+    expect(items).toContain("El resultado neto y el swap en moneda de la cuenta no se convierten.");
+  });
+
+  it("reads a suffixed cross from metadata, escapes it and keeps unknown fields", () => {
+    const cross = facts(record([leg("USDCAD.x", "USD", "CAD", "bid_inverse"), leg("GBPUSD.x", "GBP", "USD", "ask")])).pairs;
+    expect(cross[ROUTE]).toBe("USDCAD.x (USD/CAD, 1/bid) × GBPUSD.x (GBP/USD, ask)");
+    const { node, pairs } = facts(record([leg("<b>X</b>", "USD", "JPY", "ask")], { future_key: "kept" }));
+    expect(node.querySelector("b")).toBeNull();
+    expect(pairs[ROUTE]).toBe("<b>X</b> (USD/JPY, ask)");
+    expect(pairs["Dato registrado sin etiqueta · conversion.future_key"]).toBe("kept");
+  });
+
+  // Independent-verification regressions (FX5): an unexpected shape stays visible.
+  const probeRecord = () => record([leg("USDJPY", "USD", "JPY", "bid_inverse")]);
+  const probeNode = (cost) => facts(cost).node;
+
+  it.each(["leg-key", "quote", "forward_fill", "side", "evidence_sha256",
+    "converted_trades", "toString", "array-leg"])("FX5 retains %s", (key) => {
+    const cost = probeRecord(), c = cost.conversion, marker = "FX5-KEEP-ME";
+    if (key === "leg-key") c.route[0].broker_note = marker;
+    else if (key === "array-leg") c.route = [[marker]];
+    else if (key === "toString") c.policy[key] = marker;
+    else if (["quote", "forward_fill"].includes(key)) c.policy[key] = { custom: marker };
+    else if (key === "side") c.route[0].side = { custom: marker };
+    else c[key] = { custom: marker };
+    expect(probeNode(cost).textContent).toContain(marker);
+  });
+});
+
 describe("sensitivity point table: shared table idiom and column sorting", () => {
   const point = (index, offset, params) => ({ index, offset, params });
   const metric = (index, values) => ({ index, net_profit: 1, profit_factor: 1.25, expected_payoff: 2, max_drawdown: 3, max_drawdown_percent: 4, total_trades: 10, ...values });

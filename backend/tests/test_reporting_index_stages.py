@@ -258,3 +258,44 @@ def test_the_index_declares_a_theme_color_for_each_color_scheme() -> None:
         '<meta name="theme-color" content="#0e1013" media="(prefers-color-scheme: dark)">'
         in head
     )
+
+
+_CONVERSION_LABEL_KEYS = (
+    "mc_cost_conv_currencies", "mc_cost_conv_route", "mc_cost_conv_side_ask",
+    "mc_cost_conv_side_bid_inverse", "mc_cost_conv_policy",
+    "mc_cost_conv_quote_latest_at_or_before_close",
+    "mc_cost_conv_fill_none_outside_evidence_window", "mc_cost_conv_evidence",
+    "mc_cost_conv_trades",
+)
+_CONVERSION_LIMITATION_KEYS = (
+    "mc_cost_lim_extra_spread_converted_at_close_quote_only",
+    "mc_cost_lim_quote_freshness_limit_not_tick_completeness",
+    "mc_cost_lim_net_pnl_and_account_currency_swap_not_converted",
+)
+
+
+def test_the_conversion_summary_uses_one_wording_on_every_surface() -> None:
+    """FX5: the index embeds and reads the conversion labels; final-results repeats them."""
+    import json
+    from datetime import datetime
+
+    from rtb.reporting.copy_es import MONTE_CARLO_COST_COPY
+    from rtb.reporting.index_page import render_index_page
+    from rtb.robustness.costs import CONVERSION_LIMITATIONS
+
+    assert tuple(f"mc_cost_lim_{code}" for code in CONVERSION_LIMITATIONS) == (
+        _CONVERSION_LIMITATION_KEYS)
+    page = render_index_page((), generated_at=datetime(2026, 1, 1), root_label="reports")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      page, re.S)
+    assert match is not None
+    copy = json.loads(match.group(1))["copy"]
+    script = (_REPO / "frontend" / "report" / "index" / "page.js").read_text(encoding="utf-8")
+    module = (_REPO / "frontend" / "report" / "final-results" / "presentation.mjs").read_text(
+        encoding="utf-8")
+    for key in _CONVERSION_LABEL_KEYS + _CONVERSION_LIMITATION_KEYS:
+        assert copy[key] == MONTE_CARLO_COST_COPY[key]
+        assert MONTE_CARLO_COST_COPY[key].split("{seconds}")[0] in module, key
+    for key in ("mc_cost_conv_currencies", "mc_cost_conv_route", "mc_cost_conv_policy",
+                "mc_cost_conv_evidence", "mc_cost_conv_trades"):
+        assert key in script, key
