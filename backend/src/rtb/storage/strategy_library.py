@@ -132,7 +132,7 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1713,6 +1713,104 @@ class StrategyLibraryArtifactStore:
             )
 
 
+_AUTHORITY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+
+
+class StrategyLibraryAuthorityObjectStore(StrategyLibraryArtifactStore):
+    """Content-addressed durable authority objects (T4a), `<root>/authority-objects`.
+
+    Exactly the source-blob store's guarantees (confinement, identity pins,
+    atomic publish, content addressing) for the signed identity and snapshot
+    documents of `rtb.strategy_library.authority`; only the directory differs.
+    """
+
+    _SOURCE_DIRECTORY = "authority-objects"
+
+
+class StrategyLibraryAuthorityCommitStore(StrategyLibraryArtifactStore):
+    """Exclusively created, NAMED commit records (T4a), `<root>/authority-commits`.
+
+    A commit name is created at most once: the written and re-read private
+    temporary file is hard-linked onto the name, which fails when the name
+    exists (on every platform), so the commit becomes visible atomically and a
+    second writer can neither replace it nor see a torn file. An existing equal
+    file is a replay; an existing different file is a conflict, never replaced.
+    """
+
+    _SOURCE_DIRECTORY = "authority-commits"
+
+    @staticmethod
+    def _require_name(name: str) -> str:
+        if not isinstance(name, str) or not _AUTHORITY_NAME.match(name):
+            raise StrategyLibraryContractError(f"authority commit name {name!r} is malformed")
+        return name
+
+    def names(self) -> tuple[str, ...]:
+        """Every commit name present, in no particular order (callers sort)."""
+        directory = self._derived_directory()
+        if not directory.exists():
+            return ()
+        trusted = self._open_managed_directory(create=False)
+        names = tuple(
+            name for name in os.listdir(trusted.managed)
+            if _AUTHORITY_NAME.match(name) and not name.startswith(".")
+        )
+        self._revalidate(trusted)
+        return names
+
+    def read_named(self, name: str) -> bytes:
+        trusted = self._open_managed_directory(create=False)
+        data = self._read_blob_bytes(
+            trusted.managed, self._require_name(name), member="an authority commit record"
+        )
+        self._revalidate(trusted)
+        return data
+
+    def publish_exclusive(self, name: str, data: bytes) -> bool:
+        """Create `name` with `data` once; `True` if created, `False` if equal bytes existed."""
+        self._require_name(name)
+        if not isinstance(data, bytes) or not data:
+            raise StrategyLibraryContractError("an authority commit record must be non-empty bytes")
+        trusted = self._open_managed_directory(create=True)
+        directory = trusted.managed
+        target = directory / name
+        self._reject_redirect(target, member="an authority commit record")
+        temporary, identity = self._create_private_temporary(directory, sha256_hex(data))
+        created = False
+        try:
+            self._revalidate(trusted)
+            self._write_private_bytes(temporary, identity, data)
+            self._revalidate(trusted)
+            if self._read_blob_bytes(
+                directory, temporary.name, member="the private temporary commit file"
+            ) != data:
+                raise StrategyLibraryArtifactIntegrityError(
+                    "the private temporary commit file does not hold the bytes written"
+                )
+            self._require_same_file(
+                temporary, identity, member="the private temporary commit file"
+            )
+            try:
+                os.link(temporary, target)
+                created = True
+            except FileExistsError:
+                created = False
+        finally:
+            self._discard_temporary(trusted, temporary, identity)
+        if not created:
+            existing = self._read_blob_bytes(
+                directory, name, member="an existing authority commit record"
+            )
+            if existing != data:
+                raise StrategyLibraryConflictError(
+                    f"authority commit {name!r} already exists with other content; a commit "
+                    "is never replaced"
+                )
+        self._revalidate(trusted)
+        _fsync_directory(directory)
+        return created
+
+
 # --- Repository -----------------------------------------------------------
 
 _STRATEGY_COLUMNS = "id, library_strategy_id, name, description, created_at_utc"
@@ -2496,6 +2594,20 @@ def _canonical_array_json(values: object, *, field: str) -> str:
     return json.dumps(sorted(set(items)), sort_keys=True, separators=(",", ":"))
 
 
+def newest_technical_evidence(
+    records: Iterable[LibraryTechnicalEvidenceRecord],
+) -> tuple[LibraryTechnicalEvidenceRecord | None, ...]:
+    """The current row per `LIBRARY_CHECK_KINDS` member: the LAST one in `records`.
+
+    `records` must arrive in the order they were inserted (row id ascending);
+    `None` marks a kind with no row at all.
+    """
+    newest: dict[str, LibraryTechnicalEvidenceRecord] = {}
+    for record in records:
+        newest[record.check_kind] = record
+    return tuple(newest.get(kind) for kind in LIBRARY_CHECK_KINDS)
+
+
 def _pending_record(row: tuple[Any, ...]) -> LibraryRegistrationPendingRecord:
     record = LibraryRegistrationPendingRecord(*row)
     if sha256_hex(record.missing_metadata_json.encode()) != record.missing_metadata_sha256:
@@ -3106,11 +3218,7 @@ class StrategyLibraryPublicationRepository:
             "WHERE version_id = ? ORDER BY id ASC",
             (version_key,),
         ).fetchall()
-        newest: dict[str, LibraryTechnicalEvidenceRecord] = {}
-        for row in rows:
-            record = _evidence_record(row)
-            newest[record.check_kind] = record
-        return tuple(newest.get(kind) for kind in LIBRARY_CHECK_KINDS)
+        return newest_technical_evidence(_evidence_record(row) for row in rows)
 
     # -- native semantic attestation ---------------------------------------
 

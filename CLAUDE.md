@@ -2415,6 +2415,33 @@ isolated mission uses `authored` mode with byte-identical trading source. It
 leaves one more unpublished pending entry: do not publish it as a new version,
 and tell the operator it is there.
 
+**Durable version authority (T4a, a library capability, not wired yet).**
+`rtb.strategy_library.authority.DurableVersionAuthority` keeps a version beyond
+its mission database under the program library root, never in a RUN database.
+`retain(conn, ...)` (live DB) and `adopt(origin_key=...)` (registered origin,
+opened `mode=ro`) re-derive the provenance and refuse unless it equals the
+pinned `provenance_sha256`. They store one immutable signed identity (verbatim
+strategy/version rows, provenance, original design, origin identity) and then
+append a complete signed evidence snapshot (technical evidence, the chain's
+native smoke rows, semantic attestation; origin row ids kept). A named commit
+`authority-commits/<version_id>.<sequence>.json`, created exclusively and
+chained to the previous one, is the completeness boundary. An equal or stale
+export writes nothing. `retain()` decodes the whole batch exactly as `load()`
+will, so malformed or subject-less evidence, a changed committed row, another
+identity, a missing blob or key, or tampering refuses before any write. Identity
+is the digest of the signed payload, so a signer change under the existing
+composite policy keeps it. `load()` re-reads the qualification with the
+origin's own readers in origin row order, so a later CLAIM/FAIL still
+supersedes a PASS and an uncaptured smoke stays unqualified. Signing uses the
+existing evidence authority (required to write, never created by a read).
+Signed head records (`<version_id>.head.<sequence>.json`, user decision
+"acepto B"), write-once per commit and never replaced, are a lower bound: a
+missing newest commit refuses instead of exposing an older PASS. Limits:
+removing the newest commit together with its head record still rolls back to
+an earlier complete commit (no external monotonic state, not whole-store rollback
+resistance); no cross-machine verification without that authority; automatic
+retention (T4b), cross-origin reuse and cleanup are not implemented here.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:

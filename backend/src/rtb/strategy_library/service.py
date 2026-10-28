@@ -1839,15 +1839,26 @@ class StrategyLibraryPublicationService:
         which a verdict, a digest or a path could arrive: the only inputs are rows
         this codebase's own writers produced.
         """
+        return native_smoke_check_from_rows(
+            current=current,
+            rows_for=lambda design_id, campaign_id: publication.list_native_smoke_rows(
+                design_id=design_id, campaign_id=campaign_id
+            ),
+        )
+
+    @staticmethod
+    def _native_smoke_check_from_rows(
+        *,
+        current: Sequence[LibraryTechnicalEvidenceRecord | None],
+        rows_for,
+    ) -> CheckQualification | None:
         context = _newest_evidence_context(current)
         if context is None:
             return None
         subject = _smoke_subject_from_context(context)
         if subject is None:
             return None
-        rows = publication.list_native_smoke_rows(
-            design_id=subject.design_id, campaign_id=subject.campaign_id
-        )
+        rows = rows_for(subject.design_id, subject.campaign_id)
         if not rows:
             return None
         reading = StrategyLibraryPublicationService._smoke_rows_reading(
@@ -2461,6 +2472,23 @@ class _SmokeSubject(NamedTuple):
     instrumented_source_sha256: str
     ex5_sha256: str
     generation_attempt_id: str | None
+
+
+def native_smoke_check_from_rows(
+    *,
+    current: Sequence[LibraryTechnicalEvidenceRecord | None],
+    rows_for,
+) -> CheckQualification | None:
+    """`current_native_smoke_check()`'s rule over smoke rows from any source (T4a).
+
+    `rows_for(design_id, campaign_id)` returns that subject's migration-089 rows
+    in insertion order, exactly as `list_native_smoke_rows()` does; the durable
+    version authority supplies them from its authenticated snapshot. One rule,
+    so the origin reader and the durable reader cannot disagree.
+    """
+    return StrategyLibraryPublicationService._native_smoke_check_from_rows(
+        current=current, rows_for=rows_for
+    )
 
 
 def _newest_evidence_context(
