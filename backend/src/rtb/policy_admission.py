@@ -107,6 +107,12 @@ def require_cost_compatible_profile(
     Reads the immutable stored profile (never captures or replaces it), then
     requires its supported native facts and account currency and a validity
     period covering the Monte Carlo window's broker-server dates.
+
+    A profit currency other than the account currency is admitted only when the
+    profile is a provenance-authenticated (schema-v2) capture carrying an
+    observed FX4a conversion route (T2 / FX4c): the run then captures the
+    exact-close quotes itself before Monte Carlo. The route is metadata, not
+    price evidence; a profile without it keeps the prior refusal unchanged.
     """
     from rtb.storage.campaigns import ExecutionProfileRepository
 
@@ -115,7 +121,10 @@ def require_cost_compatible_profile(
     try:
         projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
         facts = cost_facts_from_profile(
-            projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256
+            projection.runtime_profile, profile_sha256=projection.campaign_profile_sha256,
+            allow_currency_conversion=_has_observed_conversion_route(
+                conn, profile_id, projection.runtime_profile
+            ),
         )
         require_cost_preparation(
             config.cost_stress,
@@ -128,6 +137,30 @@ def require_cost_compatible_profile(
             f"execution profile {profile_id!r}: {error}; preparation is paused until the "
             "evidence is obtained and validated"
         ) from error
+
+
+def _has_observed_conversion_route(
+    conn: sqlite3.Connection, profile_id: int, profile: object
+) -> bool:
+    """Whether the stored profile carries a terminal-observed resolving route.
+
+    The runtime projection already validated the route as the resolver's route
+    of its own legs; this adds the provenance: only a schema-v2 record, whose
+    stored route field is observed by the capturing terminal and verified.
+    """
+    from rtb.storage.profile_authority import CONVERSION_ROUTE_FIELD
+
+    if getattr(profile, CONVERSION_ROUTE_FIELD, None) is None:
+        return False
+    row = conn.execute(
+        "SELECT p.schema_version, f.source_kind, f.source_identity, f.verification "
+        "FROM tester_execution_profiles AS p JOIN execution_profile_fields AS f "
+        "ON f.profile_id = p.id AND f.field_name = ? WHERE p.id = ?",
+        (CONVERSION_ROUTE_FIELD, profile_id),
+    ).fetchone()
+    return row is not None and tuple(row) == (
+        2, "observed", getattr(profile, "terminal_id", None), "verified"
+    )
 
 
 def require_cost_compatible_campaign(

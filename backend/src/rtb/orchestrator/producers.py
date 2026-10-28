@@ -42,6 +42,7 @@ from rtb.orchestrator.staged_optimization import (
     run_funnel_selection,
     run_staged_optimization,
 )
+from rtb.robustness.costs import CostCoverageError
 from rtb.storage.campaigns import (
     CandidateCausalAuthorityRepository,
     ExecutionProfileRepository,
@@ -749,6 +750,16 @@ class OwnedMt5ProfessionalBoundary:
                 "independent tick probe lacks an authenticated operator-job deadline"
             )
         return self.progress.remaining_deadline_seconds()
+
+    def read_conversion_quotes(self, *, expected, instruments, closes_utc):
+        """Exact-close FX quotes in one owned session, under the operator-job deadline."""
+        from rtb.tester import read_owned_conversion_quotes
+
+        return read_owned_conversion_quotes(
+            self.terminal_data_dir / "terminal64.exe",
+            expected=expected, instruments=instruments, closes_utc=closes_utc,
+            timeout=self._independent_tick_timeout_seconds(),
+        )
 
     def execute_exploratory(
         self,
@@ -2220,3 +2231,119 @@ def build_true_walk_forward_producer(
         )
 
     return produce
+
+
+_CAPTURE_REFUSAL_REASONS = frozenset({"identity_mismatch", "metadata_mismatch", "request_invalid"})
+"""Probe reasons that are invariant violations, never ordinary missing data."""
+
+
+def build_cost_conversion_capture_producer(boundary, *, authority_fn=None):
+    """Exact-close FX evidence capture for one evaluated Monte Carlo input (T2 / FX4b).
+
+    The returned `capture(conn, campaign=, candidate=, backtest_id=, now_fn=)`
+    checks that the candidate belongs to the campaign and that `backtest_id` is
+    its `sensitivity_stage(0)` baseline, derives the exact closes and the
+    profile's observed route through `conversion_capture_target`, reads the
+    selected quotes through `boundary.read_conversion_quotes` (one owned
+    terminal session that freshly observes identity and route metadata), and
+    records one authenticated compact batch with `record_evidence`.
+
+    Expected availability failures (unavailable provider or terminal, timeout,
+    missing or stale quote) raise `ConversionCaptureUnavailableError`, a
+    `CostCoverageError`: a resumable INCONCLUSIVE with nothing recorded.
+    Identity or metadata disagreement and ownership violations raise
+    `InputBindingError`. The route is metadata only; the quotes are the price
+    evidence.
+    """
+
+    def capture(conn, *, campaign, candidate, backtest_id, now_fn):
+        from rtb.orchestrator.errors import InputBindingError
+        from rtb.robustness.conversion import MAX_QUOTE_AGE_SECONDS, utc_text
+        from rtb.sensitivity.models import sensitivity_stage
+        from rtb.storage.campaigns import CandidateBacktestRepository
+        from rtb.storage.cost_conversion import (
+            conversion_capture_target,
+            record_evidence,
+            recorded_provenance,
+        )
+        from rtb.tester import ConversionQuoteProbeError
+
+        if candidate.campaign_id != campaign.id:
+            raise InputBindingError(
+                f"candidate {candidate.candidate_id!r} does not belong to campaign "
+                f"{campaign.campaign_id!r}; no conversion evidence is captured"
+            )
+        baseline = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+        if baseline is None or baseline != backtest_id:
+            raise InputBindingError(
+                f"backtest {backtest_id!r} is not candidate {candidate.candidate_id!r}'s "
+                f"sensitivity_stage(0) baseline {baseline!r}; no conversion evidence is captured"
+            )
+        target = conversion_capture_target(
+            conn, candidate_id=candidate.id, backtest_id=backtest_id
+        )
+        if target.route is None:
+            raise CostCoverageError(
+                f"candidate {candidate.candidate_id!r}: the bound execution profile carries no "
+                "observed currency conversion route; capture a new execution profile before "
+                "conversion evidence can be captured"
+            )
+        instruments = [
+            {"symbol": item.symbol, "currency_base": item.currency_base,
+             "currency_profit": item.currency_profit, "trade_calc_mode": item.trade_calc_mode}
+            for item in target.route
+        ]
+        try:
+            observed = boundary.read_conversion_quotes(
+                expected=dict(target.expected_identity), instruments=instruments,
+                closes_utc=list(target.closes),
+            )
+        except ConversionQuoteProbeError as exc:
+            if exc.reason_code in _CAPTURE_REFUSAL_REASONS:
+                raise InputBindingError(
+                    f"candidate {candidate.candidate_id!r} backtest {backtest_id}: exact-close "
+                    f"conversion capture refused: {exc}"
+                ) from exc
+            raise ConversionCaptureUnavailableError(
+                f"candidate {candidate.candidate_id!r} backtest {backtest_id}: exact-close "
+                f"conversion quotes are unavailable ({exc}); nothing was recorded and a later "
+                "authorized drive captures them again"
+            ) from exc
+        first = datetime.fromisoformat(target.closes[0][:-1]).replace(tzinfo=UTC)
+        document = {
+            "version": 1, "profile_sha256": target.profile_sha256,
+            "account_currency": target.account_currency,
+            "profit_currency": target.profit_currency,
+            "profile_symbol": target.profile_symbol,
+            "window_from_utc": utc_text(first - timedelta(seconds=MAX_QUOTE_AGE_SECONDS)),
+            "window_to_utc": target.closes[-1],
+            "instruments": instruments,
+            "quotes": observed["quotes"],
+        }
+        identity = observed["observed"]
+        provenance = {
+            "capture_kind": "owned_exact_close_v1",
+            "capture_request_sha256": observed["request_sha256"],
+            "observed_at_utc": observed["observed_at_utc"],
+            "account_currency": identity["account_currency"],
+            "broker": identity["broker"],
+            "data_server": identity["data_server"],
+            "terminal_build": identity["terminal_build"],
+        }
+        # The same document captured again (another evaluation with identical closes
+        # and quotes) keeps the provenance it was first recorded with.
+        provenance = recorded_provenance(conn, document) or provenance
+        authority = (
+            authority_fn() if authority_fn is not None
+            else load_professional_evidence_authority(required=True)
+        )
+        return record_evidence(
+            conn, candidate_id=candidate.id, backtest_id=backtest_id, document=document,
+            provenance=provenance, authority=authority, recorded_at_utc=now_fn(),
+        )
+
+    return capture
+
+
+class ConversionCaptureUnavailableError(CostCoverageError):
+    """Exact-close conversion quotes could not be captured now (resumable INCONCLUSIVE)."""

@@ -304,6 +304,10 @@ def test_doctor_capture_refuses_before_terminal_preparation(monkeypatch) -> None
 from tests.cost_stress_fixtures import TEST_COST_STRESS, cost_stress  # noqa: E402
 from tests.test_api_operator_workflow import _seed_ready_execution_profile  # noqa: E402
 
+# Keys in canonical (sorted) order: capture persists field values from the
+# profile's canonical JSON, and the seeded field rows must match it byte for byte.
+_USDJPY_ROUTE_LEG = {"currency_base": "USD", "currency_profit": "JPY", "symbol": "USDJPY",
+                     "trade_calc_mode": 0}
 _PREPARED_TABLES = ("campaigns", "campaign_robustness_configs", "campaign_execution_profiles")
 
 
@@ -361,6 +365,32 @@ class TestCostDeclarationAtCreation:
             "20260813-flow-facts", execution_profile_id=profile_id))
         assert response.status_code == 422, response.text
         assert message in response.text
+        assert _prepared(database) == before
+
+    def test_an_observed_conversion_route_admits_an_unequal_currency_profile(
+        self, tmp_path: Path
+    ) -> None:
+        # FX4c: the admission opens only for a profile whose capture OBSERVED a
+        # resolving route; the run then captures exact-close quotes itself.
+        client, database, _ = _setup(tmp_path)
+        profile_id = _profile(database, {
+            "trade_calc_mode": 0, "currency_profit": "JPY",
+            "currency_conversion_route": [_USDJPY_ROUTE_LEG],
+        })
+        response = client.post("/campaigns", json=_campaign_body(
+            "20260813-flow-route", execution_profile_id=profile_id))
+        assert response.status_code == 201, response.text
+
+    def test_an_unequal_currency_profile_without_a_route_is_still_refused(
+        self, tmp_path: Path
+    ) -> None:
+        client, database, _ = _setup(tmp_path)
+        profile_id = _profile(database, {"trade_calc_mode": 0, "currency_profit": "JPY"})
+        before = _prepared(database)
+        response = client.post("/campaigns", json=_campaign_body(
+            "20260813-flow-noroute", execution_profile_id=profile_id))
+        assert response.status_code == 422, response.text
+        assert "no currency conversion is evidenced" in response.text
         assert _prepared(database) == before
 
     def test_a_declared_account_currency_unlike_the_profile_is_refused(

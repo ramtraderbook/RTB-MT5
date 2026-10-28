@@ -17,6 +17,12 @@ quote set frozen in advance and never a raw tick window:
   (`campaign_execution_profiles`) are checked here and again by SQL triggers.
   Recording the same batch again returns the original rows; other provenance for
   the same digest, or other evidence for an already bound input, is refused.
+- `conversion_capture_target` is the read-only view a capture needs (T2 /
+  FX4b): the same ownership and profile checks, the closes from the same
+  `_closes` derivation, the profile's observed route and its terminal identity.
+  It writes nothing and never contacts a terminal.
+- When the profile carries an observed FX4a route, the batch must resolve to
+  exactly that route; a profile without the optional field keeps the FX2 rule.
 - `load_bound_evidence` repeats every check (digest, both signatures, ownership,
   profile relation, closes recomputed from the deals and compared first,
   compactness) and returns the `ConversionEvidence` for
@@ -56,8 +62,10 @@ from rtb.broker_clock import broker_local_to_utc
 from rtb.robustness.conversion import (
     ConversionEvidence,
     ConversionEvidenceError,
+    RouteInstrument,
     conversion_evidence_sha256,
     parse_conversion_evidence,
+    parse_route_capability,
     resolve_conversion_route,
     utc_text,
 )
@@ -67,9 +75,12 @@ from rtb.storage.evidence import EvidenceAuthority
 from rtb.storage.repositories import DealRepository
 
 __all__ = [
+    "ConversionCaptureTarget",
     "CostConversionEvidenceError",
     "StoredConversionEvidence",
+    "conversion_capture_target",
     "load_bound_evidence",
+    "recorded_provenance",
     "record_evidence",
 ]
 
@@ -106,6 +117,29 @@ class _EvaluatedInput:
     profile_sha256: str
     facts: CostFacts
     clock: object
+    route: tuple[RouteInstrument, ...] | None
+    profile: object
+
+
+@dataclass(frozen=True, slots=True)
+class ConversionCaptureTarget:
+    """What an exact-close capture needs for one evaluated input (read-only).
+
+    `closes` are the canonical UTC closes `record_evidence` will require;
+    `route` is the profile's observed FX4a route (`None` for a profile without
+    it); `expected_identity` is the bound profile's account currency, broker
+    company, data server and terminal build, for the capture to compare with
+    what it freshly observes."""
+
+    campaign_public_id: str
+    candidate_public_id: str
+    profile_sha256: str
+    account_currency: str
+    profit_currency: str
+    profile_symbol: str
+    route: tuple[RouteInstrument, ...] | None
+    closes: tuple[str, ...]
+    expected_identity: dict[str, object]
 
 
 def _compact(value: object) -> str:
@@ -184,9 +218,19 @@ def _evaluated_input(conn: sqlite3.Connection, candidate_id: int,
             "the profile's profit and account currencies are the same; no conversion "
             "evidence applies"
         )
+    raw_route = getattr(projection.runtime_profile, "currency_conversion_route", None)
+    try:
+        route = None if raw_route is None else parse_route_capability(
+            [dict(leg) for leg in raw_route]
+        )
+    except (ConversionEvidenceError, TypeError, ValueError) as exc:
+        raise CostConversionEvidenceError(
+            f"execution profile {profile_id!r} conversion route is unreadable: {exc}"
+        ) from exc
     return _EvaluatedInput(campaign_public, candidate_public, run_hash, profile_id,
                            projection.campaign_profile_sha256, facts,
-                           projection.runtime_profile.clock)
+                           projection.runtime_profile.clock, route,
+                           projection.runtime_profile)
 
 
 def _require_profile_binding(evidence: ConversionEvidence, identity: _EvaluatedInput) -> None:
@@ -223,6 +267,13 @@ def _require_compact_coverage(evidence: ConversionEvidence, identity: _Evaluated
         route = resolve_conversion_route(
             evidence, preferred_suffix=identity.facts.symbol_suffix
         )
+        if identity.route is not None and tuple(
+            leg.instrument for leg in route.legs
+        ) != identity.route:
+            raise CostConversionEvidenceError(
+                "the conversion evidence route differs from the execution profile's "
+                "observed conversion route"
+            )
         selected: set[tuple[str, datetime]] = set()
         for close in closes:
             instant = datetime.fromisoformat(close[:-1]).replace(tzinfo=UTC)
@@ -240,6 +291,46 @@ def _require_compact_coverage(evidence: ConversionEvidence, identity: _Evaluated
             f"the batch holds quotes no evaluated close selects ({unused[:5]!r}...); only the "
             "selected quotes are kept"
         )
+
+
+def conversion_capture_target(
+    conn: sqlite3.Connection, *, candidate_id: int, backtest_id: int
+) -> ConversionCaptureTarget:
+    """The read-only capture view of one evaluated input (same checks as recording)."""
+    identity = _evaluated_input(conn, candidate_id, backtest_id)
+    profile = identity.profile
+    return ConversionCaptureTarget(
+        campaign_public_id=identity.campaign_public_id,
+        candidate_public_id=identity.candidate_public_id,
+        profile_sha256=identity.profile_sha256,
+        account_currency=identity.facts.account_currency,
+        profit_currency=identity.facts.currency_profit,
+        profile_symbol=identity.facts.symbol,
+        route=identity.route,
+        closes=_closes(conn, backtest_id, identity),
+        expected_identity={
+            "account_currency": identity.facts.account_currency,
+            "broker": getattr(profile, "broker", None),
+            "data_server": getattr(profile, "data_server", None),
+            "terminal_build": getattr(profile, "terminal_build", None),
+        },
+    )
+
+
+def recorded_provenance(
+    conn: sqlite3.Connection, document: Mapping[str, object]
+) -> dict[str, object] | None:
+    """The provenance already recorded for this exact evidence document, if any.
+
+    Identical quotes for one profile have one digest and one evidence row. A
+    later capture of the same document binds to that row with its original
+    provenance (`record_evidence` still verifies its signature), so equivalent
+    evaluations never collide on a fresher observation time."""
+    row = conn.execute(
+        "SELECT provenance_json FROM cost_conversion_evidence WHERE evidence_sha256 = ?",
+        (conversion_evidence_sha256(document),),
+    ).fetchone()
+    return None if row is None else json.loads(row[0])
 
 
 def record_evidence(

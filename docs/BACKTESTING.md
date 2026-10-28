@@ -1505,8 +1505,8 @@ unchanged.
     or authority. An unequal currency loads the authenticated evidence bound to that
     exact input; without it the stage stops INCONCLUSIVE at `SENSITIVITY_PASSED` with no
     Monte Carlo row or OOS work, a resumable preparation pause rather than a strategy
-    verdict. Admission still refuses unequal currencies until capture exists, so no
-    production campaign reaches this path yet.
+    verdict. Until FX4c below, admission refused unequal currencies, so no production
+    campaign reached this path.
   - Route capability at preparation (T2 subunit FX4a): when a captured profile's observed
     profit currency differs from its account currency, the existing owned profile child
     (same exclusivity, deadline and terminal identity checks) also reads the broker's
@@ -1518,7 +1518,40 @@ unchanged.
     exists, so older and same-currency profiles keep their canonical JSON and hashes. An
     unavailable catalog or a mistyped entry blocks the capture; unsupported values are
     left out, never guessed. The fact is route metadata only, not proof of historical
-    ticks or close-time coverage, and admission still refuses unequal currencies.
+    ticks or close-time coverage.
+  - Automatic exact-close capture (T2 subunit FX4b): immediately before Monte Carlo, a
+    declared stress on an unequal-currency profile whose evaluated input has no bound
+    evidence captures it, once per measurement, with no manual step and no per-asset
+    setting. `rtb.storage.cost_conversion.conversion_capture_target` derives the exact
+    UTC closes with the same rule recording uses and returns the profile's observed
+    route and terminal identity. One isolated worker
+    (`rtb.tester.conversion_quote_probe`, supervised by
+    `rtb.tester.process.read_owned_conversion_quotes` under the operator-job deadline)
+    runs one owned terminal session through the shared owned market-data choke point,
+    which refuses a terminal another process already runs and never touches it. Inside
+    it the worker freshly observes the account currency, company, server and terminal
+    build (never the login) and rechecks each route instrument's native metadata;
+    any difference is an invariant refusal. For each leg and close it reads only the
+    inclusive window `[close - 60 s, close]` (overlapping windows once) and keeps the
+    latest valid bid/ask at or before the close: later, current or older ticks are never
+    used. Only those quotes, deduplicated, become one batch recorded by FX2 with the
+    observed identity and capture time as provenance; an identical document already
+    recorded for that profile (equal closes and quotes) is bound with the provenance it
+    was first recorded with. A worker reporting another identity or route metadata than
+    requested is an invariant refusal, not missing data. When the profile carries a route,
+    stored evidence must resolve to exactly that route; profiles without the field keep
+    the FX2 rule. An unavailable terminal or provider, a timeout or a missing or stale
+    quote stops the stage INCONCLUSIVE with nothing recorded, no Monte Carlo row and no
+    OOS work; a later authorized drive captures again. Existing bound evidence is
+    reused, never recaptured or replaced, and a forged binding fails closed. No stress
+    or the same currency reads, launches and records nothing new. In the driver this
+    measurement is the pre-OOS Monte Carlo inside the `OPTIMIZED` step (a
+    `SENSITIVITY_PASSED` entry only replays a stored result).
+  - Admission (T2 subunit FX4c): campaign creation, mission preview, doctor capture and
+    drive admission accept an unequal-currency profile only when it is a schema-v2
+    capture whose `currency_conversion_route` field is observed by its own terminal and
+    verified. A profile without the route keeps the prior refusal unchanged. The route
+    is metadata; the exact-close quotes captured by FX4b are the price evidence.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and

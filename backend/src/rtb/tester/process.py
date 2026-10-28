@@ -2440,6 +2440,231 @@ def read_owned_tick_stream(
         if waiter is None or waiter_drained:
             owned.close()
 
+class ConversionQuoteProbeError(ProcessLaunchError):
+    """The isolated exact-close quote worker failed; only a phase and a reason code.
+
+    `phase` is the supervisor phase (`request`, `spawn`, `timeout`, `drain`,
+    `ownership`, `output`) or the worker phase (`reader`, `result`);
+    `reason_code` is one of `conversion_quote_probe.REASON_CODES`. No provider
+    text, path, account number or tick crosses into the message."""
+
+    def __init__(self, phase: str, reason_code: str, *, started: float, timeout: float,
+                 request_id: str) -> None:
+        elapsed_ms = min(9_999_999_999, max(0, int((time.monotonic() - started) * 1000)))
+        timeout_ms = min(9_999_999_999, int(timeout * 1000)) if math.isfinite(timeout) else 0
+        super().__init__(
+            f"conversion quote probe failed phase={phase} reason_code={reason_code} "
+            f"elapsed_ms={elapsed_ms} timeout_ms={timeout_ms} request_id={request_id[:16]}"
+        )
+        self.phase = phase
+        self.reason_code = reason_code
+
+
+def _read_conversion_quotes_in_process(request: dict[str, object]) -> dict[str, object]:
+    """Child-only exact-close quote reader; never call this from the supervisor."""
+    from rtb.tester import conversion_quote_probe as probe
+
+    try:
+        return _read_owned_market_data(
+            str(request["terminal_path"]),
+            lambda mt5, _recover_session: probe.read_conversion_quotes(mt5, request),
+            owner_prefix="fx-quotes", timeout=float(request["timeout_seconds"]),
+        )
+    except ProcessLaunchError as exc:
+        # Foreign terminal, failed launch/initialize or a lost lease: unavailable.
+        raise probe.ProbeRefusal("terminal_unavailable") from exc
+
+
+def _parse_conversion_quote_output(
+    output: str, *, code: int, request: dict[str, object], request_id: str,
+    started: float, timeout: float,
+) -> dict[str, object]:
+    from rtb.tester import conversion_quote_probe as probe
+
+    def failure(phase: str, reason_code: str) -> ConversionQuoteProbeError:
+        return ConversionQuoteProbeError(
+            phase, reason_code, started=started, timeout=timeout, request_id=request_id,
+        )
+
+    if not isinstance(output, str) or len(output.encode("utf-8")) > probe.MAX_OUTPUT_BYTES:
+        raise failure("output", "result_invalid")
+    lines = output.splitlines()
+    try:
+        if len(lines) != 1:
+            raise ValueError("one line")
+        item = json.loads(lines[0], parse_constant=lambda _x: (_ for _ in ()).throw(ValueError()))
+        if not isinstance(item, dict) or probe.canonical(item) != lines[0]:
+            raise ValueError("canonical")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise failure("output", "result_invalid") from exc
+    if code != 0:
+        if (
+            set(item) == {"kind", "phase", "reason_code"} and item["kind"] == "error"
+            and item["phase"] in {"request", "reader", "result"}
+            and item["reason_code"] in probe.REASON_CODES
+        ):
+            raise failure(str(item["phase"]), str(item["reason_code"]))
+        raise failure("output", "result_invalid")
+    try:
+        keys = {"kind", "request_sha256", "observed", "observed_at_utc", "instruments", "quotes"}
+        if set(item) != keys or item["kind"] != "result" or item["request_sha256"] != request_id:
+            raise ValueError("result identity")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise failure("output", "result_invalid") from exc
+    # A worker reporting another identity or other route metadata than requested
+    # is an invariant violation, never missing data.
+    if item["observed"] != request["expected"]:
+        raise failure("output", "identity_mismatch")
+    if item["instruments"] != request["instruments"]:
+        raise failure("output", "metadata_mismatch")
+    try:
+        probe.parse_utc(item["observed_at_utc"])
+        closes = [probe.parse_utc(value) for value in request["closes_utc"]]
+        low = closes[0] - timedelta(seconds=probe.QUOTE_WINDOW_SECONDS)
+        quotes = item["quotes"]
+        symbols = [str(entry["symbol"]) for entry in request["instruments"]]
+        if not isinstance(quotes, dict) or sorted(quotes) != sorted(symbols):
+            raise ValueError("quote symbols")
+        for series in quotes.values():
+            if not isinstance(series, list) or not series:
+                raise ValueError("quote series")
+            previous = None
+            for quote in series:
+                if not isinstance(quote, dict) or set(quote) != {"time_utc", "bid", "ask"}:
+                    raise ValueError("quote shape")
+                instant = probe.parse_utc(quote["time_utc"])
+                bid, ask = quote["bid"], quote["ask"]
+                if (any(type(value) is not float or not math.isfinite(value)
+                        for value in (bid, ask)) or bid <= 0.0 or ask < bid
+                        or not low <= instant <= closes[-1]
+                        or (previous is not None and instant <= previous)):
+                    raise ValueError("quote value")
+                previous = instant
+    except (KeyError, TypeError, ValueError) as exc:
+        raise failure("output", "result_invalid") from exc
+    return item
+
+
+def read_owned_conversion_quotes(
+    terminal_path: str | Path,
+    *,
+    expected: dict[str, object],
+    instruments: Sequence[dict[str, object]],
+    closes_utc: Sequence[str],
+    timeout: float,
+) -> dict[str, object]:
+    """Supervise one isolated, Job-owned exact-close quote worker (T2 / FX4b).
+
+    One owned terminal session reads only the selected quotes of the bound
+    route at the given closes. The request travels in a private temporary file
+    whose sha256 the worker receives on its command line and checks (a close
+    list does not fit a Windows command line); the file and its directory are
+    removed when the worker is done. The timer owns
+    the deadline. Failures are `ConversionQuoteProbeError` with a phase and a
+    reason code only.
+    """
+    import shutil
+    import tempfile
+
+    from rtb.owned_process import OwnedProcessLauncher
+    from rtb.tester import conversion_quote_probe as probe
+
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout <= 0):
+        raise ProcessLaunchError("owned market-data timeout must be finite positive seconds")
+    started = time.monotonic()
+    request: dict[str, object] = {
+        "schema": probe.SCHEMA, "terminal_path": str(terminal_path),
+        "timeout_seconds": float(timeout), "expected": dict(expected),
+        "instruments": [dict(item) for item in instruments], "closes_utc": list(closes_utc),
+    }
+    try:
+        probe.validate_request(request)
+        payload = probe.canonical(request).encode("utf-8")
+        if len(payload) > probe.MAX_REQUEST_BYTES:
+            raise ValueError("oversized")
+    except (TypeError, ValueError) as exc:
+        raise ConversionQuoteProbeError(
+            "request", "request_invalid", started=started, timeout=float(timeout),
+            request_id="-" * 16,
+        ) from exc
+    request_id = hashlib.sha256(payload).hexdigest()
+
+    def failure(phase: str, reason_code: str) -> ConversionQuoteProbeError:
+        return ConversionQuoteProbeError(
+            phase, reason_code, started=started, timeout=float(timeout), request_id=request_id,
+        )
+
+    directory = tempfile.mkdtemp(prefix="rtb-fx-quotes-")
+    try:
+        request_path = Path(directory) / "request.json"
+        request_path.write_bytes(payload)
+        owner = f"Global\\rtb-fx-quotes-{uuid.uuid4().hex}"
+        try:
+            owned = OwnedProcessLauncher().start(
+                owner,
+                (sys.executable, "-m", "rtb.tester.conversion_quote_probe", str(request_path),
+                 request_id),
+                environment=_sanitized_child_environment(),
+            )
+        except Exception as exc:
+            raise failure("spawn", "reader_failed") from exc
+        timed_out = threading.Event()
+        timer = threading.Timer(
+            float(timeout), lambda: (timed_out.set(), owned.request_termination())
+        )
+        result: list[tuple[int, str, str]] = []
+        errors: list[BaseException] = []
+        finished = threading.Event()
+
+        def communicate() -> None:
+            try:
+                # The timer owns the deadline; this bounds only the post-termination drain.
+                result.append(owned.communicate_tree(tree_timeout=10.0))
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        waiter: threading.Thread | None = None
+        drained = False
+        try:
+            owned.resume()
+            timer.start()
+            waiter = threading.Thread(target=communicate, name="fx-quote-wait", daemon=True)
+            waiter.start()
+            waiter.join()
+            drained = True
+            if errors:
+                raise failure("drain", "reader_failed") from errors[0]
+            if timed_out.is_set():
+                raise failure("timeout", "reader_failed")
+            if not getattr(owned, "ownership_verified", False):
+                raise failure("ownership", "reader_failed")
+            code, output, _stderr = result[0]
+            return _parse_conversion_quote_output(
+                output, code=code, request=request, request_id=request_id, started=started,
+                timeout=float(timeout),
+            )
+        except BaseException:
+            owned.request_termination()
+            if waiter is not None and not drained:
+                if not finished.wait(12.0):
+                    raise failure("drain", "reader_failed") from TimeoutError(
+                        "conversion quote waiter did not finish after termination"
+                    )
+                waiter.join()
+                drained = True
+            raise
+        finally:
+            timer.cancel()
+            # Never close Job handles while the waiter may hold the operation lock.
+            if waiter is None or drained:
+                owned.close()
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def read_owned_m1_bars(
     terminal_path: str | Path, symbol: str, start_utc: object, end_utc: object,
     *, timeout: float = 120.0,

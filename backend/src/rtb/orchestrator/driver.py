@@ -210,6 +210,7 @@ from rtb.orchestrator.producers import _report_from_payload
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.policy_admission import RiskPolicyAdmissionError, require_drivable_campaign
 from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
+from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import (
@@ -4460,6 +4461,51 @@ def _step_walk_forward_passed(
     )
 
 
+def _capture_conversion_evidence_if_missing(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    backtest_id: int,
+    config: MonteCarloConfig,
+    deps: TesterDeps,
+    now_fn: Callable[[], str],
+) -> None:
+    """Capture exact-close FX evidence for this baseline when it is missing (FX4b).
+
+    Only for a declared cost stress on an unequal-currency bound profile whose
+    evaluated input has no binding row yet, and only when the composition root
+    wired `deps.cost_conversion_capture_fn`. No stress, same currency, an
+    unreadable or unbound profile (which `cost_inputs_for_evaluation` refuses
+    with its own message) or an existing binding (valid or not: it is verified,
+    never replaced) captures nothing. One attempt per measurement: a failure is
+    the producer's resumable `CostCoverageError` or an invariant error, and a
+    later authorized drive tries again.
+    """
+    capture = getattr(deps, "cost_conversion_capture_fn", None)
+    if config.cost_stress is None or capture is None:
+        return
+    profiles = ExecutionProfileRepository(conn)
+    profile_id = profiles.project_for_campaign(campaign.id).profile_id
+    if profile_id is None:
+        return
+    try:
+        profile = profiles.runtime_projection(profile_id).runtime_profile
+    except (KeyError, TypeError, ValueError):
+        return
+    profit = getattr(profile, "currency_profit", None)
+    if profit is None or profit == getattr(profile, "currency", None):
+        return
+    bound = conn.execute(
+        "SELECT 1 FROM cost_conversion_evidence_bindings "
+        "WHERE candidate_id = ? AND backtest_id = ?",
+        (candidate.id, backtest_id),
+    ).fetchone()
+    if bound is not None:
+        return
+    capture(conn, campaign=campaign, candidate=candidate, backtest_id=backtest_id, now_fn=now_fn)
+
+
 def _measure_monte_carlo(
     conn: sqlite3.Connection,
     *,
@@ -4492,7 +4538,12 @@ def _measure_monte_carlo(
     # here; a missing or unsupported fact refuses before any simulation.
     # An unequal profit/account currency also needs the exact-close conversion
     # evidence bound to this baseline; a missing proof is a coverage refusal
-    # (INCONCLUSIVE), never a strategy verdict.
+    # (INCONCLUSIVE), never a strategy verdict. FX4b first captures that proof
+    # automatically, once, when it is missing and a capture producer is wired.
+    _capture_conversion_evidence_if_missing(
+        conn, campaign=campaign, candidate=candidate, backtest_id=baseline_id,
+        config=mc_config, deps=deps, now_fn=now_fn,
+    )
     cost_facts, cost_conversion = cost_inputs_for_evaluation(
         conn, campaign.id, mc_config, candidate_row_id=candidate.id, backtest_id=baseline_id
     )

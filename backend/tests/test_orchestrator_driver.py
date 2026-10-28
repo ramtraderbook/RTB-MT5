@@ -602,6 +602,7 @@ def _advance_candidate(
     target: CandidateState,
     oos_report: BacktestReport | None = None,
     configs: PipelineConfigs | None = None,
+    monte_carlo: MonteCarloConfig | None = None,
 ) -> tuple[Candidate, int | None]:
     """Hand-sequence `candidate` through the SAME sanctioned writers/
     gates `test_campaign_integration.py` uses -- never the driver
@@ -610,7 +611,12 @@ def _advance_candidate(
     ingested for the `OUT_OF_SAMPLE_PASSED` step -- defaults to
     `_make_profitable_report()` when omitted (Judgment Day FIX-8: lets a
     test advance through a degenerate/empty-deal OOS look without
-    duplicating this whole helper)."""
+    duplicating this whole helper).
+
+    `monte_carlo` (T2 / FX4b) pins THAT write-once Monte Carlo config instead
+    of the cost-free default and leaves the pre-OOS Monte Carlo measurement to
+    the driver, so a test can drive a declared cost stress through the public
+    pipeline. Omitted, the helper behaves exactly as before."""
     oos_backtest_id: int | None = None
     configs = configs or _configs()
     now = _now_fn_factory()
@@ -686,7 +692,9 @@ def _advance_candidate(
                     campaign.id,
                     walk_forward_json=canonical_config_json(configs.walk_forward),
                     sensitivity_json=canonical_config_json(sens_config),
-                    monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig(n_simulations=100)),
+                    monte_carlo_json=canonical_monte_carlo_json(
+                        monte_carlo or MonteCarloConfig(n_simulations=100)
+                    ),
                     optimization_json=canonical_config_json(opt_config),
                     recorded_at_utc=now(),
                 )
@@ -770,6 +778,8 @@ def _advance_candidate(
                 )
                 base_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
                 assert base_id is not None
+                if monte_carlo is not None:
+                    continue  # the driver measures this Monte Carlo itself
                 mc = configs.monte_carlo
                 if mc.seed is None:
                     mc = dataclasses.replace(mc, seed=12345)
@@ -821,7 +831,9 @@ def _advance_candidate(
                 campaign.id,
                 walk_forward_json=canonical_config_json(wf_config),
                 sensitivity_json=canonical_config_json(sens_config_for_seed),
-                monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig(n_simulations=100)),
+                monte_carlo_json=canonical_monte_carlo_json(
+                    monte_carlo or MonteCarloConfig(n_simulations=100)
+                ),
                 optimization_json=canonical_config_json(opt_config),
                 recorded_at_utc=now(),
             )
@@ -1078,6 +1090,7 @@ def _bind_professional_profile(
     campaign: Campaign,
     *,
     configs: PipelineConfigs | None = None,
+    profile_changes: dict[str, object] | None = None,
 ) -> None:
     windows = (
         required_evaluation_windows(campaign, configs)
@@ -1137,6 +1150,8 @@ def _bind_professional_profile(
         snapshot,
         hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
     )
+    if profile_changes:
+        profile = dataclasses.replace(profile, **profile_changes)
     canonical = profile.canonical_json()
     conn.execute(
         "INSERT INTO tester_execution_profiles "
@@ -7106,3 +7121,199 @@ class TestDeclaredCostStressDriveBoundary:
         pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
         assert pin is not None
         assert json.loads(pin.monte_carlo_json)["cost_stress"] == TEST_COST_STRESS
+
+
+# --------------------------------------------------------------------------
+# T2 / FX4b: automatic exact-close conversion capture in the public driver
+# --------------------------------------------------------------------------
+
+
+def _fx4b_parked_candidate(conn, monkeypatch, *, name: str):
+    """A profile-bound JPY-profit candidate parked at OPTIMIZED with persisted
+    sensitivity and walk-forward evidence, its stressed Monte Carlo not yet
+    measured, and an FX4a route profile bound. Screening is on, so a drive that
+    passes Monte Carlo stops at the operator checkpoint before any Model4 or OOS."""
+    from rtb.robustness.config import MonteCarloConfig as _MonteCarloConfig
+    from tests.test_cost_conversion_capture import USDJPY
+    from tests.test_monte_carlo_costs import _stress
+
+    class StopBeforeOos(Exception):
+        pass
+
+    monte_carlo = _MonteCarloConfig(n_simulations=100, seed=12345, cost_stress=_stress())
+    configs = dataclasses.replace(
+        _configs(mc_seed=12345), monte_carlo=monte_carlo,
+        execution_fidelity=ExecutionFidelityPolicy(),
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+    campaign = _make_campaign(conn, campaign_id=f"camp_{name}", screening_opt_in=True)
+    strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
+    )
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(
+            f"{__name__}.record_oos_result",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(StopBeforeOos),
+        )
+        with pytest.raises(StopBeforeOos):
+            _advance_candidate(
+                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED, configs=configs,
+                monte_carlo=monte_carlo,
+            )
+    _bind_professional_profile(conn, campaign, configs=configs, profile_changes={
+        "trade_calc_mode": 0, "currency_profit": "JPY", "swap_mode": 1,
+        "swap_rollover3days": 3, "currency_conversion_route": [USDJPY],
+    })
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    assert candidate.state == CandidateState.OPTIMIZED.value
+    assert MonteCarloResultRepository(conn).get(candidate.id) is None
+    return campaign, candidate, strategy, configs
+
+
+def _fx4b_mt5(fake_type, ticks=None, **kwargs):
+    """A synthetic session observing `_bind_professional_profile`'s identity."""
+    account = SimpleNamespace(currency="USD", company="Broker", server="Demo")
+    return fake_type(ticks, account=account, **kwargs)
+
+
+def _fx4b_counts(conn) -> tuple[int, ...]:
+    return tuple(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in (
+        "cost_conversion_evidence", "cost_conversion_evidence_bindings", "monte_carlo_results",
+        "oos_results"))
+
+
+def test_an_unequal_currency_drive_captures_exact_close_evidence_before_monte_carlo(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from rtb.orchestrator.producers import build_cost_conversion_capture_producer
+    from tests.test_cost_conversion_capture import (
+        FakeMt5,
+        baseline_closes,
+        install_fake_launcher,
+        owned_boundary,
+        ticks_for,
+    )
+
+    campaign, candidate, strategy, configs = _fx4b_parked_candidate(
+        conn, monkeypatch, name="fx4b_capture")
+    baseline = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+    closes = baseline_closes(conn, baseline)
+    launcher = install_fake_launcher(monkeypatch, _fx4b_mt5(FakeMt5))  # first: no ticks
+    capture_calls: list[int] = []
+    inner = build_cost_conversion_capture_producer(owned_boundary(tmp_path))
+
+    def capture(conn_, **kwargs):
+        capture_calls.append(kwargs["backtest_id"])
+        return inner(conn_, **kwargs)
+
+    def deps():
+        return dataclasses.replace(FakeTester([_make_profitable_report()] * 4).deps(),
+                                   cost_conversion_capture_fn=capture)
+
+    unavailable = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                       deps=deps(), configs=configs)
+    assert unavailable.kind is OutcomeKind.INCONCLUSIVE
+    assert "exact-close conversion quotes are unavailable" in unavailable.failure
+    assert capture_calls == [baseline] and len(launcher.launched) == 1  # one bounded attempt
+    assert _fx4b_counts(conn) == (0, 0, 0, 0)  # no proof, no Monte Carlo row, no OOS
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+
+    launcher.mt5 = _fx4b_mt5(FakeMt5, {"USDJPY": ticks_for(closes)})
+    resumed = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                   deps=deps(), configs=configs)
+    assert resumed.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED  # screening checkpoint
+    assert capture_calls == [baseline, baseline] and len(launcher.launched) == 2
+    assert _fx4b_counts(conn) == (1, 1, 1, 0)
+    row = MonteCarloResultRepository(conn).get(candidate.id)
+    assert row.passed and row.backtest_id == baseline
+    retained = json.loads(row.result_json)["cost_stress"]
+    assert retained["model"] == "additional_adverse_cost_v2"
+    stored_sha = conn.execute("SELECT evidence_sha256 FROM cost_conversion_evidence").fetchone()
+    assert retained["conversion"]["evidence_sha256"] == stored_sha[0]
+
+    again = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 deps=deps(), configs=configs)
+    assert again.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert len(capture_calls) == 2 and len(launcher.launched) == 2  # reused, never recaptured
+    assert _fx4b_counts(conn) == (1, 1, 1, 0)
+
+
+def test_an_unequal_currency_drive_refuses_a_different_terminal_identity(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from rtb.orchestrator.producers import build_cost_conversion_capture_producer
+    from tests.test_cost_conversion_capture import (
+        FakeMt5,
+        baseline_closes,
+        install_fake_launcher,
+        owned_boundary,
+        ticks_for,
+    )
+
+    campaign, candidate, strategy, configs = _fx4b_parked_candidate(
+        conn, monkeypatch, name="fx4b_identity")
+    baseline = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+    install_fake_launcher(monkeypatch, _fx4b_mt5(
+        FakeMt5, {"USDJPY": ticks_for(baseline_closes(conn, baseline))}, build=5371))
+    deps = dataclasses.replace(
+        FakeTester([_make_profitable_report()] * 4).deps(),
+        cost_conversion_capture_fn=build_cost_conversion_capture_producer(
+            owned_boundary(tmp_path)),
+    )
+    with pytest.raises(InputBindingError, match="identity_mismatch"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps,
+             configs=configs)
+    assert _fx4b_counts(conn) == (0, 0, 0, 0)
+
+
+def test_identical_quotes_serve_two_automatic_drives_sharing_a_profile(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Independent-verification regression (FX4b B1): two campaigns bound to the
+    same profile with identical closes produce one evidence digest; the second
+    capture reuses the recorded provenance instead of colliding with it."""
+    import sys
+    from datetime import UTC, datetime
+
+    from rtb.orchestrator.producers import build_cost_conversion_capture_producer
+    from rtb.tester import conversion_quote_probe as probe
+    from rtb.tester import process as tester_process
+    from tests.test_cost_conversion_capture import (
+        FakeMt5,
+        baseline_closes,
+        install_fake_launcher,
+        owned_boundary,
+        ticks_for,
+    )
+
+    this_module = sys.modules[__name__]
+    runs = [_fx4b_parked_candidate(conn, monkeypatch, name="fx4b_repeat_a")]
+    profile_id = conn.execute("SELECT profile_id FROM campaign_execution_profiles").fetchone()[0]
+
+    def reuse_profile(conn_, campaign, **_kwargs):
+        conn_.execute(
+            "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+            "VALUES (?, ?, 'now')", (campaign.id, profile_id),
+        )
+
+    monkeypatch.setattr(this_module, "_bind_professional_profile", reuse_profile)
+    runs.append(_fx4b_parked_candidate(conn, monkeypatch, name="fx4b_repeat_b"))
+    baseline = CandidateBacktestRepository(conn).get(runs[0][1].id, sensitivity_stage(0))
+    launcher = install_fake_launcher(monkeypatch, _fx4b_mt5(
+        FakeMt5, {"USDJPY": ticks_for(baseline_closes(conn, baseline))}))
+    times = iter((datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)))
+    monkeypatch.setattr(tester_process, "_read_conversion_quotes_in_process", lambda request:
+                        probe.read_conversion_quotes(launcher.mt5, request,
+                                                     now=lambda: next(times)))
+    capture = build_cost_conversion_capture_producer(owned_boundary(tmp_path))
+    for campaign, candidate, strategy, configs in runs:
+        deps = dataclasses.replace(FakeTester([_make_profitable_report()] * 4).deps(),
+                                   cost_conversion_capture_fn=capture)
+        outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                       deps=deps, configs=configs)
+        assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED, outcome.failure
+    assert _fx4b_counts(conn) == (1, 2, 2, 0)  # one batch, two bindings, two results

@@ -1889,6 +1889,7 @@ def _build_tester_deps(
     from rtb.orchestrator.producers import (
         OwnedMt5ProfessionalBoundary,
         build_causal_producer,
+        build_cost_conversion_capture_producer,
         build_final_oos_producer,
         build_optimization_producer,
         build_revalidation_producer,
@@ -1943,6 +1944,9 @@ def _build_tester_deps(
         "optimization_fn": build_optimization_producer(
             boundary, reserve_execution_fn=reserve_execution_fn,
         ),
+        # FX4b: exact-close FX evidence, captured automatically before Monte
+        # Carlo only when an unequal-currency stressed input lacks its proof.
+        "cost_conversion_capture_fn": build_cost_conversion_capture_producer(boundary),
     }
     # The ordinary M1 driver seam and decisive producers use the same frozen
     # campaign profile. Omit the keyword entirely for historical absent roots.

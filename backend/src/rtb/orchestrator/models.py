@@ -620,6 +620,11 @@ class TesterDeps:
     # after the composition root has authenticated the mission/job binding;
     # legacy/direct drives keep this None and retain their existing behavior.
     reserve_execution_fn: Callable[[str, str], None] | None = None
+    # Optional exact-close FX conversion capture (T2 / FX4b). Called once, right
+    # before Monte Carlo, only for a declared stress on an unequal-currency
+    # profile whose evaluated input has no bound conversion evidence yet. None
+    # keeps the prior behavior: the missing proof stays a resumable refusal.
+    cost_conversion_capture_fn: Callable[..., object] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]

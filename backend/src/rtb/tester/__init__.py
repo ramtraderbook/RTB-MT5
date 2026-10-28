@@ -109,9 +109,11 @@ from rtb.tester.errors import (
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
 from rtb.tester.pipeline import run_research_pipeline
 from rtb.tester.process import (
+    ConversionQuoteProbeError,
     ProcessResult,
     ProcessRunner,
     launch,
+    read_owned_conversion_quotes,
     read_owned_m1_bars,
     read_owned_m1_identity,
     read_owned_tick_stream,
@@ -133,6 +135,7 @@ __all__ = [
     "BacktestMetrics",
     "BacktestReport",
     "CompileError",
+    "ConversionQuoteProbeError",
     "DEFAULT_RESEARCH_PREFIX",
     "GuardRefusal",
     "InconclusiveExecutionProfileError",
@@ -156,6 +159,7 @@ __all__ = [
     "parse_report",
     "read_owned_m1_bars",
     "read_owned_m1_identity",
+    "read_owned_conversion_quotes",
     "read_owned_tick_stream",
     "run_backtest",
     "run_research_pipeline",
