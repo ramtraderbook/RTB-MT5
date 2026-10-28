@@ -22,6 +22,19 @@ class InconclusiveExecutionProfileError(ValueError):
     """The profile cannot authorize evidence for a decisive stage."""
 
 
+def _leg_pairs(item: object) -> object:
+    """A route leg mapping as sorted immutable (key, value) pairs; anything else as is."""
+    if isinstance(item, dict) and all(isinstance(key, str) for key in item):
+        return tuple(sorted(item.items()))
+    return item
+
+
+def _is_leg_pairs(item: object) -> bool:
+    return isinstance(item, tuple) and all(
+        isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in item
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class TesterExecutionProfile:
     """Canonical, versioned assumptions for one campaign's tester runs."""
@@ -65,16 +78,32 @@ class TesterExecutionProfile:
     currency_profit: str | None = None
     swap_mode: int | None = None
     swap_rollover3days: int | None = None
+    # FX4a: the observed FX1 conversion route (one or two instrument facts) for an
+    # unequal profit/account currency; route metadata only, omitted when absent.
+    # Held as immutable (key, value) pairs per leg so the profile stays hashable and
+    # its validated identity cannot change in place; canonical JSON has the dicts.
+    currency_conversion_route: tuple[tuple[tuple[str, object], ...], ...] | None = None
 
     def _identity_values(self) -> dict[str, object]:
         values = dataclasses.asdict(self)
         values.pop("broker_clock" if self.broker_clock is None else "timezone")
+        route = self.currency_conversion_route
+        if isinstance(route, tuple):
+            values["currency_conversion_route"] = [
+                dict(leg) if _is_leg_pairs(leg) else leg for leg in route
+            ]
         for name in ("commondata_path", *NATIVE_COST_FACT_FIELDS):
             if values[name] is None:
                 values.pop(name)
         return values
 
     def __post_init__(self) -> None:
+        route = self.currency_conversion_route
+        if isinstance(route, list | tuple):
+            object.__setattr__(
+                self, "currency_conversion_route",
+                tuple(_leg_pairs(item) for item in route),
+            )
         validate_runtime_profile_values(self._identity_values())
 
     def canonical_json(self) -> str:

@@ -42,9 +42,14 @@ CORRECTABLE_OBSERVED_FIELDS = frozenset(
 # terminal's symbol properties, never historical conversion evidence, and they
 # are observed-only: not declared, not operator-correctable. An absent fact is
 # omitted from every canonical form, so older profiles keep their identity.
+# `currency_conversion_route` (FX4a) is the FX1-resolved route (one or two
+# instruments) observed from the broker's symbol catalog when the profit and
+# account currencies differ: route metadata, never proof of historical ticks.
 NATIVE_COST_FACT_FIELDS = (
-    "trade_calc_mode", "currency_profit", "swap_mode", "swap_rollover3days"
+    "trade_calc_mode", "currency_profit", "swap_mode", "swap_rollover3days",
+    "currency_conversion_route",
 )
+CONVERSION_ROUTE_FIELD = "currency_conversion_route"
 # The numeric values published by the MetaTrader5 Python package (5.0.6090) for
 # ENUM_SYMBOL_CALC_MODE, ENUM_SYMBOL_SWAP_MODE and ENUM_DAY_OF_WEEK. Values
 # outside these sets are unsupported here and are left missing at capture.
@@ -59,7 +64,19 @@ _NATIVE_ENUMS = {
 
 
 def validate_native_cost_fact(name: str, value: object) -> None:
-    """Refuse a malformed or unsupported native cost fact."""
+    """Refuse a malformed or unsupported native cost fact.
+
+    The conversion route is checked structurally here; whether it connects the
+    profile's own currencies needs the whole profile (`validate_conversion_route`).
+    """
+    if name == CONVERSION_ROUTE_FIELD:
+        from rtb.robustness.conversion import ConversionEvidenceError, parse_route_capability
+
+        try:
+            parse_route_capability(value)
+        except ConversionEvidenceError as exc:
+            raise ValueError(f"{name} is malformed: {exc}") from exc
+        return
     if name == "currency_profit":
         _text(name, value)
         if value != str(value).upper():
@@ -67,6 +84,30 @@ def validate_native_cost_fact(name: str, value: object) -> None:
         return
     if type(value) is not int or value not in _NATIVE_ENUMS[name]:
         raise ValueError(f"{name} must be a supported native MetaTrader5 enumeration value")
+
+
+def validate_conversion_route(values: Mapping[str, object]) -> None:
+    """Refuse a route that is not the resolved route between the profile's currencies.
+
+    No-op when the profile carries no route. The route needs an observed profit
+    currency different from the account currency, and must be exactly what the
+    shared FX1 resolver chooses from its own instruments.
+    """
+    if CONVERSION_ROUTE_FIELD not in values:
+        return
+    from rtb.robustness.conversion import ConversionEvidenceError, validate_route_capability
+
+    profit, account = values.get("currency_profit"), values.get("currency")
+    if not isinstance(profit, str) or not isinstance(account, str):
+        raise ValueError(f"{CONVERSION_ROUTE_FIELD} needs observed profit and account currencies")
+    try:
+        validate_route_capability(
+            values[CONVERSION_ROUTE_FIELD], profit_currency=profit, account_currency=account,
+            profile_symbol=str(values.get("symbol")),
+            preferred_suffix=str(values.get("symbol_suffix", "")),
+        )
+    except ConversionEvidenceError as exc:
+        raise ValueError(f"{CONVERSION_ROUTE_FIELD} is invalid: {exc}") from exc
 
 
 PROVENANCE_KEYS = frozenset(
@@ -168,6 +209,7 @@ def validate_runtime_profile_values(values: Mapping[str, object]) -> None:
         raise ValueError("dataset_snapshot_json must be valid JSON") from exc
     if values["dataset_sha256"] != hashlib.sha256(snapshot.encode()).hexdigest():
         raise ValueError("dataset_sha256 must match the exact dataset_snapshot_json bytes")
+    validate_conversion_route(values)
 
 
 def validate_v2_profile_identity(model: object, payload: object) -> dict[str, object]:

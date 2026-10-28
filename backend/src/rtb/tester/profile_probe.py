@@ -24,7 +24,11 @@ from rtb.process_inventory import (
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
-from rtb.storage.profile_authority import NATIVE_COST_FACT_FIELDS, validate_native_cost_fact
+from rtb.storage.profile_authority import (
+    CONVERSION_ROUTE_FIELD,
+    NATIVE_COST_FACT_FIELDS,
+    validate_native_cost_fact,
+)
 from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.process import (
     _sanitized_child_environment,
@@ -590,6 +594,50 @@ def _native_cost_facts(contract: object) -> dict[str, object]:
     return facts
 
 
+def _observed_conversion_route(mt5: object, observed: Mapping[str, object]) -> list | None:
+    """FX4a: the FX1 route from the broker's own symbol catalog, inside this session.
+
+    Read only when the observed profit currency differs from the account
+    currency. An unavailable catalog or a mistyped entry blocks the capture (a
+    collection error); an empty or unsupported value leaves that symbol out, and
+    no connecting metadata leaves the route absent, never guessed.
+    """
+    profit, account = observed.get("currency_profit"), observed.get("currency")
+    if not isinstance(profit, str) or profit == account:
+        return None
+    from rtb.robustness.conversion import (
+        RouteInstrument,
+        is_currency_code,
+        observed_route_capability,
+    )
+
+    catalog = mt5.symbols_get()  # type: ignore[attr-defined]
+    if catalog is None:
+        raise CaptureBlocked("native symbol catalog is unavailable for the conversion route")
+    instruments: dict[str, RouteInstrument] = {}
+    for item in catalog:
+        name = getattr(item, "name", None)
+        base = getattr(item, "currency_base", None)
+        quote = getattr(item, "currency_profit", None)
+        mode = getattr(item, "trade_calc_mode", None)
+        if any(value is None for value in (name, base, quote, mode)):
+            continue
+        if (not all(isinstance(value, str) for value in (name, base, quote))
+                or type(mode) is not int):
+            raise CaptureBlocked("native symbol catalog entry is malformed")
+        if (not name or name.strip() != name or base == quote
+                or not all(is_currency_code(value) for value in (base, quote))):
+            continue  # unsupported value: left out, never guessed
+        if name in instruments:
+            raise CaptureBlocked("native symbol catalog lists a symbol twice")
+        instruments[name] = RouteInstrument(name, base, quote, mode)
+    return observed_route_capability(
+        tuple(instruments.values()), profit_currency=profit, account_currency=str(account),
+        profile_symbol=str(observed["symbol"]),
+        preferred_suffix=str(observed.get("symbol_suffix", "")),
+    )
+
+
 def _observe_terminal(
     path: str, symbol: str, base_symbol: str, *,
     after_initialize: Callable[[], None] | None = None,
@@ -628,6 +676,9 @@ def _observe_terminal(
         if root:
             observed["commondata_path"] = root
         observed.update(_native_cost_facts(contract))
+        route = _observed_conversion_route(mt5, observed)
+        if route is not None:
+            observed[CONVERSION_ROUTE_FIELD] = route
         return observed
     finally:
         mt5.shutdown()

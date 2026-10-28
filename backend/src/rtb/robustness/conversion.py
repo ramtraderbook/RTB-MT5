@@ -54,8 +54,13 @@ __all__ = [
     "RouteInstrument",
     "RouteLeg",
     "conversion_evidence_sha256",
+    "is_currency_code",
+    "observed_route_capability",
     "parse_conversion_evidence",
+    "parse_route_capability",
     "resolve_conversion_route",
+    "resolve_route_from_instruments",
+    "validate_route_capability",
 ]
 
 CONVERSION_EVIDENCE_VERSION = 1
@@ -90,6 +95,11 @@ class ConversionEvidenceError(DegradedInputError):
     """Conversion evidence is malformed, inconsistent or offers no route.
 
     A coverage refusal like `CostCoverageError`, never a strategy verdict."""
+
+
+def is_currency_code(value: object) -> bool:
+    """Whether `value` is a currency code this module accepts (uppercase, 3-8 chars)."""
+    return isinstance(value, str) and bool(_CURRENCY.match(value))
 
 
 def _text(name: str, value: object) -> str:
@@ -335,8 +345,13 @@ def _leg(instrument: RouteInstrument, source: str, target: str) -> RouteLeg | No
     return None
 
 
-def resolve_conversion_route(
-    evidence: ConversionEvidence, *, preferred_suffix: str
+def resolve_route_from_instruments(
+    instruments: Sequence[RouteInstrument],
+    *,
+    profit_currency: str,
+    account_currency: str,
+    profile_symbol: str,
+    preferred_suffix: str,
 ) -> ConversionRoute:
     """The deterministic route from profit to account currency, from metadata only.
 
@@ -344,28 +359,28 @@ def resolve_conversion_route(
     then the profile suffix, then direct before inverse, then symbol. Among
     crosses: a route through the profile's own instrument, then most legs with
     the profile suffix, then the pivot currency, then the leg symbols. No valid
-    route is a refusal, never a guess.
+    route is a refusal, never a guess. Shared by evidence resolution and the
+    observed profile capability, so both always pick the same route.
     """
-    source, target = evidence.profit_currency, evidence.account_currency
+    source, target = profit_currency, account_currency
 
     def suffix_miss(leg: RouteLeg) -> int:
         return 0 if not preferred_suffix or leg.symbol.endswith(preferred_suffix) else 1
 
-    singles = [leg for item in evidence.instruments
-               if (leg := _leg(item, source, target)) is not None]
+    singles = [leg for item in instruments if (leg := _leg(item, source, target)) is not None]
     if singles:
         best = min(singles, key=lambda leg: (
-            leg.symbol != evidence.profile_symbol, suffix_miss(leg), leg.inverse, leg.symbol))
+            leg.symbol != profile_symbol, suffix_miss(leg), leg.inverse, leg.symbol))
         return ConversionRoute((best,))
     crosses: list[tuple[str, RouteLeg, RouteLeg]] = []
-    for first in evidence.instruments:
+    for first in instruments:
         for pivot in (first.currency_base, first.currency_profit):
             if pivot in (source, target):
                 continue
             leg1 = _leg(first, source, pivot)
             if leg1 is None:
                 continue
-            for second in evidence.instruments:
+            for second in instruments:
                 leg2 = _leg(second, pivot, target)
                 if leg2 is not None:
                     crosses.append((pivot, leg1, leg2))
@@ -375,9 +390,88 @@ def resolve_conversion_route(
             "instrument metadata"
         )
     _, leg1, leg2 = min(crosses, key=lambda item: (
-        evidence.profile_symbol not in (item[1].symbol, item[2].symbol),
+        profile_symbol not in (item[1].symbol, item[2].symbol),
         suffix_miss(item[1]) + suffix_miss(item[2]), item[0], item[1].symbol, item[2].symbol))
     return ConversionRoute((leg1, leg2))
+
+
+def resolve_conversion_route(
+    evidence: ConversionEvidence, *, preferred_suffix: str
+) -> ConversionRoute:
+    """The route for `evidence`, by `resolve_route_from_instruments`."""
+    return resolve_route_from_instruments(
+        evidence.instruments,
+        profit_currency=evidence.profit_currency,
+        account_currency=evidence.account_currency,
+        profile_symbol=evidence.profile_symbol,
+        preferred_suffix=preferred_suffix,
+    )
+
+
+def _instrument_document(instrument: RouteInstrument) -> dict[str, object]:
+    return {"symbol": instrument.symbol, "currency_base": instrument.currency_base,
+            "currency_profit": instrument.currency_profit,
+            "trade_calc_mode": instrument.trade_calc_mode}
+
+
+def observed_route_capability(
+    instruments: Sequence[RouteInstrument],
+    *,
+    profit_currency: str,
+    account_currency: str,
+    profile_symbol: str,
+    preferred_suffix: str,
+) -> list[dict[str, object]] | None:
+    """The compact profile capability for an observed catalog, or None if no route.
+
+    Route metadata only (the resolved legs' instrument facts, in route order);
+    it proves nothing about historical ticks or close-time coverage.
+    """
+    try:
+        route = resolve_route_from_instruments(
+            instruments, profit_currency=profit_currency, account_currency=account_currency,
+            profile_symbol=profile_symbol, preferred_suffix=preferred_suffix)
+    except ConversionEvidenceError:
+        return None
+    return [_instrument_document(leg.instrument) for leg in route.legs]
+
+
+def parse_route_capability(raw: object) -> tuple[RouteInstrument, ...]:
+    """Strict structure of a stored capability: one or two distinct instruments."""
+    if not isinstance(raw, list | tuple) or not 1 <= len(raw) <= 2:
+        raise ConversionEvidenceError("a conversion route lists one or two instruments")
+    instruments = tuple(_instrument(item) for item in raw)
+    if len({item.symbol for item in instruments}) != len(instruments):
+        raise ConversionEvidenceError("a conversion route lists an instrument twice")
+    return instruments
+
+
+def validate_route_capability(
+    raw: object,
+    *,
+    profit_currency: str,
+    account_currency: str,
+    profile_symbol: str,
+    preferred_suffix: str,
+) -> None:
+    """Refuse a capability that is not exactly the resolver's route for its own legs."""
+    instruments = parse_route_capability(raw)
+    if profit_currency == account_currency:
+        raise ConversionEvidenceError(
+            "a same-currency profile carries no conversion route"
+        )
+    for item in instruments:
+        if item.symbol == profile_symbol and item.currency_profit != profit_currency:
+            raise ConversionEvidenceError(
+                f"route instrument {item.symbol} contradicts the profile profit currency"
+            )
+    route = resolve_route_from_instruments(
+        instruments, profit_currency=profit_currency, account_currency=account_currency,
+        profile_symbol=profile_symbol, preferred_suffix=preferred_suffix)
+    if tuple(leg.instrument for leg in route.legs) != instruments:
+        raise ConversionEvidenceError(
+            "the stored conversion route is not the resolved route of its own instruments"
+        )
 
 
 def leg_rate(leg: RouteLeg, quote: FxQuote) -> tuple[float, float]:

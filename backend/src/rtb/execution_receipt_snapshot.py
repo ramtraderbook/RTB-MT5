@@ -21,7 +21,11 @@ from rtb.execution_receipt import (
     parse_canonical_utc,
     valid_sha256,
 )
-from rtb.storage.profile_authority import NATIVE_COST_FACT_FIELDS, validate_native_cost_fact
+from rtb.storage.profile_authority import (
+    NATIVE_COST_FACT_FIELDS,
+    validate_conversion_route,
+    validate_native_cost_fact,
+)
 
 _RECEIPT_FIELDS = frozenset({"schema_version", "requested_profile_json", "requested_profile_sha256", "effective", "dataset", "report_sha256", "recorded_at_utc", "reservation_identity", "post_run_evidence"})
 _EFFECTIVE_FIELDS = frozenset({"model", "deposit", "currency", "leverage", "terminal_id", "terminal_build", "tester_agent", "broker", "data_server", "account_mode", "symbol", "symbol_suffix", "symbol_digits", "point", "contract_size", "volume_min", "volume_max", "volume_step", "stops_level_points", "freeze_level_points", "spread_points", "commission_per_lot", "swap_long", "swap_short", "slippage_points", "sessions", "timezone"})
@@ -105,6 +109,12 @@ def _validate_decisive_profile(
                 validate_native_cost_fact(name, profile[name])
             except ValueError as exc:
                 raise ValueError(f"receipt profile {name} is invalid") from exc
+    # FX4a: an observed conversion route must connect the receipt profile's own
+    # currencies exactly as the shared resolver would; absent, nothing changes.
+    try:
+        validate_conversion_route(profile)
+    except ValueError as exc:
+        raise ValueError("receipt profile currency_conversion_route is invalid") from exc
     _require_exact_fields(profile, fields, "receipt profile")
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or type(profile["model"]) is not int or profile["model"] != 4:
         raise ValueError("receipt profile is not decisive Model4 evidence")

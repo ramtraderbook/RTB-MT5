@@ -1507,6 +1507,18 @@ unchanged.
     Monte Carlo row or OOS work, a resumable preparation pause rather than a strategy
     verdict. Admission still refuses unequal currencies until capture exists, so no
     production campaign reaches this path yet.
+  - Route capability at preparation (T2 subunit FX4a): when a captured profile's observed
+    profit currency differs from its account currency, the existing owned profile child
+    (same exclusivity, deadline and terminal identity checks) also reads the broker's
+    symbol catalog and stores one optional observed fact, `currency_conversion_route`:
+    the FX1 route (one or two instruments with their base/profit currency and calc mode),
+    resolved by the same metadata-only resolver that evidence uses. It is never declared
+    or operator-corrected, is validated as exactly the resolver's route between the
+    profile's own currencies, and is omitted when the currencies match or no route
+    exists, so older and same-currency profiles keep their canonical JSON and hashes. An
+    unavailable catalog or a mistyped entry blocks the capture; unsupported values are
+    left out, never guessed. The fact is route metadata only, not proof of historical
+    ticks or close-time coverage, and admission still refuses unequal currencies.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and
