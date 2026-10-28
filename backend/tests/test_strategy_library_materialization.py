@@ -1766,46 +1766,41 @@ class TestTheTargetMustReproduceTheVersionsImmutableIntent:
 
 
 class TestTheWholeEffectiveInputSetIsCompared:
-    def test_a_kernel_owned_input_the_contract_never_exposed_is_refused(
+    def test_an_omitted_kernel_owned_input_is_inherited_at_the_originals_value(
         self, tmp_path: Path
     ) -> None:
-        """The inputs NOBODY names are the ones a caller-subset check misses.
+        """The inputs NOBODY names are inherited only at the ORIGINAL's pinned value.
 
         `_LOT_CONTRACT` is the partial shape: it lists the declared parameter and
-        the two sizing inputs, and omits the kernel-owned pair. Nothing about the
-        request is illegal -- the caller asks for `FastPeriod` and nothing else --
-        while every run of this design still configures `InpMaxPositions` and
-        `InpDiagnosticMode` from its own fields. A partial contract is a catalog
-        entry, never an executable materialization.
+        the two sizing inputs, and omits the kernel-owned pair. Every run of this
+        design configures `InpMaxPositions` and `InpDiagnosticMode` from its own
+        fields, and the version's ORIGINAL immutable design pins exactly the same
+        values, so the reuse configures nothing the version was not built with.
         """
         env = _materialization_env(tmp_path, supported_inputs=_LOT_CONTRACT)
 
-        with pytest.raises(StrategyLibraryMaterializationRefusedError) as refused:
-            _materialize(env)
+        _materialize(env)
 
-        assert "does not expose" in str(refused.value)
-        assert "InpMaxPositions" in str(refused.value)
-        assert "InpDiagnosticMode" in str(refused.value)
-        assert not _source_path(env).exists()
+        inputs = _linked_effective_inputs(env)
+        assert inputs["InpMaxPositions"] == 1
+        assert inputs["InpDiagnosticMode"] is False
+        assert _source_path(env).read_bytes() == _MATERIALIZED_SOURCE
 
-    def test_a_parameter_only_the_designs_own_default_configures_is_refused(
+    def test_an_omitted_parameter_is_inherited_only_at_the_originals_default(
         self, tmp_path: Path
     ) -> None:
         """The caller requests NOTHING, and the default still configures an input.
 
-        Every kernel-owned input is listed here, so the completeness rule has
-        nothing to say; the omitted entry is the design's own declared PARAMETER,
-        which no request mentions and whose default runs anyway. Refused rather
-        than dropped from the evaluation the contract is meant to describe.
+        Every kernel-owned input is listed here; the omitted entry is the design's
+        own declared PARAMETER, which no request mentions. Its default (10) is the
+        value the version's ORIGINAL design pins, so it is inherited unchanged.
         """
         env = _materialization_env(tmp_path, supported_inputs=_CONTRACT_OMITTING_FAST_PERIOD)
 
-        with pytest.raises(StrategyLibraryMaterializationRefusedError) as refused:
-            _materialize(env, requested_inputs={})
+        _materialize(env, requested_inputs={})
 
-        assert "does not expose" in str(refused.value)
-        assert "FastPeriod" in str(refused.value)
-        assert not _source_path(env).exists()
+        assert _linked_effective_inputs(env)["FastPeriod"] == 10
+        assert _source_path(env).read_bytes() == _MATERIALIZED_SOURCE
 
     def test_a_kernel_owned_effective_value_outside_the_contract_is_refused(
         self, tmp_path: Path
@@ -1880,20 +1875,26 @@ class TestTheWholeEffectiveInputSetIsCompared:
         `FastPeriod`. The source is fixed, so nothing else can vouch for the
         parameter the contract never described.
         """
+        target = _two_parameter_design(_TARGET_STRATEGY_ID)
+        target = target.model_copy(update={
+            "market": MarketSpec(symbol=_SYMBOL, timeframe=_TIMEFRAME),
+            "parameters": (target.parameters[0],
+                           target.parameters[1].model_copy(update={"default": 30})),
+        })
         env = _materialization_env(
-            tmp_path,
-            design=_two_parameter_design("preview-fixture-strategy"),
-            target_design=_two_parameter_design(_TARGET_STRATEGY_ID).model_copy(
-                update={"market": MarketSpec(symbol=_SYMBOL, timeframe=_TIMEFRAME)}
-            ),
+            tmp_path, design=_two_parameter_design("preview-fixture-strategy"),
+            target_design=target,
         )
+        before = (_library_state(env), _workspace_files(_workspace_root(env)))
 
         with pytest.raises(StrategyLibraryMaterializationRefusedError) as refused:
             _materialize(env)
 
         assert "does not expose" in str(refused.value)
         assert "SlowPeriod" in str(refused.value)
+        assert "30" in str(refused.value) and "20" in str(refused.value)
         assert not _source_path(env).exists()
+        assert (_library_state(env), _workspace_files(_workspace_root(env))) == before
 
 
 # --- the one thing a reuse MAY change -----------------------------------
@@ -2473,3 +2474,131 @@ class TestACashRiskReuseMaterializesOnItsSentinelContract:
 
         assert not _source_path(env).exists()
         assert _library_repository(env).list_evaluation_links(env.version_id) == ()
+
+# --- T3a: an omitted input is inherited ONLY at the original's pinned value -------
+
+
+def _linked_effective_inputs(env: _Env) -> dict[str, object]:
+    """The effective inputs the preliminary reuse link recorded for the target."""
+    row = env.conn.execute(
+        "SELECT effective_inputs_json FROM strategy_library_evaluation_links "
+        "WHERE design_id = ? AND candidate_id IS NULL",
+        (_TARGET_DESIGN_ID,),
+    ).fetchone()
+    assert row is not None
+    return json.loads(row[0])
+
+
+_CONTRACT_OMITTING_EVERY_KERNEL_INPUT: tuple[LibrarySupportedInput, ...] = tuple(
+    item for item in _COMPLETE_CONTRACT if item.name not in AUTHORING_INPUT_NAMES
+)
+"""The shape of the real legacy version: design inputs listed, all four kernel inputs not."""
+
+
+class TestAnOmittedInputIsInheritedOnlyAtTheOriginalsPinnedValue:
+    def test_all_omitted_kernel_inputs_are_inherited_for_a_new_market(
+        self, tmp_path: Path
+    ) -> None:
+        env = _materialization_env(
+            tmp_path, symbol=_NEW_MARKET, target_symbol=_NEW_MARKET,
+            supported_inputs=_CONTRACT_OMITTING_EVERY_KERNEL_INPUT,
+        )
+
+        _materialize(env, symbol=_NEW_MARKET)
+
+        inputs = _linked_effective_inputs(env)
+        assert {name: inputs[name] for name in AUTHORING_INPUT_NAMES} == (
+            _kernel_input_values(_design(strategy_id="preview-fixture-strategy")))
+        assert _source_path(env).read_bytes() == _MATERIALIZED_SOURCE
+
+    def test_a_changed_omitted_kernel_value_is_refused_by_name_and_writes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """The target's own lot is not the original's: no new configurability."""
+        contract = tuple(item for item in _COMPLETE_CONTRACT if item.name != "InpFixedLot")
+        target = _target_design()
+        target = target.model_copy(
+            update={"risk": target.risk.model_copy(update={"fixed_lot": 0.05})})
+        env = _materialization_env(tmp_path, supported_inputs=contract, target_design=target)
+        before = (_library_state(env), _workspace_files(_workspace_root(env)))
+        links = env.conn.execute(
+            "SELECT count(*) FROM strategy_library_evaluation_links").fetchone()
+
+        with pytest.raises(StrategyLibraryMaterializationRefusedError) as refused:
+            _materialize(env)
+
+        message = str(refused.value)
+        assert "InpFixedLot" in message and "0.05" in message and "0.1" in message
+        assert not _source_path(env).exists()
+        assert (_library_state(env), _workspace_files(_workspace_root(env))) == before
+        assert env.conn.execute(
+            "SELECT count(*) FROM strategy_library_evaluation_links").fetchone() == links
+
+    def test_a_changed_omitted_default_is_refused_by_name(self, tmp_path: Path) -> None:
+        target = _target_design()
+        target = target.model_copy(update={
+            "parameters": (target.parameters[0].model_copy(update={"default": 12}),)})
+        env = _materialization_env(
+            tmp_path, supported_inputs=_CONTRACT_OMITTING_FAST_PERIOD, target_design=target)
+
+        with pytest.raises(StrategyLibraryMaterializationRefusedError) as refused:
+            _materialize(env, requested_inputs={})
+
+        assert "FastPeriod" in str(refused.value)
+        assert "12" in str(refused.value) and "10" in str(refused.value)
+        assert not _source_path(env).exists()
+
+    def test_a_requested_override_of_an_omitted_input_stays_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """Naming an unexposed input asks to configure it: never inherited, even if equal."""
+        env = _materialization_env(tmp_path, supported_inputs=_CONTRACT_OMITTING_FAST_PERIOD)
+
+        with pytest.raises(StrategyLibraryMaterializationRefusedError):
+            _materialize(env, requested_inputs={"FastPeriod": 10})
+
+        assert not _source_path(env).exists()
+
+    @pytest.mark.parametrize(("pinned", "candidate", "same"), [
+        (False, False, True), (False, 0, False), (True, 1, False), (1, True, False),
+        (1, 1, True), (1, 1.0, False), (0.1, 0.1, True), (float("nan"), float("nan"), False),
+        ("x", "x", True), (1, 2, False),
+    ])
+    def test_a_pinned_value_matches_only_the_same_type_and_value(
+        self, pinned: object, candidate: object, same: bool
+    ) -> None:
+        assert materialization_module._same_pinned_value(pinned, candidate) is same
+
+
+@pytest.mark.parametrize(("original", "target", "accepted"), [
+    (17.0, 17, False), (17, 17.0, False), (17.0, 17.0, True),
+])
+def test_an_omitted_double_is_inherited_only_at_the_originals_typed_pin(
+    tmp_path: Path, original: object, target: object, accepted: bool
+) -> None:
+    """Independent-verification regression (T3a): `17` is never `17.0` on inheritance."""
+
+    def with_default(design: StrategyDesign, value: object) -> StrategyDesign:
+        parameter = design.parameters[0].model_copy(update={
+            "type": ParameterType.DOUBLE, "default": value,
+        })
+        return design.model_copy(update={"parameters": (parameter,)})
+
+    design = with_default(_target_design(), target)
+    env = _materialization_env(
+        tmp_path, target_design=design,
+        design=with_default(_design(strategy_id="original-pinned"), original),
+        supported_inputs=_CONTRACT_OMITTING_FAST_PERIOD,
+    )
+    before = (_library_state(env), _workspace_files(_workspace_root(env)))
+    if not accepted:
+        with pytest.raises(StrategyLibraryMaterializationRefusedError):
+            _materialize(env, requested_inputs={})
+        assert (_library_state(env), _workspace_files(_workspace_root(env))) == before
+        return
+    result = _materialize(env, requested_inputs={})
+    link, = _library_repository(env).list_evaluation_links(env.version_id)
+    dispatched = build_authoring_input_map(
+        design, diagnostic=False, magic_number=result.target_magic_number,
+    )
+    assert json.loads(link.effective_inputs_json) == dispatched

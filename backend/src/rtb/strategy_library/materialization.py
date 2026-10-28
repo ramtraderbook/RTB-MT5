@@ -100,17 +100,17 @@ a property is added):
   `InpFixedLot` and `InpRiskPerTrade`, taken from `AUTHORING_INPUT_NAMES` so a
   kernel input added without an effective value RAISES here instead of being
   compared as absent), plus whatever the caller requested. Every one of them
-  must be exposed by the version's published supported-input contract, and
-  every entry of that contract must be resolvable from the target design and
-  must fit the contract's declared kind and bounds. An omission on either side
-  is REFUSED rather than ignored: the caller's requested subset alone would let
-  a parameter the version never described (or a default outside the contract it
-  did describe) reach a run unnoticed -- and the kernel-owned inputs are the
-  half no caller ever names at all, since they follow from the design's own
-  fields. A PARTIAL contract is therefore a CATALOG entry and never an
-  executable materialization: a version whose published contract does not list
-  every effective input this target would configure is refused HERE, where the
-  omission would otherwise become a run.
+  must be exposed by the version's published supported-input contract, or --
+  when the contract omits it -- run at exactly the same-typed value the
+  version's ORIGINAL immutable design pins (T3a; a different value, or a caller
+  requesting an omitted input, is refused by name). Every entry of that
+  contract must be resolvable from the target design and must fit the
+  contract's declared kind and bounds. Anything else is REFUSED rather than
+  ignored: the caller's requested subset alone would let a parameter the
+  version never described (or a default outside the contract it did describe)
+  reach a run unnoticed -- and the kernel-owned inputs are the half no caller
+  ever names at all, since they follow from the design's own fields. A partial
+  contract therefore grants no configurability beyond what it lists.
 
 - AN EXISTING SOURCE IS NEVER OVERWRITTEN, AND THAT IS A PROPERTY OF THE
   CREATE RATHER THAN OF A CHECK. The target's file is read
@@ -199,7 +199,7 @@ from rtb.flow.authoring import (
 )
 from rtb.flow.errors import FlowError, ProjectFileNotFoundError
 from rtb.flow.generation import DEFAULT_WORKSPACE_ROOT
-from rtb.flow.models import PositionSizingMode, StrategyDesign
+from rtb.flow.models import StrategyDesign
 from rtb.flow.verification import (
     TARGET_MAGIC_INPUT_NAME,
     build_authoring_input_map,
@@ -228,10 +228,11 @@ from rtb.strategy_library.preview import (
     StrategyReusePreview,
     StrategyReuseRequest,
     _input_value_problem,
+    _kernel_input_values,
     _require_identifier,
     _version_bound_direction_record,
 )
-from rtb.strategy_library.service import AUTHORING_INPUT_NAMES, _frozen_input_contract
+from rtb.strategy_library.service import _frozen_input_contract
 
 __all__ = [
     "DEFAULT_STRATEGY_VERSION",
@@ -1284,7 +1285,7 @@ class StrategyLibraryMaterializationService:
         original = self._original_design(record)
         self._require_direction_equivalence(request, design, original)
         self._require_intent_equivalence(request, design, original)
-        self._require_effective_inputs_supported(request, design, record)
+        self._require_effective_inputs_supported(request, design, record, original)
         self._require_source_numeric_bounds(request, design, original)
         relpath = self._relpath_for(design)
         existing = self._existing_source_bytes(design_id=request.design_id, relpath=relpath)
@@ -1663,6 +1664,7 @@ class StrategyLibraryMaterializationService:
         request: StrategyMaterializationRequest,
         design: StrategyDesign,
         record: LibraryVersionRecord,
+        original: StrategyDesign,
     ) -> None:
         """The COMPLETE effective input set must fit the version's contract.
 
@@ -1691,14 +1693,20 @@ class StrategyLibraryMaterializationService:
           and BOUNDS, including values nobody requested. A default outside the
           contract is the case a requested-subset check cannot see at all.
 
-        A PARTIAL CONTRACT IS A CATALOG ENTRY AND NEVER AN EXECUTABLE
-        MATERIALIZATION. Publication may register a version whose contract
-        lists only the inputs an author exposed -- that is an honest typed
-        statement about part of the surface -- and such a version stays listable
-        and previewable. What it cannot do is execute HERE, because the rule
-        below requires the contract to cover every input this target would
-        actually configure; the refusal names the missing input instead of
-        dropping it from the run.
+        AN OMITTED INPUT IS INHERITED ONLY AT THE ORIGINAL'S PINNED VALUE (T3a).
+        Publication may register a version whose contract lists only the inputs
+        an author exposed -- an honest typed statement that the others are not
+        configurable. An input the contract omits is therefore accepted only at
+        the exact, same-typed value the version's ORIGINAL immutable design
+        pins: its declared parameter default, or its kernel-owned value from
+        `_kernel_input_values()` (both through `_effective_inputs(original,
+        {})`). That grants no new configurability: the version was built and
+        observed with that value. A different value, an input the original does
+        not pin, or a caller REQUESTING an omitted input (asking to configure
+        what the contract does not expose, even at the same value; the preview
+        refuses that too) is refused by name, before any write. The value is
+        proven from the original design only, never from the target or the
+        source text.
 
         THE KERNEL-OWNED SET IS DERIVED, NOT RESTATED. `_kernel_input_values()`
         builds it from `AUTHORING_INPUT_NAMES` and raises when that tuple grows
@@ -1708,15 +1716,26 @@ class StrategyLibraryMaterializationService:
         declared = {item.name: item for item in record.manifest.supported_inputs}
         requested = dict(request.reuse.requested_inputs or {})
         effective = _effective_inputs(design, requested)
-        unsupported = sorted(name for name in effective if name not in declared)
+        pinned = _effective_inputs(original, {})
+        unsupported: list[str] = []
+        for name in sorted(name for name in effective if name not in declared):
+            if name in requested:
+                unsupported.append(f"{name} (requested by the caller)")
+            elif name not in pinned:
+                unsupported.append(f"{name} (no value pinned by the original design)")
+            elif not _same_pinned_value(pinned[name], effective[name]):
+                unsupported.append(
+                    f"{name} (target value {effective[name]!r}, original pinned value "
+                    f"{pinned[name]!r})"
+                )
         if unsupported:
             raise StrategyLibraryMaterializationRefusedError(
                 f"target design {request.design_id!r} would configure effective input(s) "
                 f"{', '.join(unsupported)} that this version's published supported-input "
-                "contract does not expose; a materialized evaluation may configure only what "
-                "the version itself declared, and an input the contract omits -- whether the "
-                "caller requested it, the design declares it as a parameter or the audited "
-                "kernel owns it -- is refused rather than silently run"
+                "contract does not expose; an omitted input runs only at the exact value the "
+                "version's original immutable design pins, and any other value -- requested "
+                "by the caller, declared as a parameter default or owned by the audited "
+                "kernel -- is refused rather than silently run"
             )
         for name, item in declared.items():
             if name not in effective:
@@ -2186,37 +2205,19 @@ def _differing_intent_components(
     return tuple(name for name in _INTENT_COMPONENTS if left[name] != right[name])
 
 
-def _kernel_input_values(design: StrategyDesign) -> dict[str, object]:
-    """The kernel-owned inputs one design's own fields configure.
+def _same_pinned_value(pinned: object, candidate: object) -> bool:
+    """Whether `candidate` is exactly the original's pinned value, type included.
 
-    Derived from `AUTHORING_INPUT_NAMES` rather than from a local literal list:
-    when the kernel-owned input set grows, this function must SAY SO (it raises)
-    instead of quietly comparing an effective input set that is missing the new
-    input -- the hand-kept enumeration is the one that always lags.
+    `bool` is never `int` here (`True == 1` in Python), `1` is not `1.0`, and a
+    non-finite float matches nothing, so an inherited input cannot drift by type.
     """
-    fixed_lot_is_the_mode = design.risk.mode is PositionSizingMode.FIXED_LOT
-    values: dict[str, object] = {
-        "InpDiagnosticMode": False,
-        "InpFixedLot": (
-            float(design.risk.fixed_lot)
-            if fixed_lot_is_the_mode and design.risk.fixed_lot is not None
-            else 0.0
-        ),
-        "InpMaxPositions": design.execution.max_positions,
-        "InpRiskPerTrade": (
-            float(design.risk.risk_per_trade)
-            if design.risk.risk_per_trade is not None
-            else 0.0
-        ),
-    }
-    missing = [name for name in AUTHORING_INPUT_NAMES if name not in values]
-    if missing:
-        raise StrategyLibraryMaterializationRefusedError(
-            "this build's kernel-owned input set has grown and this module has no effective "
-            "value for " + ", ".join(missing) + "; refusing rather than comparing an "
-            "incomplete effective input set"
-        )
-    return {name: values[name] for name in AUTHORING_INPUT_NAMES}
+    if type(pinned) is not type(candidate):
+        return False
+    if isinstance(pinned, float) and not (
+        math.isfinite(pinned) and math.isfinite(candidate)  # type: ignore[arg-type]
+    ):
+        return False
+    return pinned == candidate
 
 
 def _effective_inputs(

@@ -2401,11 +2401,14 @@ Three independent blockers, each enough on its own:
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.
-- **`supported_inputs` must be the complete effective input contract,**
-  kernel-owned inputs included (`InpRiskPerTrade`, `InpFixedLot`,
-  `InpMaxPositions`, `InpDiagnosticMode`). Published metadata is immutable, so
-  a version published without them can never be materialized. When proposing
-  publication metadata, list every input.
+- **An input `supported_inputs` omits runs only at its original pinned value.**
+  Published metadata is immutable. Since T3a, materialization and the preview's
+  volume check accept an omitted input (kernel-owned `InpRiskPerTrade`,
+  `InpFixedLot`, `InpMaxPositions`, `InpDiagnosticMode`, or a declared parameter)
+  only at the exact, same-typed value the version's ORIGINAL design pins (its
+  default or kernel value); a different value, or a caller requesting an
+  omitted input, is refused by name. Only listed inputs are configurable, so
+  when proposing publication metadata, list every input a later RUN must vary.
 
 Until the reuse path is fixed (tracked as pending maintenance), a re-run on an
 isolated mission uses `authored` mode with byte-identical trading source. It

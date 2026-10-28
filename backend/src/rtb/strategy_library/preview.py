@@ -145,6 +145,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from rtb.evaluation_dataset import parse_evaluation_dataset_manifest
+from rtb.flow.models import PositionSizingMode, StrategyDesign
 from rtb.storage.campaigns import (
     CampaignRepository,
     ExecutionProfileRepository,
@@ -175,6 +176,7 @@ from rtb.strategy_library.models import (
     declared_direction_authority,
 )
 from rtb.strategy_library.service import (
+    AUTHORING_INPUT_NAMES,
     StrategyLibraryPublicationService,
     qualification_from_evidence,
 )
@@ -1853,6 +1855,21 @@ class StrategyLibraryPreviewService:
             for item in version.supported_inputs
             if item.name in _LOT_INPUT_NAMES
         }
+        # T3a: a contract that omits every lot input leaves the lot to be
+        # INHERITED at the value the version's ORIGINAL immutable design pins
+        # (materialization accepts nothing else), so that is the lot checked
+        # here. Never the target's; `unknown` when no original design or no
+        # positive pinned lot can be established.
+        pinned: dict[str, float] = {}
+        if not declared:
+            original = self._original_design(version)
+            if original is not None:
+                kernel = _kernel_input_values(original)
+                pinned = {
+                    name: float(kernel[name])  # type: ignore[arg-type]
+                    for name in _LOT_INPUT_NAMES
+                    if isinstance(kernel[name], float) and kernel[name] > 0.0  # type: ignore[operator]
+                }
         values = self._selected_profile_values(request.profile_id)
         evidence: dict[str, object] = {
             "declared_lot_inputs": {
@@ -1869,7 +1886,9 @@ class StrategyLibraryPreviewService:
             ),
             "requested_inputs": dict(request.requested_inputs or {}),
         }
-        if not declared:
+        if pinned:
+            evidence["pinned_lot_inputs"] = dict(pinned)
+        if not declared and not pinned:
             return PreviewCriterion(
                 name="volume_prerequisites",
                 status="unknown",
@@ -1893,6 +1912,24 @@ class StrategyLibraryPreviewService:
             )
         volume_min, volume_max, volume_step = volume
         problems: list[str] = []
+        for name, lot in pinned.items():
+            if lot < volume_min:
+                problems.append(
+                    f"the original immutable design's pinned {name} of {lot} is below this "
+                    f"symbol contract's minimum volume {volume_min}; below-minimum lot means "
+                    "no trade"
+                )
+            elif lot > volume_max:
+                problems.append(
+                    f"the original immutable design's pinned {name} of {lot} is above this "
+                    f"symbol contract's maximum volume {volume_max}"
+                )
+            elif _off_grid_volume(lot, volume_min=volume_min, step=volume_step):
+                problems.append(
+                    f"the original immutable design's pinned {name} of {lot} is not on this "
+                    f"symbol contract's volume grid (minimum {volume_min}, step "
+                    f"{volume_step}); the pinned lot is never rounded"
+                )
         for name, item in declared.items():
             # A non-positive declared floor is "no clamp", not a claim that a
             # lot below the broker minimum will be traded -- the frozen design
@@ -1953,9 +1990,34 @@ class StrategyLibraryPreviewService:
             reason=(
                 "this version's declared lot bounds lie inside the selected profile's symbol "
                 "volume contract"
+                if declared
+                else "the lot this version's original immutable design pins (the only lot an "
+                "unexposed input may run at) lies on the selected profile's symbol volume "
+                "contract"
             ),
             evidence=evidence,
         )
+
+    def _original_design(self, version: LibraryVersionView) -> StrategyDesign | None:
+        """The write-once design this version's own records bind, or `None`.
+
+        The same binding rule as the direction criterion
+        (`_version_bound_direction_record()`); any problem, an unregistered
+        design or an unreadable document is `None`, never a substitute.
+        """
+        evidence_rows = self._publication.list_technical_evidence(version.version_id)
+        design_id, _recorded, problem = _version_bound_direction_record(
+            evidence_rows, version.provenance_sha256
+        )
+        if problem is not None or design_id is None:
+            return None
+        document = self._design_document(design_id)
+        if document is None:
+            return None
+        try:
+            return StrategyDesign.model_validate_json(document)
+        except (ValueError, TypeError):
+            return None
 
     # -- resolution internals ---------------------------------------------
 
@@ -2134,6 +2196,41 @@ class StrategyLibraryPreviewService:
 
 
 # --- Module-level helpers ------------------------------------------------
+
+
+def _kernel_input_values(design: StrategyDesign) -> dict[str, object]:
+    """The kernel-owned inputs one design's own fields configure.
+
+    Derived from `AUTHORING_INPUT_NAMES` rather than from a local literal list:
+    when the kernel-owned input set grows, this function must SAY SO (it raises)
+    instead of quietly comparing an effective input set that is missing the new
+    input -- the hand-kept enumeration is the one that always lags. Defined here,
+    not in the materialization module, so the read-only preview (which may not
+    import the writer) and the materialization share ONE definition.
+    """
+    fixed_lot_is_the_mode = design.risk.mode is PositionSizingMode.FIXED_LOT
+    values: dict[str, object] = {
+        "InpDiagnosticMode": False,
+        "InpFixedLot": (
+            float(design.risk.fixed_lot)
+            if fixed_lot_is_the_mode and design.risk.fixed_lot is not None
+            else 0.0
+        ),
+        "InpMaxPositions": design.execution.max_positions,
+        "InpRiskPerTrade": (
+            float(design.risk.risk_per_trade)
+            if design.risk.risk_per_trade is not None
+            else 0.0
+        ),
+    }
+    missing = [name for name in AUTHORING_INPUT_NAMES if name not in values]
+    if missing:
+        raise StrategyLibraryPreviewError(
+            "this build's kernel-owned input set has grown and this module has no effective "
+            "value for " + ", ".join(missing) + "; refusing rather than comparing an "
+            "incomplete effective input set"
+        )
+    return {name: values[name] for name in AUTHORING_INPUT_NAMES}
 
 
 def public_native_result_reference(value: object) -> str | None:

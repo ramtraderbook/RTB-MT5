@@ -1327,15 +1327,19 @@ class TestProfileCriteria:
             {"end_utc": "2021-05-31T00:00:00Z", "start_utc": "2021-01-23T00:00:00Z"},
         ]
 
-    def test_a_contract_with_no_lot_bounds_cannot_be_checked(self, tmp_path: Path) -> None:
+    def test_an_omitted_lot_is_checked_at_the_original_designs_pinned_lot(
+        self, tmp_path: Path
+    ) -> None:
+        """T3a: a contract without `InpFixedLot` is checked at the ORIGINAL's pinned lot.
+
+        The version's own immutable design dispatches a fixed lot of 0.10 on every
+        run; that is the only lot an inherited (unexposed) input may run at, so the
+        broker volume contract is checked against it instead of answering `unknown`.
+        """
         env = _build_env(
             tmp_path,
             checks={"compile": "passed", "static": "passed"},
-            supported_inputs=(
-                LibrarySupportedInput(
-                    name="FastPeriod", kind="integer", required=False, minimum=2, maximum=50
-                ),
-            ),
+            supported_inputs=_FAST_PERIOD_ONLY_CONTRACT,
             version_suffix="-nolots",
         )
 
@@ -1343,7 +1347,54 @@ class TestProfileCriteria:
             "volume_prerequisites"
         )
 
+        assert criterion.status == "compatible"
+        assert criterion.evidence["pinned_lot_inputs"] == {"InpFixedLot": 0.1}
+        assert "original immutable design" in criterion.reason
+
+    def test_an_original_pinned_lot_off_the_broker_grid_is_incompatible(
+        self, tmp_path: Path
+    ) -> None:
+        original = _design().model_copy(
+            update={"risk": _design().risk.model_copy(update={"fixed_lot": 0.015})})
+        env = _build_env(
+            tmp_path,
+            checks={"compile": "passed", "static": "passed"},
+            supported_inputs=_FAST_PERIOD_ONLY_CONTRACT,
+            version_suffix="-offgrid",
+            design=original,
+        )
+
+        criterion = env.service().preview_reuse(_request(env)).criterion(
+            "volume_prerequisites"
+        )
+
+        assert criterion.status == "incompatible"
+        assert "volume grid" in criterion.reason
+        assert criterion.evidence["pinned_lot_inputs"] == {"InpFixedLot": 0.015}
+
+    def test_a_version_without_an_establishable_original_design_stays_unknown(
+        self, tmp_path: Path
+    ) -> None:
+        env = _build_env(tmp_path, checks={"compile": "passed", "static": "passed"})
+        bare_version = _publish_version(
+            tmp_path, env.conn, version_suffix="-noprov-nolots", provenance=None,
+            supported_inputs=_FAST_PERIOD_ONLY_CONTRACT,
+        )
+        detail = env.service().get_version(bare_version)
+
+        criterion = env.service().preview_reuse(_request(
+            env, version_id=bare_version,
+            expected_manifest_sha256=detail.version.manifest_sha256,
+        )).criterion("volume_prerequisites")
+
         assert criterion.status == "unknown"
+        assert "no lot bounds" in criterion.reason
+
+
+_FAST_PERIOD_ONLY_CONTRACT: tuple[LibrarySupportedInput, ...] = (
+    LibrarySupportedInput(name="FastPeriod", kind="integer", required=False, minimum=2, maximum=50),
+)
+"""A partial contract that lists no lot input (the kernel-owned lot is omitted)."""
 
 
 class TestExecutableCombination:
