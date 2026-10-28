@@ -2338,6 +2338,45 @@ minutes (178 in the MT5 backtest), and final OOS took 66 minutes (55 in the
 MT5 backtest). Grid exploration, sensitivity, walk-forward, full in-sample,
 and smoke already use Model1.
 
+### An EA is registered in the strategy library ONCE. Re-runs use `source_mode: "library"`.
+
+Operator rule (2026-10-28): "la EA se debe registrar una sola vez". A generic
+EA gets one library entry; every later RUN of it — another symbol, timeframe or
+window — is evaluation evidence linked to that entry, never a new registration.
+
+The mechanism already exists. The shared runner accepts `source_mode`
+`"authored"` (the default) or `"library"`:
+
+- **`authored`** writes new MQL5 source. `freeze_and_mint` then registers a
+  library entry keyed `strategy-{design_id}`
+  (`StrategyLibraryPublicationService.library_strategy_id`). A pending
+  registration without operator-confirmed metadata still appears in
+  `/strategies`. Use it only for a NEW interpretation or a materially changed
+  revision.
+- **`library`** forbids `source_path`/source text and requires an exact
+  `library_declaration` with these fields: `version_id`,
+  `expected_manifest_sha256`, `symbol`, `timeframe`, `direction`, `profile_id`,
+  `requested_capital`, `requested_inputs` and `evaluation_windows`. The client
+  calls `materialize_strategy_version` on the immutable published version, and
+  the mint must return `publication.status == "linked"` with
+  `evaluation_link_id` `reuse-<design_id>-candidate-<candidate_id>`. No new
+  entry is created.
+
+The trap that produced a duplicate: re-running a published EA in `authored`
+mode with only the per-run `RTB_DEPENDENCY ... PERIOD_<tf>` comment lines edited.
+Those bytes change the source digest and the design id, so the library
+receives a second, pending entry (`strategy-20261027-eurusd-h4-ema-lwma-macd-001`
+beside the published `strategy-20261027-eurusd-h1-ema-lwma-macd-001`; the
+earlier macd-rsi runs show the same pattern). Do not "fix" this by relaxing
+`provenance_sha256`/`version_id`: they deliberately bind each publication to its
+own native evidence. Library entries and pending rows are write-once; never
+delete or rewrite them to tidy the list.
+
+Before preparing a re-run, look the EA up in `GET /strategy-library` and use
+its published `version_id`. `library` mode had not been exercised by an
+operational mission as of 2026-10-28; treat the first such run as the
+proof and report any refusal verbatim.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
