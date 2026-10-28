@@ -35,13 +35,23 @@ from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, time, timedelta
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
+from rtb.robustness.conversion import (
+    CONVERSION_POLICY,
+    ConversionEvidence,
+    ConversionEvidenceError,
+    leg_rate,
+    resolve_conversion_route,
+    utc_text,
+)
 from rtb.robustness.errors import DegradedInputError, RobustnessError
 
 __all__ = [
     "CLOCK_BASIS_BROKER_SERVER",
     "COST_STRESS_LIMITATIONS",
+    "CONVERSION_LIMITATIONS",
     "MONTE_CARLO_COST_STRESS_VERSION",
     "SUPPORTED_SPREAD_CALC_MODES",
+    "CostConversion",
     "CostCoverageError",
     "CostExposure",
     "CostFacts",
@@ -75,6 +85,13 @@ COST_STRESS_LIMITATIONS = (
     "no_additional_tester_runs",
 )
 """Fixed model limitations retained with every stressed result."""
+
+CONVERSION_LIMITATIONS = (
+    "extra_spread_converted_at_close_quote_only",
+    "quote_freshness_limit_not_tick_completeness",
+    "net_pnl_and_account_currency_swap_not_converted",
+)
+"""Added to the limitations of a result whose extra spread was converted."""
 
 _CUTOFF = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -247,12 +264,18 @@ class CostFacts:
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
-def cost_facts_from_profile(profile: object, *, profile_sha256: str) -> CostFacts:
+def cost_facts_from_profile(
+    profile: object, *, profile_sha256: str, allow_currency_conversion: bool = False
+) -> CostFacts:
     """Read and check the captured facts a declared stress needs.
 
     Refuses, with `CostCoverageError`, a missing fact, an unsupported calc
     mode, or a profit currency different from the account currency. The facts
     are current observations; they convert units, they never prove history.
+
+    `allow_currency_conversion=True` is only for a caller that will supply
+    historical conversion evidence to `bind_cost_exposure`; that binding then
+    refuses unequal currencies without it. Every default caller still refuses.
     """
     for name in ("trade_calc_mode", "currency_profit"):
         if getattr(profile, name, None) is None:
@@ -267,7 +290,7 @@ def cost_facts_from_profile(profile: object, *, profile_sha256: str) -> CostFact
             f"mode {sorted(SUPPORTED_SPREAD_CALC_MODES)!r}; no fallback conversion is applied"
         )
     account = profile.currency  # type: ignore[attr-defined]
-    if profile.currency_profit != account:  # type: ignore[attr-defined]
+    if profile.currency_profit != account and not allow_currency_conversion:  # type: ignore[attr-defined]
         raise CostCoverageError(
             f"the bound profile's profit currency {profile.currency_profit!r} differs from "  # type: ignore[attr-defined]
             f"the account currency {account!r}; no currency conversion is evidenced"
@@ -295,25 +318,56 @@ def cost_facts_from_profile(profile: object, *, profile_sha256: str) -> CostFact
 
 
 @dataclass(frozen=True, slots=True)
+class CostConversion:
+    """The historical conversion applied to each trade's extra spread cash.
+
+    `trades[i]` is the close instant (UTC), the rate in account currency per
+    unit of profit currency, and every leg's selected quote. Retained so the
+    exact conversion can be reproduced; nothing here is recomputed later."""
+
+    evidence_sha256: str
+    route: tuple[dict[str, object], ...]
+    trades: tuple[dict[str, object], ...]
+
+    def document(self) -> dict[str, object]:
+        return {
+            "evidence_sha256": self.evidence_sha256,
+            "policy": dict(CONVERSION_POLICY),
+            "route": [dict(leg) for leg in self.route],
+            "trades": [dict(trade) for trade in self.trades],
+        }
+
+    def summary(self) -> dict[str, object]:
+        """The retained-result record: the full document plus a trade count."""
+        return {**self.document(), "converted_trades": len(self.trades)}
+
+
+@dataclass(frozen=True, slots=True)
 class CostExposure:
     """Per-trade, precomputed stress exposure, aligned with `net_pnl`.
 
-    `spread_cash_per_point` is `point x contract_size x volume`;
+    `spread_cash_per_point` is `point x contract_size x volume` in account
+    currency (times the close-time rate when `conversion` is present);
     `charge_nights` the weighted cutoff crossings; `swap_lot_charge_nights`
-    `volume x charge_nights`. Computed once, never per simulation."""
+    `volume x charge_nights`. Computed once, never per simulation. An absent
+    `conversion` is omitted from the document, keeping legacy bytes."""
 
     facts: CostFacts
     spread_cash_per_point: tuple[float, ...]
     charge_nights: tuple[int, ...]
     swap_lot_charge_nights: tuple[float, ...]
+    conversion: CostConversion | None = None
 
     def document(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "facts": self.facts.document(),
             "spread_cash_per_point": list(self.spread_cash_per_point),
             "charge_nights": list(self.charge_nights),
             "swap_lot_charge_nights": list(self.swap_lot_charge_nights),
         }
+        if self.conversion is not None:
+            document["conversion"] = self.conversion.document()
+        return document
 
 
 def _server_time(value: object, clock: BrokerClock, label: str) -> datetime:
@@ -410,12 +464,66 @@ def require_cost_preparation(
         )
 
 
+def _require_conversion_binding(facts: CostFacts, evidence: ConversionEvidence | None) -> None:
+    if facts.currency_profit == facts.account_currency:
+        if evidence is not None:
+            raise CostCoverageError(
+                "the profit and account currencies are the same; no conversion evidence applies"
+            )
+        return
+    if evidence is None:
+        raise CostCoverageError(
+            f"profit currency {facts.currency_profit!r} differs from account currency "
+            f"{facts.account_currency!r} and no historical conversion evidence is bound"
+        )
+    expected = (facts.profile_sha256, facts.account_currency, facts.currency_profit, facts.symbol)
+    actual = (evidence.profile_sha256, evidence.account_currency, evidence.profit_currency,
+              evidence.profile_symbol)
+    if actual != expected:
+        raise CostCoverageError(
+            f"the conversion evidence is bound to profile/account/profit/symbol {actual!r}, "
+            f"not {expected!r}"
+        )
+
+
+def _converted(
+    evidence: ConversionEvidence, route_legs: tuple, close_utc: datetime
+) -> tuple[float, dict[str, object]]:
+    rate = 1.0
+    legs: list[dict[str, object]] = []
+    for leg in route_legs:
+        quote = evidence.quote_at_or_before(leg.symbol, close_utc)
+        step, price = leg_rate(leg, quote)
+        rate *= step
+        legs.append({"symbol": leg.symbol, "side": leg.side,
+                     "quote_time_utc": utc_text(quote.time), "price": price})
+    return rate, {"close_utc": utc_text(close_utc), "rate": rate, "legs": legs}
+
+
 def bind_cost_exposure(
-    trades: Sequence[object], stress: MonteCarloCostStress, facts: CostFacts
+    trades: Sequence[object],
+    stress: MonteCarloCostStress,
+    facts: CostFacts,
+    *,
+    conversion: ConversionEvidence | None = None,
 ) -> CostExposure:
-    """Bind one declared stress to the paired trades, fail-closed on coverage."""
+    """Bind one declared stress to the paired trades, fail-closed on coverage.
+
+    With unequal profit and account currencies, `conversion` is required: each
+    trade's extra spread cash is converted with the historical quote in effect
+    at its close (`rtb.robustness.conversion`). Net P&L and the declared
+    account-currency swap charge are never converted.
+    """
     _require_account_currency(stress, facts)
+    _require_conversion_binding(facts, conversion)
     clock = BrokerClock.from_reference(facts.clock_reference)
+    route = None
+    if conversion is not None:
+        try:
+            route = resolve_conversion_route(conversion, preferred_suffix=facts.symbol_suffix)
+        except ConversionEvidenceError as exc:
+            raise CostCoverageError(str(exc)) from exc
+    converted: list[dict[str, object]] = []
     first = date.fromisoformat(stress.valid_from)
     last = date.fromisoformat(stress.valid_to)
     symbols = {facts.symbol, facts.symbol + facts.symbol_suffix}
@@ -438,7 +546,17 @@ def bind_cost_exposure(
                 f"valid period {stress.valid_from} .. {stress.valid_to}"
             )
         weighted = _charge_nights(entry, exit_, stress, clock)
-        spread.append(facts.point * facts.contract_size * float(volume))
+        cash = facts.point * facts.contract_size * float(volume)
+        if route is not None:
+            try:
+                rate, record = _converted(
+                    conversion, route.legs, broker_local_to_utc(exit_, clock)  # type: ignore[arg-type]
+                )
+            except ConversionEvidenceError as exc:
+                raise CostCoverageError(str(exc)) from exc
+            cash *= rate
+            converted.append(record)
+        spread.append(cash)
         nights.append(weighted)
         lot_nights.append(float(volume) * weighted)
     return CostExposure(
@@ -446,4 +564,9 @@ def bind_cost_exposure(
         spread_cash_per_point=tuple(spread),
         charge_nights=tuple(nights),
         swap_lot_charge_nights=tuple(lot_nights),
+        conversion=None if route is None else CostConversion(
+            evidence_sha256=conversion.sha256,  # type: ignore[union-attr]
+            route=tuple(route.document()),
+            trades=tuple(converted),
+        ),
     )

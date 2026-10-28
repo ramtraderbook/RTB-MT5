@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from rtb.analytics.pairing import pair_deals
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.conversion import ConversionEvidence
 from rtb.robustness.costs import (
     CostCoverageError,
     CostExposure,
@@ -100,6 +101,7 @@ def extract_pnl_series(
     *,
     opening_balance: float | None = None,
     cost_facts: CostFacts | None = None,
+    cost_conversion: ConversionEvidence | None = None,
 ) -> PnLSeries:
     """Extract a `PnLSeries` from `deals`, fail-closed.
 
@@ -119,6 +121,9 @@ def extract_pnl_series(
     profile facts, see `cost_facts_for_campaign()`) are required and the
     per-trade exposure is bound here, once; missing facts or coverage raise
     `CostCoverageError`. Without a declaration `cost_facts` is not consulted.
+    `cost_conversion` is the historical conversion evidence an unequal
+    profit/account currency needs (`bind_cost_exposure`); absent, such a
+    stress is refused exactly as before.
     """
     if not deals:
         raise EmptyInputError("no deals supplied -- nothing to resample")
@@ -152,13 +157,20 @@ def extract_pnl_series(
             "(fail-closed, FIX 3)"
         )
     if config.cost_stress is None:
+        if cost_conversion is not None:
+            raise CostCoverageError(
+                "conversion evidence was supplied but no cost stress is declared; it would "
+                "never be used"
+            )
         return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
     if cost_facts is None:
         raise CostCoverageError(
             "a declared cost stress needs the campaign's bound execution profile facts; "
             "none were supplied"
         )
-    exposure = bind_cost_exposure(trades, config.cost_stress, cost_facts)
+    exposure = bind_cost_exposure(
+        trades, config.cost_stress, cost_facts, conversion=cost_conversion
+    )
     return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance, cost_exposure=exposure)
 
 

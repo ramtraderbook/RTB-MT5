@@ -1455,6 +1455,23 @@ unchanged.
   - Spread cash is `points x point x contract size x volume`, only for calc modes
     0/2/3/4/5 with profit currency equal to the account currency. The recorded swap
     stays inside the original net result and is never stressed or credited.
+  - Historical currency conversion (T2 subunit FX1, offline core): when the profit
+    currency differs from the account currency, the extra spread cash can be converted
+    by `rtb.robustness.conversion` with the quote in effect at each trade's close: the
+    latest quote at or before the close, at most 60 seconds old (one limit for every
+    asset and leg; a freshness limit, not proof that every tick was seen), never a later,
+    nearest, daily-extreme or current quote, and nothing carried across time outside the
+    evidence window. A cost owed in profit currency P is paid by buying P: `ask` for a
+    P/A instrument, `1 / bid` for an A/P instrument, both legs multiplied for a one-pivot
+    cross. Routes come from observed base/profit-currency metadata (one leg before two,
+    the profile's own instrument and suffix first, then the alphabetically first pivot),
+    never from symbol spelling or an asset table. The evidence is digest-identified and
+    bound to the captured profile, its currencies, symbol and UTC window. Only the extra
+    spread is converted: net P&L and the declared account-currency swap are not. A
+    converted result retains model `additional_adverse_cost_v2` with the evidence digest,
+    policy, route and per-trade selected quotes; the operator declaration stays version
+    1 and same-currency bytes are unchanged. Capture, storage, admission and reporting of
+    this evidence are later units, so production still refuses unequal currencies.
   - A missing profile, fact, unsupported mode, currency mismatch or trade outside the
     validity dates is a coverage refusal (`CostCoverageError`), not a strategy FAIL.
   - Costs are drawn per trade in the `cost` step, which must precede reorder and

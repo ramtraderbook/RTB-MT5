@@ -65,7 +65,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from rtb.robustness.config import MonteCarloConfig
-from rtb.robustness.costs import COST_STRESS_LIMITATIONS
+from rtb.robustness.costs import CONVERSION_LIMITATIONS, COST_STRESS_LIMITATIONS
 from rtb.robustness.distribution import summarize_distribution
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.input import PnLSeries
@@ -135,8 +135,9 @@ def _with_cost_stress(
         return result
     exposure = series.cost_exposure
     assert exposure is not None  # checked before simulation
+    converted = exposure.conversion is not None
     summary = {
-        "model": "additional_adverse_cost_v1",
+        "model": "additional_adverse_cost_v2" if converted else "additional_adverse_cost_v1",
         "declaration": config.cost_stress.document(),
         "instrument": exposure.facts.document(),
         "coverage": {
@@ -146,8 +147,12 @@ def _with_cost_stress(
             "total_charge_nights": sum(exposure.charge_nights),
             "total_lot_charge_nights": math.fsum(exposure.swap_lot_charge_nights),
         },
-        "limitations": list(COST_STRESS_LIMITATIONS),
+        "limitations": list(COST_STRESS_LIMITATIONS)
+        + (list(CONVERSION_LIMITATIONS) if converted else []),
     }
+    # Only a converted stress carries this block, so v1 records keep their bytes.
+    if converted:
+        summary["conversion"] = exposure.conversion.summary()  # type: ignore[union-attr]
     return dataclasses.replace(result, cost_stress=summary)
 
 

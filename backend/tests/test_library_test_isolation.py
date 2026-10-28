@@ -1,9 +1,10 @@
-"""The conftest guard watches the real program library, and detects every write.
+"""The conftest guard watches the real program library for added, removed or changed files.
 
 `conftest._program_library_root_untouched` fails any test that changes the
 real strategy library root. These checks pin the two things it relies on: the
 path it watches is the one production writes to by default, and its snapshot
-notices a file being added, rewritten or removed. They run against a
+notices a file being added or removed, or a change of its size or modification
+time (metadata only; a rewrite that keeps both is not detected). They run against a
 temporary root only; nothing here touches the real library.
 """
 
