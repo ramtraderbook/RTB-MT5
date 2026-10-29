@@ -2438,8 +2438,21 @@ Three independent blockers, each enough on its own:
   retained bytes into the target's DRAFTED design. A caller's open transaction
   refuses the durable path; nothing of the origin RUN (designs, campaigns,
   evidence, results, links) is copied, and the target still compiles, smokes,
-  verifies and mints under its own context. Still missing: durable-only
-  listing and cross-timeframe reuse (`unknown`).
+  verifies and mints under its own context. Since T3b the library list and
+  detail (MCP `list_strategy_versions`/`get_strategy_version`, HTTP
+  `GET /strategy-library` with `origin_key` null and the version detail) also
+  show versions only the durable authority holds, with the same verified source
+  precedence as the preview, so a version stays discoverable after its origin
+  is gone; nothing is imported. Detail evidence is the SOURCE's proof, not this
+  RUN's validation; executability is still answered only by the preview. A
+  version with a pending durable proof is listed with no current qualification;
+  an authority record that cannot be authenticated fails the whole listing
+  (path-free refusal) rather than disappearing. An optional EXACT,
+  case-sensitive `name` filter (MCP list, HTTP catalogue) returns every
+  matching strategy as a candidate and selects nothing: running one still
+  requires its `version_id` and manifest digest. Still open: automatic choice
+  among versions, the authored-duplicate exit, and cross-timeframe reuse
+  (`unknown`).
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.

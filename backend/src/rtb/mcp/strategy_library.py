@@ -557,7 +557,7 @@ _CONTEXT_MISSING = StrategyLibraryContextMissingError(
     "projection is available; refusing instead of reading through an absent context"
 )
 
-_LIST_ARGUMENTS: tuple[str, ...] = ("library_strategy_id",)
+_LIST_ARGUMENTS: tuple[str, ...] = ("library_strategy_id", "name")
 _GET_ARGUMENTS: tuple[str, ...] = ("version_id", "library_strategy_id")
 _PREVIEW_ARGUMENTS: tuple[str, ...] = (
     "version_id",
@@ -634,6 +634,10 @@ def _make_list_handler(
         except (UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         selected = arguments.get("library_strategy_id")
+        name = arguments.get("name")
+        if "name" in arguments and not isinstance(name, str):  # an explicit null too
+            return _error_result(
+                StrategyLibraryPreviewContractError("name must be a string when supplied"))
         documents = [view.to_document() for view in views]
         if selected is not None:
             documents = [
@@ -641,6 +645,9 @@ def _make_list_handler(
                 for document in documents
                 if document["library_strategy_id"] == selected
             ]
+        if name is not None:
+            # Lookup only: every exact match is a candidate, none is chosen.
+            documents = [document for document in documents if document["name"] == name]
         return _text_result(
             {
                 "status": "ok",
@@ -920,7 +927,15 @@ _LIST_VERSIONS_TOOL = types.Tool(
             "library_strategy_id": {
                 "type": "string",
                 "description": "Optional exact library strategy id to narrow the listing.",
-            }
+            },
+            "name": {
+                "type": "string",
+                "description": (
+                    "Optional EXACT, case-sensitive display name. Every strategy with that "
+                    "name is returned as a candidate; nothing is selected, and running one "
+                    "still requires its exact version_id and manifest digest."
+                ),
+            },
         },
     },
 )

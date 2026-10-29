@@ -74,6 +74,10 @@ class ResolvedVersionSource:
     authored_account: AuthoredAccount | None = None
     """The durable source's verified authored-account fact; always `None` for a local
     source, whose preview derives the account from this database instead."""
+    pending: bool = False
+    """Only ever `True` for an INSPECTION resolution (T3b) of a durable version with
+    an unresolved intent: its committed qualification may be superseded, so it is
+    never presented as current and never admitted."""
 
 
 def local_version_qualification(
@@ -105,6 +109,7 @@ def resolve_version_source(
     repository: StrategyLibraryRepository,
     publication: StrategyLibraryPublicationRepository,
     durable=None,
+    inspect: bool = False,
 ) -> ResolvedVersionSource | None:
     """Resolve `version_id` to one verified source, or `None` when nothing holds it.
 
@@ -113,19 +118,23 @@ def resolve_version_source(
     qualification computed from it. With no caller transaction a deferred
     read transaction is opened and closed here (nothing is written); a caller's
     own open transaction is read in place and left untouched.
+
+    `inspect=True` (T3b, list and detail ONLY) reads a durable version with an
+    unresolved intent instead of refusing it, marking the source `pending`.
+    Admission paths -- preview and materialization -- never pass it.
     """
     owned = not conn.in_transaction
     if owned:
         conn.execute("BEGIN")  # deferred: a read snapshot (WAL), no write lock
     try:
         return _resolve(conn, version_id, repository=repository,
-                        publication=publication, durable=durable)
+                        publication=publication, durable=durable, inspect=inspect)
     finally:
         if owned and conn.in_transaction:
             conn.execute("COMMIT")  # ends the read snapshot; nothing was written
 
 
-def _resolve(conn, version_id, *, repository, publication, durable):
+def _resolve(conn, version_id, *, repository, publication, durable, inspect=False):
     record = repository.get_version(version_id)
     evidence = (
         () if record is None else tuple(publication.list_technical_evidence(version_id))
@@ -134,7 +143,8 @@ def _resolve(conn, version_id, *, repository, publication, durable):
         return _local(conn, record, evidence, repository=repository, publication=publication)
     if durable is None or not _exported(durable, version_id):
         return None
-    return _durable(version_id, durable, local_record=record, repository=repository)
+    return _durable(version_id, durable, local_record=record, repository=repository,
+                    inspect=inspect)
 
 
 def _local(conn, record, evidence, *, repository, publication) -> ResolvedVersionSource:
@@ -162,11 +172,13 @@ def _local(conn, record, evidence, *, repository, publication) -> ResolvedVersio
     )
 
 
-def _durable(version_id, durable, *, local_record, repository) -> ResolvedVersionSource:
+def _durable(version_id, durable, *, local_record, repository,
+             inspect=False) -> ResolvedVersionSource:
     from rtb.strategy_library.authority import DurableAuthorityError
 
     try:
-        view = durable.load(version_id)  # the DEFAULT load: a pending intent refuses
+        # The DEFAULT load refuses a pending intent; only inspection reads past it.
+        view = durable.load(version_id, allow_pending=inspect)
     except (DurableAuthorityError, OSError) as exc:
         raise SourceResolutionRefusedError(
             f"library version {version_id!r} has no admissible durable source "
@@ -198,6 +210,7 @@ def _durable(version_id, durable, *, local_record, repository) -> ResolvedVersio
         qualification=view.qualification,
         durable_sequence=view.sequence,
         authored_account=view.authored_account,
+        pending=bool(view.pending_intents),
     )
 
 
@@ -208,10 +221,20 @@ def _binding(evidence, provenance_sha256):
 
 
 def _exported(durable, version_id: str) -> bool:
-    """Whether the durable authority holds a commit of this version (T4a commit names)."""
-    from rtb.strategy_library.authority import _commit_name
+    """Whether ANY durable record names this version (T3b: not only a first commit).
 
-    return _commit_name(version_id, 1) in durable._commits.names()
+    A version whose first commit went missing is therefore resolved durably and
+    refused by the verified load, never mistaken for an unknown version.
+    """
+    from rtb.strategy_library.authority import DurableAuthorityError
+
+    try:
+        return version_id in durable.version_ids()
+    except DurableAuthorityError as exc:
+        raise SourceResolutionRefusedError(
+            "the durable library authority cannot be enumerated, so no version can be "
+            "resolved from it"
+        ) from exc
 
 
 def _columns(record) -> dict[str, object]:

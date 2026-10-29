@@ -101,6 +101,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -179,6 +180,9 @@ _ACCOUNT_KEYS = frozenset({
     "kind", "version_id", "identity_sha256", "campaign_id", "campaign_row_id", "profile_id",
     "profile_sha256", "schema_version", "model", "currency"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_ACCOUNT_RECORD = re.compile(r"^(?P<version>.+?)\.account\..+\.json$")
+# An exclusive create's private temporary file, present only while a write is in flight.
+_PRIVATE_TEMPORARY = re.compile(r"^\.[0-9a-f]{64}\.[0-9a-f]{16}\.tmp$")
 _TABLE_COLUMNS = {
     "technical_evidence": _EVIDENCE_COLUMNS,
     "native_smoke_receipts": _SMOKE_RECEIPT_COLUMNS,
@@ -946,6 +950,54 @@ class DurableVersionAuthority:
             evidence=evidence, smoke_rows=smoke, attestations=attestations,
             qualification=qualification, pending_intents=pending, authored_account=account,
         )
+
+    # -- read-only enumeration (T3b) --------------------------------------------
+
+    def version_ids(self) -> tuple[str, ...]:
+        """Every version id ANY durable record names, sorted; nothing is verified here.
+
+        Commits, heads, intents and authored-account records all count, so a
+        version whose first, latest or every commit is missing still surfaces
+        and reaches `load()`'s own refusal instead of silently disappearing. A
+        listing fault, or a record name none of the grammars recognise, refuses
+        the whole enumeration rather than answering with a shorter list.
+        Content-addressed objects are not versions and are not listed.
+
+        The directory is read WITHOUT the store's name filter, so a record under a
+        name the store would hide (a space, a non-ASCII character, a renamed
+        intent) refuses the enumeration instead of silently dropping out. Only an
+        exclusive create's private temporary file is skipped.
+        """
+        try:
+            names = self._record_names()
+        except (StorageError, OSError) as exc:
+            raise DurableAuthorityError(
+                f"the durable authority records cannot be listed ({type(exc).__name__})"
+            ) from exc
+        found: set[str] = set()
+        for name in names:
+            if _PRIVATE_TEMPORARY.match(name):
+                continue
+            for grammar in (_HEAD_NAME, _INTENT_NAME, _ACCOUNT_RECORD, _COMMIT_NAME):
+                match = grammar.match(name)
+                if match:
+                    found.add(match["version"])
+                    break
+            else:
+                raise DurableAuthorityError(
+                    "the durable authority holds a record no grammar recognises; nothing is "
+                    "listed rather than an incomplete library")
+        return tuple(sorted(found))
+
+    def _record_names(self) -> tuple[str, ...]:
+        """Every entry of the authority-commits directory, unfiltered, pinned like `names()`."""
+        commits = self._commits
+        if not commits._derived_directory().exists():
+            return ()
+        trusted = commits._open_managed_directory(create=False)
+        names = tuple(os.listdir(trusted.managed))
+        commits._revalidate(trusted)
+        return names
 
     # -- authored account (T4b2c) ---------------------------------------------
 

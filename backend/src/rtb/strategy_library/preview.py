@@ -134,6 +134,7 @@ failed on.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -157,6 +158,7 @@ from rtb.storage.strategy_library import (
     LibraryDependencyManifest,
     LibraryEvaluationLinkRecord,
     LibraryRegistrationPendingRecord,
+    LibraryStrategyRecord,
     LibrarySupportedInput,
     LibraryTechnicalEvidenceRecord,
     LibraryVersionRecord,
@@ -1042,8 +1044,18 @@ class StrategyLibraryPreviewService:
         library: an authorship that is retained but not yet published. Those
         grouping ids are therefore reported with `name`/`description`/`created_at_utc`
         as `None` -- the gap made visible rather than filled with a guess.
+
+        DURABLE DISCOVERY (T3b), only with a durable authority. Every version the
+        authority names and this database does not hold with native evidence is
+        projected from its verified durable source, with the same precedence the
+        preview uses (`resolve_version_source`, inspection mode): a catalog row a
+        materialization installed is shown with its durable qualification, and a
+        durable-only version (and, when needed, its strategy) is appended after the
+        local entries. A version whose durable proof is pending is listed with no
+        current qualification. Nothing is imported or written, and an entry that
+        cannot be authenticated refuses the whole listing rather than vanishing.
         """
-        strategies = self._repository.list_strategies()
+        strategies = list(self._repository.list_strategies())
         pending = self._publication.list_pending_registrations()
         resolved = self._version_ids_by_provenance()
         versions_by_strategy: dict[str, tuple[LibraryVersionView, ...]] = {}
@@ -1052,6 +1064,8 @@ class StrategyLibraryPreviewService:
                 self._version_view(item)
                 for item in self._repository.list_versions(record.library_strategy_id)
             )
+        if self._durable is not None:
+            strategies += self._discover_durable(versions_by_strategy)
         pending_by_strategy: dict[str, list[LibraryPendingView]] = {}
         for item in pending:
             pending_by_strategy.setdefault(item.library_strategy_id, []).append(
@@ -1087,6 +1101,12 @@ class StrategyLibraryPreviewService:
         The optional `library_strategy_id` is the route's own consistency check:
         a request path that names strategy A and version B is a lookup miss, not
         a projection of B.
+
+        With a durable authority (T3b), a version this database does not hold
+        with native evidence is described from its verified durable source: the
+        evidence is the SOURCE's own proof (never this RUN's validation), and the
+        evaluation links are this database's own. Source qualification is not
+        executability for a new RUN; only `preview_reuse()` answers that.
         """
         version_key = _require_identifier(version_id, field_name="version_id")
         strategy_key = (
@@ -1095,6 +1115,12 @@ class StrategyLibraryPreviewService:
             else _require_identifier(library_strategy_id, field_name="library_strategy_id")
         )
         record = self._repository.get_version(version_key)
+        if self._durable is not None and (
+            record is None or not self._publication.list_technical_evidence(version_key)
+        ) and version_key in self._durable_version_ids():
+            source = self._inspect(version_key)
+            if source.origin == "durable":
+                return self._durable_detail(source, strategy_key)
         if record is None:
             raise StrategyLibraryPreviewNotFoundError(
                 f"library version {version_key!r} is not registered"
@@ -1113,6 +1139,103 @@ class StrategyLibraryPreviewService:
                 LibraryEvidenceView.from_record(item)
                 for item in self._publication.list_technical_evidence(version_key)
             ),
+            evaluation_links=tuple(
+                self._link_view(item)
+                for item in self._repository.list_evaluation_links(version_key)
+            ),
+        )
+
+    # -- durable discovery (T3b) --------------------------------------------
+
+    def _durable_version_ids(self) -> tuple[str, ...]:
+        from rtb.strategy_library.authority import DurableAuthorityError
+
+        try:
+            return self._durable.version_ids()
+        except (DurableAuthorityError, OSError) as exc:
+            raise StrategyLibraryPreviewRefusedError(
+                "the durable library authority cannot be enumerated "
+                f"({type(exc).__name__}); nothing is listed rather than an incomplete library"
+            ) from exc
+
+    def _inspect(self, version_id: str) -> ResolvedVersionSource:
+        """The INSPECTION source of one version (list and detail only, never admission)."""
+        try:
+            source = resolve_version_source(
+                self._conn, version_id, repository=self._repository,
+                publication=self._publication, durable=self._durable, inspect=True)
+        except SourceResolutionRefusedError as exc:
+            raise StrategyLibraryPreviewRefusedError(str(exc)) from exc
+        if source is None:
+            raise StrategyLibraryPreviewRefusedError(
+                f"library version {version_id!r} is named by the durable authority but cannot "
+                "be resolved; nothing is listed rather than an incomplete library")
+        return source
+
+    def _source_view(self, source: ResolvedVersionSource) -> LibraryVersionView:
+        """One version view from ONE resolved source (pending: no current qualification)."""
+        return self._build_version_view(
+            source.version, None if source.pending else source.qualification, source.evidence)
+
+    def _discover_durable(
+        self, versions_by_strategy: dict[str, tuple[LibraryVersionView, ...]]
+    ) -> list[LibraryStrategyRecord]:
+        """Align installed rows and append durable-only versions; return new strategies."""
+        durable_ids = self._durable_version_ids()
+        if not durable_ids:
+            return []
+        local_ids: set[str] = set()
+        for identifier, views in list(versions_by_strategy.items()):
+            aligned = []
+            for view in views:
+                local_ids.add(view.version_id)
+                if view.version_id in durable_ids and not (
+                    self._publication.list_technical_evidence(view.version_id)
+                ):
+                    source = self._inspect(view.version_id)
+                    if source.origin == "durable":
+                        view = self._source_view(source)
+                aligned.append(view)
+            versions_by_strategy[identifier] = tuple(aligned)
+        discovered: list[tuple[ResolvedVersionSource, LibraryVersionView]] = []
+        for version_id in durable_ids:
+            if version_id not in local_ids:
+                source = self._inspect(version_id)
+                discovered.append((source, self._source_view(source)))
+        discovered.sort(key=lambda item: (item[1].created_at_utc, item[1].version_id))
+        added: dict[str, LibraryStrategyRecord] = {}
+        for source, view in discovered:
+            identifier = view.library_strategy_id
+            if identifier not in versions_by_strategy and identifier not in added:
+                if source.strategy is None:
+                    raise StrategyLibraryPreviewRefusedError(
+                        f"durable library version {view.version_id!r} carries no strategy "
+                        "identity; nothing is listed rather than an incomplete library")
+                added[identifier] = source.strategy
+            versions_by_strategy[identifier] = (
+                versions_by_strategy.get(identifier, ()) + (view,))
+        return sorted(added.values(), key=lambda item: (item.created_at_utc,
+                                                         item.library_strategy_id))
+
+    def _durable_detail(
+        self, source: ResolvedVersionSource, strategy_key: str | None
+    ) -> LibraryVersionDetailView:
+        version_key = source.version.version_id
+        identifier = source.version.library_strategy_id
+        if strategy_key is not None and identifier != strategy_key:
+            raise StrategyLibraryPreviewNotFoundError(
+                f"library version {version_key!r} belongs to strategy "
+                f"{identifier!r}, not to the named strategy {strategy_key!r}"
+            )
+        version = self._source_view(source)
+        group = next(view for view in self.list_library()
+                     if view.library_strategy_id == identifier)
+        strategy = dataclasses.replace(group, versions=tuple(
+            version if item.version_id == version_key else item for item in group.versions))
+        return LibraryVersionDetailView(
+            strategy=strategy,
+            version=version,
+            evidence=tuple(LibraryEvidenceView.from_record(item) for item in source.evidence),
             evaluation_links=tuple(
                 self._link_view(item)
                 for item in self._repository.list_evaluation_links(version_key)

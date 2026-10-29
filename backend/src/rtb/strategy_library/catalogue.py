@@ -167,7 +167,11 @@ class StrategyCatalogueProjection:
 
 
 def project_catalogue(
-    conn: sqlite3.Connection, *, artifact_root: str | Path, kernel_root: str | Path
+    conn: sqlite3.Connection,
+    *,
+    artifact_root: str | Path,
+    kernel_root: str | Path,
+    durable_authority=None,
 ) -> StrategyCatalogueProjection:
     """The catalogue: the primary database's groups, then every readable origin's.
 
@@ -185,11 +189,16 @@ def project_catalogue(
     never appended: the primary's own entries would otherwise appear twice, once
     with a key and once without. An in-memory primary has no durable origin at
     all (the writer registers nothing for one), so it can never reach that branch.
+
+    `durable_authority` (T3b) makes the PRIMARY program catalogue also list the
+    versions the program's durable authority retains, through the same verified
+    preview projection; live origins are read exactly as before. Without it the
+    primary is the database alone, as for every earlier caller.
     """
     root = Path(os.path.abspath(str(artifact_root)))
     kernels = Path(os.path.abspath(str(kernel_root)))
     primary_identity = _primary_identity(conn)
-    groups = [_primary_group(conn, root, kernels)]
+    groups = [_primary_group(conn, root, kernels, durable_authority)]
     unavailable: list[CatalogueOriginUnavailable] = []
     keys, registry_fault = _enumerate_origins(root)
     if registry_fault is not None:
@@ -238,13 +247,14 @@ def project_catalogue(
 
 
 def _primary_group(
-    conn: sqlite3.Connection, artifact_root: Path, kernel_root: Path
+    conn: sqlite3.Connection, artifact_root: Path, kernel_root: Path, durable_authority=None
 ) -> CatalogueOriginGroup:
     """The primary database's own groups, through the existing read-only projection."""
     from rtb.strategy_library.preview import StrategyLibraryPreviewService
 
     service = StrategyLibraryPreviewService(
-        conn, artifact_root=artifact_root, kernel_root=kernel_root
+        conn, artifact_root=artifact_root, kernel_root=kernel_root,
+        durable_authority=durable_authority,
     )
     return CatalogueOriginGroup(
         origin_key=None,

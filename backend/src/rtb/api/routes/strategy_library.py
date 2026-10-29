@@ -337,6 +337,7 @@ def list_strategy_library(
     settings: ApiSettings = Depends(get_settings),
     conn: sqlite3.Connection = Depends(get_library_conn),
     include_sources: bool = Query(default=False),
+    name: str | None = Query(default=None),
 ) -> list[StrategyLibraryStrategyResponse] | StrategyLibraryCatalogueResponse:
     """Every library strategy: the database this process serves PLUS its origins.
 
@@ -346,20 +347,33 @@ def list_strategy_library(
     envelope `{strategies, unavailable_origins, partial}`; an unreadable source is
     reported against its opaque key, and a pending-only strategy still reports
     `name`/`description`/`created_at_utc` as `null` rather than a guessed name.
+
+    The primary program catalogue (`origin_key` null) also lists the versions the
+    program's durable authority retains (T3b), so a version stays discoverable
+    after its origin database is gone. `name` is an EXACT, case-sensitive filter
+    returning every matching strategy as a candidate; nothing is selected.
     """
     module = _preview_module()
     catalogue = _catalogue_module()
+    artifact_root = module.default_library_artifact_root(settings.generation_root)
+    from rtb.strategy_library.authority import DurableVersionAuthority
+
     try:
         projection = catalogue.project_catalogue(
             conn,
-            artifact_root=module.default_library_artifact_root(settings.generation_root),
+            artifact_root=artifact_root,
             kernel_root=module.default_kernel_root(),
+            durable_authority=DurableVersionAuthority(artifact_root),
         )
     except StorageError as exc:
         # A PRIMARY failure is this surface's own failure; origin faults are
         # already inside the projection as `unavailable_origins`/`partial`.
         raise _translate(exc) from exc
     document = projection.to_document()
+    if name is not None:
+        document["strategies"] = [
+            group for group in document["strategies"] if group["name"] == name
+        ]
     if include_sources:
         return StrategyLibraryCatalogueResponse.model_validate(document)
     return [
