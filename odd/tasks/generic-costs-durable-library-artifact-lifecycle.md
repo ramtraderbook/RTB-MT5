@@ -1,6 +1,6 @@
 # Generic costs, durable strategy library and artifact lifecycle
 Objective: generic evidenced FX cost conversion for any linear instrument, one durable program-owned strategy identity reused across RUNs, and automatic owner-scoped artifact cleanup without losing useful evidence.
-Integration branch: `feat/generic-costs-durable-library-lifecycle`; base `50dcd800ab4c9e3a32cfa8b3c39295442678a5fc` (`main`). Delivery strategy: `ask-on-risk`, resolved as `feature-branch-chain` by user approval (L9); no publication or integration into `main` yet.
+Integration branch: `feat/generic-costs-durable-library-lifecycle`; base `50dcd800ab4c9e3a32cfa8b3c39295442678a5fc` (`main`). Delivery strategy: `ask-on-risk`, resolved as `feature-branch-chain` by user approval (L9); the completed chain was published and fast-forward integrated into `main` on 2026-10-29 (L76).
 Runner: exact PI session `01a1822d-6444-7197-bcd6-4d00f1aa6a62` (user-selected writer under ODD); parent coordinator owns architecture, review, git and dispatch boundaries. Checks: `./.venv/Scripts/python.exe -m pytest` focused files, `ruff check`; no full backend suite until T7.
 
 ## Specs
@@ -704,3 +704,11 @@ Further certification would require a separately authorized, quiescent operation
 Parent question verbatim: "¿Aprobás cerrar esta auditoría acotada conservando los archivos dudosos, sin borrarlos?" User reply verbatim: "si". The bounded T6 storage audit is closed on the L74 retention disposition; uncertain historical files remain, no deletion or operational reference-certification expansion is requested. T5 has no additional cleaner justified by the demonstrated classes. Known test-storage prevention is implemented, and accepted composed test recovery stays closed.
 
 This approval does not turn the bounded audit into an exhaustive global inventory, promise zero disk growth, grant native/live qualification, or authorize merge/push/publication. Implementation remains on the feature branch; integration and genuine runtime validation remain separate pending delivery activities. Preserve all useful reports, EA/library origins, failures, backups and unresolved reparse/reference evidence. No source or data changed by this approval checkpoint. Risk: none (passive documentation only).
+
+### L76 - Authorized publication and main integration
+
+User request (verbatim): "comitea,  pushea y mergea". User then answered "si" to the explicit question authorizing this environment's HTTPS Git authentication to push to `ramtraderbook/RTB-MT5` and merge into `main`.
+
+Remote preflight fetched origin and confirmed local/remote main at `50dcd800ab4c9e3a32cfa8b3c39295442678a5fc`, with the approved feature exactly 28 commits ahead and zero divergent commits. Published `feat/generic-costs-durable-library-lifecycle-21-test-verification-recovery`, fast-forward merged it into local main without conflicts or content changes, and successfully pushed main. Independent `git ls-remote --heads` readback confirmed both remote refs at `f42d9ba9a13fe13e9db4e07118fd1bc8d9353090`. This passive delivery checkpoint follows that verified integration.
+
+No force push, unrelated staging, data deletion, native MT5 execution or runtime restart occurred. Existing untracked files remain preserved. The user-accepted composed evidence remains 13,321 passed and 9 skipped; genuine MT5 acceptance for AUDCAD, GBPJPY, USDCHF and USDJPY, plus library reuse in another real pipeline RUN, is still pending. Publication is not runtime acceptance. RDD remains clone-local disabled. Risk: none (passive delivery documentation only).
