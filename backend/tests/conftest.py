@@ -400,6 +400,31 @@ def _deterministic_professional_evidence_authority() -> object:
 
 
 @pytest.fixture(autouse=True)
+def _machine_wide_research_binding_untouched() -> object:
+    """Compare the real binding only after test patches and temporary cleanup finish."""
+    path = Path(__file__).resolve().parents[2] / "config" / "active-research.json"
+    before = snapshot_binding_file(path)
+    yield
+    assert_binding_file_unchanged(path, before)
+
+
+@pytest.fixture
+def monkeypatch(
+    _program_library_root_untouched: object,
+    _machine_wide_research_binding_untouched: object,
+    tmp_path: Path,
+) -> object:
+    """Use the standard patch lifetime, inside temporary cleanup and integrity guards.
+
+    Dependencies unwind in reverse: this fixture restores its own patches before
+    tmp_path cleanup and before either protected-state comparison. It never undoes
+    a different fixture's MonkeyPatch instance.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        yield patch
+
+
+@pytest.fixture(autouse=True)
 def _no_machine_wide_research_binding(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -421,8 +446,6 @@ def _no_machine_wide_research_binding(
     calls `rtb.research_binding` directly, neither of which this
     touches.
     """
-    global_binding = Path(__file__).resolve().parents[2] / "config" / "active-research.json"
-    before = snapshot_binding_file(global_binding)
     nowhere = tmp_path / "active-research.json"
 
     # The API resolves the same path for `GET /research/binding` and for
@@ -443,10 +466,7 @@ def _no_machine_wide_research_binding(
     if mcp_main is not None:
         monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: nowhere)
 
-    try:
-        yield
-    finally:
-        assert_binding_file_unchanged(global_binding, before)
+    yield
 
 
 @pytest.fixture(autouse=True)

@@ -4853,16 +4853,21 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
         assert library_statuses["profile"] == "compatible", library_statuses
         assert library_statuses["risk_currency"] == "compatible", library_statuses
         assert library_statuses["capital"] == "compatible", library_statuses
-        # ONE criterion is not compatible, and it says so honestly: this fixture
-        # design is FIXED_LOT and its published contract exposes only the design
-        # parameter, so there is no lot bound to compare against the broker's
-        # volume contract. `unknown` is the aggregate for that reason alone.
+        # T3a inherits an unexposed lot only at the ORIGINAL immutable design's
+        # value. This FIXED_LOT design pins 0.10, which is valid on the selected
+        # broker grid; absence from the published inputs is not missing evidence.
+        volume = next(
+            item for item in library_preview["preview"]["criteria"]
+            if item["name"] == "volume_prerequisites"
+        )
+        assert volume["evidence"]["declared_lot_inputs"] == {}
+        assert volume["evidence"]["pinned_lot_inputs"] == {"InpFixedLot": 0.10}
         assert {
             name: status
             for name, status in library_statuses.items()
             if status != "compatible"
-        } == {"volume_prerequisites": "unknown"}, library_statuses
-        assert library_preview["outcome"] == "unknown", library_statuses
+        } == {}, library_statuses
+        assert library_preview["outcome"] == "compatible", library_statuses
         # Retained and compatible, still NOT executable, and the reason is
         # precisely observed rather than assumed: this is a PROFILE-BOUND chain,
         # so the mint instrumented the workspace source and the pre-mint smoke

@@ -966,6 +966,14 @@ created in, recorded at creation so a test that moves `tempfile.tempdir` or
 pytest uses its own root. No manual wrapper is
 needed; production signer policy is unchanged.
 
+Integrity snapshots run outside the standard function-scoped `monkeypatch` lifetime.
+The shared fixture declares the library/binding guards and `tmp_path` as dependencies,
+so its own patches are restored before temporary cleanup and protected-state checks.
+Tests still exercise patched stat/realpath/write behavior; do not disable snapshots or
+undo another fixture's patches early to avoid teardown failures. A custom external
+pytest launcher must protect its entry point for Windows spawn, isolate authority
+before imports, and preserve per-phase results/captured output incrementally.
+
 **Test temporaries stay in the system TEMP, and only failures keep them.**
 `pyproject.toml` sets `tmp_path_retention_policy = "failed"`: a passing
 test's `tmp_path` is removed when it finishes, and the session basetemp is
