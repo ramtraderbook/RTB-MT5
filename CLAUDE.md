@@ -2366,13 +2366,13 @@ minutes (178 in the MT5 backtest), and final OOS took 66 minutes (55 in the
 MT5 backtest). Grid exploration, sensitivity, walk-forward, full in-sample,
 and smoke already use Model1.
 
-### An EA is registered in the strategy library ONCE. Library reuse does NOT yet work for isolated missions.
+### An EA is registered in the strategy library ONCE. A later RUN reuses one exact version.
 
 Operator rule (2026-10-28): "la EA se debe registrar una sola vez". A generic
 EA gets one library entry; every later RUN of it — another symbol, timeframe or
 window — is evaluation evidence linked to that entry, never a new registration.
-Today the program cannot meet that rule for missions on an isolated database
-(see the blockers below), so it is a target, not current behavior.
+For an isolated mission this works through `library` mode on one explicitly
+chosen version (below); the limits that still refuse are listed after it.
 
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:
@@ -2382,8 +2382,7 @@ The shared runner accepts `source_mode` `"authored"` (the default) or
   (`StrategyLibraryPublicationService.library_strategy_id`). A pending
   registration without operator-confirmed metadata still appears in
   `/strategies`. It is the path for a NEW interpretation or a materially
-  changed revision, and today also the only working path for a re-run (see
-  below).
+  changed revision, not for re-running a version the library already holds.
 - **`library`** forbids `source_path`/source text and requires an exact
   `library_declaration` with these fields: `version_id`,
   `expected_manifest_sha256`, `symbol`, `timeframe`, `direction`, `profile_id`,
@@ -2391,23 +2390,47 @@ The shared runner accepts `source_mode` `"authored"` (the default) or
   calls `materialize_strategy_version` on the immutable published version, and
   the mint must return `publication.status == "linked"` with
   `evaluation_link_id` `reuse-<design_id>-candidate-<candidate_id>`. No new
-  entry is created — when its preconditions hold, which they do not yet for
-  isolated missions.
+  library entry is created and no source is authored.
+
+**Running a library EA by name on an isolated mission (verified with synthetic
+fixtures, `backend/tests/test_strategy_library_name_selected_run.py`; not a live
+or broker acceptance claim).**
+
+1. Look up the exact display name: MCP `list_strategy_versions` with `name`, or
+   HTTP `GET /strategy-library?name=...` (exact and case-sensitive). It returns
+   EVERY matching strategy and version as a candidate, including versions only
+   the durable authority holds, and selects nothing.
+2. Choose ONE candidate explicitly. With several candidates (several strategies
+   share a display name, or a strategy has several versions) ask the operator
+   for the precise version; never pick one and never author again instead.
+3. Put that candidate's `version_id` and `manifest_sha256` into
+   `library_declaration` (`version_id`, `expected_manifest_sha256`) together
+   with the RUN's OWN fields: `symbol`, `timeframe`, `direction`, `profile_id`
+   (the campaign's stored execution profile), `requested_capital` (the
+   request's reference capital), `requested_inputs` (exactly the target
+   design's parameters) and `evaluation_windows` (inside the campaign horizon).
+   The runner validates all of these before its first MCP call.
+4. The runner registers the target design, materializes the retained source
+   into it, and the target then compiles, smokes, verifies and mints under its
+   OWN campaign, profile and windows; the mint must report the link. The
+   version's source proof is not this RUN's validation.
 
 What produces a duplicate entry: re-running a published EA in `authored`
 mode with only the per-run `RTB_DEPENDENCY ... PERIOD_<tf>` comment lines edited.
-Those bytes change the source digest and the design id, so the library
-receives a second, pending entry (`strategy-20261027-eurusd-h4-ema-lwma-macd-001`
+The edited bytes change the source digest (and with it the provenance), and the
+re-run is registered as a NEW design: the library groups by
+`strategy-<design_id>` (`StrategyLibraryPublicationService.library_strategy_id`),
+and the design id is the one the run chose, not a digest of its content. So the
+library receives a second, pending entry (`strategy-20261027-eurusd-h4-ema-lwma-macd-001`
 beside the published `strategy-20261027-eurusd-h1-ema-lwma-macd-001`; the
 earlier macd-rsi runs show the same pattern). Do not "fix" this by relaxing
 `provenance_sha256`/`version_id`: they deliberately bind each publication to its
 own native evidence. Library entries and pending rows are write-once; never
 delete or rewrite them to tidy the list.
 
-**Why `library` mode cannot be used yet (verified 2026-10-28, XTIUSD re-run).**
-Three independent blockers, each enough on its own:
+**What `library` mode still requires (each condition refuses on its own).**
 
-- **Cross-origin reuse is only partly supported.** A published version lives in
+- **A verified source (cross-origin reuse, T4b2a-T3b).** A published version lives in
   the database of the mission that minted it (an external catalogue origin),
   and seeding an isolated database is forbidden (see "An isolated campaign
   database is created EMPTY"). Since T4b2a the PREVIEW resolves ONE verified
@@ -2450,9 +2473,10 @@ Three independent blockers, each enough on its own:
   (path-free refusal) rather than disappearing. An optional EXACT,
   case-sensitive `name` filter (MCP list, HTTP catalogue) returns every
   matching strategy as a candidate and selects nothing: running one still
-  requires its `version_id` and manifest digest. Still open: automatic choice
-  among versions, the authored-duplicate exit, and cross-timeframe reuse
-  (`unknown`).
+  requires its `version_id` and manifest digest. Cross-timeframe reuse stays
+  `unknown`. Automatic choice among versions and a duplicate-authoring policy
+  are optional future proposals, not missing safety features: the caller
+  chooses explicitly.
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.
@@ -2465,12 +2489,14 @@ Three independent blockers, each enough on its own:
   omitted input, is refused by name. Only listed inputs are configurable, so
   when proposing publication metadata, list every input a later RUN must vary.
 
-Until the reuse path is fixed (tracked as pending maintenance), a re-run on an
-isolated mission uses `authored` mode with byte-identical trading source. It
-leaves one more unpublished pending entry: do not publish it as a new version,
-and tell the operator it is there.
+A version that cannot pass these checks — unqualified (for example a stale
+smoke), a timeframe other than the one it was validated on (`unknown`: its
+dependency declarations name literal periods), or an input outside its
+contract — is refused; report the refusal to the operator. It is not a cue to
+re-author the same strategy in `authored` mode: natural-language authoring is
+for a new interpretation or an explicit strategy change.
 
-**Durable version authority (T4a, a library capability, not wired yet).**
+**Durable version authority (T4a primitive; wired by T4b1b retention and used by T4b2/T3b).**
 `rtb.strategy_library.authority.DurableVersionAuthority` keeps a version beyond
 its mission database under the program library root, never in a RUN database.
 `retain(conn, ...)` (live DB) and `adopt(origin_key=...)` (registered origin,
@@ -2494,11 +2520,13 @@ Signed head records (`<version_id>.head.<sequence>.json`, user decision
 missing newest commit refuses instead of exposing an older PASS. Limits:
 removing the newest commit together with its head record still rolls back to
 an earlier complete commit (no external monotonic state, not whole-store rollback
-resistance); no cross-machine verification without that authority; automatic
-retention (T4b), cross-origin reuse and cleanup are not implemented here.
+resistance); no cross-machine verification without that authority. This
+paragraph describes the T4a primitive; automatic retention (T4b1b), durable
+preview, materialization and discovery (T4b2a-T3b) are wired as described in
+this section, and artifact cleanup is not implemented.
 
-**Pending intents (T4b1a, user decision "vamos con B"; primitive only, not
-wired yet).** Before an origin write that may lower an exported version's
+**Pending intents (T4b1a, user decision "vamos con B"; the primitive, wired
+by T4b1b below).** Before an origin write that may lower an exported version's
 qualification (a native smoke CLAIM, a publication refresh), the caller must
 call `DurableVersionAuthority.begin_intent(version_id, intent_key, purpose,
 required)`: a signed `<version_id>.intent.<sha256 of version and key>.json`,
