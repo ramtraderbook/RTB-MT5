@@ -47,6 +47,30 @@ different commit at its sequence, refuses instead of exposing an older state
 (an older PASS). With nothing replaced, a slow writer cannot move it back. `retain()` decodes
 the whole batch exactly as `load()` will, and refuses before any write.
 
+PENDING INTENTS (T4b1a, user decision "vamos con B"). Before an origin write
+that may LOWER an exported version's qualification -- a native smoke CLAIM, or a
+publication refresh -- the caller records a signed intent with `begin_intent()`
+(`<version_id>.intent.<sha256 of version and intent key>.json`, created
+exclusively, never replaced; the same key again is a replay that writes
+nothing, and the same key with other rows is refused). It binds the latest
+durable commit at that moment (its sequence and commit digest) and names the
+EXACT origin rows (table plus column values) whose committed presence completes
+the update. While any intent is unresolved,
+`load()` raises `DurableVersionPendingError` instead of presenting the older
+qualification; `load(allow_pending=True)` inspects without admitting reuse.
+
+Completion is PROVED, never declared: an intent is resolved exactly when the
+latest verified commit's snapshot contains, for every named match, a row whose
+origin id is newer than every row of that table in the bound base commit. No
+completion record, flag or caller input can clear it, so an unrelated or stale
+retain, another intent, or a row that predates the intent cannot resolve it,
+and resolution is monotonic (commits only extend). Conservative recovery: an
+interrupted `begin_intent()` leaves no intent or one complete intent; an
+origin write that never happens, or a retain that fails, leaves the intent
+pending (reuse stays blocked) until the exact named rows are committed in the
+origin and retained. Nothing here fabricates origin rows or changes how native
+qualification is read.
+
 LIMITS, stated exactly. The head detects the loss of the newest commit FILE
 alone. It is not whole-store rollback resistance: an actor who removes the
 newest commit together with its head record still rolls the readable state
@@ -108,7 +132,10 @@ __all__ = [
     "AuthorityCommit",
     "DurableAuthorityError",
     "DurableVersionAuthority",
+    "DurableVersionPendingError",
     "DurableVersionView",
+    "PendingIntent",
+    "RequiredOriginRow",
 ]
 
 _IDENTITY_KIND = "rtb.library_version_identity/v1"
@@ -121,10 +148,44 @@ _TABLES = ("technical_evidence", "native_smoke_receipts", "semantic_attestations
 _COMMIT_NAME = re.compile(r"^(?P<version>.+?)\.(?P<sequence>\d{8})\.json$")
 _HEAD_NAME = re.compile(r"^(?P<version>.+?)\.head\.(?P<sequence>\d{8})\.json$")
 _COMMIT_ATTEMPTS = 8
+_INTENT_KIND = "rtb.library_authority_intent/v1"
+_INTENT_NAME = re.compile(r"^(?P<version>.+?)\.intent\.(?P<digest>[0-9a-f]{64})\.json$")
+_INTENT_PURPOSES = frozenset({"native_smoke_claim", "publication_refresh"})
+_INTENT_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_TABLE_COLUMNS = {
+    "technical_evidence": _EVIDENCE_COLUMNS,
+    "native_smoke_receipts": _SMOKE_RECEIPT_COLUMNS,
+    "semantic_attestations": _ATTESTATION_COLUMNS,
+}
 
 
 class DurableAuthorityError(StrategyLibraryError):
     """A durable version authority could not be written, read or verified."""
+
+
+class DurableVersionPendingError(DurableAuthorityError):
+    """A signed intent is unresolved: the durable qualification may be superseded."""
+
+
+@dataclass(frozen=True, slots=True)
+class RequiredOriginRow:
+    """One origin row an intent waits for: its table and exact column values."""
+
+    table: str
+    match: Mapping[str, str | int | None]
+
+
+@dataclass(frozen=True, slots=True)
+class PendingIntent:
+    """One verified intent of a version, and whether this call created it."""
+
+    version_id: str
+    intent_sha256: str
+    intent_key: str
+    purpose: str
+    base_sequence: int
+    required: tuple[RequiredOriginRow, ...]
+    created: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +213,7 @@ class DurableVersionView:
     smoke_rows: tuple[LibraryNativeSmokeReceiptRecord, ...]
     attestations: tuple[LibrarySemanticAttestationRecord, ...]
     qualification: TechnicalQualification
+    pending_intents: tuple[PendingIntent, ...] = ()
 
 
 def _canonical(value: object) -> str:
@@ -165,7 +227,12 @@ def _sha256(data: bytes) -> str:
 
 def _envelope(payload: Mapping[str, Any], signer) -> bytes:
     """A signed document: the canonical payload and the signature over exactly it."""
-    signature = signer.sign(_canonical(payload).encode("utf-8"))
+    try:
+        signature = signer.sign(_canonical(payload).encode("utf-8"))
+    except Exception as exc:  # any signer fault, keeping its cause; nothing was written
+        raise DurableAuthorityError(
+            f"the evidence authority could not sign ({type(exc).__name__}); nothing was written"
+        ) from exc
     return _canonical({"payload": payload, "signature": signature}).encode("utf-8")
 
 
@@ -323,7 +390,22 @@ class DurableVersionAuthority:
 
     def retain(self, conn: sqlite3.Connection, *, version_id: str, workspace_root,
                kernel_root) -> AuthorityCommit:
-        """Commit the version's identity and current evidence from a live library DB."""
+        """Commit the version's identity and current evidence from a live library DB.
+
+        Refuses an open caller transaction FIRST, before the signer is even
+        consulted: uncommitted rows could be rolled back and their origin ids
+        reused for other content. The caller's transaction is left untouched.
+        """
+        if conn.in_transaction:
+            raise DurableAuthorityError(
+                f"version {version_id!r} cannot be retained inside an open transaction; commit "
+                "or roll back first (nothing was read or written)")
+        return self._retain_committed(conn, version_id=version_id,
+                                      workspace_root=workspace_root, kernel_root=kernel_root)
+
+    def _retain_committed(self, conn: sqlite3.Connection, *, version_id: str, workspace_root,
+                          kernel_root) -> AuthorityCommit:
+        """`retain()` once the connection is known to read committed rows only."""
         signer = self._signer(required=True)
         try:
             identity_bytes = self._identity_bytes(
@@ -409,8 +491,11 @@ class DurableVersionAuthority:
         try:
             with open_origin(artifact_root=self._root, kernel_root=kernel_root,
                              origin_key=origin_key) as session:
-                return self.retain(session.connection, version_id=version_id,
-                                   workspace_root=workspace_root, kernel_root=kernel_root)
+                # `open_origin` owns this connection: `mode=ro`, `query_only`, and its
+                # transaction is a READ snapshot, so it holds no uncommitted writes.
+                return self._retain_committed(session.connection, version_id=version_id,
+                                              workspace_root=workspace_root,
+                                              kernel_root=kernel_root)
         except DurableAuthorityError:
             raise
         except (CatalogueOriginError, OriginRegistrationError, StorageError, sqlite3.Error,
@@ -499,6 +584,7 @@ class DurableVersionAuthority:
             raise DurableAuthorityError(
                 f"version {version_id!r} has a gap in its commit sequence {sequences!r}")
         previous: dict[str, Any] | None = None
+        chain: dict[int, dict[str, Any]] = {}
         for sequence in sequences:
             try:
                 data = self._commits.read_named(_commit_name(version_id, sequence))
@@ -533,10 +619,15 @@ class DurableVersionAuthority:
                 if any(after.get(key) != value for key, value in before.items()):
                     raise DurableAuthorityError(
                         f"commit {sequence} does not extend the evidence it follows")
+            chain[sequence] = {
+                "commit_sha256": _sha256(data),
+                "max_ids": {table: max((row[0] for row in rows[table]), default=0)
+                            for table in _TABLES},
+            }
             previous = {"sequence": sequence, "commit_sha256": _sha256(data),
                         "identity_sha256": commit["identity_sha256"],
                         "snapshot_sha256": commit["snapshot_sha256"], "identity": identity,
-                        "rows": rows}
+                        "rows": rows, "chain": chain}
             if sequence in heads and heads[sequence] != previous["commit_sha256"]:
                 raise DurableAuthorityError(
                     f"version {version_id!r} head names another commit {sequence}")
@@ -545,6 +636,122 @@ class DurableVersionAuthority:
                 f"version {version_id!r} head names commit {max(heads)} but only "
                 f"{sequences[-1]} commit(s) exist; a newer committed state is missing")
         return previous
+
+    # -- pending intents ----------------------------------------------------------
+
+    def begin_intent(self, *, version_id: str, intent_key: str, purpose: str,
+                     required) -> PendingIntent:
+        """Record a signed intent BEFORE an origin write that may lower qualification.
+
+        Only an already exported version can take one (an unexported version has
+        no durable PASS to supersede). The intent binds the latest verified
+        commit and the exact origin rows that complete the update. Its identity
+        is its KEY (`version_id` plus `intent_key`): beginning the same key again
+        is a replay that writes nothing -- also after later commits or a signer
+        rotation -- and the same key with other rows or purpose is refused.
+        Every existing intent is authenticated before anything is written, so a
+        validation refusal leaves the store unchanged. A storage failure says
+        whether this call's intent exists: if the exclusive create succeeded
+        before the store failed, the error says it was established (it is never
+        removed) and a same-key retry is the replay that confirms it.
+        """
+        signer = self._signer(required=True)
+        if not isinstance(intent_key, str) or not _INTENT_KEY.match(intent_key):
+            raise DurableAuthorityError(f"intent key {intent_key!r} is malformed")
+        if purpose not in _INTENT_PURPOSES:
+            raise DurableAuthorityError(
+                f"intent purpose {purpose!r} is not one of {sorted(_INTENT_PURPOSES)}")
+        matches = _required_document(required)
+        names = self._intent_names()  # listed BEFORE the chain: every base already exists
+        latest = self._latest(version_id, signer)
+        if latest is None:
+            raise DurableAuthorityError(
+                f"version {version_id!r} has no durable authority; an intent protects an "
+                "exported version only")
+        existing = self._intents(version_id, signer, latest, names)
+        name = _intent_name(version_id, intent_key)
+        if name in names:
+            return _replay(existing[name], purpose=purpose, required=matches)
+        payload = {
+            "kind": _INTENT_KIND, "version_id": version_id,
+            "identity_sha256": latest["identity_sha256"],
+            "base_sequence": latest["sequence"], "base_commit_sha256": latest["commit_sha256"],
+            "intent_key": intent_key, "purpose": purpose, "required": matches,
+        }
+        data = _envelope(payload, signer)
+        try:
+            created = _publish_commit(self._commits, name, data)
+        except StrategyLibraryConflictError:
+            created = False  # a concurrent begin of the same key won the exclusive create
+        except (StorageError, OSError) as exc:
+            # The exclusive link may already have succeeded before the store failed
+            # (for example removing its private temporary file). An intent is
+            # write-once and never removed, so say which state this call left.
+            names = self._intent_names()
+            if name in names:
+                found = self._intents(
+                    version_id, signer, self._latest(version_id, signer), names)[name]
+                if found["required_document"] == matches and found["purpose"] == purpose:
+                    raise DurableAuthorityError(
+                        f"the intent was established, but the store then failed "
+                        f"({type(exc).__name__}); do not proceed in this call: beginning the "
+                        "same intent key again returns it as a replay before the origin "
+                        "update") from exc
+            raise DurableAuthorityError(
+                f"the intent could not be stored ({type(exc).__name__}); no intent was "
+                "established, so the origin update must not proceed") from exc
+        if not created:
+            names = self._intent_names()
+            winner = self._intents(version_id, signer, self._latest(version_id, signer), names)
+            return _replay(winner[name], purpose=purpose, required=matches)
+        return _pending(_intent_record(name, payload), created=True)
+
+    def _intent_names(self) -> frozenset[str]:
+        try:
+            return frozenset(name for name in self._commits.names() if _INTENT_NAME.match(name))
+        except StorageError as exc:
+            raise DurableAuthorityError(f"the authority intents cannot be listed: {exc}") from exc
+
+    def _intents(self, version_id: str, signer, latest: Mapping[str, Any] | None,
+                 names: frozenset[str]) -> dict[str, dict[str, Any]]:
+        """Every verified intent of `version_id` among `names`, by name, with `resolved`.
+
+        `names` must be listed BEFORE `latest` was read: an intent is written only
+        after its base commit exists, so each listed intent's base is in that
+        chain, and an intent begun after the listing is simply not considered
+        (that read precedes the begin).
+        """
+        intents: dict[str, dict[str, Any]] = {}
+        for name in sorted(names):
+            match = _INTENT_NAME.match(name)
+            if not match or match["version"] != version_id:
+                continue
+            try:
+                data = self._commits.read_named(name)
+            except StorageError as exc:
+                raise DurableAuthorityError(f"intent {name!r} cannot be read: {exc}") from exc
+            payload = _open_envelope(data, signer, kind=_INTENT_KIND, what=f"intent {name!r}")
+            chain = {} if latest is None else latest["chain"]
+            base = chain.get(payload.get("base_sequence"))
+            if (not isinstance(payload.get("intent_key"), str)
+                    or _intent_name(version_id, payload["intent_key"]) != name
+                    or payload.get("version_id") != version_id
+                    or latest is None
+                    or payload.get("identity_sha256") != latest["identity_sha256"]
+                    or base is None
+                    or payload.get("base_commit_sha256") != base["commit_sha256"]
+                    or payload.get("purpose") not in _INTENT_PURPOSES):
+                raise DurableAuthorityError(
+                    f"intent {name!r} is not bound to this version's committed chain")
+            required = _required_document(
+                tuple(RequiredOriginRow(**item) for item in payload.get("required") or ()))
+            if required != payload["required"]:
+                raise DurableAuthorityError(f"intent {name!r} names malformed origin rows")
+            record = _intent_record(name, payload)
+            record["resolved"] = all(
+                _has_newer_row(latest["rows"], item, base["max_ids"]) for item in required)
+            intents[name] = record
+        return intents
 
     # -- head marker (lower bound) --------------------------------------------
 
@@ -620,12 +827,32 @@ class DurableVersionAuthority:
             raise DurableAuthorityError(f"the referenced {what} is unavailable: {exc}") from exc
         return _open_envelope(data, signer, kind=kind, what=what)
 
-    def load(self, version_id: str) -> DurableVersionView:
-        """The verified durable version and its qualification; the origin is not needed."""
+    def load(self, version_id: str, *, allow_pending: bool = False) -> DurableVersionView:
+        """The verified durable version and its qualification; the origin is not needed.
+
+        Fails closed with `DurableVersionPendingError` while a signed intent is
+        unresolved, because the committed qualification may already be
+        superseded in the origin. `allow_pending=True` returns the view for
+        inspection, listing the unresolved intents; it never makes reuse safe.
+        """
         signer = self._signer(required=False)
+        names = self._intent_names()  # listed BEFORE the chain (see `_intents`)
         latest = self._latest(version_id, signer)
         if latest is None:
+            if any(_INTENT_NAME.match(n)["version"] == version_id for n in names):
+                raise DurableAuthorityError(
+                    f"version {version_id!r} has intents but no durable commit")
             raise DurableAuthorityError(f"version {version_id!r} has no durable authority")
+        pending = tuple(
+            _pending(intent)
+            for intent in self._intents(version_id, signer, latest, names).values()
+            if not intent["resolved"])
+        if pending and not allow_pending:
+            raise DurableVersionPendingError(
+                f"version {version_id!r} has {len(pending)} unresolved intent(s) "
+                f"({', '.join(sorted(i.purpose for i in pending))}); its durable qualification "
+                "may be superseded, so reuse is refused until the named origin update is "
+                "retained")
         identity, rows = latest["identity"], latest["rows"]
         strategy, version, evidence, smoke, attestations, qualification = _decode(
             version_id, identity, rows)
@@ -640,7 +867,7 @@ class DurableVersionAuthority:
             origin_key=identity["origin_key"], strategy=strategy, version=version,
             provenance_document=identity["provenance"], design_json=identity["design_json"],
             evidence=evidence, smoke_rows=smoke, attestations=attestations,
-            qualification=qualification,
+            qualification=qualification, pending_intents=pending,
         )
 
 
@@ -709,6 +936,76 @@ def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any
             f"version {version_id!r} evidence cannot be qualified: {exc}"
         ) from exc
     return strategy, version, evidence, smoke, attestations, qualification
+
+
+def _required_document(required) -> list[dict[str, Any]]:
+    """The canonical, validated form of an intent's required origin rows."""
+    try:
+        items = tuple(required)
+    except TypeError as exc:
+        raise DurableAuthorityError("an intent's required rows must be a sequence") from exc
+    if not items:
+        raise DurableAuthorityError("an intent must name at least one required origin row")
+    document = []
+    for item in items:
+        if not isinstance(item, RequiredOriginRow) or item.table not in _TABLE_COLUMNS:
+            raise DurableAuthorityError(f"required origin row {item!r} names no retained table")
+        columns = set(_columns(_TABLE_COLUMNS[item.table])) - {"id"}
+        if (not isinstance(item.match, Mapping) or not item.match
+                or not set(item.match) <= columns):
+            raise DurableAuthorityError(
+                f"required origin row for {item.table!r} must match known non-id columns")
+        for value in item.match.values():
+            if value is not None and type(value) not in (str, int):
+                raise DurableAuthorityError("required origin row values must be text, int or null")
+        document.append({"table": item.table, "match": dict(sorted(item.match.items()))})
+    return sorted(document, key=_canonical)
+
+
+def _has_newer_row(rows: Mapping[str, Any], item: Mapping[str, Any],
+                   base_max_ids: Mapping[str, int]) -> bool:
+    """A committed row newer than the intent's base commit matches `item` exactly."""
+    names = _columns(_TABLE_COLUMNS[item["table"]])
+    floor = base_max_ids[item["table"]]
+    for row in rows[item["table"]]:
+        record = dict(zip(names, row, strict=True))
+        if record["id"] > floor and all(
+                record[column] == value for column, value in item["match"].items()):
+            return True
+    return False
+
+
+def _intent_record(name: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "name": name, "version_id": payload["version_id"],
+        "intent_sha256": _payload_sha256(payload), "intent_key": payload["intent_key"],
+        "purpose": payload["purpose"], "base_sequence": payload["base_sequence"],
+        "required": tuple(RequiredOriginRow(item["table"], dict(item["match"]))
+                          for item in payload["required"]),
+        "required_document": payload["required"],
+    }
+
+
+def _replay(existing: Mapping[str, Any], *, purpose: str, required) -> PendingIntent:
+    """An existing intent of the same key: a replay, or a refused redefinition."""
+    if existing["purpose"] != purpose or existing["required_document"] != required:
+        raise DurableAuthorityError(
+            f"intent key {existing['intent_key']!r} already names other origin rows or "
+            "purpose; an intent is never redefined")
+    return _pending(existing, created=False)
+
+
+def _pending(intent: Mapping[str, Any], *, created: bool = False) -> PendingIntent:
+    return PendingIntent(
+        version_id=intent["version_id"], intent_sha256=intent["intent_sha256"],
+        intent_key=intent["intent_key"], purpose=intent["purpose"],
+        base_sequence=intent["base_sequence"], required=intent["required"], created=created)
+
+
+def _intent_name(version_id: str, intent_key: str) -> str:
+    """One exclusive name per (version, key): the digest of exactly that pair."""
+    digest = _payload_sha256({"version_id": version_id, "intent_key": intent_key})
+    return f"{version_id}.intent.{digest}.json"
 
 
 def _head_name(version_id: str, sequence: int) -> str:

@@ -724,3 +724,49 @@ def test_a_paused_older_head_write_cannot_regress_the_head_under_a_newer_commit(
 
     with pytest.raises(DurableAuthorityError):
         _authority(tmp_path).load(version_id)
+
+
+# --------------------------------------------------------------------------
+# T4b1a hardening: open caller transactions and failing signers
+# --------------------------------------------------------------------------
+
+
+def test_an_open_caller_transaction_refuses_before_any_durable_side_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, _service, version_id = _origin(tmp_path, with_smoke=True)
+    calls: list[bool] = []
+    monkeypatch.setattr(authority_module, "load_professional_evidence_authority",
+                        lambda **kwargs: calls.append(kwargs["required"]))
+    conn.execute("CREATE TEMP TABLE caller_work (value INTEGER)")
+    conn.execute("BEGIN")
+    conn.execute("INSERT INTO caller_work VALUES (1)")  # the caller's own uncommitted work
+
+    with pytest.raises(DurableAuthorityError):
+        DurableVersionAuthority(_library_root(tmp_path)).retain(
+            conn, version_id=version_id, workspace_root=pub._workspace_root(tmp_path),
+            kernel_root=DEFAULT_KERNEL_ROOT)
+
+    assert calls == []  # not even the signer was consulted
+    assert _stored(tmp_path) == {}
+    assert conn.in_transaction  # the caller's transaction is neither committed nor rolled back
+    assert conn.execute("SELECT value FROM caller_work").fetchall() == [(1,)]
+    conn.execute("ROLLBACK")
+    assert _retain(tmp_path, conn, version_id).created
+
+
+def test_a_signer_failure_while_signing_is_a_durable_authority_error(tmp_path: Path) -> None:
+    conn, _service, version_id = _origin(tmp_path, with_smoke=True)
+
+    class Broken:
+        def sign(self, _data):
+            raise OSError("synthetic signer outage")
+
+        def verify(self, data, signature):
+            return _signer().verify(data, signature)
+
+    with pytest.raises(DurableAuthorityError) as caught:
+        _retain(tmp_path, conn, version_id, Broken())
+
+    assert isinstance(caught.value.__cause__, OSError)
+    assert _stored(tmp_path) == {}

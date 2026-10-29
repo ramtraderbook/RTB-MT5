@@ -2442,6 +2442,31 @@ an earlier complete commit (no external monotonic state, not whole-store rollbac
 resistance); no cross-machine verification without that authority; automatic
 retention (T4b), cross-origin reuse and cleanup are not implemented here.
 
+**Pending intents (T4b1a, user decision "vamos con B"; primitive only, not
+wired yet).** Before an origin write that may lower an exported version's
+qualification (a native smoke CLAIM, a publication refresh), the caller must
+call `DurableVersionAuthority.begin_intent(version_id, intent_key, purpose,
+required)`: a signed `<version_id>.intent.<sha256 of version and key>.json`,
+created exclusively, binding the latest durable commit and the exact origin rows
+(`RequiredOriginRow(table, match)`) that complete the update. The same key again
+is a replay that writes nothing (also after later commits); the same key with
+other rows is refused, and existing intents are authenticated before any write.
+If it raises, the origin write must not proceed in that call; the error says
+whether the intent exists (a store failure after the exclusive create leaves a
+complete, never-removed intent), and beginning the same key again is the replay
+that confirms it. While any intent is
+unresolved, `load()` raises `DurableVersionPendingError` instead of presenting
+the possibly superseded PASS (`load(allow_pending=True)` only inspects).
+Completion is proved by data, never declared: the latest retained snapshot must
+contain each named row with an origin id newer than the bound base commit, so an
+unrelated or stale retain, another intent, or an older row cannot resolve it. An
+origin write that never happens or a failed retain keeps reuse blocked until
+the exact rows are committed and retained. `retain()` now refuses an open caller
+transaction before anything else (rolled-back row ids can be reused; `adopt()`
+reads through its own read-only snapshot), and signer failures while signing
+raise `DurableAuthorityError` with the cause kept. No cross-resource atomicity
+is claimed; automatic wiring is T4b1b and the isolated-RUN consumer is T4b2.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
