@@ -2392,12 +2392,25 @@ delete or rewrite them to tidy the list.
 **Why `library` mode cannot be used yet (verified 2026-10-28, XTIUSD re-run).**
 Three independent blockers, each enough on its own:
 
-- **Cross-origin reuse is unsupported.** A published version lives in the
-  database of the mission that minted it (an external catalogue origin).
-  Preview and materialization read only their own connection. An EMPTY
-  isolated mission database therefore never contains the version, and
-  seeding it is forbidden (see "An isolated campaign database is created
-  EMPTY").
+- **Cross-origin reuse is only partly supported.** A published version lives in
+  the database of the mission that minted it (an external catalogue origin),
+  and seeding an isolated database is forbidden (see "An isolated campaign
+  database is created EMPTY"). Since T4b2a the PREVIEW resolves ONE verified
+  source (`rtb.strategy_library.source_resolution.ResolvedVersionSource`): the
+  local records when this database holds the version's own native history (at
+  least one technical evidence row), otherwise the durable version authority's
+  default load (a pending intent, a tampered or missing proof, a foreign signer
+  or a disagreeing local catalog row refuses with
+  `StrategyLibraryPreviewRefusedError`; HTTP 409, MCP error). MCP previews
+  through the session service's authority; HTTP builds one on its configured
+  library root and previews by `version_id` plus `expected_manifest_sha256`,
+  while an explicit `origin_key` is still refused with 409. Preview writes
+  nothing. Still blocking a durable reuse: its `risk_currency` stays `unknown`,
+  because the account currency the version was validated under is bound to
+  the ORIGIN campaign's profile, which the durable source does not carry (it
+  is never looked up in this RUN's campaigns), so a durable preview is never
+  executable yet; materialization and catalog install are T4b2b; durable-only
+  versions are not listed yet; cross-timeframe reuse stays `unknown`.
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.

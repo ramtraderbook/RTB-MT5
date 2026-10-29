@@ -120,6 +120,10 @@ _ORIGIN_REUSE_UNSUPPORTED_DETAIL = (
     "Cross-origin strategy reuse is not supported; this catalogue source is read-only."
 )
 _ORIGIN_KEY_PATTERN = r"^[0-9a-f]{64}$"
+_DURABLE_SOURCE_REFUSED_DETAIL = (
+    "This library version's durable source cannot be admitted: its durable proof is "
+    "pending, missing or unverifiable."
+)
 
 
 def get_library_conn(
@@ -214,10 +218,17 @@ def _preview_service(
     this API's own configured roots.
     """
     module = _preview_module()
+    artifact_root = module.default_library_artifact_root(settings.generation_root)
+    from rtb.strategy_library.authority import DurableVersionAuthority
+
     return module.StrategyLibraryPreviewService(
         conn,
-        artifact_root=module.default_library_artifact_root(settings.generation_root),
+        artifact_root=artifact_root,
         kernel_root=module.default_kernel_root(),
+        # T4b2a: a version this database never authored previews from the program's
+        # durable authority on the SAME configured library root, read through the
+        # configured evidence-authority policy (a read never creates a signer).
+        durable_authority=DurableVersionAuthority(artifact_root),
     )
 
 
@@ -236,6 +247,8 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, module.StrategyLibraryPreviewNotFoundError):
         return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, module.StrategyLibraryPreviewRefusedError):
+        return HTTPException(status_code=409, detail=_DURABLE_SOURCE_REFUSED_DETAIL)
     logger.error(
         "strategy library projection failed: %s: %s", type(exc).__name__, exc
     )

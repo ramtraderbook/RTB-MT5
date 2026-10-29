@@ -177,8 +177,12 @@ from rtb.strategy_library.models import (
 )
 from rtb.strategy_library.service import (
     AUTHORING_INPUT_NAMES,
-    StrategyLibraryPublicationService,
-    qualification_from_evidence,
+)
+from rtb.strategy_library.source_resolution import (
+    ResolvedVersionSource,
+    SourceResolutionRefusedError,
+    local_version_qualification,
+    resolve_version_source,
 )
 
 __all__ = [
@@ -314,6 +318,15 @@ class StrategyLibraryPreviewContractError(StrategyLibraryPreviewError):
     Raised BEFORE any lookup, so a malformed request never becomes a lookup
     miss and never reaches a filesystem operation. An HTTP surface maps it to
     422 and an MCP surface to its error envelope.
+    """
+
+
+class StrategyLibraryPreviewRefusedError(StrategyLibraryPreviewError):
+    """The version's durable source cannot be verified, so it is never admitted (T4b2a).
+
+    A pending intent, a missing or tampered durable proof, a foreign signature or
+    a local catalog row that disagrees with the durable identity. The message
+    names no path.
     """
 
 
@@ -996,10 +1009,12 @@ class StrategyLibraryPreviewService:
         *,
         artifact_root: str | Path,
         kernel_root: str | Path,
+        durable_authority=None,
     ) -> None:
         self._conn = conn
         self._artifact_root = Path(artifact_root)
         self._kernel_root = Path(kernel_root)
+        self._durable = durable_authority
         self._artifacts = StrategyLibraryArtifactStore(self._artifact_root)
         self._library = StrategyLibrary(conn, artifacts=self._artifacts)
         self._repository: StrategyLibraryRepository = self._library.repository
@@ -1124,22 +1139,25 @@ class StrategyLibraryPreviewService:
             )
         if request.version_id is None:
             return self._unselected_preview(request)
-        detail = self.get_version(
+        source = self.resolve_source(
             request.version_id, library_strategy_id=request.library_strategy_id
         )
-        version = detail.version
-        context = self._subject_context(detail.evidence)
+        if source.origin == "local":
+            self._strategy_view(source.version.library_strategy_id)  # unchanged local checks
+        version = self._build_version_view(source.version, source.qualification, source.evidence)
+        evidence = tuple(LibraryEvidenceView.from_record(item) for item in source.evidence)
+        context = self._subject_context(evidence)
         criteria = (
             self._selection_criterion(request, version),
             self._source_integrity_criterion(version),
             self._kernel_dependencies_criterion(version),
             self._supported_inputs_criterion(request, version),
             self._timeframe_criterion(request, version),
-            self._direction_criterion(request, detail),
+            self._direction_criterion(request, source, version),
             self._profile_criterion(request),
             self._capital_criterion(request),
-            self._risk_currency_criterion(request, context),
-            self._volume_prerequisites_criterion(request, version),
+            self._risk_currency_criterion(request, context, source),
+            self._volume_prerequisites_criterion(request, version, source),
         )
         return StrategyReusePreview(
             version_id=version.version_id,
@@ -1151,6 +1169,40 @@ class StrategyLibraryPreviewService:
             qualification=version.qualification,
             requested=request.to_document(),
         )
+
+    def resolve_source(
+        self, version_id: str, *, library_strategy_id: str | None = None
+    ) -> ResolvedVersionSource:
+        """The ONE verified source a preview judges (see `rtb.strategy_library.source_resolution`).
+
+        Local history is read with the existing readers; a durable-only or
+        imported-catalog version comes from the durable authority's default load
+        and is refused (`StrategyLibraryPreviewRefusedError`) when its proof is
+        pending or unverifiable. Read-only: nothing is installed or written.
+        """
+        version_key = _require_identifier(version_id, field_name="version_id")
+        strategy_key = (
+            None
+            if library_strategy_id is None
+            else _require_identifier(library_strategy_id, field_name="library_strategy_id")
+        )
+        try:
+            source = resolve_version_source(
+                self._conn, version_key, repository=self._repository,
+                publication=self._publication, durable=self._durable)
+        except SourceResolutionRefusedError as exc:
+            raise StrategyLibraryPreviewRefusedError(str(exc)) from exc
+        if source is None:
+            raise StrategyLibraryPreviewNotFoundError(
+                f"library version {version_key!r} is not registered"
+            )
+        if strategy_key is not None and source.version.library_strategy_id != strategy_key:
+            raise StrategyLibraryPreviewNotFoundError(
+                f"library version {version_key!r} belongs to strategy "
+                f"{source.version.library_strategy_id!r}, not to the named strategy "
+                f"{strategy_key!r}"
+            )
+        return source
 
     def _unselected_preview(self, request: StrategyReuseRequest) -> StrategyReusePreview:
         reason = (
@@ -1491,7 +1543,10 @@ class StrategyLibraryPreviewService:
         )
 
     def _direction_criterion(
-        self, request: StrategyReuseRequest, detail: LibraryVersionDetailView
+        self,
+        request: StrategyReuseRequest,
+        source: ResolvedVersionSource,
+        version: LibraryVersionView,
     ) -> PreviewCriterion:
         """Whether this version's OWN immutable records support the requested direction.
 
@@ -1513,23 +1568,17 @@ class StrategyLibraryPreviewService:
         NOT a licence -- `executable` still requires the criteria for the
         evaluation the caller actually described.
         """
-        version = detail.version
-        evidence_rows = self._publication.list_technical_evidence(version.version_id)
-        design_id, recorded, record_problem = _version_bound_direction_record(
-            evidence_rows, version.provenance_sha256
-        )
+        design_id = source.original_design_id
+        recorded = source.recorded_directions
+        record_problem = source.design_binding_problem
         attestation_json: str | None = None
         attestation_design_id: str | None = None
-        if version.provenance_sha256 is not None:
-            attestation = self._publication.native_semantic_attestation(
-                version.provenance_sha256
-            )
-            if attestation is not None:
-                attestation_json = attestation.attestation_json
-                attestation_design_id = attestation.design_id
+        if source.attestation is not None:
+            attestation_json = source.attestation.attestation_json
+            attestation_design_id = source.attestation.design_id
         authority = declared_direction_authority(
             design_id=design_id,
-            design_json=None if design_id is None else self._design_document(design_id),
+            design_json=None if design_id is None else self._source_design(source, design_id),
             recorded_labels=recorded,
             attestation_json=attestation_json,
             attestation_design_id=attestation_design_id,
@@ -1789,9 +1838,22 @@ class StrategyLibraryPreviewService:
         )
 
     def _risk_currency_criterion(
-        self, request: StrategyReuseRequest, context: Mapping[str, object] | None
+        self,
+        request: StrategyReuseRequest,
+        context: Mapping[str, object] | None,
+        source: ResolvedVersionSource,
     ) -> PreviewCriterion:
-        authored, authored_reason = self._authored_currency(context)
+        if source.origin == "durable":
+            # The account currency is bound by the ORIGIN campaign's execution
+            # profile, which the durable source does not carry; looking the
+            # origin's public campaign id up in THIS RUN's database could match an
+            # unrelated campaign, so it is reported unknown (fail closed).
+            authored, authored_reason = None, (
+                "the durable source of this version records no validated account currency, "
+                "and the origin campaign is never looked up in this RUN's database"
+            )
+        else:
+            authored, authored_reason = self._authored_currency(context)
         selected = self._selected_profile_values(request.profile_id)
         selected_currency = (
             None if selected is None else _text_or_none(selected.get("currency"))
@@ -1848,7 +1910,10 @@ class StrategyLibraryPreviewService:
         )
 
     def _volume_prerequisites_criterion(
-        self, request: StrategyReuseRequest, version: LibraryVersionView
+        self,
+        request: StrategyReuseRequest,
+        version: LibraryVersionView,
+        source: ResolvedVersionSource,
     ) -> PreviewCriterion:
         declared = {
             item.name: item
@@ -1862,7 +1927,7 @@ class StrategyLibraryPreviewService:
         # positive pinned lot can be established.
         pinned: dict[str, float] = {}
         if not declared:
-            original = self._original_design(version)
+            original = self._original_design_of(source)
             if original is not None:
                 kernel = _kernel_input_values(original)
                 pinned = {
@@ -1998,6 +2063,24 @@ class StrategyLibraryPreviewService:
             evidence=evidence,
         )
 
+    def _original_design_of(self, source: ResolvedVersionSource) -> StrategyDesign | None:
+        """The original immutable design the resolved source's own records bind, or `None`."""
+        if source.design_binding_problem is not None or source.original_design_id is None:
+            return None
+        document = self._source_design(source, source.original_design_id)
+        if document is None:
+            return None
+        try:
+            return StrategyDesign.model_validate_json(document)
+        except (ValueError, TypeError):
+            return None
+
+    def _source_design(self, source: ResolvedVersionSource, design_id: str) -> str | None:
+        """The design document `design_id` names, from the resolved source only."""
+        if design_id != source.original_design_id:
+            return None
+        return source.original_design_json
+
     def _original_design(self, version: LibraryVersionView) -> StrategyDesign | None:
         """The write-once design this version's own records bind, or `None`.
 
@@ -2079,20 +2162,18 @@ class StrategyLibraryPreviewService:
         )
 
     def _version_view(self, record: LibraryVersionRecord) -> LibraryVersionView:
-        qualification: TechnicalQualification | None = None
-        if record.provenance_sha256 is not None:
-            current = self._publication.current_technical_evidence(record.version_id)
-            qualification = qualification_from_evidence(
-                version_id=record.version_id,
-                provenance_sha256=record.provenance_sha256,
-                current=current,
-                smoke_override=StrategyLibraryPublicationService.current_native_smoke_check(
-                    self._publication, current=current
-                ),
-            )
+        qualification = local_version_qualification(self._publication, record)
+        evidence_rows = self._publication.list_technical_evidence(record.version_id)
+        return self._build_version_view(record, qualification, evidence_rows)
+
+    @staticmethod
+    def _build_version_view(
+        record: LibraryVersionRecord,
+        qualification: TechnicalQualification | None,
+        evidence_rows: Sequence[LibraryTechnicalEvidenceRecord],
+    ) -> LibraryVersionView:
         subject_symbol: str | None = None
         subject_timeframe: str | None = None
-        evidence_rows = self._publication.list_technical_evidence(record.version_id)
         if evidence_rows:
             context = _decoded_object(
                 evidence_rows[-1].context_json, field_name="evidence context"

@@ -1257,3 +1257,79 @@ class TestTheReadPathCarriesNoWriter:
             "importing the read-only preview module loaded a writer "
             f"(stdout={result.stdout!r}, stderr={result.stderr!r})"
         )
+
+
+# --- T4b2a: a durable-only version previews over HTTP by version id and pin ---
+
+
+@pytest.fixture
+def durable_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A version retained in the API's own library root whose origin is closed."""
+    import rtb.storage.evidence as evidence_module
+    from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+    from rtb.storage import db
+    from rtb.storage.strategy_library import StrategyLibraryArtifactStore
+    from rtb.strategy_library.authority import DurableVersionAuthority
+    from tests import test_strategy_library_preview as pv
+    from tests import test_strategy_library_publication as pub
+
+    monkeypatch.setattr(evidence_module, "_local_authority_path",
+                        lambda: tmp_path / "isolated-local-authority" / "authority.json")
+    generation_root = tmp_path / "var" / "generation"
+    shared_root = generation_root.parent / "strategy-library"
+    monkeypatch.setattr(pub, "_artifacts",
+                        lambda _tmp: StrategyLibraryArtifactStore(shared_root))
+    origin = db.connect(tmp_path / "origin.db")
+    _service, result, _smoke = pub._published_with_native_smoke(origin, tmp_path)
+    DurableVersionAuthority(shared_root).retain(
+        origin, version_id=result.version_id, workspace_root=pub._workspace_root(tmp_path),
+        kernel_root=DEFAULT_KERNEL_ROOT)
+    origin.close()
+    target = db.connect(tmp_path / "research.db")
+    profile_id, _ = pv._store_profile(target)
+    target.close()
+    settings = ApiSettings(db_path=tmp_path / "research.db",
+                           registry_path=tmp_path / "terminals.yaml",
+                           generation_root=generation_root)
+    client = TestClient(create_app(settings), base_url="http://127.0.0.1")
+    return result, profile_id, client, shared_root
+
+
+def _durable_preview_url(result, profile_id: int, **overrides) -> str:
+    params = {"expected_manifest_sha256": result.manifest_sha256, "symbol": "EURUSD",
+              "timeframe": "M15", "profile_id": profile_id}
+    params.update(overrides)
+    return (f"/strategy-library/{result.library_strategy_id}/versions/{result.version_id}"
+            f"/reuse-preview?{urlencode({k: v for k, v in params.items() if v is not None})}")
+
+
+def test_a_durable_only_version_previews_over_http_without_an_origin_key(durable_only) -> None:
+    result, profile_id, client, _root = durable_only
+
+    response = client.get(_durable_preview_url(result, profile_id))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["version_id"] == result.version_id and body["qualified"] is True
+
+
+def test_an_explicit_origin_key_is_still_refused_with_409(durable_only) -> None:
+    result, profile_id, client, _root = durable_only
+
+    response = client.get(_durable_preview_url(result, profile_id, origin_key="a" * 64))
+
+    from rtb.api.routes.strategy_library import _ORIGIN_REUSE_UNSUPPORTED_DETAIL
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == _ORIGIN_REUSE_UNSUPPORTED_DETAIL
+
+
+def test_an_unverifiable_durable_source_is_a_409_with_no_path(durable_only) -> None:
+    result, profile_id, client, root = durable_only
+    commit = next((root / "authority-commits").glob("*.00000001.json"))
+    commit.write_bytes(commit.read_bytes().replace(b'"sequence":1', b'"sequence":2', 1))
+
+    response = client.get(_durable_preview_url(result, profile_id))
+
+    assert response.status_code == 409
+    assert str(root) not in response.text and "authority-commits" not in response.text

@@ -595,6 +595,9 @@ def _preview_service(ctx: StrategyLibraryContext) -> StrategyLibraryPreviewServi
         ctx.conn,
         artifact_root=ctx.service.artifact_root,
         kernel_root=ctx.service.kernel_root,
+        # The session service's own durable authority (T4b2a): a version this RUN
+        # database never authored previews from its verified durable source.
+        durable_authority=ctx.service.durable_authority,
     )
 
 

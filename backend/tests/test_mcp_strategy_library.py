@@ -2485,3 +2485,78 @@ def test_the_session_service_retains_durably_on_the_session_library_root(
     # unit; the private fields are read only to pin the composition.
     assert durable._root == (tmp_path / "library-artifacts")
     assert durable._authority is None  # the configured evidence-authority policy signs
+
+
+# --------------------------------------------------------------------------
+# T4b2a: the MCP preview resolves a durable-only version from the session authority
+# --------------------------------------------------------------------------
+
+
+def _durable_origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A retained, then closed, origin on the session's own synthetic library root."""
+    import rtb.storage.evidence as evidence_module
+    from rtb.strategy_library.authority import DurableVersionAuthority
+    from tests import test_strategy_library_publication as pub
+
+    monkeypatch.setattr(evidence_module, "_local_authority_path",
+                        lambda: tmp_path / "isolated-local-authority" / "authority.json")
+    origin = db.connect(tmp_path / "origin.db")
+    _service_, result, _smoke = pub._published_with_native_smoke(origin, tmp_path)
+    DurableVersionAuthority(tmp_path / "library-artifacts").retain(
+        origin, version_id=result.version_id, workspace_root=pub._workspace_root(tmp_path),
+        kernel_root=DEFAULT_KERNEL_ROOT)
+    origin.close()
+    return result
+
+
+def _target_session_preview(tmp_path: Path, result, *, durable: bool):
+    from rtb.storage.strategy_library import StrategyLibraryArtifactStore
+    from rtb.strategy_library import StrategyLibraryPublicationService
+    from rtb.strategy_library.authority import DurableVersionAuthority
+    from tests import test_strategy_library_preview as pv
+
+    target = db.connect(tmp_path / "target.db")
+    campaign = _spec_campaign(target, campaign_id="20261028-eurusd-m15-target-001")
+    profile_id, _ = pv._store_profile(target)
+    service = StrategyLibraryPublicationService(
+        conn=target, artifacts=StrategyLibraryArtifactStore(tmp_path / "library-artifacts"),
+        workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT,
+        durable_authority=(
+            DurableVersionAuthority(tmp_path / "library-artifacts") if durable else None))
+    context = StrategyLibraryContext(
+        conn=target, service=service, now_fn=lambda: _CLOCK,
+        campaign=BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id))
+    definitions = {
+        definition.tool.name: definition
+        for definition in build_strategy_library_tool_definitions(context)
+    }
+    (text,) = definitions["preview_strategy_reuse"].handler(None, {
+        "version_id": result.version_id,
+        "expected_manifest_sha256": result.manifest_sha256,
+        "symbol": "EURUSD", "timeframe": "M15", "profile_id": profile_id,
+    })
+    return json.loads(text.text)
+
+
+def test_the_mcp_preview_resolves_a_durable_only_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _durable_origin(tmp_path, monkeypatch)
+
+    payload = _target_session_preview(tmp_path, result, durable=True)
+
+    preview = payload["preview"]
+    assert preview["version_id"] == result.version_id
+    assert preview["qualified"] is True
+    statuses = {item["name"]: item["status"] for item in preview["criteria"]}
+    assert statuses["selection"] == statuses["source_integrity"] == "compatible"
+
+
+def test_without_a_durable_authority_the_mcp_preview_is_not_found_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _durable_origin(tmp_path, monkeypatch)
+
+    payload = _target_session_preview(tmp_path, result, durable=False)
+
+    assert payload["ok"] is False and "preview" not in payload
