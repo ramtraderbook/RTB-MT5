@@ -71,6 +71,22 @@ pending (reuse stays blocked) until the exact named rows are committed in the
 origin and retained. Nothing here fabricates origin rows or changes how native
 qualification is read.
 
+AUTHORED ACCOUNT (T4b2c, user decision "aprobado, A"). A version's risk and lot
+bounds are account-currency quantities, bound by the ORIGIN campaign's execution
+profile, which a target RUN never reads. `retain()` derives that account from the
+origin's committed rows with the ONE shared rule the local preview uses
+(`rtb.strategy_library.authored_account`) and attests it once in a separate,
+write-once signed record (`<version_id>.account.<sha256 of version and identity
+digest>.json`) bound to the version's immutable identity digest and to the
+campaign its provenance names. Identity, snapshot, commit, head and intent bytes
+are unchanged, and a store without the record stays readable (the account is
+then unknown). The prospective record is validated before any write; an equal
+record is a replay, another one is refused and never replaced; nothing is
+written when the account cannot be established. `load()` verifies every record
+of the version and refuses a malformed, foreign, unsigned or misbound one. The
+fact states the binding at retain time: profiles and bindings are write-once,
+and the origin is not re-read later.
+
 LIMITS, stated exactly. The head detects the loss of the newest commit FILE
 alone. It is not whole-store rollback resistance: an actor who removes the
 newest commit together with its head record still rolls the readable state
@@ -119,6 +135,12 @@ from rtb.storage.strategy_library import (
     _version_record,
     newest_technical_evidence,
 )
+from rtb.strategy_library.authored_account import (
+    REQUIRED_MODEL,
+    REQUIRED_SCHEMA_VERSION,
+    AuthoredAccount,
+    derive_authored_account,
+)
 from rtb.strategy_library.models import TechnicalQualification
 from rtb.strategy_library.origins import (
     OriginRegistrationError,
@@ -152,6 +174,11 @@ _INTENT_KIND = "rtb.library_authority_intent/v1"
 _INTENT_NAME = re.compile(r"^(?P<version>.+?)\.intent\.(?P<digest>[0-9a-f]{64})\.json$")
 _INTENT_PURPOSES = frozenset({"native_smoke_claim", "publication_refresh"})
 _INTENT_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_ACCOUNT_KIND = "rtb.library_authored_account/v1"
+_ACCOUNT_KEYS = frozenset({
+    "kind", "version_id", "identity_sha256", "campaign_id", "campaign_row_id", "profile_id",
+    "profile_sha256", "schema_version", "model", "currency"})
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _TABLE_COLUMNS = {
     "technical_evidence": _EVIDENCE_COLUMNS,
     "native_smoke_receipts": _SMOKE_RECEIPT_COLUMNS,
@@ -214,6 +241,7 @@ class DurableVersionView:
     attestations: tuple[LibrarySemanticAttestationRecord, ...]
     qualification: TechnicalQualification
     pending_intents: tuple[PendingIntent, ...] = ()
+    authored_account: AuthoredAccount | None = None
 
 
 def _canonical(value: object) -> str:
@@ -416,7 +444,9 @@ class DurableVersionAuthority:
             rows = _origin_rows(conn, version_id)
             _require_row_digests(rows, version_id=version_id,
                                  provenance_sha256=identity["provenance_sha256"])
-            _decode(version_id, identity, rows)  # the whole batch, as load() reads it
+            evidence = _decode(version_id, identity, rows)[2]  # the batch, as load() reads it
+            account, _reason = derive_authored_account(
+                conn, json.loads(evidence[-1].context_json) if evidence else None)
         except DurableAuthorityError:
             raise
         except (StorageError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
@@ -424,6 +454,17 @@ class DurableVersionAuthority:
                 f"version {version_id!r} cannot be retained: {exc}"
             ) from exc
         identity_sha256 = _payload_sha256(identity)
+        account_payload = None
+        if account is not None:  # the whole prospective fact is validated before any write
+            account_payload = _account_payload(version_id, identity_sha256, account)
+            _account_of(account_payload, version_id=version_id, identity_sha256=identity_sha256,
+                        provenance=identity["provenance"])
+        attested = self._account(version_id, signer, self._latest(version_id, signer),
+                                 self._account_names(version_id))
+        if attested is not None and account is not None and attested != account:
+            raise DurableAuthorityError(
+                f"version {version_id!r} already attests another authored account; an "
+                "attested account is never replaced (nothing was written)")
         identity_object_sha256 = _sha256(identity_bytes)
         snapshot_bytes = _envelope({
             "kind": _SNAPSHOT_KIND, "version_id": version_id, "identity_sha256": identity_sha256,
@@ -449,8 +490,9 @@ class DurableVersionAuthority:
                 if proposed.keys() <= committed.keys():
                     # Equal (replay) or a stale subset: the newer commit stands.
                     self._advance_head(version_id, latest, signer)
-                    return AuthorityCommit(version_id, latest["sequence"], False,
-                                           latest["snapshot_sha256"])
+                    result = AuthorityCommit(version_id, latest["sequence"], False,
+                                             latest["snapshot_sha256"])
+                    break
                 if not committed.keys() <= proposed.keys():
                     raise DurableAuthorityError(
                         "the proposed evidence neither extends nor equals the committed "
@@ -478,9 +520,38 @@ class DurableVersionAuthority:
                 continue  # another writer committed this sequence: re-read and decide again
             self._advance_head(version_id, {"sequence": sequence,
                                             "commit_sha256": _sha256(commit_bytes)}, signer)
-            return AuthorityCommit(version_id, sequence, created, snapshot_sha256)
-        raise DurableAuthorityError(
-            f"version {version_id!r} could not be committed after {_COMMIT_ATTEMPTS} attempts")
+            result = AuthorityCommit(version_id, sequence, created, snapshot_sha256)
+            break
+        else:
+            raise DurableAuthorityError(
+                f"version {version_id!r} could not be committed after {_COMMIT_ATTEMPTS} "
+                "attempts")
+        if account_payload is not None and attested is None:
+            self._attest_account(version_id, identity_sha256, account_payload, account, signer)
+        return result
+
+    def _attest_account(self, version_id: str, identity_sha256: str,
+                        payload: Mapping[str, Any], account: AuthoredAccount, signer) -> None:
+        """Create the version's write-once authored-account record, after its commit.
+
+        Another writer may create the same name first: an equal fact converges,
+        another one is kept and this call refuses.
+        """
+        name = _account_name(version_id, identity_sha256)
+        try:
+            _publish_account(self._commits, name, _envelope(payload, signer))
+        except StrategyLibraryConflictError:
+            winner = self._account(version_id, signer, self._latest(version_id, signer),
+                                   self._account_names(version_id))
+            if winner != account:
+                raise DurableAuthorityError(
+                    f"another authored account of version {version_id!r} was attested "
+                    "concurrently; it is kept and never replaced") from None
+        except (StorageError, OSError) as exc:
+            raise DurableAuthorityError(
+                f"version {version_id!r} is committed, but its authored-account record could "
+                f"not be stored ({type(exc).__name__}); the record may exist, and the next "
+                "retain verifies or completes it") from exc
 
     def adopt(self, *, origin_key: str, version_id: str, workspace_root,
               kernel_root) -> AuthorityCommit:
@@ -837,11 +908,16 @@ class DurableVersionAuthority:
         """
         signer = self._signer(required=False)
         names = self._intent_names()  # listed BEFORE the chain (see `_intents`)
+        accounts = self._account_names(version_id)  # likewise written after their commit
         latest = self._latest(version_id, signer)
         if latest is None:
             if any(_INTENT_NAME.match(n)["version"] == version_id for n in names):
                 raise DurableAuthorityError(
                     f"version {version_id!r} has intents but no durable commit")
+            if accounts:
+                raise DurableAuthorityError(
+                    f"version {version_id!r} has an authored-account record but no durable "
+                    "commit")
             raise DurableAuthorityError(f"version {version_id!r} has no durable authority")
         pending = tuple(
             _pending(intent)
@@ -853,6 +929,7 @@ class DurableVersionAuthority:
                 f"({', '.join(sorted(i.purpose for i in pending))}); its durable qualification "
                 "may be superseded, so reuse is refused until the named origin update is "
                 "retained")
+        account = self._account(version_id, signer, latest, accounts)
         identity, rows = latest["identity"], latest["rows"]
         strategy, version, evidence, smoke, attestations, qualification = _decode(
             version_id, identity, rows)
@@ -867,8 +944,53 @@ class DurableVersionAuthority:
             origin_key=identity["origin_key"], strategy=strategy, version=version,
             provenance_document=identity["provenance"], design_json=identity["design_json"],
             evidence=evidence, smoke_rows=smoke, attestations=attestations,
-            qualification=qualification, pending_intents=pending,
+            qualification=qualification, pending_intents=pending, authored_account=account,
         )
+
+    # -- authored account (T4b2c) ---------------------------------------------
+
+    def _account_names(self, version_id: str) -> tuple[str, ...]:
+        """EVERY record name claiming this version's account, canonical or not.
+
+        Only the exact prefix decides membership, so a malformed or duplicate
+        name is seen and refused by `_account()`, never silently ignored.
+        """
+        try:
+            names = self._commits.names()
+        except StorageError as exc:
+            raise DurableAuthorityError(
+                f"the authored-account records cannot be listed: {exc}") from exc
+        prefix = f"{version_id}.account."
+        return tuple(sorted(name for name in names if name.startswith(prefix)))
+
+    def _account(self, version_id: str, signer, latest: Mapping[str, Any] | None,
+                 names: tuple[str, ...]) -> AuthoredAccount | None:
+        """The version's verified authored account, `None` if never attested.
+
+        Every record named for the version must be signed, carry exactly the
+        fact's fields, sit under the one name its version and identity determine,
+        and bind the committed identity and the campaign its provenance names;
+        anything else refuses rather than reading as "unknown".
+        """
+        if not names:
+            return None
+        if latest is None:
+            raise DurableAuthorityError(
+                f"version {version_id!r} has an authored-account record but no durable commit")
+        expected = _account_name(version_id, latest["identity_sha256"])
+        if names != (expected,):
+            raise DurableAuthorityError(
+                f"version {version_id!r} has an authored-account record that is not bound to "
+                "its committed identity")
+        try:
+            data = self._commits.read_named(expected)
+        except StorageError as exc:
+            raise DurableAuthorityError(
+                f"the authored-account record cannot be read: {exc}") from exc
+        payload = _open_envelope(data, signer, kind=_ACCOUNT_KIND, what="authored-account record")
+        return _account_of(payload, version_id=version_id,
+                           identity_sha256=latest["identity_sha256"],
+                           provenance=latest["identity"]["provenance"])
 
 
 _CONTEXT_FACTS = ("design_id", "campaign_id", "candidate_id", "provenance_sha256")
@@ -936,6 +1058,60 @@ def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any
             f"version {version_id!r} evidence cannot be qualified: {exc}"
         ) from exc
     return strategy, version, evidence, smoke, attestations, qualification
+
+
+def _account_name(version_id: str, identity_sha256: str) -> str:
+    """One name per (version, identity): the digest of exactly that pair."""
+    digest = _payload_sha256({"version_id": version_id, "identity_sha256": identity_sha256})
+    return f"{version_id}.account.{digest}.json"
+
+
+def _account_payload(version_id: str, identity_sha256: str,
+                     account: AuthoredAccount) -> dict[str, Any]:
+    return {
+        "kind": _ACCOUNT_KIND, "version_id": version_id, "identity_sha256": identity_sha256,
+        "campaign_id": account.campaign_id, "campaign_row_id": account.campaign_row_id,
+        "profile_id": account.profile_id, "profile_sha256": account.profile_sha256,
+        "schema_version": account.schema_version, "model": account.model,
+        "currency": account.currency,
+    }
+
+
+def _account_of(payload: Mapping[str, Any], *, version_id: str, identity_sha256: str,
+                provenance: Mapping[str, Any]) -> AuthoredAccount:
+    """The fact a payload states, only if it is exactly this version's own."""
+
+    def positive(value: object) -> bool:
+        return type(value) is int and value > 0
+
+    currency = payload.get("currency")
+    if (set(payload) != _ACCOUNT_KEYS or payload["kind"] != _ACCOUNT_KIND
+            or payload["version_id"] != version_id
+            or payload["identity_sha256"] != identity_sha256
+            or not isinstance(provenance, Mapping)
+            or type(payload["campaign_id"]) is not str
+            or payload["campaign_id"] != provenance.get("campaign_id")
+            or not positive(payload["campaign_row_id"])
+            or payload["campaign_row_id"] != provenance.get("campaign_row_id")
+            or not positive(payload["profile_id"])
+            or not isinstance(payload["profile_sha256"], str)
+            or not _SHA256.match(payload["profile_sha256"])
+            or type(payload["schema_version"]) is not int
+            or payload["schema_version"] != REQUIRED_SCHEMA_VERSION
+            or type(payload["model"]) is not int or payload["model"] != REQUIRED_MODEL
+            or not isinstance(currency, str) or not currency or currency.strip() != currency):
+        raise DurableAuthorityError(
+            f"the authored-account record of version {version_id!r} is not this version's "
+            "own fact (fields, identity, campaign, profile or schema)")
+    return AuthoredAccount(
+        campaign_id=payload["campaign_id"], campaign_row_id=payload["campaign_row_id"],
+        profile_id=payload["profile_id"], profile_sha256=payload["profile_sha256"],
+        schema_version=payload["schema_version"], model=payload["model"], currency=currency)
+
+
+def _publish_account(store: StrategyLibraryAuthorityCommitStore, name: str, data: bytes) -> bool:
+    """One exclusive create of a write-once, signed authored-account record."""
+    return store.publish_exclusive(name, data)
 
 
 def _required_document(required) -> list[dict[str, Any]]:

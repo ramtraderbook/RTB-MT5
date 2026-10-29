@@ -2420,12 +2420,18 @@ Three independent blockers, each enough on its own:
   through the session service's authority; HTTP builds one on its configured
   library root and previews by `version_id` plus `expected_manifest_sha256`,
   while an explicit `origin_key` is still refused with 409. Preview writes
-  nothing. Still blocking a durable reuse: its `risk_currency` stays `unknown`,
-  because the account currency the version was validated under is bound to
-  the ORIGIN campaign's profile, which the durable source does not carry (it
-  is never looked up in this RUN's campaigns), so a durable preview is never
-  executable yet; materialization and catalog install are T4b2b; durable-only
-  versions are not listed yet; cross-timeframe reuse stays `unknown`.
+  nothing. Since T4b2c `retain()` also attests, once, the account currency the
+  version was validated under: the ORIGIN campaign's bound READY schema-v2
+  Model-4 profile, derived from the origin's committed rows with the same rule
+  the local preview uses (`rtb.strategy_library.authored_account`), in a
+  write-once signed `<version_id>.account.<digest>.json` record bound to the
+  version's identity. A durable preview compares that currency with the
+  TARGET's own READY profile, so a qualified version can now be executable;
+  without the record (an unbound or non-READY origin profile, or a store
+  retained before T4b2c) `risk_currency` stays `unknown`, and a malformed or
+  misbound record refuses. This RUN's campaigns are never consulted. Still
+  missing: materialization and catalog install (T4b2b), durable-only listing,
+  and cross-timeframe reuse (`unknown`).
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.

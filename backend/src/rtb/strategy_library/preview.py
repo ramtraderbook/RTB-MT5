@@ -147,12 +147,10 @@ from pathlib import Path
 from rtb.evaluation_dataset import parse_evaluation_dataset_manifest
 from rtb.flow.models import PositionSizingMode, StrategyDesign
 from rtb.storage.campaigns import (
-    CampaignRepository,
     ExecutionProfileRepository,
     ExecutionProfileSelectionError,
 )
 from rtb.storage.errors import StorageError
-from rtb.storage.profile_authority import validate_v2_profile_identity
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.storage.strategy_library import (
     LIBRARY_INPUT_KINDS,
@@ -170,6 +168,9 @@ from rtb.storage.strategy_library import (
     StrategyLibraryPublicationRepository,
     StrategyLibraryRepository,
 )
+from rtb.strategy_library.authored_account import derive_authored_account
+from rtb.strategy_library.authored_account import profile_values as _profile_values
+from rtb.strategy_library.authored_account import text_or_none as _text_or_none
 from rtb.strategy_library.models import (
     LIBRARY_DIRECTIONS,
     TechnicalQualification,
@@ -1845,13 +1846,15 @@ class StrategyLibraryPreviewService:
     ) -> PreviewCriterion:
         if source.origin == "durable":
             # The account currency is bound by the ORIGIN campaign's execution
-            # profile, which the durable source does not carry; looking the
-            # origin's public campaign id up in THIS RUN's database could match an
-            # unrelated campaign, so it is reported unknown (fail closed).
-            authored, authored_reason = None, (
+            # profile. A durable source carries it only as the signed fact the
+            # authority attested from the origin at retain time (T4b2c); looking
+            # the origin's public campaign id up in THIS RUN's database could
+            # match an unrelated campaign, so without that fact it is unknown.
+            account = source.authored_account
+            authored, authored_reason = (None, (
                 "the durable source of this version records no validated account currency, "
                 "and the origin campaign is never looked up in this RUN's database"
-            )
+            )) if account is None else (account.currency, "")
         else:
             authored, authored_reason = self._authored_currency(context)
         selected = self._selected_profile_values(request.profile_id)
@@ -2227,53 +2230,14 @@ class StrategyLibraryPreviewService:
     ) -> tuple[str | None, str]:
         """The account currency the version's OWN evaluation was validated under.
 
-        Resolved from the native campaign the version's evidence context names:
-        its stored execution profile is the only record in this codebase that
-        binds a numeric risk ceiling to a verified account currency. Every
-        failure mode returns `(None, reason)` so the criterion can report
-        `unknown` with the ACTUAL reason instead of a generic one.
+        Resolved from the native campaign the version's evidence context names
+        by the ONE shared rule (`rtb.strategy_library.authored_account`), which
+        the durable authority also attests at retain time. Every failure mode
+        returns `(None, reason)` so the criterion can report `unknown` with the
+        ACTUAL reason instead of a generic one.
         """
-        if context is None:
-            return None, "no native evidence context is recorded for this version"
-        campaign_key = _text_or_none(context.get("campaign_id"))
-        if campaign_key is None:
-            return None, "the version's evidence context names no campaign"
-        try:
-            campaign = CampaignRepository(self._conn).get(campaign_key)
-        except KeyError:
-            return None, f"the native campaign {campaign_key!r} is no longer registered"
-        profiles = ExecutionProfileRepository(self._conn)
-        binding = profiles.project_for_campaign(campaign.id)
-        if binding.profile_id is None:
-            return None, (
-                f"native campaign {campaign_key!r} has no bound execution profile, so the "
-                "account it was validated under is not recorded"
-            )
-        for projection in profiles.list_stored():
-            if projection.record.id != binding.profile_id:
-                continue
-            if projection.readiness != "READY":
-                blockers = "; ".join(projection.blockers)
-                return None, (
-                    f"the profile bound to native campaign {campaign_key!r} is not a READY "
-                    f"schema-v2 Model-4 record ({blockers or 'no reason recorded'})"
-                )
-            values = _profile_values(projection.record.profile_json, projection.record.model)
-            if values is None:
-                return None, (
-                    f"the profile bound to native campaign {campaign_key!r} records no "
-                    "decodable runtime values"
-                )
-            currency = _text_or_none(values.get("currency"))
-            if currency is None:
-                return None, (
-                    f"the profile bound to native campaign {campaign_key!r} records no account "
-                    "currency"
-                )
-            return currency, ""
-        return None, (
-            f"the execution profile row bound to native campaign {campaign_key!r} is missing"
-        )
+        account, reason = derive_authored_account(self._conn, context)
+        return (None, reason) if account is None else (account.currency, "")
 
 
 # --- Module-level helpers ------------------------------------------------
@@ -2472,10 +2436,6 @@ def _decoded_object(document_json: object, *, field_name: str) -> Mapping[str, o
     return parsed
 
 
-def _text_or_none(value: object) -> str | None:
-    return value if isinstance(value, str) and value.strip() else None
-
-
 def _kernel_dependency_name(path: object) -> str | None:
     """The kernel file name one pinned dependency path names, or `None`."""
     if not isinstance(path, str) or not path.startswith(_KERNEL_DEPENDENCY_PREFIX):
@@ -2484,24 +2444,6 @@ def _kernel_dependency_name(path: object) -> str | None:
     if not name or "/" in name or "\\" in name or name != name.strip():
         return None
     return name
-
-
-def _profile_values(profile_json: object, model: object) -> Mapping[str, object] | None:
-    """The plain runtime values of a stored schema-v2 profile, or `None`.
-
-    `validate_v2_profile_identity()` is the storage-safe authority the tester
-    profile and the API both derive from: it checks the per-field provenance
-    envelope and returns the VALUES. A profile that does not satisfy it -- a
-    legacy schema-v1 row, a malformed payload -- yields `None`, which every
-    caller reports as `unknown`.
-    """
-    if not isinstance(profile_json, str):
-        return None
-    try:
-        payload = json.loads(profile_json)
-        return validate_v2_profile_identity(model, payload)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return None
 
 
 def _volume_bounds(values: Mapping[str, object]) -> tuple[float, float, float] | None:

@@ -15,7 +15,9 @@ them:
   the version. Its DEFAULT load is used, so an unresolved intent, a missing or
   tampered commit or a foreign signature refuses; `allow_pending` is never used
   here. A local catalog row for the same version (an imported catalog) must
-  equal the durable identity in every non-id column.
+  equal the durable identity in every non-id column. Its authored account is
+  the authority's signed attestation (T4b2c), or absent; the origin is never
+  consulted for it.
 
 A local version with no evidence and no durable commit stays `local`, exactly as
 before (an unqualified or unpublished state is reported, never invented).
@@ -39,6 +41,7 @@ from rtb.storage.strategy_library import (
     StrategyLibraryPublicationRepository,
     StrategyLibraryRepository,
 )
+from rtb.strategy_library.authored_account import AuthoredAccount
 from rtb.strategy_library.models import TechnicalQualification
 
 __all__ = [
@@ -68,6 +71,9 @@ class ResolvedVersionSource:
     original_design_json: str | None
     qualification: TechnicalQualification | None
     durable_sequence: int | None = None
+    authored_account: AuthoredAccount | None = None
+    """The durable source's verified authored-account fact; always `None` for a local
+    source, whose preview derives the account from this database instead."""
 
 
 def local_version_qualification(
@@ -191,6 +197,7 @@ def _durable(version_id, durable, *, local_record, repository) -> ResolvedVersio
             view.design_json if problem is None and design_id is not None else None),
         qualification=view.qualification,
         durable_sequence=view.sequence,
+        authored_account=view.authored_account,
     )
 
 
