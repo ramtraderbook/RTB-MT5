@@ -951,6 +951,21 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
+**Every pytest run isolates the per-user evidence signer (T1c).**
+`backend/tests/conftest.py` points `LOCALAPPDATA` at a session root it creates
+with `tempfile.mkdtemp` (prefix `rtb-pytest-signer-`, inside the OS temp
+directory) in `pytest_configure`, BEFORE collection, so module-level code, every
+test and every subprocess that spreads `os.environ` resolve
+`rtb.storage.evidence._local_authority_path()` there and never in the user's
+profile (an optional signer load still reads an existing local signer even with
+the external test key set). A test may still monkeypatch `LOCALAPPDATA` to its
+own `tmp_path`. `pytest_unconfigure` restores the caller's value and removes
+only that root (ownership token, direct child of the temp directory it was
+created in, recorded at creation so a test that moves `tempfile.tempdir` or
+`TMP`/`TEMP`/`TMPDIR` cannot strand it, never a symlink or junction); a nested
+pytest uses its own root. No manual wrapper is
+needed; production signer policy is unchanged.
+
 **Test temporaries stay in the system TEMP, and only failures keep them.**
 `pyproject.toml` sets `tmp_path_retention_policy = "failed"`: a passing
 test's `tmp_path` is removed when it finishes, and the session basetemp is

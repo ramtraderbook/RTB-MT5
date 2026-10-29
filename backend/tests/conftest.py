@@ -13,11 +13,116 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+# --- the per-user evidence signer never resolves into a real profile (T1c) ---
+#
+# `rtb.storage.evidence` keeps its protected local signer under
+# `%LOCALAPPDATA%\RTB-MT5`, and an optional load still READS an existing one even
+# when the external test key below is configured. So before collection every
+# pytest run points `LOCALAPPDATA` at a session root it owns in the OS temp
+# directory: module-level code, every test and every subprocess that spreads
+# `os.environ` resolve the signer path there. A test that sets `LOCALAPPDATA`
+# itself (monkeypatch) still wins for its own duration.
+#
+# The root is created with `tempfile.mkdtemp` (unique, owner-only) and carries
+# an ownership marker with a random token. At the end the caller's environment
+# is restored, and the root is removed ONLY when it is still a real directory
+# directly inside the temp directory it was created in (recorded at creation,
+# so a test that moves the temp directory cannot strand it), with this prefix,
+# not a symlink or
+# junction, and holding this session's exact token -- never an inherited or
+# parent root (a nested pytest creates and removes its own).
+
+_SIGNER_ROOT_PREFIX = "rtb-pytest-signer-"
+_SIGNER_ROOT_MARKER = ".rtb-pytest-signer-owner"
+_SIGNER_ISOLATION = pytest.StashKey[tuple[str | None, Path, str, Path, tuple[int, int]]]()
+
+
+def _create_owned_session_root() -> tuple[Path, str]:
+    """A new owner-only root inside the OS temp directory, and its ownership token."""
+    root = Path(tempfile.mkdtemp(prefix=_SIGNER_ROOT_PREFIX))
+    token = secrets.token_hex(16)
+    (root / _SIGNER_ROOT_MARKER).write_text(token, encoding="ascii")
+    (root / "localappdata").mkdir()
+    return root, token
+
+
+def _is_link_like(path: Path) -> bool:
+    isjunction = getattr(os.path, "isjunction", lambda _path: False)
+    return os.path.islink(path) or isjunction(path)
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
+def _remove_owned_session_root(
+    root: Path,
+    *,
+    token: str,
+    parent: Path | None = None,
+    identity: tuple[int, int] | None = None,
+) -> bool:
+    """Remove `root` only if this session created it; `False` (nothing removed) otherwise.
+
+    `parent` is the real directory the root was created in, recorded (already
+    resolved) at creation and used exactly as recorded: a test that later moves
+    `tempfile.tempdir` or `TMP`/`TEMP`/`TMPDIR` cannot strand the root, and a
+    parent replaced by a symlink or junction afterwards is refused, never
+    followed. `identity` is the root's `(st_dev, st_ino)` recorded at creation.
+    """
+    root = Path(root)
+    if _is_link_like(root) or not root.is_dir():
+        return False
+    if parent is None:
+        expected = Path(os.path.realpath(tempfile.gettempdir()))
+    else:
+        expected = Path(parent)
+        if _is_link_like(expected):
+            return False
+    real = Path(os.path.realpath(root))
+    if real.parent != expected or not real.name.startswith(_SIGNER_ROOT_PREFIX):
+        return False
+    if identity is not None and _directory_identity(real) != identity:
+        return False
+    marker = real / _SIGNER_ROOT_MARKER
+    if _is_link_like(marker) or not marker.is_file():
+        return False
+    if marker.read_text(encoding="ascii") != token:
+        return False
+    shutil.rmtree(real)
+    return True
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    previous = os.environ.get("LOCALAPPDATA")
+    root, token = _create_owned_session_root()
+    real = Path(os.path.realpath(root))
+    # The creation-time temp authority, resolved ONCE now and never again.
+    config.stash[_SIGNER_ISOLATION] = (
+        previous, root, token, real.parent, _directory_identity(real))
+    os.environ["LOCALAPPDATA"] = str(root / "localappdata")
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    state = config.stash.get(_SIGNER_ISOLATION, None)
+    if state is None:
+        return
+    previous, root, token, parent, identity = state
+    if previous is None:
+        os.environ.pop("LOCALAPPDATA", None)
+    else:
+        os.environ["LOCALAPPDATA"] = previous
+    _remove_owned_session_root(root, token=token, parent=parent, identity=identity)
 
 # Deliberately a local copy of the same shape `rtb.flow.verification.
 # _KERNEL_VERSION_PATTERN` uses, following this codebase's established
