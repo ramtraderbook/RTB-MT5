@@ -798,6 +798,9 @@ def _materialization_service(
         artifact_root=ctx.service.artifact_root,
         workspace_root=ctx.service.workspace_root,
         kernel_root=ctx.service.kernel_root,
+        # The session service's own durable authority (T4b2b): a version this RUN
+        # database never authored materializes from its verified durable source.
+        durable_authority=ctx.service.durable_authority,
     )
 
 

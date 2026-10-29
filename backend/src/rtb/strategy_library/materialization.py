@@ -206,6 +206,7 @@ from rtb.flow.verification import (
 )
 from rtb.orchestrator.bootstrap import resolve_strategy_identity
 from rtb.storage.campaigns import CampaignRepository
+from rtb.storage.db import transaction
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.storage.strategy_library import (
@@ -218,7 +219,6 @@ from rtb.storage.strategy_library import (
     StrategyLibraryConflictError,
     StrategyLibraryContractError,
     StrategyLibraryIntegrityError,
-    StrategyLibraryPublicationRepository,
 )
 from rtb.strategy_library.models import declared_direction_labels
 from rtb.strategy_library.preview import (
@@ -230,9 +230,9 @@ from rtb.strategy_library.preview import (
     _input_value_problem,
     _kernel_input_values,
     _require_identifier,
-    _version_bound_direction_record,
 )
 from rtb.strategy_library.service import _frozen_input_contract
+from rtb.strategy_library.source_resolution import ResolvedVersionSource
 
 __all__ = [
     "DEFAULT_STRATEGY_VERSION",
@@ -1175,6 +1175,31 @@ class StrategyReuseMagicAuthority:
         return self._repository.repository
 
 
+class _SourcePinnedPreviewService(StrategyLibraryPreviewService):
+    """The preview, judging ONE already-resolved source instead of resolving again.
+
+    The materialization resolves its source once; the executable verdict, the
+    version re-check, the original design and the catalog install all read that
+    same immutable view, so no decision is taken on a hybrid of two resolutions.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, *, source: ResolvedVersionSource,
+                 **roots: object) -> None:
+        super().__init__(conn, **roots)  # type: ignore[arg-type]
+        self._pinned = source
+
+    def resolve_source(
+        self, version_id: str, *, library_strategy_id: str | None = None
+    ) -> ResolvedVersionSource:
+        pinned = self._pinned
+        if version_id != pinned.version.version_id or (
+            library_strategy_id is not None
+            and library_strategy_id != pinned.version.library_strategy_id
+        ):
+            return super().resolve_source(version_id, library_strategy_id=library_strategy_id)
+        return pinned
+
+
 class StrategyLibraryMaterializationService:
     """Materialize ONE published version's retained source into a DRAFTED design.
 
@@ -1184,6 +1209,13 @@ class StrategyLibraryMaterializationService:
     the native authoring tools write. No clock is held and no state is cached:
     every call re-reads the version, re-measures the preview and re-hashes the
     blob.
+
+    `durable_authority` (T4b2b) is the session's program-owned durable version
+    authority. With it, a version this database never authored is materialized
+    from its verified durable source, and its program-owned catalog identity
+    (the strategy and version rows, never foreign RUN history) is installed
+    together with the pending-reuse marker. Without it (`None`) only versions
+    this database already holds can be materialized, exactly as before.
     """
 
     def __init__(
@@ -1193,15 +1225,18 @@ class StrategyLibraryMaterializationService:
         artifact_root: str | Path,
         workspace_root: str | Path,
         kernel_root: str | Path,
+        durable_authority=None,
     ) -> None:
         self._conn = conn
         self._artifact_root = Path(artifact_root)
         self._workspace_root = Path(workspace_root)
         self._kernel_root = Path(kernel_root)
+        self._durable = durable_authority
         self._artifacts = StrategyLibraryArtifactStore(self._artifact_root)
         self._repository = StrategyLibrary(self._conn, artifacts=self._artifacts).repository
         self._preview = StrategyLibraryPreviewService(
-            conn, artifact_root=self._artifact_root, kernel_root=self._kernel_root
+            conn, artifact_root=self._artifact_root, kernel_root=self._kernel_root,
+            durable_authority=durable_authority,
         )
 
     # -- read-only accessors ----------------------------------------------
@@ -1274,15 +1309,23 @@ class StrategyLibraryMaterializationService:
         # FRESH, at the moment of use, from the COMPLETE declaration. A preview
         # taken earlier -- by a tool call, by the operator API, by an LLM -- is
         # not an authority to write: this is the verdict that gates the write.
-        preview = self._preview.preview_reuse(request.reuse)
+        # The source is resolved ONCE (local history, or the durable default
+        # load) and the verdict judges exactly that source.
+        source = self._preview.resolve_source(
+            request.reuse.version_id, library_strategy_id=request.reuse.library_strategy_id
+        )
+        preview = _SourcePinnedPreviewService(
+            self._conn, source=source, artifact_root=self._artifact_root,
+            kernel_root=self._kernel_root, durable_authority=self._durable,
+        ).preview_reuse(request.reuse)
         if not preview.executable:
             raise StrategyLibraryMaterializationRefusedError(
                 "refusing to materialize: this version is not executable for the declared "
                 "evaluation -- " + "; ".join(preview.blockers)
             )
-        content, source_bytes, record = self._recheck_source(request, preview)
+        content, source_bytes, record = self._recheck_source(request, preview, source)
         self._require_target_matches_declaration(request, design)
-        original = self._original_design(record)
+        original = self._original_design(source)
         self._require_direction_equivalence(request, design, original)
         self._require_intent_equivalence(request, design, original)
         self._require_effective_inputs_supported(request, design, record, original)
@@ -1294,20 +1337,12 @@ class StrategyLibraryMaterializationService:
         # This append-only commit point precedes every source write. If the
         # process stops after it, all ordinary authoring/verification/dispatch
         # paths see an unresolved marker and refuse; only this exact-version
-        # exclusive writer can resume it.
-        try:
-            self._repository.register_pending_reuse_marker(
-                design_id=request.design_id,
-                version_id=record.version_id,
-                manifest_sha256=record.manifest_sha256,
-                source_sha256=record.source_sha256,
-                created_at_utc=now_utc,
-            )
-        except (StrategyLibraryConflictError, StrategyLibraryContractError) as exc:
-            raise StrategyLibraryMaterializationRefusedError(
-                f"the durable pending reuse marker could not be committed "
-                f"({type(exc).__name__}); no target source was written"
-            ) from exc
+        # exclusive writer can resume it. A DURABLE source first installs its
+        # program-owned catalog identity, in the same transaction as the marker.
+        if source.origin == "durable":
+            self._install_durable_identity(request, source, now_utc=now_utc)
+        else:
+            self._register_marker(request, record, now_utc=now_utc)
         if existing is None:
             # THE CREATE IS THE GUARD, NOT THIS READ. The read above asked
             # "what is there now"; `write_project_file_exclusive` asks the OS to
@@ -1369,6 +1404,119 @@ class StrategyLibraryMaterializationService:
             evaluation_link_id=authority.evaluation_link_id(request.design_id),
         )
 
+    # -- the write-ahead commit point --------------------------------------
+
+    def _register_marker(
+        self,
+        request: StrategyMaterializationRequest,
+        record: LibraryVersionRecord,
+        *,
+        now_utc: str,
+    ) -> None:
+        """Commit the pending-reuse marker (joins an open caller transaction)."""
+        try:
+            self._repository.register_pending_reuse_marker(
+                design_id=request.design_id,
+                version_id=record.version_id,
+                manifest_sha256=record.manifest_sha256,
+                source_sha256=record.source_sha256,
+                created_at_utc=now_utc,
+            )
+        except (StrategyLibraryConflictError, StrategyLibraryContractError) as exc:
+            raise StrategyLibraryMaterializationRefusedError(
+                f"the durable pending reuse marker could not be committed "
+                f"({type(exc).__name__}); no target source was written"
+            ) from exc
+
+    def _install_durable_identity(
+        self,
+        request: StrategyMaterializationRequest,
+        source: ResolvedVersionSource,
+        *,
+        now_utc: str,
+    ) -> None:
+        """Install the version's catalog identity and the marker in ONE transaction.
+
+        Only the program-owned strategy and version rows are installed, with
+        every non-integer-key column exactly as the durable identity records it
+        (name, descriptions, request identity, digests, manifest, timestamps);
+        each row is read back and compared column by column, and any difference
+        refuses. Nothing of the origin RUN -- designs, campaigns, evidence,
+        attestations, results, links -- is copied, and the installed row is not
+        target validation.
+
+        The shared transaction helper JOINS an open caller transaction without a
+        savepoint, so a refusal there could leave half an install for the caller
+        to commit. This path therefore requires to OWN its transaction and is
+        refused before any mutation when the caller has one open. Immediately
+        before the install the source is resolved again and must equal the one
+        the verdict judged: a version whose durable proof changed meanwhile is
+        refused, never installed from a stale reading.
+        """
+        if self._conn.in_transaction:
+            raise StrategyLibraryMaterializationRefusedError(
+                "a durable library version is materialized only in a transaction this call "
+                "owns, and the caller holds one open; nothing was installed or written"
+            )
+        current = self._preview.resolve_source(
+            request.reuse.version_id, library_strategy_id=request.reuse.library_strategy_id
+        )
+        if current != source:
+            raise StrategyLibraryMaterializationRefusedError(
+                f"version {source.version.version_id}'s durable source changed after it was "
+                "measured; refusing before installing or writing anything"
+            )
+        strategy, version = source.strategy, source.version
+        if strategy is None:
+            raise StrategyLibraryMaterializationRefusedError(
+                f"version {version.version_id}'s durable source carries no strategy identity; "
+                "nothing was installed or written"
+            )
+        try:
+            with transaction(self._conn):
+                self._repository.register_strategy(
+                    library_strategy_id=strategy.library_strategy_id,
+                    name=strategy.name,
+                    description=strategy.description,
+                    created_at_utc=strategy.created_at_utc,
+                )
+                self._repository.register_version(
+                    manifest=version.manifest,
+                    registration_request_id=version.registration_request_id,
+                    created_at_utc=version.created_at_utc,
+                )
+                installed = (
+                    self._repository.get_strategy(strategy.library_strategy_id),
+                    self._repository.get_version(version.version_id),
+                )
+                if (
+                    None in installed
+                    or _catalog_columns(installed[0]) != _catalog_columns(strategy)
+                    or _catalog_columns(installed[1]) != _catalog_columns(version)
+                ):
+                    raise StrategyLibraryConflictError(
+                        "the installed catalog identity differs from the durable identity"
+                    )
+                self._repository.register_pending_reuse_marker(
+                    design_id=request.design_id,
+                    version_id=version.version_id,
+                    manifest_sha256=version.manifest_sha256,
+                    source_sha256=version.source_sha256,
+                    created_at_utc=now_utc,
+                )
+        except (
+            StrategyLibraryConflictError,
+            StrategyLibraryContractError,
+            StrategyLibraryIntegrityError,
+        ) as exc:
+            raise StrategyLibraryMaterializationRefusedError(
+                f"the catalog identity of version {version.version_id} and its pending reuse "
+                f"marker could not be committed ({type(exc).__name__}); nothing was installed "
+                "and no target source was written"
+            ) from exc
+        except (StrategyLibraryArtifactMissingError, StrategyLibraryArtifactIntegrityError) as exc:
+            raise self._filesystem_refusal(exc) from exc
+
     # -- target authority -------------------------------------------------
 
     def _require_bound_campaign(
@@ -1425,7 +1573,7 @@ class StrategyLibraryMaterializationService:
                 "requested evaluation"
             ) from exc
 
-    def _original_design(self, record: LibraryVersionRecord) -> StrategyDesign:
+    def _original_design(self, source: ResolvedVersionSource) -> StrategyDesign:
         """The IMMUTABLE design this version was published from, or a refusal.
 
         Resolved from the version's OWN evidence rows through the preview
@@ -1441,13 +1589,12 @@ class StrategyLibraryMaterializationService:
         weakest. A version that records no provenance digest, no binding
         evidence, an unreadable context, disagreeing rows, or a design this
         database no longer holds is REFUSED.
+
+        Read from the ONE resolved source (T4b2b): the local records, or the
+        verified durable identity's design for a version this database never
+        authored -- never the target's own (empty) evidence.
         """
-        evidence_rows = StrategyLibraryPublicationRepository(self._conn).list_technical_evidence(
-            record.version_id
-        )
-        design_id, _recorded, problem = _version_bound_direction_record(
-            evidence_rows, record.provenance_sha256
-        )
+        design_id, problem = source.original_design_id, source.design_binding_problem
         if problem is not None or design_id is None:
             raise StrategyLibraryMaterializationRefusedError(
                 "refusing to materialize: the design this version was published from cannot be "
@@ -1456,15 +1603,14 @@ class StrategyLibraryMaterializationService:
                 + "), so the target design's logic cannot be compared with the logic the "
                 "version actually implements"
             )
-        row = StrategyDesignRepository(self._conn).get(design_id)
-        if row is None:
+        if source.original_design_json is None:
             raise StrategyLibraryMaterializationRefusedError(
                 f"refusing to materialize: the design this version was published from "
                 f"({design_id!r}) is no longer registered in this database, so its immutable "
                 "intent cannot be read and the target design cannot be compared against it"
             )
         try:
-            return StrategyDesign.model_validate_json(row.design_json)
+            return StrategyDesign.model_validate_json(source.original_design_json)
         except (ValueError, TypeError) as exc:
             raise StrategyLibraryMaterializationRefusedError(
                 f"refusing to materialize: the design this version was published from "
@@ -1815,7 +1961,10 @@ class StrategyLibraryMaterializationService:
     # -- resolution, re-checked between the preview and the write ----------
 
     def _recheck_source(
-        self, request: StrategyMaterializationRequest, preview: StrategyReusePreview
+        self,
+        request: StrategyMaterializationRequest,
+        preview: StrategyReusePreview,
+        source: ResolvedVersionSource,
     ) -> tuple[str, bytes, LibraryVersionRecord]:
         """Re-read the version row and re-hash the blob AFTER the preview.
 
@@ -1829,7 +1978,9 @@ class StrategyLibraryMaterializationService:
         cannot be materialized either.
 
         The row is RETURNED, so the caller reports the identity and the digests
-        the bytes were actually verified against.
+        the bytes were actually verified against. A DURABLE source has no local
+        row yet: its verified durable identity is the row, and the blob is still
+        re-hashed in the shared root.
         """
         version_id = preview.version_id
         if version_id is None:
@@ -1838,7 +1989,11 @@ class StrategyLibraryMaterializationService:
                 "materialize; refusing rather than writing under an unidentified version"
             )
         try:
-            record = self._repository.get_version(version_id)
+            record = (
+                source.version
+                if source.origin == "durable"
+                else self._repository.get_version(version_id)
+            )
         except (StrategyLibraryIntegrityError, StrategyLibraryContractError) as exc:
             raise StrategyLibraryMaterializationRefusedError(
                 f"the stored row for version {version_id} no longer agrees with its own "
@@ -2143,6 +2298,15 @@ class StrategyLibraryMaterializationService:
 
 
 # --- Module-level helpers ------------------------------------------------
+
+
+def _catalog_columns(record: object) -> dict[str, object]:
+    """Every column of a catalog record except its database-local integer key."""
+    return {
+        name: getattr(record, name)
+        for name in record.__dataclass_fields__  # type: ignore[attr-defined]
+        if name != "id"
+    }
 
 
 def _declared_direction_set_document(labels: tuple[str, ...] | None) -> str:

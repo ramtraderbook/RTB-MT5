@@ -2429,9 +2429,17 @@ Three independent blockers, each enough on its own:
   TARGET's own READY profile, so a qualified version can now be executable;
   without the record (an unbound or non-READY origin profile, or a store
   retained before T4b2c) `risk_currency` stays `unknown`, and a malformed or
-  misbound record refuses. This RUN's campaigns are never consulted. Still
-  missing: materialization and catalog install (T4b2b), durable-only listing,
-  and cross-timeframe reuse (`unknown`).
+  misbound record refuses. This RUN's campaigns are never consulted. Since
+  T4b2b `materialize_strategy_version` (MCP, through the session service's
+  durable authority) materializes such a version: it resolves ONE verified
+  source, re-measures it, and in one owned transaction installs only the
+  version's program-owned catalog identity (strategy and version rows, every
+  non-key column verified) plus the pending-reuse marker, then writes the
+  retained bytes into the target's DRAFTED design. A caller's open transaction
+  refuses the durable path; nothing of the origin RUN (designs, campaigns,
+  evidence, results, links) is copied, and the target still compiles, smokes,
+  verifies and mints under its own context. Still missing: durable-only
+  listing and cross-timeframe reuse (`unknown`).
 - **Only a qualified version can be reused.** Preview refuses
   `qualified=false` (`rtb/strategy_library/preview.py`). A version whose smoke
   check is `stale` after mint instrumentation is unqualified.
