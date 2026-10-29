@@ -145,6 +145,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rtb.causal_manifest import CAUSAL_TIMEFRAME_SECONDS
+from rtb.dependency_timeframes import timeframe_portable
 from rtb.evaluation_dataset import parse_evaluation_dataset_manifest
 from rtb.flow.models import PositionSizingMode, StrategyDesign
 from rtb.storage.campaigns import (
@@ -1614,9 +1616,8 @@ class StrategyLibraryPreviewService:
             evidence=evidence,
         )
 
-    @staticmethod
     def _timeframe_criterion(
-        request: StrategyReuseRequest, version: LibraryVersionView
+        self, request: StrategyReuseRequest, version: LibraryVersionView
     ) -> PreviewCriterion:
         evidence: dict[str, object] = {
             "recorded_timeframe": version.subject_timeframe,
@@ -1654,6 +1655,32 @@ class StrategyLibraryPreviewService:
                 ),
                 evidence=evidence,
             )
+        if version.qualified and request.timeframe in CAUSAL_TIMEFRAME_SECONDS:
+            try:
+                authored = self._artifacts.verify_source(version.source_sha256).decode("utf-8")
+            except (
+                StrategyLibraryArtifactMissingError, StrategyLibraryArtifactIntegrityError,
+                StrategyLibraryContractError, UnicodeDecodeError,
+            ):
+                pass  # Missing or untrusted source never establishes portability.
+            else:
+                if timeframe_portable(authored):
+                    return PreviewCriterion(
+                        name="timeframe",
+                        status="compatible",
+                        reason=(
+                            "the verified retained source establishes chart-relative portability "
+                            f"to supported timeframe {request.timeframe}; this is not transferred "
+                            "native qualification, and the target RUN must pass its own compile, "
+                            "smoke, semantic and causal validation; this preview is neither mint "
+                            "nor dispatch authority"
+                        ),
+                        evidence={
+                            **evidence, "source_sha256": version.source_sha256,
+                            "source_portability": "chart_relative_contract",
+                            "target_native_validation_required": True,
+                        },
+                    )
         return PreviewCriterion(
             name="timeframe",
             status="unknown",

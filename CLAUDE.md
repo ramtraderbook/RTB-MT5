@@ -2473,8 +2473,9 @@ delete or rewrite them to tidy the list.
   (path-free refusal) rather than disappearing. An optional EXACT,
   case-sensitive `name` filter (MCP list, HTTP catalogue) returns every
   matching strategy as a candidate and selects nothing: running one still
-  requires its `version_id` and manifest digest. Cross-timeframe reuse stays
-  `unknown`. Automatic choice among versions and a duplicate-authoring policy
+  requires its `version_id` and manifest digest. Another timeframe stays
+  `unknown` for literal sources; U2 admits only verified chart-relative source
+  portability as described below. Automatic choice among versions and a duplicate-authoring policy
   are optional future proposals, not missing safety features: the caller
   chooses explicitly.
 - **Only a qualified version can be reused.** Preview refuses
@@ -2489,7 +2490,7 @@ delete or rewrite them to tidy the list.
   omitted input, is refused by name. Only listed inputs are configurable, so
   when proposing publication metadata, list every input a later RUN must vary.
 
-**New chart-relative source contract (U1; library opening U2 is still pending).**
+**Chart-relative source contract and library reuse (U1/U2).**
 A newly authored source may explicitly declare, for example,
 `// RTB_DEPENDENCY iMA PERIOD_CURRENT g_ma_handle 0 1 20`.
 `parse_mql_dependency_plan(source, run_timeframe=design.market.timeframe)`
@@ -2517,12 +2518,27 @@ and unsupported macros refuse; comments/strings do not establish bindings.
 This is a conservative lexical contract, not arbitrary MQL semantic evaluation.
 Literal-only sources retain their previous checks, bytes and proofs, including
 the disclosed legacy declaration/handle mismatch limitation. The kernel stays
-unchanged. This contract alone does not open cross-timeframe library preview,
-qualify a target RUN, publish a version or establish native compilation evidence.
+unchanged. Since U2, the preview's different-timeframe criterion can be
+`compatible` only when the qualified version's retained blob is freshly verified,
+the shared `timeframe_portable` classifier accepts it, and the requested timeframe
+belongs to the existing concrete causal-pipeline set. Missing or altered bytes,
+a token substring, unsupported periods and unqualified/pending proof never grant
+compatibility. Same-timeframe and no-timeframe criteria keep their old meaning.
+
+The criterion discloses source portability and the need for target-owned native
+validation, not transferred qualification. Materialization copies the SAME
+version/source bytes into the target design; its actual profile-bound compile,
+smoke, semantic verification and mint produce its own generation authority and
+concrete causal manifest/observer. The ordinary later native driver still owns
+professional causality and its other gates; the preview does not execute them,
+spend OOS or authorize dispatch. A synthetic H1-origin version was exercised
+through real MCP materialization/validation and target mint/provenance at H1 and
+M15, including fixed-H4 dependencies; only native process adapters were fake.
+This is not MQL compilation or live MT5 proof, nor full-pipeline acceptance.
 
 A version that cannot pass these checks — unqualified (for example a stale
-smoke), a timeframe other than the one it was validated on (`unknown`: its
-dependency declarations name literal periods), or an input outside its
+smoke), an unverified timeframe (`unknown` for literal or nonportable source),
+or an input outside its
 contract — is refused; report the refusal to the operator. It is not a cue to
 re-author the same strategy in `authored` mode: natural-language authoring is
 for a new interpretation or an explicit strategy change.
