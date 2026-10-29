@@ -67,6 +67,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
+from rtb.dependency_timeframes import has_relative_declarations
 from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
@@ -1212,6 +1213,11 @@ def _run_generation_loop_owned(
                     parse_mql_dependency_plan,
                 )
 
+                relative_plan = None
+                if has_relative_declarations(authored_source):
+                    relative_plan = parse_mql_dependency_plan(
+                        authored_source, run_timeframe=design.market.timeframe
+                    )
                 generation_input = _generation_input_sha256(
                     design, candidate_id, deps.authority_design_id, kernel_hashes, kernel_version
                 )
@@ -1222,7 +1228,9 @@ def _run_generation_loop_owned(
                     recorded_at_utc=deps.authority_now_fn(),
                 )
                 authority_attempt_id = authority.attempt_id
-                probes, manifest = parse_mql_dependency_plan(authored_source)
+                probes, manifest = relative_plan or parse_mql_dependency_plan(
+                    authored_source, run_timeframe=design.market.timeframe
+                )
                 source = instrument_mql_lifecycle(
                     authored_source,
                     generation_input_sha256=generation_input,
@@ -1233,6 +1241,7 @@ def _run_generation_loop_owned(
                         for parameter in design.parameters
                     },
                     dependencies=probes,
+                    **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
                 )
                 deps.authority_repository.append_seed(
                     attempt_id=authority.attempt_id,

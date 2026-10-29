@@ -19,6 +19,7 @@ from rtb.campaign.staged_optimization_gate import (
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.causality.models import CausalityVerdict, CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
+from rtb.dependency_timeframes import has_relative_declarations
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
 from rtb.operator_jobs.progress import claim_attribution_from_environment
 from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
@@ -897,9 +898,12 @@ class OwnedMt5ProfessionalBoundary:
             raise ValueError("professional MT5 boundary lacks attempt identity")
         if artifacts.mq5_path is None or not artifacts.mq5_path.is_file():
             raise ValueError("professional MT5 boundary lacks instrumented source authority")
-        _probes, manifest = parse_mql_dependency_plan(
-            artifacts.mq5_path.read_text(encoding="utf-8")
+        dependency_source = artifacts.mq5_path.read_text(encoding="utf-8")
+        dependency_context = (
+            {"run_timeframe": getattr(artifacts, "period", None)}
+            if has_relative_declarations(dependency_source) else {}
         )
+        _probes, manifest = parse_mql_dependency_plan(dependency_source, **dependency_context)
         journal = _professional_rotating_journal(self.terminal_data_dir)
         journal_path = _professional_journal_path(
             self.terminal_data_dir, _professional_journal_date_stamp()

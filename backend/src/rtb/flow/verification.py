@@ -70,6 +70,7 @@ from typing import Protocol
 
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
+from rtb.dependency_timeframes import has_relative_declarations
 from rtb.flow.deps import (
     AuthoringInputMap,
     CompileProjectFn,
@@ -475,12 +476,18 @@ def _ensure_mcp_generation_authority(
             )
         plan = json.loads(repository.seed(latest.attempt_id).plan_json)
         return latest.attempt_id, str(plan["authored_source"])
+    authored_source = mq5_path.read_text(encoding="utf-8")
+    relative_plan = None
+    if has_relative_declarations(authored_source):
+        # Refuse new relative contracts before aborting/allocating authority.
+        relative_plan = parse_mql_dependency_plan(
+            authored_source, run_timeframe=design.market.timeframe
+        )
     if latest is not None and latest.state in {"ALLOCATED", "SEEDED"}:
         repository.finish_non_success(
             attempt_id=latest.attempt_id, state="ABORTED", recorded_at_utc=now_utc
         )
 
-    authored_source = mq5_path.read_text(encoding="utf-8")
     kernel_hashes = _kernel_hashes(Path(workspace.kernel_root))
     generation_input = hashlib.sha256(
         json.dumps(
@@ -501,7 +508,9 @@ def _ensure_mcp_generation_authority(
         generation_input_sha256=generation_input,
         recorded_at_utc=now_utc,
     )
-    probes, manifest = parse_mql_dependency_plan(authored_source)
+    probes, manifest = relative_plan or parse_mql_dependency_plan(
+        authored_source, run_timeframe=design.market.timeframe
+    )
     instrumented = instrument_mql_lifecycle(
         authored_source,
         generation_input_sha256=generation_input,
@@ -512,6 +521,7 @@ def _ensure_mcp_generation_authority(
             for parameter in design.parameters
         },
         dependencies=probes,
+        **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
     )
     seed = repository.append_seed(
         attempt_id=attempt.attempt_id,

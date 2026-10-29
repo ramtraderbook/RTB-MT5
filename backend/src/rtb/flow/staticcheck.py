@@ -123,6 +123,12 @@ import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
+from rtb.causal_manifest import require_valid_causal_manifest
+from rtb.dependency_timeframes import (
+    INDICATOR_HANDLE_FUNCTIONS as _INDICATOR_HANDLE_FUNCTIONS,
+)
+from rtb.dependency_timeframes import has_relative_declarations, parse_dependency_declarations
+from rtb.dependency_timeframes import mql_code_views as _tokenize
 from rtb.flow.models import EvaluationTiming, ParameterType, StrategyDesign
 from rtb.flow.validator import RESERVED_INPUT_NAMES
 from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
@@ -1350,48 +1356,6 @@ def _call_is_in_statement_position(code_view: str, call_start: int) -> bool:
 # (`creation_count == 0` short-circuits the whole check). There is no
 # `...OnArray` MQL4-style variant to add alongside it -- MQL5 has no such
 # functions at all; a prior audit pass claimed otherwise and was wrong.
-_INDICATOR_HANDLE_FUNCTIONS: tuple[str, ...] = (
-    "iAC",
-    "iAD",
-    "iADX",
-    "iADXWilder",
-    "iAlligator",
-    "iAMA",
-    "iAO",
-    "iATR",
-    "iBearsPower",
-    "iBands",
-    "iBullsPower",
-    "iCCI",
-    "iChaikin",
-    "iCustom",
-    "iDEMA",
-    "iDeMarker",
-    "iEnvelopes",
-    "iForce",
-    "iFractals",
-    "iFrAMA",
-    "iGator",
-    "iIchimoku",
-    "IndicatorCreate",
-    "iBWMFI",
-    "iMomentum",
-    "iMFI",
-    "iMA",
-    "iOsMA",
-    "iMACD",
-    "iOBV",
-    "iSAR",
-    "iRSI",
-    "iRVI",
-    "iStdDev",
-    "iStochastic",
-    "iTEMA",
-    "iTriX",
-    "iVIDyA",
-    "iVolumes",
-    "iWPR",
-)
 _INDICATOR_HANDLE_CREATE_PATTERN = re.compile(
     r"\b(?:" + "|".join(_INDICATOR_HANDLE_FUNCTIONS) + r")\s*\("
 )
@@ -2068,160 +2032,6 @@ def _check_suspicious_whitespace(
     ]
 
 
-def _tokenize(source: str) -> tuple[str, str, str]:
-    """ONE single-pass tokenizer (task 1) walking `source` exactly once,
-    tracking exactly one of five states at a time -- `code`,
-    `line_comment` (`//`), `block_comment` (`/* */`), `string`
-    (`"..."`), `char` (`'...'`) -- and producing BOTH views in lockstep:
-
-    - `code_view`: comments AND string/char-literal CONTENTS blanked
-      (quote delimiters kept), everything else preserved byte-for-byte
-      (including every newline, so line numbers stay accurate). This is
-      what every call/keyword-SHAPE check below runs against.
-    - `comment_free_view`: comments blanked, string/char-literal
-      CONTENT preserved -- used by checks that need an actual literal's
-      VALUE (`_check_secret_literal`) or a directive's quoted/replacement
-      text (`_check_kernel_includes`, the `#import` check inside
-      `_check_blocked_capability`, `_check_define_alias`).
-    - `final_state` (G1.2): the state the tokenizer ended in. `run_static_
-      checks()` raises `UNTERMINATED_LITERAL` when this is `"string"`,
-      `"char"` or `"block_comment"` -- each means the source ran out
-      before a literal/comment closed, and every character from the
-      opening delimiter to EOF was blanked into `code_view` as a result,
-      making the whole remainder of the file invisible to every
-      call-shape check. `"line_comment"` is deliberately NOT one of
-      these: a trailing `//` comment with no final newline is ordinary,
-      well-formed MQL5 (a line comment is terminated by EOF exactly as
-      validly as by a newline), so ending there is not a defect.
-
-    Critically, a `/*` or `//` seen WHILE `state == "string"` or
-    `state == "char"` never opens a comment (a string like `"/*"` no
-    longer swallows the rest of the file looking for a `*/` that may
-    live inside another string entirely), a quote seen while in a
-    comment never opens a string, and a BACKSLASH-escaped quote
-    (`\\"` inside a string, `\\'` inside a char literal) never closes
-    that literal early -- the two bugs the old two-pass
-    `_strip_block_comments` + `_strip_line` implementation had, which
-    let a generated `.mq5` hide a real trade-bypass call site behind a
-    comment-shaped string literal.
-
-    G4.3: a backslash immediately followed by a newline WHILE
-    `state == "line_comment"` is preserved literally in both views
-    (instead of being blanked like the rest of the comment's content).
-    The C/MQL5 preprocessor splices a backslash-terminated physical line
-    onto the next one BEFORE it ever recognizes `//` at all, so a line
-    comment ending in a trailing backslash does not really end at that
-    newline as far as the compiler is concerned -- but emulating true
-    splicing would mean treating the NEXT physical line as still-
-    commented code, which every other check in this module would then
-    need to special-case. Instead (this module's usual answer to a
-    construct it cannot soundly resolve) the construct is banned
-    outright: preserving the backslash is what lets
-    `_LINE_CONTINUATION_PATTERN` -- which already bans the same shape in
-    `state == "code"` -- catch this one too, with no new pattern or code
-    needed."""
-    n = len(source)
-    code_out: list[str] = []
-    comment_free_out: list[str] = []
-
-    state = "code"
-    i = 0
-    while i < n:
-        ch = source[i]
-
-        if ch == "\n":
-            code_out.append("\n")
-            comment_free_out.append("\n")
-            if state == "line_comment":
-                state = "code"
-            i += 1
-            continue
-
-        two = source[i : i + 2]
-
-        if state == "code":
-            if two == "//":
-                state = "line_comment"
-                code_out.append("  ")
-                comment_free_out.append("  ")
-                i += 2
-                continue
-            if two == "/*":
-                state = "block_comment"
-                code_out.append("  ")
-                comment_free_out.append("  ")
-                i += 2
-                continue
-            if ch == '"':
-                state = "string"
-                code_out.append('"')
-                comment_free_out.append('"')
-                i += 1
-                continue
-            if ch == "'":
-                state = "char"
-                code_out.append("'")
-                comment_free_out.append("'")
-                i += 1
-                continue
-            code_out.append(ch)
-            comment_free_out.append(ch)
-            i += 1
-            continue
-
-        if state == "line_comment":
-            if ch == "\\" and i + 1 < n and source[i + 1] == "\n":
-                # G4.3 -- see this function's docstring: preserve the
-                # splice literally so `_LINE_CONTINUATION_PATTERN` sees
-                # it, instead of blanking it like the rest of the
-                # comment.
-                code_out.append("\\")
-                comment_free_out.append("\\")
-                i += 1
-                continue
-            code_out.append(" ")
-            comment_free_out.append(" ")
-            i += 1
-            continue
-
-        if state == "block_comment":
-            if two == "*/":
-                state = "code"
-                code_out.append("  ")
-                comment_free_out.append("  ")
-                i += 2
-                continue
-            code_out.append(" ")
-            comment_free_out.append(" ")
-            i += 1
-            continue
-
-        if state == "string" or state == "char":
-            closing_quote = '"' if state == "string" else "'"
-            if ch == "\\" and i + 1 < n:
-                escaped = source[i + 1]
-                code_out.append(" ")
-                code_out.append("\n" if escaped == "\n" else " ")
-                comment_free_out.append(ch)
-                comment_free_out.append(escaped)
-                i += 2
-                continue
-            if ch == closing_quote:
-                state = "code"
-                code_out.append(closing_quote)
-                comment_free_out.append(closing_quote)
-                i += 1
-                continue
-            code_out.append(" ")
-            comment_free_out.append(ch)
-            i += 1
-            continue
-
-        # Unreachable -- every state above is handled.
-        i += 1
-
-    return "".join(code_out), "".join(comment_free_out), state
-
 
 def _line_of(text: str, position: int) -> int:
     return text.count("\n", 0, position) + 1
@@ -2750,8 +2560,20 @@ def _check_dependency_declarations(source: str, code_view: str) -> list[StaticFi
     from the handle-constructor allowlist and therefore need no declaration.
     """
     try:
+        declarations = parse_dependency_declarations(source)
+        if any(d[1] == "PERIOD_CURRENT" for d in declarations):
+            # Authored-contract validation, not a fake resolved proof. Validate
+            # fixed entries with the existing authority and keep CURRENT symbolic.
+            require_valid_causal_manifest(tuple(
+                (d[0], d[1].removeprefix("PERIOD_"), d[5])
+                for d in declarations if d[1] != "PERIOD_CURRENT"
+            ))
+            keys = [(d[0], d[1]) for d in declarations]
+            if len(keys) != len(set(keys)):
+                raise ValueError("duplicate authored dependencies")
+            return []
         probes, _manifest = parse_mql_dependency_plan(source)
-    except TickAttestationError:
+    except (TickAttestationError, ValueError):
         return [
             StaticFinding(
                 code=StaticCheckCode.DEPENDENCY_DECLARATION_MISSING,
@@ -3451,7 +3273,7 @@ def run_static_checks(
     findings.extend(_check_history_bypass(code_view))
     findings.extend(_check_newbar_gate(code_view, design))
     findings.extend(_check_handle_release(code_view))
-    if require_dependency_declarations:
+    if require_dependency_declarations or has_relative_declarations(source):
         findings.extend(_check_dependency_declarations(source, code_view))
     findings.extend(_check_copybuffer(code_view))
     findings.extend(_check_trade_result_unchecked(code_view))

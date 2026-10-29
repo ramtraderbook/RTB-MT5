@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
-from rtb.causal_manifest import require_valid_causal_manifest
+from rtb.causal_manifest import CAUSAL_TIMEFRAME_SECONDS, require_valid_causal_manifest
+from rtb.dependency_timeframes import has_relative_declarations, parse_dependency_declarations
 from rtb.tester.journal import JournalAppendReader
 
 if TYPE_CHECKING:
@@ -569,6 +570,7 @@ def instrument_mql_lifecycle(
     generation_input_sha256: str,
     inputs: Mapping[str, str] | None = None,
     dependencies: Iterable[MqlDependencyProbe] = (),
+    run_timeframe: str | None = None,
 ) -> str:
     """Add the audited observer before source hashing and compilation.
 
@@ -578,6 +580,13 @@ def instrument_mql_lifecycle(
     """
     if len(generation_input_sha256) != 64 or set(generation_input_sha256) - _DIGEST:
         raise TickAttestationError("generation input digest is malformed")
+    if has_relative_declarations(source):
+        # Relative authored bytes are not a concrete plan. Authenticate every
+        # supplied probe against this RUN before generating any observer text.
+        dependencies = tuple(dependencies)
+        expected, _manifest = parse_mql_dependency_plan(source, run_timeframe=run_timeframe)
+        if dependencies != expected:
+            raise TickAttestationError("relative instrumentation probes differ from the RUN plan")
     if "RTBAttestation" in source or "InpAttestation" in source:
         raise TickAttestationError("generated source attempted to inject attestation")
     patterns = {
@@ -1059,36 +1068,25 @@ class IndependentRunObserver:
             raise TickAttestationError("observed terminal sessions are absent")
 
 
-_DEPENDENCY_DECLARATION = re.compile(
-    r"^// RTB_DEPENDENCY ([A-Za-z_][A-Za-z0-9_]*) "
-    r"(PERIOD_[A-Z0-9]+) ([A-Za-z_][A-Za-z0-9_]*) "
-    r"([0-9]+) ([1-9][0-9]*) ([1-9][0-9]*)$",
-    re.MULTILINE,
-)
-
-
 def parse_mql_dependency_plan(
     source: str,
+    *,
+    run_timeframe: str | None = None,
 ) -> tuple[tuple[MqlDependencyProbe, ...], tuple[tuple[str, str, int], ...]]:
-    """Extract the generator-authored dependency contract from exact source bytes."""
-    declaration_lines = tuple(
-        line for line in source.splitlines() if line.startswith("// RTB_DEPENDENCY")
-    )
-    matches = tuple(_DEPENDENCY_DECLARATION.finditer(source))
-    if len(matches) != len(declaration_lines):
-        raise TickAttestationError(
-            "professional source requires only canonical RTB_DEPENDENCY declarations"
-        )
-    parsed = sorted(
-        (
-            match.group(1),
-            match.group(2),
-            match.group(3),
-            int(match.group(4)),
-            int(match.group(5)),
-            int(match.group(6)),
-        )
-        for match in matches
+    """Resolve authored declarations into this RUN's concrete causal evidence."""
+    try:
+        declarations = parse_dependency_declarations(source)
+    except ValueError as exc:
+        raise TickAttestationError(str(exc)) from exc
+    relative = any(d[1] == "PERIOD_CURRENT" for d in declarations)
+    if relative and (
+        type(run_timeframe) is not str or run_timeframe not in CAUSAL_TIMEFRAME_SECONDS
+    ):
+        raise TickAttestationError("relative dependency plan requires a supported RUN timeframe")
+    parsed = tuple(
+        (indicator, "PERIOD_" + run_timeframe if period == "PERIOD_CURRENT" else period,
+         handle, buffer, shift, warmup)
+        for indicator, period, handle, buffer, shift, warmup in declarations
     )
     probes = tuple(
         MqlDependencyProbe(indicator, timeframe, handle, buffer, shift)

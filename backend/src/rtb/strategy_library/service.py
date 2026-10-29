@@ -115,6 +115,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from rtb.campaign.manifest import hash_ea_source
+from rtb.dependency_timeframes import has_relative_declarations
 from rtb.flow.errors import FlowError
 from rtb.flow.generation import _kernel_hashes, _verify_kernel_integrity
 from rtb.flow.models import ParameterType, PositionSizingMode, StrategyDesign
@@ -543,7 +544,7 @@ class StrategyLibraryPublicationService:
         )
         if attempt is not None and seed is not None:
             authored_source, authored_sha, indicator_dependencies = self._authored_from_seed(
-                seed, instrumented_sha256=instrumented_sha
+                seed, instrumented_sha256=instrumented_sha, run_timeframe=design.market.timeframe
             )
             generation_input_sha256: str | None = attempt.generation_input_sha256
         else:
@@ -552,7 +553,8 @@ class StrategyLibraryPublicationService:
                 authored_sha,
                 indicator_dependencies,
             ) = self._workspace_authored_source(
-                mq5_path, instrumented_sha256=instrumented_sha
+                mq5_path, instrumented_sha256=instrumented_sha,
+                run_timeframe=design.market.timeframe
             )
             generation_input_sha256 = None
         return NativeAuthorshipProvenance(
@@ -2612,7 +2614,7 @@ class StrategyLibraryPublicationService:
 
     @staticmethod
     def _authored_from_seed(
-        seed: GenerationSeed, *, instrumented_sha256: str
+        seed: GenerationSeed, *, instrumented_sha256: str, run_timeframe: str | None = None
     ) -> tuple[str, str, tuple[tuple[str, str, int], ...]]:
         if seed.source_sha256 != instrumented_sha256:
             raise ProvenanceMismatchError(
@@ -2640,11 +2642,17 @@ class StrategyLibraryPublicationService:
                 "the generation seed's authored source does not hash to its own recorded "
                 "digest; refusing to publish bytes the authority does not describe"
             )
-        return authored, digest, _plan_dependencies(plan.get("dependencies"))
+        dependencies = _plan_dependencies(plan.get("dependencies"))
+        if has_relative_declarations(authored):
+            if _parse_dependencies(authored, run_timeframe=run_timeframe) != dependencies:
+                raise ProvenanceMismatchError(
+                    "authored relative dependencies differ from generation seed"
+                )
+        return authored, digest, dependencies
 
     @staticmethod
     def _workspace_authored_source(
-        path: Path, *, instrumented_sha256: str
+        path: Path, *, instrumented_sha256: str, run_timeframe: str | None = None
     ) -> tuple[str, str, tuple[tuple[str, str, int], ...]]:
         """Recover the original when NO generation authority exists.
 
@@ -2671,7 +2679,10 @@ class StrategyLibraryPublicationService:
                 "candidate records no successful generation authority; the original authored "
                 "bytes cannot be recovered, and instrumented bytes are never filed as one"
             )
-        return authored, instrumented_sha256, _parse_dependencies(authored)
+        return (
+            authored, instrumented_sha256,
+            _parse_dependencies(authored, run_timeframe=run_timeframe),
+        )
 
 
 class _SmokeSubject(NamedTuple):
@@ -3028,7 +3039,7 @@ def verify_reuse_dispatch_provenance(
         )
     _authored_source, authored_sha, _indicator_dependencies = (
         StrategyLibraryPublicationService._authored_from_seed(
-            seed, instrumented_sha256=instrumented_sha
+            seed, instrumented_sha256=instrumented_sha, run_timeframe=design.market.timeframe
         )
     )
     if authored_sha != version.source_sha256:
@@ -3129,12 +3140,14 @@ def _plan_dependencies(value: object) -> tuple[tuple[str, str, int], ...]:
     return tuple(dependencies)
 
 
-def _parse_dependencies(source: str) -> tuple[tuple[str, str, int], ...]:
+def _parse_dependencies(
+    source: str, *, run_timeframe: str | None = None,
+) -> tuple[tuple[str, str, int], ...]:
     """Parse the indicator dependency declarations of an authored source."""
     from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
 
     try:
-        _probes, manifest = parse_mql_dependency_plan(source)
+        _probes, manifest = parse_mql_dependency_plan(source, run_timeframe=run_timeframe)
     except TickAttestationError as exc:
         raise ProvenanceMismatchError(
             f"the authored source declares no usable dependency manifest: {exc}"

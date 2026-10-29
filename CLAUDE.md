@@ -2489,6 +2489,37 @@ delete or rewrite them to tidy the list.
   omitted input, is refused by name. Only listed inputs are configurable, so
   when proposing publication metadata, list every input a later RUN must vary.
 
+**New chart-relative source contract (U1; library opening U2 is still pending).**
+A newly authored source may explicitly declare, for example,
+`// RTB_DEPENDENCY iMA PERIOD_CURRENT g_ma_handle 0 1 20`.
+`parse_mql_dependency_plan(source, run_timeframe=design.market.timeframe)`
+resolves only relative declarations before generating the concrete probes,
+manifest and observer; mixed literal dependencies stay fixed. Without a supported
+RUN timeframe it refuses. For relative sources, public
+`instrument_mql_lifecycle(..., dependencies=probes, run_timeframe=...)` requires
+that same explicit RUN context and an exact match of every probe field; omitted,
+empty or substituted plans refuse before observer generation. Static checks
+validate the authored contract without
+inventing an observed period. Authored source bytes/hash are unchanged per RUN;
+generation, MCP verification, professional execution and origin publication bind
+their own concrete context. Existing concrete proof readers and formats do not
+accept an unresolved token.
+
+Token-using sources opt into bounded strict syntax: each declared handle has one
+global `int` initialization to `INVALID_HANDLE` and one direct indicator assignment
+in `OnInit` (no shadowing or later reset). Other handle uses are limited to
+`INVALID_HANDLE` comparisons, `CopyBuffer`, `BarsCalculated` and `IndicatorRelease`; unknown helper,
+reference or alias uses and all other mutations refuse. Relative constructors use `_Period`,
+`PERIOD_CURRENT` or `0`, fixed constructors use exactly their declared literal,
+and a checked `Context_Init` in `OnInit` uses `_Period` (never `0`). Ambiguous or
+reassigned handles, shadowing, indirect expressions, conditional preprocessing
+and unsupported macros refuse; comments/strings do not establish bindings.
+This is a conservative lexical contract, not arbitrary MQL semantic evaluation.
+Literal-only sources retain their previous checks, bytes and proofs, including
+the disclosed legacy declaration/handle mismatch limitation. The kernel stays
+unchanged. This contract alone does not open cross-timeframe library preview,
+qualify a target RUN, publish a version or establish native compilation evidence.
+
 A version that cannot pass these checks — unqualified (for example a stale
 smoke), a timeframe other than the one it was validated on (`unknown`: its
 dependency declarations name literal periods), or an input outside its
