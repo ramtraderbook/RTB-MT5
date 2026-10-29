@@ -2467,6 +2467,33 @@ reads through its own read-only snapshot), and signer failures while signing
 raise `DurableAuthorityError` with the cause kept. No cross-resource atomicity
 is claimed; automatic wiring is T4b1b and the isolated-RUN consumer is T4b2.
 
+**Automatic durable retention (T4b1b, wired in `rtb.mcp.session`).** The one
+publication service a research session composes now carries
+`DurableVersionAuthority(library_artifact_root)` (signed through the configured
+evidence-authority policy); a service built without `durable_authority` behaves
+exactly as before. After a publication commits, its version is retained; after
+each native smoke phase, every version of that design and campaign is retained.
+For an existing version, a smoke CLAIM or a publication refresh first
+exports the version if no durable commit exists yet (its current rows, so a
+concurrent session can never export the older PASS around an unheld write;
+if that export fails the update is refused), then prepares its exact rows (`prepare_technical_evidence_row`,
+`prepare_native_smoke_claim_row`, the same rows the writers insert), records a
+signed intent naming them, and only then writes them. If that intent cannot be
+recorded the mutation does not happen: the CLAIM is not `recorded`, so the
+existing claim guard refuses to dispatch the run, and a refresh raises
+`DurableAuthorityError`. A retain that fails after the rows commit leaves the
+intent pending, so a default durable load refuses rather than exposing the old
+PASS. The payloads carry `durable_authority` (`retained`, `deferred` for an
+open caller transaction, `unavailable`, or `pending`) and, when not retained,
+`durable_authority_code` (`durable_retention_deferred`, `durable_update_pending`,
+`durable_authority_unavailable`); both are omitted without an authority, and a
+pre-mint smoke with no version reports neither. Recovery is the ordinary next
+call: before a new intent of the same purpose and design, a pending intent whose
+exact row is missing from the origin is replayed from its signed record (an
+origin write that never happened), then retained; nothing is deleted or
+cancelled. A first publication's local rows are never undone by a durability
+fault. No cross-resource atomicity is claimed.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:

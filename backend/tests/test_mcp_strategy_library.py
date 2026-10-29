@@ -2462,3 +2462,26 @@ def test_the_materialize_tool_refuses_a_caller_supplied_magic(
     assert payload["error"] == "UnexpectedArgumentError"
     assert "magic_number" in payload["message"]
     assert not _source_path(env).exists()
+
+
+def test_the_session_service_retains_durably_on_the_session_library_root(
+    tmp_path: Path,
+) -> None:
+    """T4b1b: the ONE composed service carries the durable version authority.
+
+    It is rooted on the session's application-owned library artifact root (the
+    production program root in a real session; a synthetic one here), and it
+    signs with the configured evidence-authority policy, never a test-only key.
+    """
+    from rtb.strategy_library.authority import DurableVersionAuthority
+
+    conn = db.connect(tmp_path / "session.db")
+    campaign = _spec_campaign(conn, campaign_id="20261028-eurusd-m15-durable-001")
+    _infrastructure, bundle = _session_bundle(conn, tmp_path, campaign)
+
+    durable = bundle.strategy_library_context.service.durable_authority
+    assert isinstance(durable, DurableVersionAuthority)
+    # T4a exposes no public accessors for these, and authority.py is outside this
+    # unit; the private fields are read only to pin the composition.
+    assert durable._root == (tmp_path / "library-artifacts")
+    assert durable._authority is None  # the configured evidence-authority policy signs

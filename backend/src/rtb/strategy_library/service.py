@@ -138,6 +138,7 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.errors import StorageError
 from rtb.storage.generation_attempts import (
     GenerationAttempt,
     GenerationAttemptRepository,
@@ -153,6 +154,7 @@ from rtb.storage.strategy_library import (
     LibrarySemanticAttestationRecord,
     LibrarySupportedInput,
     LibraryTechnicalEvidenceRecord,
+    PreparedLibraryRow,
     StrategyLibrary,
     StrategyLibraryArtifactStore,
     StrategyLibraryConflictError,
@@ -160,6 +162,9 @@ from rtb.storage.strategy_library import (
     StrategyLibraryIntegrityError,
     StrategyLibraryPublicationRepository,
     build_version_manifest,
+    prepare_native_smoke_claim_row,
+    prepare_technical_evidence_row,
+    prepared_row_from_values,
     sha256_hex,
     version_manifest_payload,
 )
@@ -192,6 +197,9 @@ __all__ = [
 ]
 
 CATALOGUE_ORIGIN_UNAVAILABLE = "catalogue_origin_unavailable"
+DURABLE_RETENTION_DEFERRED = "durable_retention_deferred"
+DURABLE_UPDATE_PENDING = "durable_update_pending"
+DURABLE_AUTHORITY_UNAVAILABLE = "durable_authority_unavailable"
 """Why a publication is not visible from a shared catalogue: the index failed.
 
 A STABLE, PATH-FREE CODE on purpose. The publication succeeded and the shared
@@ -383,7 +391,15 @@ class StrategyLibraryPublicationService:
         artifacts: StrategyLibraryArtifactStore,
         workspace_root: str | Path,
         kernel_root: str | Path,
+        durable_authority=None,
     ) -> None:
+        from rtb.strategy_library.authority import DurableVersionAuthority
+
+        if durable_authority is not None and not isinstance(
+            durable_authority, DurableVersionAuthority
+        ):
+            raise PublicationContractError(
+                "durable_authority must be a DurableVersionAuthority or None")
         if not isinstance(artifacts, StrategyLibraryArtifactStore):
             raise PublicationContractError(
                 "artifacts must be a StrategyLibraryArtifactStore built from an "
@@ -396,6 +412,7 @@ class StrategyLibraryPublicationService:
         self._kernel_root = Path(kernel_root)
         self._library = StrategyLibrary(conn, artifacts=artifacts)
         self._publication = StrategyLibraryPublicationRepository(conn)
+        self._durable = durable_authority
 
     # -- read-only accessors ----------------------------------------------
 
@@ -408,6 +425,15 @@ class StrategyLibraryPublicationService:
         connection to the same database.
         """
         return self._conn
+
+    @property
+    def durable_authority(self):
+        """The injected program-owned durable version authority, or `None` (T4b1b).
+
+        `None` -- every existing direct caller -- keeps this service exactly as it
+        was: nothing durable is written and no durable status is reported.
+        """
+        return self._durable
 
     @property
     def library(self) -> StrategyLibrary:
@@ -662,7 +688,11 @@ class StrategyLibraryPublicationService:
             metadata=metadata,
             attested_semantic=attested_semantic,
         )
-        return self._attach_catalogue_visibility(result)
+        result = self._attach_catalogue_visibility(result)
+        if self._durable is None or result.version_id is None:
+            return result
+        status, code = self._retain_versions((result.version_id,))
+        return replace(result, durable_authority=status, durable_authority_code=code)
 
     def _attach_catalogue_visibility(self, result: PublicationResult) -> PublicationResult:
         """Report whether a SHARED catalogue reader can reach this publication.
@@ -1012,7 +1042,7 @@ class StrategyLibraryPublicationService:
             observed_at_utc=record.observed_at_utc,
             recorded_at_utc=timestamp,
         )
-        return {
+        payload = {
             "status": "recorded",
             "phase": "observed",
             "smoke_receipt_id": registered.receipt.smoke_receipt_id,
@@ -1022,6 +1052,148 @@ class StrategyLibraryPublicationService:
             "created": registered.created,
             "observed_at_utc": registered.receipt.observed_at_utc,
         }
+        # Best-effort: the CLAIM before this run was held or retained, so a failure
+        # here leaves the durable view conservative (never the older PASS).
+        return self._with_durability(
+            payload, self._subject_versions(record.design_id, record.campaign_id))
+
+    # -- durable retention (T4b1b) -------------------------------------------
+
+    def _subject_versions(self, design_id: str, campaign_id: str) -> tuple[str, ...]:
+        """The versions a native smoke row of this subject can change (none if no authority)."""
+        if self._durable is None:
+            return ()
+        return self._publication.versions_bound_to_subject(
+            design_id=design_id, campaign_id=campaign_id)
+
+    def _exported(self, version_id: str) -> bool:
+        """Whether the durable authority already holds a commit of this version.
+
+        Read from the authority's own exclusive commit names (T4a): only an
+        exported version can present an older durable PASS that a new origin
+        row could supersede.
+        """
+        from rtb.strategy_library.authority import _commit_name
+
+        return _commit_name(version_id, 1) in self._durable._commits.names()
+
+    def _hold_exported(self, versions, *, purpose: str, rows, design_id: str,
+                       timestamp: str) -> None:
+        """Recover stranded holds, then hold the exact `rows` for EVERY bound version.
+
+        Runs BEFORE the origin write. Recovery replays, from its signed record,
+        each pending intent of this purpose and design whose exact row is absent
+        from the origin (an origin write that never happened), so the ordinary
+        retry path completes it instead of leaving reuse blocked forever.
+
+        A version not yet exported is exported first (its CURRENT rows, before
+        this write) and then held too: a one-time "not exported" answer cannot
+        protect the write, because another session may export the older PASS
+        between that answer and the write (T4b1b B1). If the first export fails
+        and the version is still unexported, the write is refused, never left
+        unheld. The intent is keyed by the exact rows, so a replay of the same
+        operation is a no-op. Any failure raises before the mutation and the
+        caller refuses it.
+        """
+        if self._durable is None:
+            return
+        from rtb.strategy_library.authority import DurableAuthorityError, RequiredOriginRow
+
+        exported = tuple(version for version in versions if self._exported(version))
+        for version in exported:
+            self._recover_stranded(version, purpose=purpose, design_id=design_id,
+                                   timestamp=timestamp)
+        if not rows:
+            return
+        for version in versions:
+            if version in exported:
+                continue
+            try:
+                self._durable.retain(self._conn, version_id=version,
+                                     workspace_root=self._workspace_root,
+                                     kernel_root=self._kernel_root)
+            except (DurableAuthorityError, OSError) as exc:
+                if not self._exported(version):  # nobody exported it meanwhile either
+                    raise DurableAuthorityError(
+                        f"version {version!r} cannot be exported before an update that may "
+                        f"lower its qualification ({type(exc).__name__}); the update was "
+                        "refused and nothing was written") from exc
+        exported = tuple(versions)
+        required = tuple(RequiredOriginRow(row.table, row.intent_match()) for row in rows)
+        # The key is the exact rows' own ids, so the same operation replays its intent.
+        row_ids = sorted(
+            row.values["evidence_id" if row.table == "technical_evidence" else "smoke_receipt_id"]
+            for row in rows)
+        key = f"{purpose}-" + sha256_hex("|".join(row_ids).encode())[:40]
+        for version in exported:
+            self._durable.begin_intent(
+                version_id=version, intent_key=key, purpose=purpose, required=required)
+
+    def _recover_stranded(self, version_id: str, *, purpose: str, design_id: str,
+                          timestamp: str) -> None:
+        """Replay the exact rows of this version's pending holds that the origin lacks."""
+        view = self._durable.load(version_id, allow_pending=True)
+        for intent in view.pending_intents:
+            if intent.purpose != purpose:
+                continue
+            for required in intent.required:
+                if required.match.get("design_id") != design_id:
+                    continue
+                row = prepared_row_from_values(
+                    required.table, required.match, recorded_at_utc=timestamp)
+                if row.table == "technical_evidence":
+                    self._publication.register_prepared_technical_evidence(row)
+                else:
+                    self._publication.register_prepared_native_smoke_row(row)
+
+    def _with_durability(self, payload: dict[str, object], versions) -> dict[str, object]:
+        """Add the durable status to a smoke payload when a version is involved."""
+        if not versions:
+            return payload
+        status, code = self._retain_versions(versions)
+        payload["durable_authority"] = status
+        if code is not None:
+            payload["durable_authority_code"] = code
+        return payload
+
+    def _retain_versions(self, versions) -> tuple[str, str | None]:
+        """Retain each version's committed rows; report the least favourable outcome.
+
+        Never commits or rolls back a caller's transaction: with one open, nothing
+        uncommitted is exported and retention is deferred. Durability faults
+        (authority or OS errors) are reported, never raised, because the local
+        rows are already committed; a still-unresolved hold reports `pending`.
+        """
+        from rtb.strategy_library.authority import DurableAuthorityError
+
+        if self._conn.in_transaction:
+            if any(self._pending(version) for version in versions):
+                return "pending", DURABLE_RETENTION_DEFERRED
+            return "deferred", DURABLE_RETENTION_DEFERRED
+        failed = False
+        for version in versions:
+            try:
+                self._durable.retain(self._conn, version_id=version,
+                                     workspace_root=self._workspace_root,
+                                     kernel_root=self._kernel_root)
+            except (DurableAuthorityError, OSError):
+                failed = True
+        if any(self._pending(version) for version in versions):
+            return "pending", DURABLE_UPDATE_PENDING
+        if failed:
+            return "unavailable", DURABLE_AUTHORITY_UNAVAILABLE
+        return "retained", None
+
+    def _pending(self, version_id: str) -> bool:
+        """Whether an unresolved signed hold still blocks this version's durable reuse."""
+        from rtb.strategy_library.authority import DurableAuthorityError
+
+        try:
+            if not self._exported(version_id):
+                return False
+            return bool(self._durable.load(version_id, allow_pending=True).pending_intents)
+        except (DurableAuthorityError, OSError, StorageError):
+            return True  # unreadable state cannot be shown to be unblocked
 
     def _record_native_smoke_claim(
         self,
@@ -1055,7 +1227,7 @@ class StrategyLibraryPublicationService:
             generation_attempt_id=claim.generation_attempt_id,
         )
         document = record.to_document()
-        registered = self._publication.register_native_smoke_claim(
+        prepared = prepare_native_smoke_claim_row(
             smoke_receipt_id=_smoke_row_id("claim", document),
             run_identity=run_identity,
             design_id=record.design_id,
@@ -1071,7 +1243,24 @@ class StrategyLibraryPublicationService:
             observed_at_utc=record.observed_at_utc,
             recorded_at_utc=timestamp,
         )
-        return {
+        versions = self._subject_versions(record.design_id, record.campaign_id)
+        # A CLAIM supersedes an older reading of every version of this subject, so
+        # an EXPORTED one is held before the claim is written (T4b1b, E1-B). A
+        # failure here raises, the claim is not recorded, and the run is refused.
+        self._hold_exported(
+            versions,
+            purpose="native_smoke_claim",
+            rows=(
+                ()
+                if self._publication.get_native_smoke_receipt(
+                    prepared.values["smoke_receipt_id"]) is not None
+                else (prepared,)
+            ),
+            design_id=record.design_id,
+            timestamp=timestamp,
+        )
+        registered = self._publication.register_prepared_native_smoke_row(prepared)
+        payload = {
             "status": "recorded",
             "phase": "claimed",
             "smoke_receipt_id": registered.receipt.smoke_receipt_id,
@@ -1079,6 +1268,7 @@ class StrategyLibraryPublicationService:
             "created": registered.created,
             "observed_at_utc": registered.receipt.observed_at_utc,
         }
+        return self._with_durability(payload, versions)
 
     @staticmethod
     def library_strategy_id(design_id: str) -> str:
@@ -1380,20 +1570,36 @@ class StrategyLibraryPublicationService:
                     "authorship"
                 )
         context = provenance.evidence_context()
-        for observation in self._observations(
-            provenance=provenance,
-            semantic_observation=semantic_observation,
-            timestamp=timestamp,
-            design_id=provenance.design_id,
-            already_observed=self._recorded_check_kinds(version.version_id),
-        ):
-            self._record_observation(
+        prepared = tuple(
+            self._prepare_observation(
                 version_id=version.version_id,
                 provenance=provenance,
                 observation=observation,
                 context=context,
                 recorded_at_utc=timestamp,
             )
+            for observation in self._observations(
+                provenance=provenance,
+                semantic_observation=semantic_observation,
+                timestamp=timestamp,
+                design_id=provenance.design_id,
+                already_observed=self._recorded_check_kinds(version.version_id),
+            )
+        )
+        # A refresh re-runs static and re-derives smoke, so it can LOWER the
+        # qualification of an exported version: hold it first (T4b1b, E2-B).
+        self._hold_exported(
+            (version.version_id,),
+            purpose="publication_refresh",
+            rows=tuple(
+                row for row in prepared
+                if self._publication.get_technical_evidence(row.values["evidence_id"]) is None
+            ),
+            design_id=provenance.design_id,
+            timestamp=timestamp,
+        )
+        for row in prepared:
+            self._publication.register_prepared_technical_evidence(row)
         return PublicationResult(
             status="published",
             reason="library version already registered; this call linked to it",
@@ -2044,8 +2250,23 @@ class StrategyLibraryPublicationService:
         observation: TechnicalEvidenceObservation,
         context,
         recorded_at_utc: str,
-    ) -> str:
-        """Append one observation, downgrading a mismatched subject to `stale`.
+    ) -> None:
+        """Append one observation (see `_prepare_observation`)."""
+        self._publication.register_prepared_technical_evidence(
+            self._prepare_observation(
+                version_id=version_id, provenance=provenance, observation=observation,
+                context=context, recorded_at_utc=recorded_at_utc))
+
+    def _prepare_observation(
+        self,
+        *,
+        version_id: str,
+        provenance: NativeAuthorshipProvenance,
+        observation: TechnicalEvidenceObservation,
+        context,
+        recorded_at_utc: str,
+    ) -> PreparedLibraryRow:
+        """Prepare one observation row, downgrading a mismatched subject to `stale`.
 
         The downgrade is the whole safety of this method: a caller may hand this
         library a GENUINE pass, but only one taken against THIS chain's source
@@ -2090,6 +2311,12 @@ class StrategyLibraryPublicationService:
                     subject_mismatch=tuple(mismatches),
                     trades=detail.trades,
                 )
+        return self._prepare_observation_values(
+            version_id=version_id, provenance=provenance, observation=observation,
+            state=state, detail=detail, context=context, recorded_at_utc=recorded_at_utc)
+
+    def _prepare_observation_values(self, *, version_id, provenance, observation, state, detail,
+                                    context, recorded_at_utc):
         context_json = _canonical(context.to_document())
         detail_json = _canonical(detail.to_document())
         evidence_id = (
@@ -2109,7 +2336,7 @@ class StrategyLibraryPublicationService:
                 ).encode()
             )[:32]
         )
-        self._publication.register_technical_evidence(
+        return prepare_technical_evidence_row(
             evidence_id=evidence_id,
             version_id=version_id,
             provenance_sha256=provenance.provenance_sha256,

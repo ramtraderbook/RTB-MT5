@@ -24,6 +24,7 @@ from rtb.research_binding import binding_for_campaign
 from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.storage.strategy_library import StrategyLibraryArtifactStore
 from rtb.strategy_library import StrategyLibraryPublicationService
+from rtb.strategy_library.authority import DurableVersionAuthority
 from rtb.strategy_library.post_mint_validation import (
     PostMintValidationContext,
     PostMintValidationService,
@@ -238,11 +239,16 @@ def build_live_research_session(
     # THIS boundary rather than carried into `rtb.flow`, which owns no wall clock
     # by contract -- and closing it over here is what makes the recorded moment
     # the moment the run finished.
+    #
+    # The SAME service retains every publication and native smoke phase in the
+    # program-owned durable version authority on the same library root (T4b1b),
+    # signed through the configured evidence-authority policy (`authority=None`).
     library = StrategyLibraryPublicationService(
         conn=infrastructure.conn,
         artifacts=StrategyLibraryArtifactStore(infrastructure.library_artifact_root),
         workspace_root=infrastructure.workspace_root,
         kernel_root=infrastructure.kernel_root,
+        durable_authority=DurableVersionAuthority(infrastructure.library_artifact_root),
     )
     return LiveResearchSession(
         binding=binding,

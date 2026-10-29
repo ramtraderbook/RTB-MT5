@@ -1604,6 +1604,19 @@ class PublicationResult:
     catalogue_warning: str | None = None
     """The stable, path-free code naming WHY a catalogue index is unavailable."""
 
+    durable_authority: Literal["retained", "deferred", "unavailable", "pending"] | None = None
+    """What the program-owned durable version authority holds after this call (T4b1b).
+
+    `retained`: the committed rows are durably retained. `deferred`: an open
+    caller transaction postponed retention (nothing uncommitted is exported).
+    `unavailable`: retention failed and nothing durable was protecting an older
+    state. `pending`: a signed intent is unresolved, so durable reuse is refused
+    until the next ordinary call retains the update. OMITTED when the service has
+    no durable authority, so payloads without one are byte-identical.
+    """
+    durable_authority_code: str | None = None
+    """The stable, path-free code naming why durability is not `retained`."""
+
     @property
     def published(self) -> bool:
         """`True` when an immutable version now exists for this chain."""
@@ -1652,6 +1665,8 @@ class PublicationResult:
             evaluation_link_id=_optional_payload_text(document, "evaluation_link_id"),
             catalogue_visibility=_optional_catalogue_visibility(document),
             catalogue_warning=_optional_payload_text(document, "catalogue_warning"),
+            durable_authority=_optional_durable_status(document),
+            durable_authority_code=_optional_payload_text(document, "durable_authority_code"),
         )
 
     def to_payload(self) -> dict[str, object]:
@@ -1691,6 +1706,10 @@ class PublicationResult:
             payload["catalogue_visibility"] = self.catalogue_visibility
         if self.catalogue_warning is not None:
             payload["catalogue_warning"] = self.catalogue_warning
+        if self.durable_authority is not None:
+            payload["durable_authority"] = self.durable_authority
+        if self.durable_authority_code is not None:
+            payload["durable_authority_code"] = self.durable_authority_code
         return payload
 
 
@@ -1736,6 +1755,20 @@ def _optional_payload_text(document: Mapping[str, object], key: str) -> str | No
 
 _ORIGIN_VISIBILITIES = ("indexed", "unavailable")
 """The closed set of catalogue-visibility tokens a payload may carry."""
+
+
+_DURABLE_STATUSES = frozenset({"retained", "deferred", "unavailable", "pending"})
+
+
+def _optional_durable_status(document: Mapping[str, object]):
+    """The optional durable-authority status of a publication payload (a closed set)."""
+    value = document.get("durable_authority")
+    if value is None:
+        return None
+    if value not in _DURABLE_STATUSES:
+        raise PublicationContractError(
+            f"publication durable_authority {value!r} is not a recognized status")
+    return value
 
 
 def _optional_catalogue_visibility(

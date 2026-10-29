@@ -2594,6 +2594,284 @@ def _canonical_array_json(values: object, *, field: str) -> str:
     return json.dumps(sorted(set(items)), sort_keys=True, separators=(",", ":"))
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedLibraryRow:
+    """One validated row exactly as an ordinary writer inserts it (every column but `id`).
+
+    `table` uses the durable authority's table names (`technical_evidence`,
+    `native_smoke_receipts`) and `values` maps each column to its value, so the
+    same object can name the row in a signed durable intent before the write.
+    """
+
+    table: str
+    values: Mapping[str, Any]
+
+    def intent_match(self) -> dict[str, Any]:
+        """The row's identity for a durable intent: every column but `recorded_at_utc`."""
+        return {key: value for key, value in self.values.items() if key != "recorded_at_utc"}
+
+
+def prepare_technical_evidence_row(
+    *,
+    evidence_id: str,
+    version_id: str,
+    provenance_sha256: str,
+    check_kind: str,
+    state: str,
+    subject_source_sha256: str | None,
+    subject_ex5_sha256: str | None,
+    design_id: str,
+    campaign_id: str,
+    candidate_id: str,
+    context: Mapping[str, Any],
+    detail: Mapping[str, Any],
+    observed_at_utc: str,
+    recorded_at_utc: str,
+) -> PreparedLibraryRow:
+    """Validate one technical evidence row and derive every column except `id`.
+
+    Pure: no connection. `register_technical_evidence()` inserts exactly this
+    row, so a durable intent can name the row before it is written (T4b1b).
+    """
+    evidence_key = _require_identifier(evidence_id, field="evidence_id")
+    version_key = _require_identifier(version_id, field="version_id")
+    provenance = _require_sha256(provenance_sha256, field="provenance_sha256")
+    if check_kind not in LIBRARY_CHECK_KINDS:
+        raise StrategyLibraryContractError(
+            f"check_kind {check_kind!r} is not one of {', '.join(LIBRARY_CHECK_KINDS)}"
+        )
+    if state not in LIBRARY_CHECK_STATES:
+        raise StrategyLibraryContractError(
+            f"state {state!r} is not one of {', '.join(LIBRARY_CHECK_STATES)}"
+        )
+    subject_source = (
+        None
+        if subject_source_sha256 is None
+        else _require_sha256(subject_source_sha256, field="subject_source_sha256")
+    )
+    subject_ex5 = (
+        None
+        if subject_ex5_sha256 is None
+        else _require_sha256(subject_ex5_sha256, field="subject_ex5_sha256")
+    )
+    if state not in ("missing", "unavailable") and (
+        subject_source is None or subject_ex5 is None
+    ):
+        raise StrategyLibraryContractError(
+            f"a {state!r} {check_kind!r} observation must name the source and binary it "
+            "was observed against; only 'missing'/'unavailable' may omit them"
+        )
+    design_key = _require_identifier(design_id, field="design_id")
+    campaign_key = _require_identifier(campaign_id, field="campaign_id")
+    candidate_key = _require_identifier(candidate_id, field="candidate_id")
+    context_json = canonical_object_json(context, field="context")
+    detail_json = canonical_object_json(detail, field="detail")
+    observed = _require_timestamp_utc(observed_at_utc, field="observed_at_utc")
+    recorded = _require_timestamp_utc(recorded_at_utc, field="recorded_at_utc")
+    context_sha256 = sha256_hex(context_json.encode())
+    detail_sha256 = sha256_hex(detail_json.encode())
+    return PreparedLibraryRow(
+        table="technical_evidence",
+        values={
+            "evidence_id": evidence_key, "version_id": version_key,
+            "provenance_sha256": provenance, "check_kind": check_kind, "state": state,
+            "subject_source_sha256": subject_source, "subject_ex5_sha256": subject_ex5,
+            "design_id": design_key, "campaign_id": campaign_key,
+            "candidate_id": candidate_key, "context_json": context_json,
+            "context_sha256": context_sha256, "detail_json": detail_json,
+            "detail_sha256": detail_sha256, "observed_at_utc": observed,
+            "recorded_at_utc": recorded,
+        },
+    )
+
+
+def _prepared_native_smoke_row(
+    *,
+    smoke_receipt_id: str,
+    run_identity: str,
+    phase: str,
+    design_id: str,
+    campaign_row_id: int,
+    campaign_id: str,
+    strategy_id: str,
+    generation_attempt_id: str | None,
+    subject_source_sha256: str,
+    subject_ex5_sha256: str,
+    receipt_source_sha256: str,
+    receipt_ex5_sha256: str,
+    passed: bool | None,
+    trades: int | None,
+    document_json: str,
+    parsed_document: Mapping[str, Any],
+    observed_at_utc: str,
+    recorded_at_utc: str,
+) -> PreparedLibraryRow:
+    """Validate one smoke row of either phase and derive every column except `id`."""
+    receipt_key = _require_identifier(smoke_receipt_id, field="smoke_receipt_id")
+    run_key = _require_identifier(run_identity, field="run_identity")
+    if phase not in ("claimed", "observed"):
+        raise StrategyLibraryContractError(f"unknown smoke phase {phase!r}")
+    design_key = _require_identifier(design_id, field="design_id")
+    if type(campaign_row_id) is not int or campaign_row_id <= 0:
+        raise StrategyLibraryContractError(
+            "campaign_row_id must be a positive integer row id"
+        )
+    campaign_key = _require_identifier(campaign_id, field="campaign_id")
+    strategy_key = _require_identifier(strategy_id, field="strategy_id")
+    if generation_attempt_id is None:
+        attempt_key: str | None = None
+    else:
+        attempt_key = _require_identifier(
+            generation_attempt_id, field="generation_attempt_id"
+        )
+    subject_source = _require_sha256(
+        subject_source_sha256, field="subject_source_sha256"
+    )
+    subject_ex5 = _require_sha256(subject_ex5_sha256, field="subject_ex5_sha256")
+    receipt_source = _require_sha256(
+        receipt_source_sha256, field="receipt_source_sha256"
+    )
+    receipt_ex5 = _require_sha256(receipt_ex5_sha256, field="receipt_ex5_sha256")
+    observed = _require_timestamp_utc(observed_at_utc, field="observed_at_utc")
+    recorded = _require_timestamp_utc(recorded_at_utc, field="recorded_at_utc")
+    if parsed_document.get("observed_at_utc") != observed:
+        raise StrategyLibraryContractError(
+            "the smoke row document and its observed_at_utc argument must state the "
+            "same timestamp; a row that contradicts itself could never be replayed "
+            "faithfully"
+        )
+    if parsed_document.get("run_identity") != run_key:
+        raise StrategyLibraryContractError(
+            "the smoke row document and its run_identity argument must state the same "
+            "run; a row whose identity disagreed with its own document could never be "
+            "paired with the other phase of that run"
+        )
+    return PreparedLibraryRow(
+        table="native_smoke_receipts",
+        values={
+            "smoke_receipt_id": receipt_key, "run_identity": run_key, "phase": phase,
+            "design_id": design_key, "campaign_row_id": campaign_row_id,
+            "campaign_id": campaign_key, "strategy_id": strategy_key,
+            "generation_attempt_id": attempt_key, "subject_source_sha256": subject_source,
+            "subject_ex5_sha256": subject_ex5, "receipt_source_sha256": receipt_source,
+            "receipt_ex5_sha256": receipt_ex5, "passed": passed, "trades": trades,
+            "receipt_json": document_json,
+            "receipt_sha256": sha256_hex(document_json.encode()),
+            "observed_at_utc": observed, "recorded_at_utc": recorded,
+        },
+    )
+
+
+def prepare_native_smoke_claim_row(
+    *,
+    smoke_receipt_id: str,
+    run_identity: str,
+    design_id: str,
+    campaign_row_id: int,
+    campaign_id: str,
+    strategy_id: str,
+    generation_attempt_id: str | None,
+    subject_source_sha256: str,
+    subject_ex5_sha256: str,
+    receipt_source_sha256: str,
+    receipt_ex5_sha256: str,
+    claim: Mapping[str, Any],
+    observed_at_utc: str,
+    recorded_at_utc: str,
+) -> PreparedLibraryRow:
+    """The exact pre-run CLAIM row `register_native_smoke_claim()` inserts (T4b1b)."""
+    document_json, parsed = _smoke_document_json(claim, phase="claimed")
+    return _prepared_native_smoke_row(
+        smoke_receipt_id=smoke_receipt_id, run_identity=run_identity, phase="claimed",
+        design_id=design_id, campaign_row_id=campaign_row_id, campaign_id=campaign_id,
+        strategy_id=strategy_id, generation_attempt_id=generation_attempt_id,
+        subject_source_sha256=subject_source_sha256, subject_ex5_sha256=subject_ex5_sha256,
+        receipt_source_sha256=receipt_source_sha256, receipt_ex5_sha256=receipt_ex5_sha256,
+        passed=None, trades=None, document_json=document_json, parsed_document=parsed,
+        observed_at_utc=observed_at_utc, recorded_at_utc=recorded_at_utc,
+    )
+
+
+def prepared_row_from_values(
+    table: str, values: Mapping[str, Any], *, recorded_at_utc: str
+) -> PreparedLibraryRow:
+    """Rebuild a prepared row from its recorded columns, refusing any disagreement.
+
+    The recovery path (T4b1b) replays a row a signed durable intent named. The
+    row is re-derived through the SAME preparation, so a recorded column that
+    the preparation would not reproduce is refused rather than written.
+    `recorded_at_utc` is when the replay records it (not part of row identity).
+    """
+    if not isinstance(values, Mapping):
+        raise StrategyLibraryContractError("recorded row values must be a mapping")
+    try:
+        if table == "technical_evidence":
+            prepared = prepare_technical_evidence_row(
+                evidence_id=values["evidence_id"], version_id=values["version_id"],
+                provenance_sha256=values["provenance_sha256"],
+                check_kind=values["check_kind"], state=values["state"],
+                subject_source_sha256=values["subject_source_sha256"],
+                subject_ex5_sha256=values["subject_ex5_sha256"],
+                design_id=values["design_id"], campaign_id=values["campaign_id"],
+                candidate_id=values["candidate_id"],
+                context=json.loads(values["context_json"]),
+                detail=json.loads(values["detail_json"]),
+                observed_at_utc=values["observed_at_utc"], recorded_at_utc=recorded_at_utc,
+            )
+        elif table == "native_smoke_receipts" and values.get("phase") == "claimed":
+            prepared = prepare_native_smoke_claim_row(
+                smoke_receipt_id=values["smoke_receipt_id"],
+                run_identity=values["run_identity"], design_id=values["design_id"],
+                campaign_row_id=values["campaign_row_id"], campaign_id=values["campaign_id"],
+                strategy_id=values["strategy_id"],
+                generation_attempt_id=values["generation_attempt_id"],
+                subject_source_sha256=values["subject_source_sha256"],
+                subject_ex5_sha256=values["subject_ex5_sha256"],
+                receipt_source_sha256=values["receipt_source_sha256"],
+                receipt_ex5_sha256=values["receipt_ex5_sha256"],
+                claim=json.loads(values["receipt_json"]),
+                observed_at_utc=values["observed_at_utc"], recorded_at_utc=recorded_at_utc,
+            )
+        else:
+            raise StrategyLibraryContractError(
+                f"recorded rows of {table!r} cannot be replayed by this codebase")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StrategyLibraryContractError(f"recorded {table} row is incomplete: {exc}") from exc
+    recorded = {key: value for key, value in prepared.values.items() if key != "recorded_at_utc"}
+    if recorded != {key: value for key, value in values.items() if key != "recorded_at_utc"}:
+        raise StrategyLibraryContractError(
+            f"recorded {table} row does not reproduce through its own preparation")
+    return prepared
+
+
+def _smoke_document_json(
+    document: Mapping[str, Any], *, phase: str
+) -> tuple[str, dict[str, Any]]:
+    """Canonicalize one phase's document, refusing a phase it contradicts.
+
+    The verdict is the whole difference between the two phases, so it is
+    checked here as well as in the schema: an observation that states no
+    result, or a claim that states one, is refused by name rather than by a
+    raw CHECK violation.
+    """
+    if phase not in ("claimed", "observed"):
+        raise StrategyLibraryContractError(f"unknown smoke phase {phase!r}")
+    field = "claim" if phase == "claimed" else "receipt"
+    document_json = canonical_object_json(document, field=field)
+    parsed = json.loads(document_json)
+    if phase == "claimed":
+        if "passed" in parsed or "trades" in parsed:
+            raise StrategyLibraryContractError(
+                "a smoke claim must not state a verdict or a trade count; the run had "
+                "not observed anything yet when the claim was written"
+            )
+    elif "passed" not in parsed or "trades" not in parsed:
+        raise StrategyLibraryContractError(
+            "a smoke observation must state its verdict and trade count"
+        )
+    return document_json, parsed
+
+
 def newest_technical_evidence(
     records: Iterable[LibraryTechnicalEvidenceRecord],
 ) -> tuple[LibraryTechnicalEvidenceRecord | None, ...]:
@@ -3062,43 +3340,45 @@ class StrategyLibraryPublicationRepository:
         describes a run that HAD one, and a run whose subject is unknown could
         not be matched against anything.
         """
-        evidence_key = _require_identifier(evidence_id, field="evidence_id")
-        version_key = _require_identifier(version_id, field="version_id")
-        provenance = _require_sha256(provenance_sha256, field="provenance_sha256")
-        if check_kind not in LIBRARY_CHECK_KINDS:
-            raise StrategyLibraryContractError(
-                f"check_kind {check_kind!r} is not one of {', '.join(LIBRARY_CHECK_KINDS)}"
+        return self.register_prepared_technical_evidence(
+            prepare_technical_evidence_row(
+                evidence_id=evidence_id, version_id=version_id,
+                provenance_sha256=provenance_sha256, check_kind=check_kind, state=state,
+                subject_source_sha256=subject_source_sha256,
+                subject_ex5_sha256=subject_ex5_sha256, design_id=design_id,
+                campaign_id=campaign_id, candidate_id=candidate_id, context=context,
+                detail=detail, observed_at_utc=observed_at_utc,
+                recorded_at_utc=recorded_at_utc,
             )
-        if state not in LIBRARY_CHECK_STATES:
-            raise StrategyLibraryContractError(
-                f"state {state!r} is not one of {', '.join(LIBRARY_CHECK_STATES)}"
-            )
-        subject_source = (
-            None
-            if subject_source_sha256 is None
-            else _require_sha256(subject_source_sha256, field="subject_source_sha256")
         )
-        subject_ex5 = (
-            None
-            if subject_ex5_sha256 is None
-            else _require_sha256(subject_ex5_sha256, field="subject_ex5_sha256")
-        )
-        if state not in ("missing", "unavailable") and (
-            subject_source is None or subject_ex5 is None
-        ):
-            raise StrategyLibraryContractError(
-                f"a {state!r} {check_kind!r} observation must name the source and binary it "
-                "was observed against; only 'missing'/'unavailable' may omit them"
-            )
-        design_key = _require_identifier(design_id, field="design_id")
-        campaign_key = _require_identifier(campaign_id, field="campaign_id")
-        candidate_key = _require_identifier(candidate_id, field="candidate_id")
-        context_json = canonical_object_json(context, field="context")
-        detail_json = canonical_object_json(detail, field="detail")
-        observed = _require_timestamp_utc(observed_at_utc, field="observed_at_utc")
-        recorded = _require_timestamp_utc(recorded_at_utc, field="recorded_at_utc")
-        context_sha256 = sha256_hex(context_json.encode())
-        detail_sha256 = sha256_hex(detail_json.encode())
+
+    def register_prepared_technical_evidence(
+        self, row: PreparedLibraryRow
+    ) -> RegisteredTechnicalEvidence:
+        """`register_technical_evidence()` for a row `prepare_technical_evidence_row()` built.
+
+        The SAME prepared row a caller may name in a durable intent is the row
+        inserted here, so the hold and the write cannot describe two rows.
+        """
+        if not isinstance(row, PreparedLibraryRow) or row.table != "technical_evidence":
+            raise StrategyLibraryContractError("a prepared technical evidence row is required")
+        values = row.values
+        evidence_key = values["evidence_id"]
+        version_key = values["version_id"]
+        provenance = values["provenance_sha256"]
+        check_kind = values["check_kind"]
+        state = values["state"]
+        subject_source = values["subject_source_sha256"]
+        subject_ex5 = values["subject_ex5_sha256"]
+        design_key = values["design_id"]
+        campaign_key = values["campaign_id"]
+        candidate_key = values["candidate_id"]
+        context_json = values["context_json"]
+        context_sha256 = values["context_sha256"]
+        detail_json = values["detail_json"]
+        detail_sha256 = values["detail_sha256"]
+        observed = values["observed_at_utc"]
+        recorded = values["recorded_at_utc"]
         identity = (
             version_key,
             provenance,
@@ -3199,6 +3479,18 @@ class StrategyLibraryPublicationRepository:
             (version_key,),
         ).fetchall()
         return tuple(_evidence_record(row) for row in rows)
+
+    def versions_bound_to_subject(self, *, design_id: str, campaign_id: str) -> tuple[str, ...]:
+        """Every version whose technical evidence names this design and campaign.
+
+        In native order: by each version's first evidence row id, never by name.
+        """
+        rows = self._conn.execute(
+            "SELECT version_id, MIN(id) AS first_id FROM strategy_library_technical_evidence "
+            "WHERE design_id = ? AND campaign_id = ? GROUP BY version_id ORDER BY first_id ASC",
+            (design_id, campaign_id),
+        ).fetchall()
+        return tuple(row[0] for row in rows)
 
     def current_technical_evidence(
         self, version_id: str
@@ -3455,29 +3747,8 @@ class StrategyLibraryPublicationRepository:
     def _smoke_document(
         self, document: Mapping[str, Any], *, phase: str
     ) -> tuple[str, dict[str, Any]]:
-        """Canonicalize one phase's document, refusing a phase it contradicts.
-
-        The verdict is the whole difference between the two phases, so it is
-        checked here as well as in the schema: an observation that states no
-        result, or a claim that states one, is refused by name rather than by a
-        raw CHECK violation.
-        """
-        if phase not in ("claimed", "observed"):
-            raise StrategyLibraryContractError(f"unknown smoke phase {phase!r}")
-        field = "claim" if phase == "claimed" else "receipt"
-        document_json = canonical_object_json(document, field=field)
-        parsed = json.loads(document_json)
-        if phase == "claimed":
-            if "passed" in parsed or "trades" in parsed:
-                raise StrategyLibraryContractError(
-                    "a smoke claim must not state a verdict or a trade count; the run had "
-                    "not observed anything yet when the claim was written"
-                )
-        elif "passed" not in parsed or "trades" not in parsed:
-            raise StrategyLibraryContractError(
-                "a smoke observation must state its verdict and trade count"
-            )
-        return document_json, parsed
+        """Canonicalize one phase's document (see `_smoke_document_json`)."""
+        return _smoke_document_json(document, phase=phase)
 
     def _register_native_smoke_row(
         self,
@@ -3519,45 +3790,49 @@ class StrategyLibraryPublicationRepository:
         check and the write, and it cannot be rolled back out from under the
         observation either.
         """
-        receipt_key = _require_identifier(smoke_receipt_id, field="smoke_receipt_id")
-        run_key = _require_identifier(run_identity, field="run_identity")
-        if phase not in ("claimed", "observed"):
-            raise StrategyLibraryContractError(f"unknown smoke phase {phase!r}")
-        design_key = _require_identifier(design_id, field="design_id")
-        if type(campaign_row_id) is not int or campaign_row_id <= 0:
-            raise StrategyLibraryContractError(
-                "campaign_row_id must be a positive integer row id"
+        return self.register_prepared_native_smoke_row(
+            _prepared_native_smoke_row(
+                smoke_receipt_id=smoke_receipt_id, run_identity=run_identity, phase=phase,
+                design_id=design_id, campaign_row_id=campaign_row_id,
+                campaign_id=campaign_id, strategy_id=strategy_id,
+                generation_attempt_id=generation_attempt_id,
+                subject_source_sha256=subject_source_sha256,
+                subject_ex5_sha256=subject_ex5_sha256,
+                receipt_source_sha256=receipt_source_sha256,
+                receipt_ex5_sha256=receipt_ex5_sha256, passed=passed, trades=trades,
+                document_json=document_json, parsed_document=parsed_document,
+                observed_at_utc=observed_at_utc, recorded_at_utc=recorded_at_utc,
             )
-        campaign_key = _require_identifier(campaign_id, field="campaign_id")
-        strategy_key = _require_identifier(strategy_id, field="strategy_id")
-        if generation_attempt_id is None:
-            attempt_key: str | None = None
-        else:
-            attempt_key = _require_identifier(
-                generation_attempt_id, field="generation_attempt_id"
-            )
-        subject_source = _require_sha256(
-            subject_source_sha256, field="subject_source_sha256"
         )
-        subject_ex5 = _require_sha256(subject_ex5_sha256, field="subject_ex5_sha256")
-        receipt_source = _require_sha256(
-            receipt_source_sha256, field="receipt_source_sha256"
-        )
-        receipt_ex5 = _require_sha256(receipt_ex5_sha256, field="receipt_ex5_sha256")
-        observed = _require_timestamp_utc(observed_at_utc, field="observed_at_utc")
-        recorded = _require_timestamp_utc(recorded_at_utc, field="recorded_at_utc")
-        if parsed_document.get("observed_at_utc") != observed:
-            raise StrategyLibraryContractError(
-                "the smoke row document and its observed_at_utc argument must state the "
-                "same timestamp; a row that contradicts itself could never be replayed "
-                "faithfully"
-            )
-        if parsed_document.get("run_identity") != run_key:
-            raise StrategyLibraryContractError(
-                "the smoke row document and its run_identity argument must state the same "
-                "run; a row whose identity disagreed with its own document could never be "
-                "paired with the other phase of that run"
-            )
+
+    def register_prepared_native_smoke_row(
+        self, row: PreparedLibraryRow
+    ) -> RegisteredNativeSmokeReceipt:
+        """Insert a smoke row `prepare_native_smoke_row()` built, under the usual rules.
+
+        The SAME prepared row a caller may name in a durable intent is the row
+        inserted here, so the hold and the write cannot describe two rows.
+        """
+        if not isinstance(row, PreparedLibraryRow) or row.table != "native_smoke_receipts":
+            raise StrategyLibraryContractError("a prepared native smoke row is required")
+        values = row.values
+        receipt_key = values["smoke_receipt_id"]
+        run_key = values["run_identity"]
+        phase = values["phase"]
+        design_key = values["design_id"]
+        campaign_row_id = values["campaign_row_id"]
+        campaign_key = values["campaign_id"]
+        strategy_key = values["strategy_id"]
+        attempt_key = values["generation_attempt_id"]
+        subject_source = values["subject_source_sha256"]
+        subject_ex5 = values["subject_ex5_sha256"]
+        receipt_source = values["receipt_source_sha256"]
+        receipt_ex5 = values["receipt_ex5_sha256"]
+        passed = values["passed"]
+        trades = values["trades"]
+        document_json = values["receipt_json"]
+        observed = values["observed_at_utc"]
+        recorded = values["recorded_at_utc"]
         document_sha256 = sha256_hex(document_json.encode())
         identity = (
             run_key,
