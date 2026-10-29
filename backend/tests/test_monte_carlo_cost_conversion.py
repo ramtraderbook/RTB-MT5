@@ -15,6 +15,7 @@ import dataclasses
 import json
 import math
 import re
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -23,6 +24,7 @@ from rtb.robustness.conversion import (
     MAX_QUOTE_AGE_SECONDS,
     ConversionEvidence,
     ConversionEvidenceError,
+    FxQuote,
     conversion_evidence_sha256,
     parse_conversion_evidence,
     resolve_conversion_route,
@@ -233,6 +235,32 @@ def _usdjpy(quotes):
 
 
 class TestQuoteAtClose:
+    def test_repeated_lookups_read_only_logarithmically_many_quote_times(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Count timestamp reads rather than elapsed time: wall-clock limits are flaky.
+        times = [datetime(2020, 3, 2, 10, tzinfo=UTC) + timedelta(seconds=i)
+                 for i in range(4096)]
+        _, evidence = _usdjpy([
+            _quote(instant.isoformat().replace("+00:00", "Z"), 125.0, 125.1)
+            for instant in times
+        ])
+        reads = 0
+        original_getattribute = FxQuote.__getattribute__
+
+        def count_timestamp_reads(quote: FxQuote, name: str):
+            nonlocal reads
+            if name == "time":
+                reads += 1
+            return original_getattribute(quote, name)
+
+        monkeypatch.setattr(FxQuote, "__getattribute__", count_timestamp_reads)
+        for index in (0, len(times) // 2, len(times) - 1):
+            reads = 0
+            selected = evidence.quote_at_or_before("USDJPY", times[index])
+            assert selected is evidence.quotes["USDJPY"][index]
+            assert reads <= len(times).bit_length() + 2
+
     def test_the_latest_quote_at_or_before_the_close_is_used_never_a_later_one(self) -> None:
         profile, evidence = _usdjpy([_quote("2020-03-02T10:59:40Z", 125.0, 125.1),
                                      _quote("2020-03-02T11:00:01Z", 100.0, 100.1)])

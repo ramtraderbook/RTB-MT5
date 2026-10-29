@@ -195,14 +195,18 @@ class ConversionEvidence:
     quotes: Mapping[str, tuple[FxQuote, ...]]
 
     def quote_at_or_before(self, symbol: str, close: datetime) -> FxQuote:
-        """The quote in effect at `close`: latest at or before it, fresh, in window."""
+        """The quote in effect at `close`, using logarithmic timestamp lookups.
+
+        Select latest at or before it, fresh and in window, without rebuilding
+        a timestamp list for each close.
+        """
         if not self.window_from <= close <= self.window_to:
             raise ConversionEvidenceError(
                 f"close {utc_text(close)} lies outside the conversion evidence window "
                 f"{utc_text(self.window_from)} .. {utc_text(self.window_to)}"
             )
         series = self.quotes.get(symbol, ())
-        index = bisect.bisect_right([quote.time for quote in series], close) - 1
+        index = bisect.bisect_right(series, close, key=lambda quote: quote.time) - 1
         if index < 0:
             raise ConversionEvidenceError(
                 f"no {symbol} quote at or before close {utc_text(close)}; a later quote is "
