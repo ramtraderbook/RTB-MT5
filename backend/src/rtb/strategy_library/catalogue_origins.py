@@ -25,6 +25,7 @@ from pathlib import Path
 
 from rtb.strategy_library.origins import (
     ORIGINS_DIRECTORY,
+    WORKSPACE_ORIGINS_DIRECTORY,
     OriginRegistration,
     OriginRegistrationError,
     _canonical_database_path,
@@ -33,6 +34,9 @@ from rtb.strategy_library.origins import (
     _main_database_file,
     _origin_key,
     _read_existing,
+    _reject_alias_components,
+    _strict_workspace,
+    _workspace_identity,
 )
 
 MAX_ORIGIN_REFERENCES = 256
@@ -181,6 +185,35 @@ def resolve_origin(*, artifact_root: str | Path, origin_key: str) -> OriginRegis
         file_index=file_index,
         descriptor_path=descriptor,
     )
+
+
+def resolve_origin_workspace(*, artifact_root: str | Path, origin_key: str) -> Path | None:
+    """Resolve a registered workspace without creating or repairing any state."""
+    registration = resolve_origin(artifact_root=artifact_root, origin_key=origin_key)
+    directory = Path(os.path.abspath(str(artifact_root))) / WORKSPACE_ORIGINS_DIRECTORY
+    try:
+        _reject_alias_components(directory)
+        document = _read_existing(directory / f"{origin_key}.json", validator=_strict_workspace)
+        if document is None:
+            return None
+        if document["origin_key"] != origin_key:
+            raise OriginRegistrationError("workspace binding names a different origin")
+        identity = document["workspace_identity"]
+        expected = (document["workspace_path"], identity["device"], identity["file_index"])
+        if _workspace_identity(Path(document["workspace_path"])) != expected:
+            raise OriginRegistrationError(
+                "the workspace binding no longer identifies its directory"
+            )
+        _require_identity(
+            registration.database_path, (registration.device, registration.file_index)
+        )
+        if _workspace_identity(Path(document["workspace_path"])) != expected:
+            raise OriginRegistrationError("the workspace changed while its binding was read")
+        return Path(document["workspace_path"])
+    except OriginRegistrationError as exc:
+        raise CatalogueOriginError(
+            _REFERENCE_UNUSABLE, "the workspace binding is unusable"
+        ) from exc
 
 
 @contextlib.contextmanager
