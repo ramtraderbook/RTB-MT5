@@ -12,10 +12,10 @@ Derived checks for S1-S3: public preview on isolated fixtures must accept a usab
 
 ## Tasks
 
-- T1 [S1,S3] inline, done; public-preview regression RED observed: exit1, unknown != compatible, one failed test before production edit; commit pending.
-- T2 [S1-S3] inline, done; minimal cash-risk branch/module docs implemented, focused GREEN13passed plus ruff/diff--check passed; shared regression is T3 verification; commit pending.
-- T3 [S1-S3] inline + independent gentle-ai-verify (Risk item3), done; shared regression1059passed(job-8exit0), independent15passed/no severe findings, differential checked, ruff/diff--check passed; RDD off/unmanaged; commit pending.
-- T4 [S2] inline controlled activation, in_progress; commit verified work unit, apply only source/test diff to primary unchanged surfaces without merge/reset or staging unrelated work, native preview spot-check then resume H4 tracker; commit pending.
+- T1 [S1,S3] inline, done; public-preview regression RED observed: exit1, unknown != compatible, one failed test before production edit; commit19be7f07.
+- T2 [S1-S3] inline, done; minimal cash-risk branch/module docs implemented, focused GREEN13passed plus ruff/diff--check passed; shared regression is T3 verification; commit19be7f07.
+- T3 [S1-S3] inline + independent gentle-ai-verify (Risk item3), done; shared regression1059passed(job-8exit0), independent15passed/no severe findings, differential checked, ruff/diff--check passed; RDD off/unmanaged; commit19be7f07.
+- T4 [S2] inline controlled activation, done; active source/test bytes equal verified worktree, unrelated frontend hashes preserved, active13tests pass and native LONG/SHORT previews qualified/executable; commit19be7f07.
 
 Risk: item 3 — shared compatibility criterion is consumed by preview/materialization and fixed-lot clients; preserve their unrequested behavior. RDD off, no native review started.
 
@@ -56,3 +56,9 @@ gentle-ai-verify task mvvevu0w-5-8c3v returned no severe findings. Verdicts: S1 
 ### L7 — Shared regression complete
 
 Job-8 exited0:1059passed,1existing Starlette/httpx deprecation warning,792.59s. All18strategy-library test modules and permissions checks ran under default nonlive selection; no native execution/full-project-suite claim. Source/test stayed frozen during this suite and independent verification. T3 complete; conventional feature-branch work-unit commit and controlled source/test activation now proceeding, unrelated primary files excluded.
+
+### L8 — Controlled activation and closure
+
+Verified behavior/tests/docs committed as19be7f07 (226insertions/1deletion, no attribution). Applied only preview.py and new test file to primary after checking old target matches the base; exact new bytes equal verified worktree. No branch merge/reset/push/API restart. Four unrelated frontend fileSHA hashes are unchanged (primary .rtb-maintenance/cash-risk-application.json). Primary source/test edits remain local and uncommitted there; feature-branch commit is the source unit.
+Fresh native read-only H4 previews for both LONG and SHORT now return compatible/qualifiedtrue/executabletrue/no blockers for the same exact version/manifest. Selected profile1 SHA07393eee24f2bded0e0e66487c85736f775a4b1d8f1b9eb6d8650e1c38c92d76 accepted all declared H4windows; campaigncount0 and connectionchanges0. Preview proof and selected-profile.json saved in H4 evidence. An initial evidence-export command exited1 after both successful previews because ExecutionProfileRecord has no period attribute; corrected only the export to name the validated requested period. No native gate failed and no campaign was written. Active new regression file then passed13tests once, same existingwarning.
+Maintenance tasks complete; operational H4 preparation resumes under its own tracker. Risk:item3(shared preview/materialization contract); self-tests,differential,independent verifier completed. RDDoff/unmanaged; no native-review approval claimed. Native RUN/full-project-suite/live acceptance are not claimed by this maintenance proof.
