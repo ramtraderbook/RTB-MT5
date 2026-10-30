@@ -2388,7 +2388,13 @@ technical qualification or demo approval; no source means no generated draft.
 `workspace_directory` is an optional validated original directory, never inferred
 from a database path. Legacy or unusable authority leaves it unknown. A persisted
 library-reuse reservation suppresses a new authored draft even before mint.
-This read-side slice alone does not index new native writes; that hook is pending.
+The native research MCP session indexes its explicitly configured origin/workspace
+only after a successful source write. It accepts the native safe bare MQ5 filename,
+not only the typed strategy's preferred filename. An indexing fault reports
+`source_written=true` and `catalogue_visibility=unavailable`: the source was not
+rolled back. Inspect the catalogue authority; do not repeat native evaluation to
+repair metadata. Standalone contexts without that composition hook retain their
+legacy behavior and must not claim automatic catalogue indexing.
 
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:

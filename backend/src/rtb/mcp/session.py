@@ -25,6 +25,7 @@ from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.storage.strategy_library import StrategyLibraryArtifactStore
 from rtb.strategy_library import StrategyLibraryPublicationService
 from rtb.strategy_library.authority import DurableVersionAuthority
+from rtb.strategy_library.origins import register_origin_workspace
 from rtb.strategy_library.post_mint_validation import (
     PostMintValidationContext,
     PostMintValidationService,
@@ -261,6 +262,11 @@ def build_live_research_session(
             ),
             now_fn=infrastructure.now_fn,
             campaign=binding,
+            after_source_write=lambda: register_origin_workspace(
+                conn=infrastructure.conn,
+                artifact_root=infrastructure.library_artifact_root,
+                workspace_root=infrastructure.workspace_root,
+            ),
         ),
         request_context=ResearchRequestContext(
             conn=infrastructure.conn, now_fn=infrastructure.now_fn, campaign=binding

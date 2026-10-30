@@ -74,9 +74,12 @@ def test_version_dossier_uses_its_bound_source_directory(authored):
 
 
 @pytest.mark.parametrize("kind", ("absent", "symlink", "hardlink"))
-def test_missing_or_aliased_source_does_not_grant_a_folder_reference(authored, kind):
+@pytest.mark.parametrize("alternate", (False, True))
+def test_missing_or_aliased_source_does_not_grant_a_folder_reference(authored, kind, alternate):
     env, client, _directory, source = authored
     source.unlink()
+    if alternate:
+        source = source.with_name("alternate.mq5")
     if kind != "absent":
         target = env.tmp_path / "unrelated.mq5"
         target.write_text("// FOREIGN_SOURCE", encoding="utf-8")
@@ -96,6 +99,24 @@ def test_missing_or_aliased_source_does_not_grant_a_folder_reference(authored, k
     assert len(group["versions"]) == 1
     assert "FOREIGN_SOURCE" not in response.text
     assert _files(env.tmp_path) == before
+
+
+def test_alternate_source_name_keeps_the_same_entry_and_qualification(authored):
+    env, client, directory, source = authored
+    source.rename(source.with_name("alternate.mq5"))
+    before = _files(env.tmp_path)
+    changes = env.conn.total_changes
+    response = client.get("/strategy-library")
+    assert response.status_code == 200, response.text
+    (group,) = response.json()
+    assert group["workspace_directory"] == str(directory.resolve())
+    assert group["library_strategy_id"] == f"strategy-{_DESIGN_ID}"
+    assert len(group["versions"]) == 1
+    assert group["versions"][0]["version_id"] == env.version_id
+    assert group["versions"][0]["qualified"] is False
+    assert "DO_NOT_EXPOSE_SOURCE" not in response.text
+    assert _files(env.tmp_path) == before
+    assert env.conn.total_changes == changes
 
 
 def test_pending_publication_merges_into_one_source_entry(authored):

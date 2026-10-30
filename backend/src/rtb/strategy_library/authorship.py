@@ -99,11 +99,36 @@ def overlay_authored_sources(
 
 def _source_directory(root: Path, design_id: str, strategy_id: str) -> str | None:
     directory = root / design_id
-    source = directory / "Experts" / f"{strategy_id}.mq5"
-    _reject_alias_components(source)
-    if not source.exists():
-        return None
+    experts = directory / "Experts"
+    _reject_alias_components(experts)
     directory_identity = _workspace_identity(directory)
+    preferred = experts / f"{strategy_id}.mq5"
+    _reject_alias_components(preferred)
+    if preferred.exists():
+        reference = _observed_source(directory, preferred, directory_identity)
+        if reference is not None:
+            return reference
+    # Native writes accept any safe bare MQ5 filename. Empty files do not
+    # establish source presence, but must not hide another actual source.
+    with os.scandir(experts) as entries:
+        for ordinal, entry in enumerate(entries):
+            if ordinal >= 1024:
+                raise CatalogueOriginError(
+                    "origin_entry_limit_exceeded", "the source directory exceeds its limit"
+                )
+            if Path(entry.name).suffix != ".mq5" or entry.name == preferred.name:
+                continue
+            try:
+                reference = _observed_source(directory, experts / entry.name, directory_identity)
+            except (OSError, OriginRegistrationError):
+                continue
+            if reference is not None:
+                return reference
+    return None
+
+
+def _observed_source(directory: Path, source: Path, directory_identity) -> str | None:
+    _reject_alias_components(source)
     info = os.lstat(source)
     if (_is_link_like(info) or not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1 or info.st_size <= 0):
