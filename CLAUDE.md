@@ -2395,6 +2395,12 @@ not only the typed strategy's preferred filename. An indexing fault reports
 rolled back. Inspect the catalogue authority; do not repeat native evaluation to
 repair metadata. Standalone contexts without that composition hook retain their
 legacy behavior and must not claim automatic catalogue indexing.
+The existing strategy list and version dossier show the validated original folder
+as text, distinguish an authored draft from a published version, and refetch on
+manual refresh or window focus. Do not restart the API for each new entry; an
+already-running API may need a separately authorized restart to load code changes.
+A refresh invalidates an old compatibility preview rather than preserving stale
+qualification authority. No folder-opening or source-download action is added.
 
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:

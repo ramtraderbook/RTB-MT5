@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useStrategyCatalogue } from "../api/hooks";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -10,10 +11,13 @@ const EMPTY_PARTIAL_COPY = "No catalogue entries were returned.";
 const EMPTY_COMPLETE_COPY = "No strategies or pending registrations are recorded.";
 
 export function StrategyLibraryPage() {
-  const state = useStrategyCatalogue();
+  const [refreshKey, setRefreshKey] = useState(0);
+  const state = useStrategyCatalogue(refreshKey);
+  const refresh = <button type="button" disabled={state.loading}
+    onClick={() => setRefreshKey((previous) => previous + 1)}>Refresh catalogue</button>;
   // Loading and failure render inside the page root so they share its theme and region.
-  if (state.loading) return <div className="page-stack strategy-library"><Loading /></div>;
-  if (state.kind !== "ok") return <div className="page-stack strategy-library"><ErrorMessage result={state} /></div>;
+  if (state.loading) return <div className="page-stack strategy-library"><Loading />{refresh}</div>;
+  if (state.kind !== "ok") return <div className="page-stack strategy-library"><ErrorMessage result={state} />{refresh}</div>;
 
   // Keep every returned origin and version: this surface makes no selection verdict.
   const { strategies, unavailable_origins: unavailableOrigins, partial } = state.data;
@@ -25,6 +29,7 @@ export function StrategyLibraryPage() {
       <header className="library-heading">
         <p className="eyebrow">Read-only source catalogue</p>
         <h2 id="strategy-library-heading">Strategy library</h2>
+        {refresh}
         <p className="library-intro">Choose an immutable version to inspect its evidence and prepare a separate evaluation. A library version is not market approval.</p>
       </header>
       {partial && <p className="library-warning" role="status">{PARTIAL_CATALOGUE_WARNING}</p>}
@@ -41,11 +46,13 @@ export function StrategyLibraryPage() {
           return <section className="evidence-card library-entry" key={`${originKey ?? "primary"}:${strategy.library_strategy_id}`}>
             <header className="library-entry-heading">
               <p className="library-source">{originKey === null ? "Primary catalogue" : "External catalogue"}</p>
-              <h3>{strategy.name ?? "Registration pending"}</h3>
+              <h3>{strategy.name ?? (strategy.authorship === "authored_draft" ? "Authored draft" : "Registration pending")}</h3>
+              {strategy.authorship === "authored_draft" && <p>Source written; no published version or technical qualification.</p>}
               <p className="library-description">{strategy.description ?? "A human-confirmed library name and description are not available yet."}</p>
             </header>
             <dl className="library-identity">
               <div><dt>Library identity</dt><dd><code>{strategy.library_strategy_id}</code></dd></div>
+              <div><dt>Original EA folder</dt><dd><code>{strategy.workspace_directory ?? "Not recorded"}</code></dd></div>
               {originKey !== null && <div><dt>External catalogue origin</dt><dd><code>{originKey}</code></dd></div>}
             </dl>
             {strategy.versions.length > 0 ? <ul className="library-versions" aria-label={`${strategy.name ?? strategy.library_strategy_id} versions`}>

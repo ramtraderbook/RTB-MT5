@@ -782,6 +782,9 @@ export interface StrategyLibraryStrategyResponse {
    * normalised into one: a caller that needs an origin identity must treat an
    * absent value as unknown, not as primary. */
   origin_key?: string | null;
+  authorship?: "authored_draft" | "registered" | null;
+  /** Validated directory reference, not a file download or OS action. */
+  workspace_directory?: string | null;
 }
 
 /** One declared origin whose results could not be read.

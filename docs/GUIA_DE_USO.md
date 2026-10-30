@@ -556,11 +556,9 @@ instrucción de preparación que presenta la vista; no descarga código ni EX5.
 
 ### Catálogo automático de orígenes
 
-El catálogo automático por origen pertenece al horizonte de este documento y aún
-no está visible en la interfaz. Cuando lo esté, `/strategies` reunirá el origen
-primario y los catálogos externos aislados, cada uno consultado en modo de solo
-lectura; no se copian filas entre bases de datos ni se ejecutan migraciones sobre
-ellas.
+El catálogo de `/strategies` reúne el origen primario y los catálogos externos
+registrados, cada uno consultado en modo de solo lectura. No se copian filas entre
+bases de datos ni se ejecutan migraciones sobre ellas.
 
 Una versión pendiente de publicación aparece como registro pendiente: es
 visibilidad del trámite y no constituye aprobación técnica ni económica.
@@ -578,6 +576,16 @@ backtests adicionales. Si falla la indexación posterior, informa
 no hubo rollback. Debe revisarse la autoridad del catálogo; repetir evaluaciones
 nativas no repara ese metadato. Esto no habilita ejecución de estrategias ni
 sustituye la publicación o calificación.
+
+La lista y el detalle muestran **Original EA folder** como referencia de texto,
+no como descarga ni acción para abrir carpetas del sistema. Una referencia ausente
+se indica como no registrada; no se deduce de la ubicación de la base de datos.
+**Refresh catalogue** y **Refresh version** vuelven a consultar los datos, también
+al recuperar el foco de la ventana. No hace falta reiniciar la API por cada EA
+nueva. Cargar una modificación del código de una API que ya estaba en ejecución
+puede requerir un reinicio puntual: el agente debe pedir autorización explícita
+antes de hacerlo. El refresco del detalle invalida vistas previas de compatibilidad
+anteriores; una calificación antigua no autoriza una preparación nueva.
 
 Si el servidor informa orígenes ilegibles, la lista advierte que puede estar
 incompleta y evita afirmar que no existen estrategias. Si no informa estado de
