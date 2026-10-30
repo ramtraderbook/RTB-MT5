@@ -27,6 +27,7 @@ from rtb.mcp.unattended_client import MissionClientError, MissionRunConfig, Unat
 from rtb.mission import MissionAuthorization
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.registry import Mode, load_registry
+from rtb.reporting.pipeline_summary import Measurement, PipelineSummary, Stage, project, render
 from rtb.requests.models import ResearchExecutionMode
 
 
@@ -646,18 +647,61 @@ async def _run(config: RunnerConfig) -> dict[str, object]:
         }
 
 
+def _print_closure(config: RunnerConfig | None, evidence: dict[str, object]) -> None:
+    try:
+        campaign = config.mission.bundle.get("campaign", {}) if config else {}
+        campaign = campaign if isinstance(campaign, dict) else {}
+        market = config.mission.design.get("market", {}) if config else {}
+        market = market if isinstance(market, dict) else {}
+        summary = project(
+            config.server.db if config else None,
+            config.mission.candidate_id if config else None,
+            evidence,
+            run=campaign.get("campaign_id", "unknown"),
+            symbol=market.get("symbol", "unknown"),
+            timeframe=market.get("timeframe", "unknown"),
+        )
+        print(render(summary))
+    except Exception:
+        # A broken projection must never change or conceal the runner's outcome.
+        outcome = evidence.get("outcome")
+        outcome = outcome if isinstance(outcome, dict) else {}
+        terminal = outcome.get("mission_state")
+        terminal = terminal if terminal in {
+            "APPROVED", "REJECTED", "NEEDS_DECISION", "INSUFFICIENT_EVIDENCE"
+        } else ("error" if evidence.get("status") == "error" else "unknown")
+        print(render(PipelineSummary(
+            "unknown", "unknown", "unknown", terminal,
+            (Stage("pipeline", "unknown"),), Measurement("unavailable"),
+            Measurement("unavailable"), "Summary projection unavailable",
+            "Inspect persisted state and retained evidence",
+        )))
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Run one unattended mission and print its closure summary."
+    )
     parser.add_argument("--config", type=Path, required=True)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code != 0:
+            _print_closure(None, {"status": "error", "stage": "arguments"})
+        raise
+    config = None
     try:
         config = load_config(args.config.resolve())
         _refuse_output_collisions(config)
         evidence = asyncio.run(_run(config))
         write_evidence(config.evidence_path, evidence)
+        _print_closure(config, evidence)
         return 0 if evidence["status"] == "success" else 1
     except (ConfigError, OSError, RuntimeError) as exc:
         print(f"run_unattended_mission: {exc}", file=sys.stderr)
+        _print_closure(
+            config, {"status": "error", "stage": "config" if config is None else "runner"}
+        )
         return 1
 
 

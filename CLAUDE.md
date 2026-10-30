@@ -2808,11 +2808,19 @@ first, then backtest, show me the results, then continue"), honour that
 ordering exactly: run to the named checkpoint, present the metrics table
 below, and only then resume the remaining stages.
 
-### Every backtest reports its numbers, unprompted
+### Every pipeline closure reports its state
+
+On every completion, stoppage or gate decision, report the pipeline state,
+measured IS and OOS when available, the retained reason and any necessary next
+step. Follow the canonical closure guidance in `docs/GUIA_DE_USO.md`. Missing
+or unreadable evidence is unavailable, never zero. Verification runs report
+their verification outcome, not a performance table.
+
+### Measurement backtests report their numbers, unprompted
 
 **Never report a gate verdict without the measurement behind it.** After
-ANY backtest — smoke, diagnostic, optimization grid point, walk-forward
-fold — present this table in the same reply, without being asked:
+any measurement backtest, present this table in the same reply, without being asked.
+Smoke and diagnostic verification runs are the exception described below:
 
 | Field | Source |
 |---|---|

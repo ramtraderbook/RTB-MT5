@@ -1079,6 +1079,166 @@ def test_transport_initialization_failure_writes_error_evidence_and_returns_nonz
     }
 
 
+def test_transport_failure_prints_a_controlled_closure_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = _runner()
+    config_path = _write_config(tmp_path)
+
+    @asynccontextmanager
+    async def failing_stdio_client(*_args: object, **_kwargs: object):
+        raise RuntimeError("spawn failed")
+        yield None
+
+    monkeypatch.setattr(runner, "stdio_client", failing_stdio_client)
+    assert runner.main(["--config", str(config_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "| Stage | Status |" in captured.out
+    assert "transport" in captured.out.lower()
+    assert "error" in captured.out.lower()
+    assert "IS" in captured.out and "OOS" in captured.out
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == {
+        "status": "error",
+        "stage": "transport",
+        "tool": "python -m rtb.mcp",
+        "original_error": "RuntimeError('spawn failed')",
+        "original_payload": None,
+        "events": [],
+    }
+    assert not (tmp_path / "mission.sqlite3").exists()
+
+
+def test_projection_failure_preserves_terminal_rejection_and_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = _runner()
+    config_path = _write_config(tmp_path)
+    evidence = {"status": "success", "outcome": {"mission_state": "REJECTED"}, "events": []}
+
+    async def fake_run(_config):
+        return evidence
+
+    def fail_projection(*args, **kwargs):
+        raise RuntimeError("private detail")
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(runner, "project", fail_projection)
+    assert runner.main(["--config", str(config_path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Outcome: REJECTED\n" in captured.out
+    assert "Summary projection unavailable" in captured.out
+    assert "private detail" not in captured.out
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == evidence
+    assert not (tmp_path / "mission.sqlite3").exists()
+
+
+@pytest.mark.parametrize("state", ["APPROVED", "REJECTED", "NEEDS_DECISION"])
+def test_main_preserves_mission_terminal_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    runner = _runner()
+    path = _write_config(tmp_path)
+    evidence = {"status": "success", "outcome": {"mission_state": state}, "events": []}
+
+    async def fake_run(_config):
+        return evidence
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    assert runner.main(["--config", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert f"Outcome: {state}\n" in captured.out
+    assert "| Stage | Status | Detail |" in captured.out
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == evidence
+    assert not (tmp_path / "mission.sqlite3").exists()
+
+
+def test_main_invalid_config_prints_minimal_closure_without_database(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = _runner()
+    path = tmp_path / "missing.json"
+    assert runner.main(["--config", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("run_unattended_mission: cannot read config:")
+    assert "Outcome: error\n" in captured.out
+    assert "| config | error |" in captured.out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_main_reports_retained_rejection_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from types import SimpleNamespace
+
+    import rtb.reporting.pipeline_summary as projection
+
+    runner = _runner()
+    path = _write_config(tmp_path)
+    sqlite3.connect(tmp_path / "mission.sqlite3").close()
+    evidence = {"status": "success", "outcome": {"mission_state": "REJECTED"}, "events": []}
+
+    async def fake_run(_config):
+        return evidence
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(projection, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    monkeypatch.setattr(projection, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(to_state="CANDIDATE_REJECTED",
+            reason="montecarlo:rejected:robust_point_fraction:value=0.5:threshold=1.0")]))
+    assert runner.main(["--config", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Outcome: REJECTED\n" in captured.out
+    assert "robust_point_fraction: observed 0.5; required 1.0" in captured.out
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == evidence
+
+
+def test_main_renders_real_persisted_is_and_oos(tmp_path, monkeypatch, capsys):
+    from rtb.storage.campaigns import CandidateBacktestRepository, CandidateRepository
+    from rtb.storage.repositories import BacktestOpeningRepository, StrategyRepository
+    from tests.recall_fixtures import _seed_campaign, _seed_out_of_sample
+    from tests.test_reporting_approval import _backtest, _deals
+
+    runner = _runner()
+    body = _config()
+    body["mission"]["candidate_id"] = "cand-recall"
+    path = _write_config(tmp_path, body)
+    conn = db.connect(tmp_path / "mission.sqlite3")
+    StrategyRepository(conn).register(strategy_id="s", version=1, magic_number=990500,
+        symbol="EURUSD", timeframe="D1", created_at_utc="2020-01-01T00:00:00Z")
+    _seed_campaign(conn, lineage_strategy_id="s")
+    candidate = CandidateRepository(conn).get("cand-recall")
+    for stage in ("in-sample", "out-of-sample"):
+        backtest = _backtest(conn, "main-" + stage, trades=1)
+        _deals(conn, backtest, [("buy", "in", 0.0), ("sell", "out", 10.0)])
+        BacktestOpeningRepository(conn).record(backtest_id=backtest, opening_balance=10000.0,
+            opening_balance_at_utc="2020-01-01T00:00:00Z")
+        if stage == "in-sample":
+            CandidateBacktestRepository(conn).record(candidate_id=candidate.id, stage=stage,
+                backtest_id=backtest, recorded_at_utc="2020-01-01T00:00:00Z")
+            conn.commit()
+        else:
+            _seed_out_of_sample(conn, backtest_id=backtest)
+    conn.close()
+    evidence = {"status": "success", "outcome": {"mission_state": "APPROVED"}, "events": []}
+
+    async def fake_run(_config):
+        return evidence
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    assert runner.main(["--config", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "| IS | measured | 10.0 | 1.67 | 1 |" in captured.out
+    assert "| OOS | measured | 10.0 | 1.67 | 1 |" in captured.out
+    assert "currency: unavailable" in captured.out
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == evidence
+
+
 def test_load_config_rejects_unknown_and_identity_override_fields(tmp_path: Path) -> None:
     runner = _runner()
     body = _config()

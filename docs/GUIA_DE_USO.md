@@ -582,6 +582,19 @@ perfil de ejecución y magic number; no hereda los del origen. Un smoke del orig
 no es prueba para el objetivo, y ni una vista compatible ni un smoke demuestran
 rentabilidad.
 
+### Cierre del pipeline
+
+El runner compartido imprime automáticamente en stdout un resumen del estado al
+finalizar o ante una detención controlada. El JSON de evidencia, los códigos de
+salida y los diagnósticos de stderr mantienen su contrato. IS y OOS muestran
+solo mediciones disponibles; la ausencia o lectura fallida no es cero. La moneda
+sin procedencia exacta se muestra como no disponible. Los smoke y diagnósticos
+son verificación, no estimaciones de rendimiento. El resumen no cambia ni
+recalcula gates; muestra el enlace al índice si lo retuvo el progreso del job.
+Una terminación abrupta puede impedir este resumen:
+inspeccioná el estado persistido antes de continuar. Un límite de sondeos no
+prueba que el trabajo externo se haya detenido.
+
 Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
 `source_mode: "library"` y todos los campos siguientes. Este fragmento es solo
 ilustrativo y **no es ejecutable**: cada marcador debe sustituirse por datos
