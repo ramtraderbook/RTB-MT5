@@ -31,14 +31,15 @@ User: "si autorizo"
 ## Tasks
 - T1 | S1-S3 | delegated read-only | done | Canonical evidence/runner map; mvuv6a34-o-sdqp; commit: n/a (read-only).
 - T2 | S1-S3 | delegated/parent | done | Automatic closure + agent contract; 21 focused/301 consumers/Ruff/6 differential PASS; commit: 801f53b2.
-- T3 | S1-S5 | parent + independent security | done | Scoped suites: 937 library/API,219 corrected native,407 closure consumers,1748 frontend; build/Ruff/6 final differentials PASS. Prior failures/fixes below; not whole-backend/live/browser proof; commits: 33514c00,68877aa4,1accf454,4fe5c2ae and final unit below.
-- T4 | S1-S5 | parent | in_progress | Close local feature-chain commits/evidence; no push/merge/restart grant; final behavior commit pending.
+- T3 | S1-S5 | parent + independent security | done | Scoped suites: 937 library/API,219 corrected native,407 closure consumers,1748 frontend; build/Ruff/6 final differentials PASS. Prior failures/fixes below; not whole-backend/live/browser proof; commits: 33514c00,68877aa4,1accf454,4fe5c2ae,cdb0f442.
+- T4 | S1-S5 | parent | done | Six verified local behavior slices, final evidence checkpoint; no push/merge/restart grant; final behavior commit: cdb0f442.
 - T5 | S4 | read-only map/GET | done | Per-GET fresh catalogue verified; no per-registration restart needed; commit: n/a (read-only).
-- T6 | S4-S5 | parent integration | done | Isolated real MCP write→read-only API→EA-reference + frontend contract verified; no qualification bypass/driver-execution or deployment claim; commits: 68877aa4,1accf454,4fe5c2ae and final unit below.
+- T6 | S4-S5 | parent integration | done | Isolated real MCP write→read-only API→EA-reference + frontend contract verified; no qualification bypass/driver-execution or deployment claim; commits: 68877aa4,1accf454,4fe5c2ae,cdb0f442.
 - T7 | S4-S5 | user authorization | done | Exact origin/workspace expansion approved; immutable v1 preserved; commit: 33514c00.
 - T8 | S4-S5 | inline + independent verify | done | Native indexing/positive-byte/alternate-MQ5/failure truth, legacy correction and219 consumers PASS; commit: 1accf454.
-- T9 | S1,S4 | inline | done | Native EA reference, isolated output fallback,18 focused/407 consumers/Ruff/integrated17 and6 baseline/current differentials PASS; source evidence ≠ qualification/driver execution; final behavior commit pending.
+- T9 | S1,S4 | inline | done | Native EA reference, isolated output fallback,18 focused/407 consumers/Ruff/integrated17 and6 baseline/current differentials PASS; source evidence ≠ qualification/driver execution; commit: cdb0f442.
 - T10 | S4 | inline | done | Folder text/draft state/manual-focus refresh with exact source selectors and stale-preview invalidation;1748 tests/build PASS, lint0 with2unowned warnings; commit: 4fe5c2ae.
+- T11 | S4 | explicit operator consent | blocked | Software complete. Waits for user authorization to restart ONLY this checkout's API8010 via scripts/dev.py --only api; frontend untouched, no native RUN/publication. Current API21entries lacks newfields; commit: n/a (not executed).
 
 ## Log
 ### L1 — Original user request (verbatim)
@@ -211,3 +212,6 @@ Job-16exit1after13s:3authoring comparisons passed, then BOTHversions correctly r
 
 ### L38 — Final differential and software acceptance
 Job-17exit0after20s: all6valid cases PASS (written/index-failed/pending/materialized/linked/library-request-only). Base4fe5c2ae58d7578af31f50de05bec07f7844e7e1; exact exits/stderr(including unchanged fixturewarning)/evidenceJSONbytes preserved; priorstdout identical after removing only2requested EA lines; noDBcreated. Report: .rtb-oos-visual-check/closure-command-diff-fw3sn_3h/result.json. Prior failed harness attempts remain disclosed, not application fixes. T9/T3/T6software acceptance now observed; T4local commit/evidence closure active. Risk:none for readonly T9 output; earlier authority/concurrency risks2/4 independently checked. No whole-backend/live/browser/deployment proof;2unowned frontendlint warnings remain. RDDoff/unmanaged, not native approval. No RUN/restart/remote action.
+
+### L39 — Local delivery complete; activation awaits explicit consent
+Final behavior commit cdb0f44283f91dc300fbb2db682ed1ea020599e3 observed (359insert/14delete including tests/docs/tracker). Chain01-06:801f53b2→33514c00→68877aa4→1accf454→4fe5c2ae→cdb0f442. Read-only dev.py--status exit0 lists this checkout's canonical API processes and existing frontend; no process controlled. Read-only GET /strategy-library?include_sources=true returned200/21entries with new_ea_fields_present=false: running API still serves old contract. New entries already read fresh; restart is one-time code activation, not per-EA repair. T1-T10software done/verified; T11blocked on explicit API-only restart consent, no frontend restart/RUN/DBrepair/qualification/publication authorized. Legacy absent bindings remain not recorded. Unrelated frontend/report edits/untracked artifacts preserved. Final evidence checkpoint records commit IDs; no native review approval or active-deployment claim.
