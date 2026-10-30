@@ -739,7 +739,9 @@ const libraryStrategy: FieldCheck = (value) =>
     library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
     created_at_utc: nullable(str), versions: arrayOf(libraryVersion),
     pending_registrations: arrayOf(libraryPending),
-  }) && isJsonObject(value) && optionalNullable(originKey)(value.origin_key);
+  }) && isJsonObject(value) && optionalNullable(originKey)(value.origin_key)
+    && optionalNullable((state) => state === "authored_draft" || state === "registered")(value.authorship)
+    && optionalNullable(nonEmptyStr)(value.workspace_directory);
 
 const libraryEvidence: FieldCheck = (value) => matchesSpec(value, {
   evidence_id: nonEmptyStr, check_kind: nonEmptyStr, state: nonEmptyStr,

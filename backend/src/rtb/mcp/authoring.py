@@ -123,6 +123,9 @@ class AuthoringContext:
     workspace: AuthoringWorkspace
     now_fn: Callable[[], str]
     campaign: BoundCampaign
+    # Composition-owned, invoked only after a successful source write. Legacy
+    # standalone contexts retain their existing return payload and behavior.
+    after_source_write: Callable[[], object] | None = None
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -367,6 +370,20 @@ def _make_write_handler(current_session: Callable[[], AuthoringContext]) -> _Aut
                 relpath=arguments["relpath"],
                 content=arguments["content"],
             )
+            after_source_write = getattr(ctx, "after_source_write", None)
+            if (after_source_write is not None
+                    and type(result.get("bytes_written")) is int and result["bytes_written"] > 0):
+                try:
+                    after_source_write()
+                except Exception:
+                    # The write already happened: never imply rollback or leak
+                    # an indexing exception's arbitrary paths/credentials.
+                    return _text_result({
+                        **result, "status": "error", "error": "CatalogueIndexUnavailable",
+                        "message": "Source was written, but catalogue indexing failed; "
+                                   "inspect the catalogue before retrying.",
+                        "source_written": True, "catalogue_visibility": "unavailable",
+                    })
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
@@ -519,7 +536,10 @@ _WRITE_TOOL = types.Tool(
         "tamper the audited kernel copy under Include/. Only allowed while the design's "
         "own record is still DRAFTED (not yet finalized), and only for a design "
         "registered under the campaign this server was launched against "
-        "(--campaign-id)."
+        "(--campaign-id). Native session source writes also index their configured "
+        "catalogue workspace. A later indexing fault returns source_written=true and "
+        "catalogue_visibility=unavailable: the source was not rolled back. Inspect the "
+        "catalogue before retrying; do not repeat native evaluation to repair metadata."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={

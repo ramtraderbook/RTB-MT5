@@ -31,7 +31,10 @@ export function StrategyVersionDetailPage() {
   // The origin is part of the request IDENTITY: switching it is a new read and
   // invalidates any preview captured under the previous selector.
   const routeIdentity = JSON.stringify([strategyId, versionId, originKey]);
-  const state = useStrategyLibraryVersion(strategyId, versionId, originKey);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const state = useStrategyLibraryVersion(strategyId, versionId, originKey, refreshKey);
+  const refresh = <button type="button" disabled={state.loading}
+    onClick={() => setRefreshKey((previous) => previous + 1)}>Refresh version</button>;
   const outcomes = useFinalResultsReport({ limit: 100, offset: 0 });
   const requestGuard = useRef({ routeIdentity, generation: 0 });
   if (requestGuard.current.routeIdentity !== routeIdentity) {
@@ -60,7 +63,9 @@ export function StrategyVersionDetailPage() {
     setPreviewState(null);
     setCopyState(null);
     setFormError(null);
-  }, [routeIdentity]);
+    // Refresh can change qualification without changing the immutable manifest.
+    // A previously prepared preview must not survive that evidence refresh.
+  }, [routeIdentity, state.loading]);
   const visiblePreview = selectionKey !== null && previewState?.selectionKey === selectionKey &&
     previewState.submissionNonce === previewNonce.current &&
     previewState.formSnapshot === readFormSnapshot(previewFormRef.current)
@@ -71,8 +76,8 @@ export function StrategyVersionDetailPage() {
   const visibleCopyState = copyState?.selectionKey === selectionKey &&
     copyState.submissionNonce === visiblePreview?.submissionNonce ? copyState.message : null;
 
-  if (state.loading) return <Loading />;
-  if (state.kind !== "ok") return <ErrorMessage result={state} />;
+  if (state.loading) return <><Loading />{refresh}</>;
+  if (state.kind !== "ok") return <><ErrorMessage result={state} />{refresh}</>;
   const { strategy, version, evidence, evaluation_links: evaluations } = state.data;
 
   function invalidatePreview(setter: (value: string) => void, value: string) {
@@ -187,11 +192,13 @@ export function StrategyVersionDetailPage() {
     <section aria-labelledby="strategy-version-heading">
       <p className="eyebrow">Immutable strategy version</p>
       <h2 id="strategy-version-heading">{strategy.name ?? "Registration pending"} · {version.version_id}</h2>
+      {refresh}
       {external && <p role="status">External catalogue origin <code>{originKey}</code> is read-only. Local profiles are not queried; reuse from this source is not supported.</p>}
       <p>{version.description}</p>
       {strategy.description && <p>{strategy.description}</p>}
       <dl className="request-summary">
         <div><dt>Created</dt><dd>{version.created_at_utc}</dd></div>
+        <div><dt>Original EA folder</dt><dd><code className="digest">{strategy.workspace_directory ?? "Not recorded for this version"}</code></dd></div>
         <div><dt>Source SHA-256</dt><dd><code className="digest">{version.source_sha256}</code></dd></div>
         <div><dt>Version manifest SHA-256</dt><dd><code className="digest">{version.manifest_sha256}</code></dd></div>
         <div><dt>Provenance SHA-256</dt><dd><code className="digest">{version.provenance_sha256 ?? "Not recorded"}</code></dd></div>

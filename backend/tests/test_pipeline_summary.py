@@ -1,0 +1,224 @@
+"""Read-only closure projection contract without a terminal or operational database."""
+from __future__ import annotations
+
+import sqlite3
+from types import SimpleNamespace
+
+import rtb.reporting.pipeline_summary as summary_module
+from rtb.reporting.pipeline_summary import Measurement, project, render
+
+
+def test_missing_database_is_not_created_and_active_job_is_not_reported_stopped(tmp_path):
+    path = tmp_path / "missing.db"
+    result = project(path, "candidate", {
+        "status": "error", "stage": "job_progress",
+        "outcome": {"job_state": "running"},
+    })
+    text = render(result)
+    assert "| job | running |" in text
+    assert "| IS | unavailable |" in text
+    assert "| OOS | unavailable |" in text
+    assert "stopped" not in text
+    assert not path.exists()
+
+
+def test_unreadable_database_and_untrusted_fields_are_safe(tmp_path):
+    path = tmp_path / "invalid.db"
+    path.write_bytes(b"not sqlite")
+    before = path.read_bytes()
+    result = project(path, "candidate", {"status": "error", "stage": "bad|\nsecret"})
+    text = render(result)
+    assert "Persisted evidence unavailable or unreadable" in text
+    assert "bad|" not in text
+    assert path.read_bytes() == before
+
+
+def test_candidate_transition_and_measurements_are_projected_without_writes(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE marker (value TEXT)")
+    conn.execute("INSERT INTO marker VALUES ('unchanged')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")
+    ))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(
+            to_state="CANDIDATE_REJECTED",
+            reason="optimization:rejected:profit:value=-1:threshold=0",
+        )]
+    ))
+    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage:
+                        Measurement("not recorded"))
+    before = path.read_bytes()
+    result = project(path, "candidate", {"status": "success"})
+    assert result.outcome == "REJECTED"
+    assert "value=-1:threshold=0" in render(result)
+    assert "| OOS | unavailable |" in render(result)
+    assert path.read_bytes() == before
+
+
+def test_pre_oos_robustness_and_unreached_oos_are_visible(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="OPTIMIZED")
+    ))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: []
+    ))
+    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage:
+                        Measurement("not recorded"))
+    result = project(path, "candidate", {"status": "success"})
+    text = render(result)
+    assert "| monte-carlo | unknown |" in text
+    assert "| out-of-sample | unknown |" in text
+
+
+def test_oos_authority_does_not_query_candidate_stage_attribution(monkeypatch):
+    def forbidden(*args):
+        raise AssertionError("OOS must use the campaign result authority")
+
+    monkeypatch.setattr(summary_module, "CandidateBacktestRepository", forbidden)
+    monkeypatch.setattr(summary_module, "BacktestRepository", lambda conn: SimpleNamespace(
+        get=lambda backtest_id: SimpleNamespace(total_net_profit=1.0, gross_profit=1.0,
+            gross_loss=0.0, expected_payoff=1.0, max_drawdown=1.0,
+            max_drawdown_percent=1.0)
+    ))
+    monkeypatch.setattr(summary_module, "BacktestOpeningRepository", lambda conn: SimpleNamespace(
+        get=lambda backtest_id: None
+    ))
+    assert (
+        summary_module._measurement(None, 1, "out-of-sample", backtest_id=1).status
+        == "unavailable"
+    )
+
+
+def test_real_persisted_measurements_and_oos_authority(tmp_path):
+    from rtb.storage import db
+    from rtb.storage.campaigns import CandidateBacktestRepository, CandidateRepository
+    from rtb.storage.repositories import BacktestOpeningRepository, StrategyRepository
+    from tests.recall_fixtures import _seed_campaign, _seed_out_of_sample
+    from tests.test_reporting_approval import _backtest, _deals
+
+    path = tmp_path / "test.db"
+    conn = db.connect(path)
+    StrategyRepository(conn).register(strategy_id="s", version=1, magic_number=990500,
+        symbol="EURUSD", timeframe="D1", created_at_utc="2020-01-01T00:00:00Z")
+    _seed_campaign(conn, lineage_strategy_id="s")
+    candidate = CandidateRepository(conn).get("cand-recall")
+    for name in ("is", "oos"):
+        backtest = _backtest(conn, "summary-" + name, trades=1)
+        _deals(conn, backtest, [("buy", "in", 0.0), ("sell", "out", 10.0)])
+        BacktestOpeningRepository(conn).record(backtest_id=backtest, opening_balance=10000.0,
+            opening_balance_at_utc="2020-01-01T00:00:00Z")
+        if name == "is":
+            CandidateBacktestRepository(conn).record(candidate_id=candidate.id,
+                stage="in-sample", backtest_id=backtest, recorded_at_utc="2020-01-01T00:00:00Z")
+            conn.commit()
+            first = project(path, "cand-recall", {"status": "success"})
+            assert first.in_sample.summary.net_profit == 10.0
+            assert first.out_of_sample.status == "not recorded"
+        else:
+            _seed_out_of_sample(conn, backtest_id=backtest)
+    conn.close()
+    result = project(path, "cand-recall", {"status": "success"})
+    assert result.in_sample.summary.net_profit == 10.0
+    assert result.out_of_sample.summary.net_profit == 10.0
+    assert result.out_of_sample.capital == 10000.0
+    assert result.out_of_sample.currency is None
+
+
+def test_retained_report_index_and_gate_reason_are_rendered():
+    evidence = {"status": "error", "stage": "job_progress", "events": [
+        {"event": "response", "tool": "get_operator_job_progress", "payload": {
+            "state": "running", "report_index_url": "http://127.0.0.1:8010/reports/index.html"
+        }}
+    ]}
+    result = project(None, None, evidence)
+    assert "Reports: http://127.0.0.1:8010/reports/index.html" in render(result)
+    assert "observed 0.5; required 1.0" in summary_module._reason(
+        "montecarlo:rejected:robust_point_fraction:value=0.5:threshold=1.0")
+
+
+def test_terminal_rejection_marks_oos_not_reached_only_with_funnel_authority(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(to_state="CANDIDATE_REJECTED",
+            reason="optimization:rejected:net:value=-1:threshold=0")]))
+    monkeypatch.setattr(summary_module, "OOSResultRepository", lambda conn: SimpleNamespace(
+        get=lambda campaign: None))
+    monkeypatch.setattr(summary_module, "ExecutionFidelityRepository", lambda conn: SimpleNamespace(
+        require=lambda campaign: True))
+    result = project(path, "candidate", {"status": "success"})
+    assert "| out-of-sample | not reached | no OOS result |" in render(result)
+
+
+def test_candidate_verdict_survives_unreadable_transition_log(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    result = project(path, "candidate", {"status": "error", "stage": "transport"})
+    assert result.outcome == "REJECTED"
+    assert "Persisted evidence unavailable" in result.reason
+
+
+def test_candidate_state_alone_does_not_establish_approval(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="APPROVED_FOR_DEMO")))
+    result = project(path, "candidate", {"status": "success"})
+    assert result.outcome == "unknown"
+
+
+def test_candidate_approval_requires_final_evaluation_authority(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="APPROVED_FOR_DEMO")))
+    monkeypatch.setattr(summary_module, "get_final_evaluation", lambda conn, candidate:
+                        SimpleNamespace(verdict="approved"))
+    assert project(path, "candidate", {"status": "success"}).outcome == "APPROVED"
+
+
+def test_revalidation_attempts_are_visible_without_asserting_pass(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE professional_stage_attempts (candidate_id INTEGER, stage TEXT, "
+                 "ordinal INTEGER, state TEXT, verdict TEXT)")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES (1, 'winner-revalidation', "
+                 "1, 'COMMITTED', 'PASS')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="OPTIMIZED")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: []))
+    result = project(path, "candidate", {"status": "success"})
+    assert (
+        "| winner-revalidation | recorded | committed PASS (not authenticated) |" in render(result)
+    )
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO professional_stage_attempts VALUES (1, 'winner-revalidation', "
+                 "2, 'DISPATCHED', NULL)")
+    conn.commit()
+    conn.close()
+    result = project(path, "candidate", {"status": "success"})
+    assert (
+        "| winner-revalidation | recorded | dispatch reservation; execution unknown |"
+        in render(result)
+    )
+
+
+def test_unrelated_success_is_not_an_approval(tmp_path):
+    path = tmp_path / "empty.db"
+    sqlite3.connect(path).close()
+    result = project(path, "candidate", {"status": "success", "outcome": {"ok": True}})
+    assert result.outcome == "unknown"
+    assert "| pipeline | unknown |" in render(result)

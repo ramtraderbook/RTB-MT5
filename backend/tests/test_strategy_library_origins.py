@@ -28,6 +28,226 @@ from rtb.strategy_library.origins import (
     register_origin,
 )
 
+
+def test_workspace_binding_public_contract(tmp_path: Path) -> None:
+    from rtb.strategy_library.catalogue_origins import resolve_origin_workspace
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root = tmp_path / "artifacts"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    conn = sqlite3.connect(str(tmp_path / "database.db"))
+    try:
+        origin = register_origin(conn=conn, artifact_root=root)
+        assert origin is not None
+        before = origin.descriptor_path.read_bytes()
+        assert resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key) is None
+        assert not (root / "workspace-origins").exists()
+        assert (
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+            == workspace
+        )
+        binding = root / "workspace-origins" / f"{origin.origin_key}.json"
+        saved = binding.read_bytes()
+        assert (
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+            == workspace
+        )
+        assert binding.read_bytes() == saved
+        assert origin.descriptor_path.read_bytes() == before
+        assert (
+            resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key) == workspace
+        )
+        other = tmp_path / "other"
+        other.mkdir()
+        with pytest.raises(OriginRegistrationError):
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=other)
+        assert binding.read_bytes() == saved
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("bad", [b'null', b'{"origin_key":1,"origin_key":2}', b' ' * 4097])
+def test_workspace_binding_corruption_refuses_without_repair(tmp_path: Path, bad: bytes) -> None:
+    from rtb.strategy_library.catalogue_origins import (
+        CatalogueOriginError,
+        resolve_origin_workspace,
+    )
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    root = tmp_path / "artifacts"
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+        origin = register_origin(conn=conn, artifact_root=root)
+        binding = root / "workspace-origins" / f"{origin.origin_key}.json"
+        binding.write_bytes(bad)
+        with pytest.raises(CatalogueOriginError, match="workspace binding is unusable"):
+            resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key)
+        with pytest.raises(OriginRegistrationError):
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+        assert binding.read_bytes() == bad
+
+
+def test_invalid_workspace_refuses_before_creating_registry(tmp_path: Path) -> None:
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root = tmp_path / "artifacts"
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        with pytest.raises(
+            OriginRegistrationError, match="workspace directory could not be inspected"
+        ):
+            register_origin_workspace(
+                conn=conn, artifact_root=root, workspace_root=tmp_path / "missing"
+            )
+        assert not root.exists()
+        assert conn.total_changes == 0
+
+
+def test_workspace_replacement_is_unavailable(tmp_path: Path) -> None:
+    from rtb.strategy_library.catalogue_origins import (
+        CatalogueOriginError,
+        resolve_origin_workspace,
+    )
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root = tmp_path / "artifacts"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+        origin = register_origin(conn=conn, artifact_root=root)
+        workspace.rename(tmp_path / "old-workspace")
+        workspace.mkdir()
+        with pytest.raises(CatalogueOriginError, match="workspace binding is unusable"):
+            resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key)
+
+
+def test_concurrent_first_workspace_binding_never_overwrites_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rtb.strategy_library.catalogue_origins import resolve_origin_workspace
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root = tmp_path / "artifacts"
+    first, winner = tmp_path / "first", tmp_path / "winner"
+    first.mkdir()
+    winner.mkdir()
+    real_identity = origins_module._workspace_identity
+    calls = 0
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        def interleave(path: Path):
+            nonlocal calls
+            result = real_identity(path)
+            if path == first:
+                calls += 1
+                if calls == 2:
+                    register_origin_workspace(conn=conn, artifact_root=root, workspace_root=winner)
+            return result
+
+        monkeypatch.setattr(origins_module, "_workspace_identity", interleave)
+        with pytest.raises(OriginRegistrationError):
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=first)
+        origin = register_origin(conn=conn, artifact_root=root)
+        assert resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key) == winner
+
+
+def test_concurrent_identical_workspace_binding_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root, workspace = tmp_path / "artifacts", tmp_path / "workspace"
+    workspace.mkdir()
+    real_publish = origins_module._publish_workspace_exclusively
+    invoked = False
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        def interleave(descriptor: Path, payload: bytes) -> bool:
+            nonlocal invoked
+            if not invoked:
+                invoked = True
+                assert register_origin_workspace(
+                    conn=conn, artifact_root=root, workspace_root=workspace
+                ) == workspace
+            return real_publish(descriptor, payload)
+
+        monkeypatch.setattr(origins_module, "_publish_workspace_exclusively", interleave)
+        assert register_origin_workspace(
+            conn=conn, artifact_root=root, workspace_root=workspace
+        ) == workspace
+
+
+def test_workspace_alias_refused_before_registry_creation(tmp_path: Path) -> None:
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        os.symlink(workspace, alias, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks unavailable on this host")
+    root = tmp_path / "artifacts"
+    with sqlite3.connect(str(tmp_path / "database.db")) as conn:
+        with pytest.raises(OriginRegistrationError, match="link or reparse"):
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=alias)
+        assert not root.exists()
+        assert conn.total_changes == 0
+
+
+def test_workspace_read_refuses_replaced_origin_database(tmp_path: Path) -> None:
+    from rtb.strategy_library.catalogue_origins import (
+        CatalogueOriginError,
+        resolve_origin_workspace,
+    )
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root, workspace = tmp_path / "artifacts", tmp_path / "workspace"
+    workspace.mkdir()
+    database = tmp_path / "database.db"
+    with sqlite3.connect(str(database)) as conn:
+        register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+        origin = register_origin(conn=conn, artifact_root=root)
+    conn.close()
+    database.rename(tmp_path / "old.db")
+    with sqlite3.connect(str(database)):
+        pass
+    with pytest.raises(CatalogueOriginError, match="not the file it was registered from"):
+        resolve_origin_workspace(artifact_root=root, origin_key=origin.origin_key)
+
+
+@pytest.mark.parametrize("kind", ("file", "symlink"))
+def test_invalid_workspace_registry_does_not_publish_origin(tmp_path: Path, kind: str) -> None:
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    destination = root / "workspace-origins"
+    outside = tmp_path / "outside"
+    if kind == "file":
+        destination.write_bytes(b"unchanged")
+    else:
+        outside.mkdir()
+        try:
+            os.symlink(outside, destination, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("directory symlinks unavailable on this host")
+    before = destination.read_bytes() if kind == "file" else tuple(outside.iterdir())
+    conn = sqlite3.connect(str(tmp_path / "database.db"))
+    try:
+        with pytest.raises(OriginRegistrationError):
+            register_origin_workspace(conn=conn, artifact_root=root, workspace_root=workspace)
+        after = destination.read_bytes() if kind == "file" else tuple(outside.iterdir())
+        assert after == before
+        assert not (root / "origins").exists()
+        assert conn.total_changes == 0
+    finally:
+        conn.close()
+
+
 _RED_SHAPES = ("json_null", "schema_version_bool")
 """Shapes the CURRENT reader ACCEPTS and must refuse: this unit's RED witnesses."""
 

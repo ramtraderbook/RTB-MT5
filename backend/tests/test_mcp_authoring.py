@@ -264,6 +264,144 @@ def _research_server(
     )
 
 
+@pytest.mark.parametrize("index_failure", (False, True, "production"))
+def test_source_write_indexes_or_reports_truthful_partial_failure(
+    fake_mt5, tmp_path, index_failure
+):
+    from dataclasses import replace
+
+    from rtb.strategy_library.catalogue import project_catalogue
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    durable = db.connect(tmp_path / "index.db")
+    try:
+        campaign = _make_campaign(durable)
+        base = _authoring_context(durable, tmp_path)
+        artifacts = tmp_path / "strategy-library"
+        calls = []
+        if index_failure == "production":
+            from rtb.mcp.session import (
+                ResearchBindingValues,
+                ResearchSessionInfrastructure,
+                build_live_research_session,
+            )
+
+            infrastructure = ResearchSessionInfrastructure(
+                conn=durable, approved=object(), binding_path=tmp_path / "binding.json",
+                workspace_root=base.workspace.workspace_root, kernel_root=DEFAULT_KERNEL_ROOT,
+                library_artifact_root=artifacts, report_base_url="", reports_enabled=False,
+                now_fn=base.now_fn, compile_factory=lambda *_args: _unused_verify_fn,
+                smoke_factory=lambda *_args, **_kwargs: _unused_verify_fn,
+                diagnostic_factory=lambda *_args, **_kwargs: _unused_verify_fn,
+            )
+            base = build_live_research_session(
+                infrastructure, campaign, min_trades=1, staging_root=str(tmp_path / "stage"),
+                startup_values=ResearchBindingValues(
+                    campaign.campaign_id, "EURUSD", "H1", "2020-01-01", "2020-12-31",
+                    1, str(tmp_path / "stage"),
+                ),
+            ).authoring_context
+            assert not artifacts.exists()
+        production_index = base.after_source_write
+
+        def index_source():
+            calls.append(True)
+            if index_failure is True:
+                raise RuntimeError("DO_NOT_EXPOSE_INDEX_DETAILS")
+            if index_failure == "production":
+                assert production_index is not None
+                return production_index()
+            register_origin_workspace(
+                conn=durable, artifact_root=artifacts, workspace_root=base.workspace.workspace_root
+            )
+
+        ctx = replace(base, after_source_write=index_source)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "source_index"), _connected(fake_mt5),
+            authoring_context=ctx, verification_context=_verification_context(durable, tmp_path),
+        )
+        design_id = "20261030-source-index-001"
+        registered = _result_payload(server.dispatch("register_strategy_design", {
+            "design": _design_payload("index-strategy"), "design_id": design_id,
+            "campaign_id": campaign.id,
+        }))
+        assert registered["status"] == "DRAFTED"
+        changes = durable.total_changes
+        refused = _result_payload(server.dispatch("write_project_file", {
+            "design_id": design_id, "relpath": "../refused.mq5", "content": "// no",
+        }))
+        assert refused["ok"] is False
+        assert calls == []
+        assert not artifacts.exists()
+        assert durable.total_changes == changes
+        empty = _result_payload(server.dispatch("write_project_file", {
+            "design_id": design_id, "relpath": "empty.mq5", "content": "",
+        }))
+        assert empty == {"ok": True, "relpath": "empty.mq5", "bytes_written": 0}
+        assert calls == []
+        assert not artifacts.exists()
+        assert durable.total_changes == changes
+        source = "// authored without compilation\n"
+        written = _result_payload(server.dispatch("write_project_file", {
+            "design_id": design_id, "relpath": "different-name.mq5", "content": source,
+        }))
+        assert calls == [True]
+        assert durable.total_changes == changes
+        readback = _result_payload(server.dispatch("read_project_file", {
+            "design_id": design_id, "relpath": "Experts/different-name.mq5",
+        }))
+        assert readback["content"] == source
+        assert "DO_NOT_EXPOSE_INDEX_DETAILS" not in json.dumps(written)
+        if index_failure is True:
+            assert written == {
+                "ok": False, "status": "error", "error": "CatalogueIndexUnavailable",
+                "message": "Source was written, but catalogue indexing failed; "
+                           "inspect the catalogue before retrying.",
+                "source_written": True, "catalogue_visibility": "unavailable",
+                "relpath": "different-name.mq5", "bytes_written": len(source.encode()),
+            }
+            assert not artifacts.exists()
+        else:
+            assert written == {"ok": True, "relpath": "different-name.mq5",
+                               "bytes_written": len(source.encode())}
+            (group,) = project_catalogue(
+                durable, artifact_root=artifacts, kernel_root=DEFAULT_KERNEL_ROOT
+            ).to_document()["strategies"]
+            assert group["library_strategy_id"] == f"strategy-{design_id}"
+            assert group["authorship"] == "authored_draft"
+            assert group["versions"] == []
+            assert group["workspace_directory"] == str(
+                (base.workspace.workspace_root / design_id).resolve()
+            )
+            from fastapi.testclient import TestClient
+
+            from rtb.api.app import create_app
+            from rtb.api.deps import ApiSettings
+            from rtb.reporting.pipeline_summary import render_ea_reference
+
+            app = create_app(ApiSettings(
+                db_path=tmp_path / "index.db", registry_path=tmp_path / "terminals.yaml",
+                generation_root=base.workspace.workspace_root,
+            ))
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                response = client.get("/strategy-library?include_sources=true")
+            assert response.status_code == 200, response.text
+            assert response.json() == {
+                "partial": False, "strategies": [group], "unavailable_origins": [],
+            }
+            assert "authored without compilation" not in response.text
+            assert durable.total_changes == changes
+            assert render_ea_reference(
+                {"events": [{"event": "response", "stage": "write",
+                             "tool": "write_project_file", "payload": written}]},
+                design_id=design_id, source_relpath="different-name.mq5",
+                source_bytes=len(source.encode()),
+            ) == (f"EA reference: authored {design_id} "
+                  "(source written; publication not recorded)\nEA catalogue: /strategies")
+    finally:
+        durable.close()
+
+
 @pytest.mark.parametrize("raw", [b"a\r\nb\r\n", b"a\nb\n", b"a\rb\r"])
 def test_read_snapshot_dispatch(fake_mt5, conn, tmp_path, monkeypatch, raw):
     campaign = _make_campaign(conn)

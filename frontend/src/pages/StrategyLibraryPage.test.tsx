@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { StrategyLibraryPage } from "./StrategyLibraryPage";
@@ -17,6 +17,43 @@ function catalogueRoutes(body: unknown) {
 }
 
 describe("StrategyLibraryPage", () => {
+  it("shows an authored draft and its source workspace without implying publication", async () => {
+    const folder = "C:\\Research\\draft-001";
+    const draft = strategyLibraryResponse({
+      name: null, description: null, versions: [], pending_registrations: [],
+      authorship: "authored_draft", workspace_directory: folder,
+    });
+    mockFetchByPath(catalogueRoutes({ strategies: [draft], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Authored draft" })).toBeInTheDocument();
+    expect(screen.getByText(folder)).toBeInTheDocument();
+    expect(screen.getByText("Source written; no published version or technical qualification.")).toBeInTheDocument();
+    expect(screen.getByText("No published version is available.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: folder })).not.toBeInTheDocument();
+  });
+
+  it("refreshes catalogue reads on demand and window focus without restarting a service", async () => {
+    const routes = catalogueRoutes({ strategies: [], unavailable_origins: [], partial: false });
+    mockFetchByPath(routes);
+    const view = render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("No strategies or pending registrations are recorded.")).toBeInTheDocument();
+    routes["/api/strategy-library?include_sources=true"].body = {
+      strategies: [strategyLibraryResponse({ name: "Newly registered" })], unavailable_origins: [], partial: false,
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Refresh catalogue" }));
+    expect(await screen.findByRole("heading", { name: "Newly registered" })).toBeInTheDocument();
+    routes["/api/strategy-library?include_sources=true"].body = {
+      strategies: [strategyLibraryResponse({ name: "Registered while away" })], unavailable_origins: [], partial: false,
+    };
+    fireEvent.focus(window);
+    expect(await screen.findByRole("heading", { name: "Registered while away" })).toBeInTheDocument();
+    const reads = vi.mocked(fetch).mock.calls.length;
+    expect(reads).toBe(3);
+    view.unmount();
+    await act(async () => { fireEvent.focus(window); });
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(reads);
+  });
+
   it("labels source and evidence groups without implying approval", async () => {
     const primary = strategyLibraryResponse();
     const external = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, name: "Mirror" });

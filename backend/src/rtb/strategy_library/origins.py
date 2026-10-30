@@ -296,7 +296,7 @@ def _strict_descriptor(document: object) -> dict[str, object]:
     return document
 
 
-def _read_existing(descriptor: Path) -> object | None:
+def _read_existing(descriptor: Path, *, validator=_strict_descriptor) -> object | None:
     """The verified document at `descriptor`, or `None` when the NAME is absent.
 
     Absent and unusable are DIFFERENT answers: an existing descriptor that is a
@@ -332,7 +332,7 @@ def _read_existing(descriptor: Path) -> object | None:
         raise OriginRegistrationError("an existing origin descriptor was swapped while read")
     if after.st_size != len(raw):
         raise OriginRegistrationError("an existing origin descriptor changed while read")
-    return _strict_descriptor(_strict_json(raw))
+    return validator(_strict_json(raw))
 
 
 def _atomic_write(descriptor: Path, payload: bytes) -> None:
@@ -356,6 +356,134 @@ def _atomic_write(descriptor: Path, payload: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+WORKSPACE_ORIGINS_DIRECTORY = "workspace-origins"
+
+
+def _workspace_identity(path: Path) -> tuple[str, int, int]:
+    """Validate an existing directory and its ancestry without following aliases."""
+    absolute = Path(os.path.abspath(str(path)))
+    _reject_alias_components(absolute)
+    try:
+        info = os.lstat(absolute)
+    except OSError as exc:
+        raise OriginRegistrationError("the workspace directory could not be inspected") from exc
+    if _is_link_like(info) or not stat.S_ISDIR(info.st_mode):
+        raise OriginRegistrationError("the workspace is not a non-aliased directory")
+    device, index = _usable_identity(info)
+    canonical = os.path.normcase(os.path.realpath(str(absolute)))
+    return canonical, device, index
+
+
+def _strict_workspace(document: object) -> dict[str, object]:
+    if not isinstance(document, dict) or set(document) != {
+        "schema_version", "origin_key", "workspace_path", "workspace_identity"
+    }:
+        raise OriginRegistrationError("the workspace binding has invalid keys")
+    identity = document["workspace_identity"]
+    if not isinstance(identity, dict) or set(identity) != {"device", "file_index"}:
+        raise OriginRegistrationError("the workspace binding has invalid identity")
+    if (not _is_plain_int(document["schema_version"]) or document["schema_version"] != 1
+            or not isinstance(document["origin_key"], str)
+            or len(document["origin_key"]) != 64
+            or not set(document["origin_key"]) <= set("0123456789abcdef")
+            or not isinstance(document["workspace_path"], str)
+            or not os.path.isabs(document["workspace_path"])
+            or not _is_plain_int(identity["device"]) or identity["device"] < 0
+            or not _is_plain_int(identity["file_index"]) or identity["file_index"] <= 0):
+        raise OriginRegistrationError("the workspace binding is malformed")
+    return document
+
+
+def _publish_workspace_exclusively(descriptor: Path, payload: bytes) -> bool:
+    """Publish complete bytes without replacing a concurrent winner."""
+    fd, temporary = tempfile.mkstemp(
+        dir=str(descriptor.parent), prefix=f".{descriptor.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary, descriptor)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        os.unlink(temporary)
+
+
+def register_origin_workspace(
+    *, conn: sqlite3.Connection, artifact_root: str | Path, workspace_root: str | Path
+) -> Path:
+    """Bind a durable origin to its explicitly configured, existing workspace."""
+    canonical, device, index = _workspace_identity(Path(workspace_root))
+    database = _main_database_file(conn)
+    if database is None:
+        raise OriginRegistrationError("an in-memory database has no durable origin")
+    database_path = _canonical_database_path(database)
+    db_device, db_index = _identity(Path(database_path))
+    key = _origin_key(database_path, db_device, db_index)
+    root = Path(os.path.abspath(str(artifact_root)))
+    directory = root / WORKSPACE_ORIGINS_DIRECTORY
+    _reject_alias_components(directory)
+    try:
+        directory_info = os.lstat(directory)
+    except FileNotFoundError:
+        directory_info = None
+    except OSError as exc:
+        raise OriginRegistrationError("the workspace registry could not be inspected") from exc
+    if directory_info is not None and not stat.S_ISDIR(directory_info.st_mode):
+        raise OriginRegistrationError("the workspace registry is not a directory")
+    descriptor = directory / f"{key}.json"
+    document = {
+        "schema_version": 1,
+        "origin_key": key,
+        "workspace_path": canonical,
+        "workspace_identity": {"device": device, "file_index": index},
+    }
+    existing = _read_existing(descriptor, validator=_strict_workspace)
+    if existing is not None and existing != document:
+        raise OriginRegistrationError("the origin already has a different workspace binding")
+    registration = register_origin(conn=conn, artifact_root=artifact_root)
+    if registration is None or (
+        registration.origin_key != key or registration.database_path != database_path
+        or (registration.device, registration.file_index) != (db_device, db_index)
+    ):
+        raise OriginRegistrationError("the origin database changed during registration")
+    if existing is None:
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _reject_alias_components(directory)
+            if _workspace_identity(Path(canonical)) != (canonical, device, index):
+                raise OriginRegistrationError("the workspace changed during registration")
+            if _identity(Path(registration.database_path)) != (
+                registration.device, registration.file_index
+            ):
+                raise OriginRegistrationError("the origin database changed during registration")
+            payload = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            published = _publish_workspace_exclusively(descriptor, payload)
+            if not published:
+                winner = _read_existing(descriptor, validator=_strict_workspace)
+                if winner != document:
+                    raise OriginRegistrationError(
+                        "the origin already has a different workspace binding"
+                    )
+        except OSError as exc:
+            raise OriginRegistrationError("the workspace binding could not be written") from exc
+    if _workspace_identity(Path(canonical)) != (canonical, device, index):
+        raise OriginRegistrationError("the workspace changed during registration")
+    if _identity(Path(registration.database_path)) != (
+        registration.device, registration.file_index
+    ):
+        raise OriginRegistrationError("the origin database changed during registration")
+    if _read_existing(registration.descriptor_path) != registration.to_document():
+        raise OriginRegistrationError("the origin descriptor changed during registration")
+    if _read_existing(descriptor, validator=_strict_workspace) != document:
+        raise OriginRegistrationError("the workspace binding changed during registration")
+    return Path(canonical)
 
 
 def register_origin(

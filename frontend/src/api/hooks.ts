@@ -180,21 +180,34 @@ export function useStrategyLibrary(): ApiState<StrategyLibraryStrategyResponse[]
  * read. This is a SEPARATE hook rather than a change to `useStrategyLibrary`:
  * the structured contract is a different shape, and the page that consumes it
  * switches over by name instead of every existing caller changing at once. */
-export function useStrategyCatalogue(): ApiState<StrategyLibraryCatalogueResponse> {
-  return useApi(() => getStrategyLibrary({ includeSources: true }), []);
+function useLibraryFocusRevision(): number {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRevision((previous) => previous + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+  return revision;
+}
+
+export function useStrategyCatalogue(refreshKey = 0): ApiState<StrategyLibraryCatalogueResponse> {
+  const focusRevision = useLibraryFocusRevision();
+  return useApi(() => getStrategyLibrary({ includeSources: true }), [refreshKey, focusRevision]);
 }
 
 export function useStrategyLibraryVersion(
   strategyId: string,
   versionId: string,
   originKey?: string | null,
+  refreshKey = 0,
 ): ApiState<StrategyLibraryVersionDetailResponse> {
+  const focusRevision = useLibraryFocusRevision();
   // `originKey` is in the dependency array because it is part of the request
   // IDENTITY: without it, switching origin would keep rendering the previous
   // origin's version under the new selector.
   return useApi(
     () => getStrategyLibraryVersion(strategyId, versionId, originKey),
-    [strategyId, versionId, originKey],
+    [strategyId, versionId, originKey, refreshKey, focusRevision],
   );
 }
 

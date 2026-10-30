@@ -126,6 +126,34 @@ def _preview(
     return response.json()
 
 
+def test_registered_workspace_source_is_visible_before_publication(tmp_path: Path) -> None:
+    from rtb.strategy_library.origins import register_origin_workspace
+
+    generation_root = tmp_path / "var" / "generation"
+    env = _build_env(tmp_path, publish=False)
+    workspace = generation_root / _DESIGN_ID
+    experts = workspace / "Experts"
+    experts.mkdir(parents=True)
+    source = experts / "preview-fixture-strategy.mq5"
+    source.write_text("// authored source", encoding="utf-8")
+    artifact_root = generation_root.parent / "strategy-library"
+    register_origin_workspace(
+        conn=env.conn, artifact_root=artifact_root, workspace_root=generation_root
+    )
+    client = TestClient(create_app(_settings(env, generation_root)), base_url="http://127.0.0.1")
+
+    response = client.get("/strategy-library?include_sources=true")
+
+    assert response.status_code == 200
+    (strategy,) = response.json()["strategies"]
+    assert strategy["library_strategy_id"] == _STRATEGY_ID
+    assert strategy["authorship"] == "authored_draft"
+    assert strategy["workspace_directory"] == str(workspace.resolve())
+    assert strategy["versions"] == []
+    assert strategy["name"] is None
+    assert "authored source" not in response.text
+
+
 # --- the catalog and the dossier -----------------------------------------
 
 

@@ -111,6 +111,49 @@ function renderExternal(withSwitch = false) {
 }
 
 describe("StrategyVersionDetailPage", () => {
+  it("drops an old compatibility preview after an evidence refresh", async () => {
+    let detail = strategyVersionDetailResponse();
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/reuse-preview?")) return response(200, matchingPreviewResponse());
+      if (url.includes("/final-results-report")) return response(200, finalResultsEmpty());
+      return response(200, detail);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderDetail();
+    await screen.findByRole("button", { name: "Refresh version" });
+    completePreviewForm();
+    fireEvent.click(screen.getByRole("button", { name: "Preview evaluation compatibility" }));
+    expect(await screen.findByRole("heading", { name: "Compatibility result: compatible" })).toBeInTheDocument();
+    detail = { ...detail, version: { ...detail.version, qualified: false, eligible_for_compatibility_execution: false } };
+    fireEvent.click(screen.getByRole("button", { name: "Refresh version" }));
+    expect(await screen.findByText("This version is not technically qualified for compatibility execution.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Compatibility result: compatible" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy preparation instruction" })).not.toBeInTheDocument();
+  });
+  it.each([null, "0123456789abcdef".repeat(4)])("keeps the source workspace and origin on manual/focus refresh (%s)", async (origin) => {
+    const folder = "C:\\Research\\original-ea";
+    const detail = strategyVersionDetailResponse();
+    detail.strategy = { ...detail.strategy, workspace_directory: folder, origin_key: origin };
+    const query = origin === null ? "" : `?origin_key=${origin}`;
+    const route = `/strategies/library-turtle/versions/version-1${query}`;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("/strategy-library/") ? response(200, detail) : response(200, finalResultsEmpty()));
+    vi.stubGlobal("fetch", fetcher);
+    render(<MemoryRouter initialEntries={[route]}><Routes>
+      <Route path="/strategies/:strategyId/versions/:versionId" element={<StrategyVersionDetailPage />} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByText(folder)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: folder })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh version" }));
+    expect(await screen.findByText(folder)).toBeInTheDocument();
+    fireEvent.focus(window);
+    await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/strategy-library/"))).toHaveLength(3));
+    for (const [url] of fetcher.mock.calls.filter(([url]) => String(url).includes("/strategy-library/"))) {
+      expect(String(url)).toBe(`/api/strategy-library/library-turtle/versions/version-1${query}`);
+    }
+  });
+
   it("previews typed inputs through encoded GET parameters and offers a constrained copyable handoff", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       void init;

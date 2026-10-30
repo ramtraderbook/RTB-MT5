@@ -25,6 +25,22 @@ import {
   strategyVersionDetailResponse,
 } from "../test/fixtures";
 
+describe("strategy source workspace fields", () => {
+  it.each([["authorship", "approved"], ["workspace_directory", 42]])("rejects malformed optional %s", (field, value) => {
+    const detail = strategyVersionDetailResponse();
+    expect(isStrategyLibraryVersionDetailResponse({
+      ...detail, strategy: { ...detail.strategy, [field]: value },
+    })).toBe(false);
+  });
+  it("preserves legacy absence and validated optional references", () => {
+    const detail = strategyVersionDetailResponse();
+    expect(isStrategyLibraryVersionDetailResponse(detail)).toBe(true);
+    expect(isStrategyLibraryVersionDetailResponse({
+      ...detail, strategy: { ...detail.strategy, authorship: "registered", workspace_directory: "C:\\Research\\EA" },
+    })).toBe(true);
+  });
+});
+
 /** Drops one key from a contract-complete fixture, producing exactly the
  * body a backend violating its own `response_model` would send. */
 function without(body: object, field: string): Record<string, unknown> {

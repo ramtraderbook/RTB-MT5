@@ -556,14 +556,36 @@ instrucción de preparación que presenta la vista; no descarga código ni EX5.
 
 ### Catálogo automático de orígenes
 
-El catálogo automático por origen pertenece al horizonte de este documento y aún
-no está visible en la interfaz. Cuando lo esté, `/strategies` reunirá el origen
-primario y los catálogos externos aislados, cada uno consultado en modo de solo
-lectura; no se copian filas entre bases de datos ni se ejecutan migraciones sobre
-ellas.
+El catálogo de `/strategies` reúne el origen primario y los catálogos externos
+registrados, cada uno consultado en modo de solo lectura. No se copian filas entre
+bases de datos ni se ejecutan migraciones sobre ellas.
 
 Una versión pendiente de publicación aparece como registro pendiente: es
 visibilidad del trámite y no constituye aprobación técnica ni económica.
+
+La API también puede mostrar `authored_draft` antes del mint si existe un archivo
+MQ5 local no vacío y el origen tiene una asociación validada con su workspace.
+Esto no demuestra que el código compile ni que cumpla la estrategia declarada. Un diseño sin
+fuente no crea ese registro. `workspace_directory` solo informa la carpeta original
+validada; si falta la autoridad o la carpeta no es utilizable, permanece desconocida.
+Esto no publica ni califica la EA. La reserva persistida de reutilización evita
+registrarla de nuevo como autoría. La sesión MCP de investigación actualizada
+registra esa asociación después de escribir la fuente, sin compilar ni ejecutar
+backtests adicionales. Si falla la indexación posterior, informa
+`source_written=true` y `catalogue_visibility=unavailable`: la fuente ya existe,
+no hubo rollback. Debe revisarse la autoridad del catálogo; repetir evaluaciones
+nativas no repara ese metadato. Esto no habilita ejecución de estrategias ni
+sustituye la publicación o calificación.
+
+La lista y el detalle muestran **Original EA folder** como referencia de texto,
+no como descarga ni acción para abrir carpetas del sistema. Una referencia ausente
+se indica como no registrada; no se deduce de la ubicación de la base de datos.
+**Refresh catalogue** y **Refresh version** vuelven a consultar los datos, también
+al recuperar el foco de la ventana. No hace falta reiniciar la API por cada EA
+nueva. Cargar una modificación del código de una API que ya estaba en ejecución
+puede requerir un reinicio puntual: el agente debe pedir autorización explícita
+antes de hacerlo. El refresco del detalle invalida vistas previas de compatibilidad
+anteriores; una calificación antigua no autoriza una preparación nueva.
 
 Si el servidor informa orígenes ilegibles, la lista advierte que puede estar
 incompleta y evita afirmar que no existen estrategias. Si no informa estado de
@@ -581,6 +603,27 @@ la lógica para el nuevo símbolo. El objetivo conserva su propio diseño, campa
 perfil de ejecución y magic number; no hereda los del origen. Un smoke del origen
 no es prueba para el objetivo, y ni una vista compatible ni un smoke demuestran
 rentabilidad.
+
+### Cierre del pipeline
+
+`EA reference` distingue fuente escrita, publicación pendiente/publicada y versión
+de biblioteca materializada o vinculada al candidato. Una versión solicitada sin
+confirmación se informa como no disponible: no demuestra uso, calificación ni
+aprobación. Si la fuente se escribió pero falló la indexación, se conserva esa
+distinción; no se supone rollback. `EA catalogue: /strategies` apunta a la vista
+existente, donde aparece la carpeta validada cuando está registrada. La referencia
+no sustituye la atribución de ejecución del driver ni modifica la evidencia JSON.
+
+El runner compartido imprime automáticamente en stdout un resumen del estado al
+finalizar o ante una detención controlada. El JSON de evidencia, los códigos de
+salida y los diagnósticos de stderr mantienen su contrato. IS y OOS muestran
+solo mediciones disponibles; la ausencia o lectura fallida no es cero. La moneda
+sin procedencia exacta se muestra como no disponible. Los smoke y diagnósticos
+son verificación, no estimaciones de rendimiento. El resumen no cambia ni
+recalcula gates; muestra el enlace al índice si lo retuvo el progreso del job.
+Una terminación abrupta puede impedir este resumen:
+inspeccioná el estado persistido antes de continuar. Un límite de sondeos no
+prueba que el trabajo externo se haya detenido.
 
 Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
 `source_mode: "library"` y todos los campos siguientes. Este fragmento es solo

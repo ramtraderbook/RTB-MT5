@@ -2144,6 +2144,8 @@ class StrategyLibraryStrategyResponse(BaseModel):
     versions: list[StrategyLibraryVersionSummaryResponse]
     pending_registrations: list[StrategyLibraryPendingResponse]
     origin_key: StrictStr | None = None
+    authorship: Literal["authored_draft", "registered"] | None = None
+    workspace_directory: StrictStr | None = None
 
     @field_validator("origin_key")
     @classmethod

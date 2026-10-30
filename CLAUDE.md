@@ -2382,6 +2382,31 @@ window — is evaluation evidence linked to that entry, never a new registration
 For an isolated mission this works through `library` mode on one explicitly
 chosen version (below); the limits that still refuse are listed after it.
 
+The catalogue can project a source-present `authored_draft` before mint when its
+origin has an explicit validated workspace binding. This is not publication,
+technical qualification or demo approval; no source means no generated draft.
+`workspace_directory` is an optional validated original directory, never inferred
+from a database path. Legacy or unusable authority leaves it unknown. A persisted
+library-reuse reservation suppresses a new authored draft even before mint.
+The native research MCP session indexes its explicitly configured origin/workspace
+only after a successful source write. It accepts the native safe bare MQ5 filename,
+not only the typed strategy's preferred filename. An indexing fault reports
+`source_written=true` and `catalogue_visibility=unavailable`: the source was not
+rolled back. Inspect the catalogue authority; do not repeat native evaluation to
+repair metadata. Standalone contexts without that composition hook retain their
+legacy behavior and must not claim automatic catalogue indexing.
+The existing strategy list and version dossier show the validated original folder
+as text, distinguish an authored draft from a published version, and refetch on
+manual refresh or window focus. Do not restart the API for each new entry; an
+already-running API may need a separately authorized restart to load code changes.
+A refresh invalidates an old compatibility preview rather than preserving stale
+qualification authority. No folder-opening or source-download action is added.
+Every controlled runner closure also references retained EA authoring/publication
+or materialization/candidate-link evidence, plus the existing `/strategies` route.
+A requested version alone is unavailable evidence; source-written/index-unavailable
+is not rollback. These references never establish qualification or driver execution,
+and a reused version never implies a new authored entry.
+
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:
 
@@ -2808,11 +2833,19 @@ first, then backtest, show me the results, then continue"), honour that
 ordering exactly: run to the named checkpoint, present the metrics table
 below, and only then resume the remaining stages.
 
-### Every backtest reports its numbers, unprompted
+### Every pipeline closure reports its state
+
+On every completion, stoppage or gate decision, report the pipeline state,
+measured IS and OOS when available, the retained reason and any necessary next
+step. Follow the canonical closure guidance in `docs/GUIA_DE_USO.md`. Missing
+or unreadable evidence is unavailable, never zero. Verification runs report
+their verification outcome, not a performance table.
+
+### Measurement backtests report their numbers, unprompted
 
 **Never report a gate verdict without the measurement behind it.** After
-ANY backtest — smoke, diagnostic, optimization grid point, walk-forward
-fold — present this table in the same reply, without being asked:
+any measurement backtest, present this table in the same reply, without being asked.
+Smoke and diagnostic verification runs are the exception described below:
 
 | Field | Source |
 |---|---|
