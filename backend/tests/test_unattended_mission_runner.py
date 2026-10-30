@@ -1079,6 +1079,77 @@ def test_transport_initialization_failure_writes_error_evidence_and_returns_nonz
     }
 
 
+@pytest.mark.parametrize("index_failure", (False, True))
+def test_main_reports_actual_source_reference_without_changing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], index_failure,
+) -> None:
+    runner = _runner()
+    body = _config()
+    config_path = _write_config(tmp_path, body)
+    mission = body["mission"]
+    payload = {"ok": True, "relpath": mission["source_relpath"],
+               "bytes_written": len(mission["source"].encode("utf-8"))}
+    if index_failure:
+        payload.update(ok=False, status="error", error="CatalogueIndexUnavailable",
+                       source_written=True, catalogue_visibility="unavailable")
+    events = [{"event": "response", "stage": "write", "tool": "write_project_file",
+               "payload": payload}]
+    evidence = {"status": "success", "outcome": {}, "events": events}
+
+    if index_failure:
+        # _run already converts client errors into structured evidence. main()
+        # consumes that result; a thrown RuntimeError is a different boundary.
+        evidence = {"status": "error", "stage": "write", "tool": "write_project_file",
+                    "original_error": "native source index unavailable",
+                    "original_payload": payload, "events": events}
+
+    async def fake_run(_config):
+        return evidence
+
+    canonical = "| Stage | Status | Detail |\nRETAINED_CLOSURE"
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(runner, "render", lambda _summary: canonical)
+    assert runner.main(["--config", str(config_path)]) == (1 if index_failure else 0)
+    captured = capsys.readouterr()
+    state = "catalogue indexing unavailable" if index_failure else "publication not recorded"
+    expected = f"EA reference: authored {mission['design_id']} (source written; {state})"
+    assert captured.out == f"{canonical}\n{expected}\nEA catalogue: /strategies\n"
+    assert captured.out.count("| Stage | Status | Detail |") == 1
+    assert captured.err == ""
+    stored = json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))
+    assert stored == evidence
+    assert not (tmp_path / "mission.sqlite3").exists()
+
+
+def test_ea_reference_failure_does_not_duplicate_or_hide_the_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = _runner()
+    config_path = _write_config(tmp_path)
+    evidence = {"status": "success", "outcome": {"mission_state": "REJECTED"}, "events": []}
+
+    async def fake_run(_config):
+        return evidence
+
+    def fail_reference(*_args, **_kwargs):
+        raise RuntimeError("PRIVATE_REFERENCE_ERROR")
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(runner, "render_ea_reference", fail_reference)
+    canonical = "Outcome: REJECTED\n| Stage | Status | Detail |"
+    monkeypatch.setattr(runner, "render", lambda _summary: canonical)
+    assert runner.main(["--config", str(config_path)]) == 0
+    captured = capsys.readouterr()
+    assert "Outcome: REJECTED\n" in captured.out
+    assert captured.out == f"{canonical}\nEA reference: unavailable\nEA catalogue: /strategies\n"
+    assert captured.out.count("| Stage | Status | Detail |") == 1
+    assert "PRIVATE_REFERENCE_ERROR" not in captured.out
+    assert captured.err == ""
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")) == evidence
+    assert not (tmp_path / "mission.sqlite3").exists()
+
+
 def test_transport_failure_prints_a_controlled_closure_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

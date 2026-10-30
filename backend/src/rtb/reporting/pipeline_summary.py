@@ -344,6 +344,102 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                            tuple(stages), ins, oos, reason, action, reports_url)
 
 
+def render_ea_reference(
+    evidence: dict[str, object], *, design_id: str | None = None,
+    candidate_id: str | None = None, campaign_id: str | None = None,
+    source_relpath: str | None = None, source_bytes: int | None = None,
+    library_declaration: dict[str, object] | None = None,
+) -> str:
+    """Render confirmed authoring/link identity, not driver-execution authority.
+
+    Configuration supplies expected identity only. A request alone proves no
+    materialization, publication, qualification or executed strategy.
+    """
+    def identity(value: object) -> bool:
+        return (isinstance(value, str)
+                and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,191}", value)))
+
+    def digest(value: object) -> bool:
+        return isinstance(value, str) and bool(re.fullmatch(r"[a-f0-9]{64}", value))
+
+    result = "unavailable"
+    responses: dict[str, dict[str, object]] = {}
+    tools = {"write": "write_project_file", "materialize": "materialize_strategy_version",
+             "mint": "freeze_and_mint"}
+    events = evidence.get("events")
+    for event in events if isinstance(events, list) else ():
+        if not isinstance(event, dict) or event.get("event") != "response":
+            continue
+        stage, payload = event.get("stage"), event.get("payload")
+        if (isinstance(stage, str) and stage in tools and event.get("tool") == tools[stage]
+                and isinstance(payload, dict)):
+            responses[stage] = payload
+    written, minted = responses.get("write", {}), responses.get("mint", {})
+    publication = minted.get("publication")
+    publication = publication if isinstance(publication, dict) else {}
+    bound = (
+        identity(design_id) and identity(candidate_id) and identity(campaign_id)
+        and minted.get("ok") is True and minted.get("candidate_state") == "GENERATED"
+        and publication.get("design_id") == design_id
+        and publication.get("candidate_id") == candidate_id
+        and publication.get("campaign_id") == campaign_id
+        and identity(publication.get("library_strategy_id"))
+    )
+    failure_stage = evidence.get("stage") if evidence.get("status") == "error" else None
+    if isinstance(library_declaration, dict):
+        version = library_declaration.get("version_id")
+        manifest = library_declaration.get("expected_manifest_sha256")
+        if identity(version) and digest(manifest):
+            linked = (bound and publication.get("status") == "linked"
+                      and publication.get("version_id") == version
+                      and publication.get("manifest_sha256") == manifest
+                      and publication.get("evaluation_link_id")
+                      == f"reuse-{design_id}-candidate-{candidate_id}" and failure_stage != "mint")
+            materialized = responses.get("materialize", {})
+            observed = (
+                identity(design_id) and identity(campaign_id)
+                and materialized.get("ok") is True
+                and materialized.get("outcome") == "materialized"
+                and materialized.get("design_id") == design_id
+                and materialized.get("campaign_id") == campaign_id
+                and materialized.get("version_id") == version
+                and materialized.get("manifest_sha256") == manifest
+                and digest(materialized.get("source_sha256"))
+                and identity(materialized.get("library_strategy_id"))
+                and type(materialized.get("bytes_written")) is int
+                and materialized["bytes_written"] > 0 and failure_stage != "materialize"
+            )
+            if linked:
+                library = publication["library_strategy_id"]
+                if not observed or materialized["library_strategy_id"] == library:
+                    result = f"reused {library} / {version} (candidate link recorded)"
+            elif observed:
+                result = (f"library {materialized['library_strategy_id']} / {version} "
+                          "(materialized; candidate link not recorded)")
+    else:
+        receipt = (identity(design_id) and isinstance(source_relpath, str)
+                   and type(source_bytes) is int and source_bytes > 0
+                   and written.get("relpath") == source_relpath
+                   and type(written.get("bytes_written")) is int
+                   and written["bytes_written"] == source_bytes)
+        if receipt and written.get("ok") is True and failure_stage != "write":
+            result = f"authored {design_id} (source written; publication not recorded)"
+        if (receipt and written.get("source_written") is True
+                and written.get("error") == "CatalogueIndexUnavailable"
+                and written.get("catalogue_visibility") == "unavailable"):
+            result = f"authored {design_id} (source written; catalogue indexing unavailable)"
+        elif (bound and publication.get("library_strategy_id") == f"strategy-{design_id}"
+              and failure_stage != "mint"):
+            library = publication["library_strategy_id"]
+            if publication.get("status") == "registration_pending":
+                result = f"{library} (publication pending; not qualified by this reference)"
+            elif (publication.get("status") == "published"
+                  and identity(publication.get("version_id"))
+                  and digest(publication.get("manifest_sha256"))):
+                result = f"{library} / {publication['version_id']} (published; not demo approval)"
+    return f"EA reference: {result}\nEA catalogue: /strategies"
+
+
 def _cell(value: object) -> str:
     return str(value).replace("|", "/").replace("\n", " ").replace("\r", " ")[:240]
 

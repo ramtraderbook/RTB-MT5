@@ -277,7 +277,7 @@ def test_source_write_indexes_or_reports_truthful_partial_failure(
     try:
         campaign = _make_campaign(durable)
         base = _authoring_context(durable, tmp_path)
-        artifacts = tmp_path / "library"
+        artifacts = tmp_path / "strategy-library"
         calls = []
         if index_failure == "production":
             from rtb.mcp.session import (
@@ -373,6 +373,31 @@ def test_source_write_indexes_or_reports_truthful_partial_failure(
             assert group["workspace_directory"] == str(
                 (base.workspace.workspace_root / design_id).resolve()
             )
+            from fastapi.testclient import TestClient
+
+            from rtb.api.app import create_app
+            from rtb.api.deps import ApiSettings
+            from rtb.reporting.pipeline_summary import render_ea_reference
+
+            app = create_app(ApiSettings(
+                db_path=tmp_path / "index.db", registry_path=tmp_path / "terminals.yaml",
+                generation_root=base.workspace.workspace_root,
+            ))
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                response = client.get("/strategy-library?include_sources=true")
+            assert response.status_code == 200, response.text
+            assert response.json() == {
+                "partial": False, "strategies": [group], "unavailable_origins": [],
+            }
+            assert "authored without compilation" not in response.text
+            assert durable.total_changes == changes
+            assert render_ea_reference(
+                {"events": [{"event": "response", "stage": "write",
+                             "tool": "write_project_file", "payload": written}]},
+                design_id=design_id, source_relpath="different-name.mq5",
+                source_bytes=len(source.encode()),
+            ) == (f"EA reference: authored {design_id} "
+                  "(source written; publication not recorded)\nEA catalogue: /strategies")
     finally:
         durable.close()
 

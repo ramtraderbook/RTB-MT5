@@ -2401,6 +2401,11 @@ manual refresh or window focus. Do not restart the API for each new entry; an
 already-running API may need a separately authorized restart to load code changes.
 A refresh invalidates an old compatibility preview rather than preserving stale
 qualification authority. No folder-opening or source-download action is added.
+Every controlled runner closure also references retained EA authoring/publication
+or materialization/candidate-link evidence, plus the existing `/strategies` route.
+A requested version alone is unavailable evidence; source-written/index-unavailable
+is not rollback. These references never establish qualification or driver execution,
+and a reused version never implies a new authored entry.
 
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:

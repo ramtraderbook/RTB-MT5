@@ -27,7 +27,14 @@ from rtb.mcp.unattended_client import MissionClientError, MissionRunConfig, Unat
 from rtb.mission import MissionAuthorization
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.registry import Mode, load_registry
-from rtb.reporting.pipeline_summary import Measurement, PipelineSummary, Stage, project, render
+from rtb.reporting.pipeline_summary import (
+    Measurement,
+    PipelineSummary,
+    Stage,
+    project,
+    render,
+    render_ea_reference,
+)
 from rtb.requests.models import ResearchExecutionMode
 
 
@@ -676,11 +683,29 @@ def _print_closure(config: RunnerConfig | None, evidence: dict[str, object]) -> 
             Measurement("unavailable"), "Summary projection unavailable",
             "Inspect persisted state and retained evidence",
         )))
+    try:
+        mission = config.mission if config else None
+        source = getattr(mission, "source", None)
+        bundle = getattr(mission, "bundle", {})
+        campaign = bundle.get("campaign", {}) if isinstance(bundle, dict) else {}
+        print(render_ea_reference(
+            evidence, design_id=getattr(mission, "design_id", None),
+            candidate_id=getattr(mission, "candidate_id", None),
+            campaign_id=campaign.get("campaign_id") if isinstance(campaign, dict) else None,
+            source_relpath=getattr(mission, "source_relpath", None),
+            source_bytes=len(source.encode("utf-8")) if isinstance(source, str) else None,
+            library_declaration=getattr(mission, "library_declaration", None),
+        ))
+    except Exception:
+        # EA projection must not duplicate or replace the already printed table,
+        # change the exit code/evidence, or leak an arbitrary exception message.
+        print("EA reference: unavailable\nEA catalogue: /strategies")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run one unattended mission and print its closure summary."
+        description=("Run one unattended mission and print its closure summary "
+                     "and retained EA reference.")
     )
     parser.add_argument("--config", type=Path, required=True)
     try:

@@ -606,6 +606,14 @@ rentabilidad.
 
 ### Cierre del pipeline
 
+`EA reference` distingue fuente escrita, publicación pendiente/publicada y versión
+de biblioteca materializada o vinculada al candidato. Una versión solicitada sin
+confirmación se informa como no disponible: no demuestra uso, calificación ni
+aprobación. Si la fuente se escribió pero falló la indexación, se conserva esa
+distinción; no se supone rollback. `EA catalogue: /strategies` apunta a la vista
+existente, donde aparece la carpeta validada cuando está registrada. La referencia
+no sustituye la atribución de ejecución del driver ni modifica la evidencia JSON.
+
 El runner compartido imprime automáticamente en stdout un resumen del estado al
 finalizar o ante una detención controlada. El JSON de evidencia, los códigos de
 salida y los diagnósticos de stderr mantienen su contrato. IS y OOS muestran
