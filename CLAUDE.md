@@ -2382,6 +2382,14 @@ window — is evaluation evidence linked to that entry, never a new registration
 For an isolated mission this works through `library` mode on one explicitly
 chosen version (below); the limits that still refuse are listed after it.
 
+The catalogue can project a source-present `authored_draft` before mint when its
+origin has an explicit validated workspace binding. This is not publication,
+technical qualification or demo approval; no source means no generated draft.
+`workspace_directory` is an optional validated original directory, never inferred
+from a database path. Legacy or unusable authority leaves it unknown. A persisted
+library-reuse reservation suppresses a new authored draft even before mint.
+This read-side slice alone does not index new native writes; that hook is pending.
+
 The shared runner accepts `source_mode` `"authored"` (the default) or
 `"library"`:
 

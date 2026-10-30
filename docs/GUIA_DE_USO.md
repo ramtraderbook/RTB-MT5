@@ -565,6 +565,14 @@ ellas.
 Una versión pendiente de publicación aparece como registro pendiente: es
 visibilidad del trámite y no constituye aprobación técnica ni económica.
 
+La API también puede mostrar `authored_draft` antes del mint si existe la fuente
+canónica y el origen tiene una asociación validada con su workspace. Un diseño sin
+fuente no crea ese registro. `workspace_directory` solo informa la carpeta original
+validada; si falta la autoridad o la carpeta no es utilizable, permanece desconocida.
+Esto no publica ni califica la EA. La reserva persistida de reutilización evita
+registrarla de nuevo como autoría. Esta etapa implementa la lectura; la conexión
+automática con nuevas escrituras nativas todavía está pendiente.
+
 Si el servidor informa orígenes ilegibles, la lista advierte que puede estar
 incompleta y evita afirmar que no existen estrategias. Si no informa estado de
 origen alguno, la completitud del catálogo es desconocida, no completa.

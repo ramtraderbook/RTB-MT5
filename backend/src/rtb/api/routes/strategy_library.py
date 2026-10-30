@@ -48,11 +48,12 @@ consequence is stated rather than hidden: a library request against a database
 one migration behind answers 503 until the rest of the app migrates it, because
 this router will not.
 
-WHAT IS NEVER EXPOSED. No raw EX5, no compiled artifact, no absolute path and
-no arbitrary source file: every projection carries identifiers and digests, and
-the only path-shaped strings are the version's own pinned kernel dependency
-names (`Include/RTB/<file>`, validated by the storage contract that wrote
-them). A stored `native_result_reference` is projected through the preview
+WHAT IS NEVER EXPOSED. No raw EX5, compiled artifact or source contents.
+An optional `workspace_directory` is the explicitly authorized original folder,
+validated through its own origin/workspace binding; it is not a file-serving or
+OS-opening operation. Other path-shaped strings remain the version's pinned
+kernel dependency names (`Include/RTB/<file>`, validated by storage).
+A stored `native_result_reference` is projected through the preview
 module's own redaction, so a location a native writer happened to store becomes
 an explicit redaction marker instead of reaching a caller. Exporting an
 executable package stays where it already is -- the eligible-approved-package
@@ -414,19 +415,31 @@ def get_strategy_library_version(
                 detail = session.preview().get_version(
                     version_id, library_strategy_id=library_strategy_id
                 )
+                source_reference = catalogue.strategy_source_reference(
+                    session.connection,
+                    artifact_root=module.default_library_artifact_root(settings.generation_root),
+                    origin_key=origin_key, strategy_document=detail.to_document()["strategy"],
+                )
         except catalogue.CatalogueOriginError as exc:
             raise _origin_unavailable(exc) from exc
         except StorageError as exc:
             raise _origin_lookup_failure(exc) from exc
         document = detail.to_document()
         document["strategy"]["origin_key"] = origin_key
+        document["strategy"].update(source_reference)
         return StrategyLibraryVersionDetailResponse.model_validate(document)
     service = _preview_service(settings, conn)
     try:
         detail = service.get_version(version_id, library_strategy_id=library_strategy_id)
     except StorageError as exc:
         raise _translate(exc) from exc
-    return StrategyLibraryVersionDetailResponse.model_validate(detail.to_document())
+    document = detail.to_document()
+    module = _preview_module()
+    document["strategy"].update(_catalogue_module().strategy_source_reference(
+        conn, artifact_root=module.default_library_artifact_root(settings.generation_root),
+        origin_key=None, strategy_document=document["strategy"],
+    ))
+    return StrategyLibraryVersionDetailResponse.model_validate(document)
 
 
 @router.get(

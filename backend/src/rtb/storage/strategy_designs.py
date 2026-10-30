@@ -227,6 +227,36 @@ class StrategyDesignRepository:
         ).fetchall()
         return tuple(StrategyDesignRecord(*row) for row in rows)
 
+    def library_campaign_id(self, design_id: str) -> str | None:
+        """The persisted public campaign identity for an authored source subject."""
+        row = self._conn.execute(
+            "SELECT c.campaign_id FROM strategy_designs d "
+            "JOIN campaigns c ON c.id=d.campaign_id WHERE d.design_id=?", (design_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def list_authored_for_library(self, *, limit: int) -> tuple[StrategyDesignRecord, ...]:
+        """Bounded source subjects, excluding durable library-reuse reservations.
+
+        Old schemas without the reuse ledger confer no authored-source projection
+        authority. This read never provisions or migrates that ledger.
+        """
+        tables = {
+            row[0] for row in self._conn.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' "
+                "AND name IN ('strategy_designs', 'strategy_library_pending_reuses')"
+            )
+        }
+        if len(tables) != 2:
+            return ()
+        rows = self._conn.execute(
+            f"SELECT {', '.join('d.' + column for column in _STRATEGY_DESIGN_COLUMNS)} "
+            "FROM strategy_designs d WHERE NOT EXISTS "
+            "(SELECT 1 FROM strategy_library_pending_reuses r WHERE r.design_id=d.design_id) "
+            "ORDER BY d.id LIMIT ?", (limit,),
+        ).fetchall()
+        return tuple(StrategyDesignRecord(*row) for row in rows)
+
     def generation_ordinal(
         self, *, campaign_id: int, design_json: str, design_row_id: int | None = None
     ) -> int:

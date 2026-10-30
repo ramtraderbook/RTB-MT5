@@ -214,13 +214,23 @@ def project_catalogue(
             registration.device,
             registration.file_index,
         ) == primary_identity:
+            primary = groups[0]
+            groups[0] = CatalogueOriginGroup(
+                None, _source_documents(
+                    conn, root, key, primary.strategies, unavailable
+                ),
+            )
             continue
         try:
             with open_origin(
                 artifact_root=root, kernel_root=kernels, origin_key=key
             ) as session:
                 views = session.preview().list_library()
-            if len(views) > MAX_ENUMERATED_ENTRIES_PER_ORIGIN:
+                documents = _source_documents(
+                    session.connection, root, key,
+                    tuple(view.to_document() for view in views), unavailable,
+                )
+            if len(documents) > MAX_ENUMERATED_ENTRIES_PER_ORIGIN:
                 raise CatalogueOriginError(
                     _ENTRY_LIMIT,
                     f"the source lists more than {MAX_ENUMERATED_ENTRIES_PER_ORIGIN} strategies",
@@ -236,7 +246,7 @@ def project_catalogue(
         groups.append(
             CatalogueOriginGroup(
                 origin_key=key,
-                strategies=tuple(view.to_document() for view in views),
+                strategies=documents,
             )
         )
     return StrategyCatalogueProjection(
@@ -244,6 +254,47 @@ def project_catalogue(
         unavailable=tuple(unavailable),
         partial=bool(unavailable),
     )
+
+
+def strategy_source_reference(conn, *, artifact_root, origin_key, strategy_document):
+    """Optional folder for the exact source selected by a version dossier."""
+    root = Path(os.path.abspath(str(artifact_root)))
+    key = origin_key
+    if key is None:
+        identity = _primary_identity(conn)
+        keys, _fault = _enumerate_origins(root)
+        for candidate in keys:
+            try:
+                registration = resolve_origin(artifact_root=root, origin_key=candidate)
+            except CatalogueOriginError:
+                continue
+            if (registration.device, registration.file_index) == identity:
+                key = candidate
+                break
+    if key is None:
+        return {}
+    documents = _source_documents(conn, root, key, (strategy_document,), [])
+    selected = next(
+        (item for item in documents
+         if item["library_strategy_id"] == strategy_document["library_strategy_id"]), {}
+    )
+    return {field: selected[field] for field in ("workspace_directory", "authorship")
+            if field in selected}
+
+
+def _source_documents(conn, root, key, documents, unavailable):
+    """Optional source authority cannot hide existing published/pending evidence."""
+    from rtb.strategy_library.authorship import overlay_authored_sources
+    from rtb.strategy_library.origins import OriginRegistrationError
+
+    try:
+        return overlay_authored_sources(
+            conn, artifact_root=root, origin_key=key, documents=documents,
+            limit=MAX_ENUMERATED_ENTRIES_PER_ORIGIN,
+        )
+    except (CatalogueOriginError, OriginRegistrationError, sqlite3.Error):
+        unavailable.append(CatalogueOriginUnavailable(key, "origin_reference_unusable"))
+        return documents
 
 
 def _primary_group(
