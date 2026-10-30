@@ -28,6 +28,10 @@ Question: "¿Autorizás ampliar la unidad para agregar esa asociación, preserva
 - `backend/src/rtb/strategy_library/catalogue_origins.py`
 User: "si autorizo"
 
+### S6 — Publication and integration authorization (verbatim)
+Question: "¿Autorizás publicar esta funcionalidad y fusionarla en `main`, excluyendo los cambios ajenos?"
+User: "si"
+
 ## Tasks
 - T1 | S1-S3 | delegated read-only | done | Canonical evidence/runner map; mvuv6a34-o-sdqp; commit: n/a (read-only).
 - T2 | S1-S3 | delegated/parent | done | Automatic closure + agent contract; 21 focused/301 consumers/Ruff/6 differential PASS; commit: 801f53b2.
@@ -39,7 +43,8 @@ User: "si autorizo"
 - T8 | S4-S5 | inline + independent verify | done | Native indexing/positive-byte/alternate-MQ5/failure truth, legacy correction and219 consumers PASS; commit: 1accf454.
 - T9 | S1,S4 | inline | done | Native EA reference, isolated output fallback,18 focused/407 consumers/Ruff/integrated17 and6 baseline/current differentials PASS; source evidence ≠ qualification/driver execution; commit: cdb0f442.
 - T10 | S4 | inline | done | Folder text/draft state/manual-focus refresh with exact source selectors and stale-preview invalidation;1748 tests/build PASS, lint0 with2unowned warnings; commit: 4fe5c2ae.
-- T11 | S4 | explicit operator consent | blocked | Software complete. Waits for user authorization to restart ONLY this checkout's API8010 via scripts/dev.py --only api; frontend untouched, no native RUN/publication. Current API21entries lacks newfields; commit: n/a (not executed).
+- T11 | S4 | authorized API-only activation | pending | API-only restart explicitly approved. Run after authorized publication/integration; preserve frontend427100, no RUN/qualification/backfill. Launcher not executed yet; commit: operational evidence pending.
+- T12 | S6 | parent isolated Git delivery | in_progress | Publish only feature chain and integrate into human-selected main via same-clone worktree, preserve dirty root/other-session files. Configured fetch/push origin both https://github.com/ramtraderbook/RTB-MT5.git; no PR requested; no remote mutation yet; commit: pending.
 
 ## Log
 ### L1 — Original user request (verbatim)
@@ -215,3 +220,13 @@ Job-17exit0after20s: all6valid cases PASS (written/index-failed/pending/material
 
 ### L39 — Local delivery complete; activation awaits explicit consent
 Final behavior commit cdb0f44283f91dc300fbb2db682ed1ea020599e3 observed (359insert/14delete including tests/docs/tracker). Chain01-06:801f53b2→33514c00→68877aa4→1accf454→4fe5c2ae→cdb0f442. Read-only dev.py--status exit0 lists this checkout's canonical API processes and existing frontend; no process controlled. Read-only GET /strategy-library?include_sources=true returned200/21entries with new_ea_fields_present=false: running API still serves old contract. New entries already read fresh; restart is one-time code activation, not per-EA repair. T1-T10software done/verified; T11blocked on explicit API-only restart consent, no frontend restart/RUN/DBrepair/qualification/publication authorized. Legacy absent bindings remain not recorded. Unrelated frontend/report edits/untracked artifacts preserved. Final evidence checkpoint records commit IDs; no native review approval or active-deployment claim.
+
+### L40 — Explicit API-only activation authorization
+Question: "¿autorizás reiniciar únicamente la API 8010, sin tocar el frontend ni ejecutar nuevos RUNs?"
+User (verbatim): "si autorizo".
+T11 authorized now, not completed. Preflight dev.py--status shows frontend427100 and this checkout's exact canonical API command at537060/432108. Only existing scripts/dev.py--onlyapi may replace those matching API processes; never kill by port or touch frontend/foreign process. No publishing, new RUN, qualification or historical binding backfill. Verify actual serving fields after restart; preserve unrelated dirty files.
+
+### L41 — Publication/integration authorized separately
+Question: "¿Autorizás publicar esta funcionalidad y fusionarla en `main`, excluyendo los cambios ajenos?"
+User (verbatim): "si".
+Local fetch/push origin resolved identically to https://github.com/ramtraderbook/RTB-MT5.git, no embedded credentials/SSH inspection; use ordinary configured Git HTTPS authentication. Main is explicitly selected by the human, no PR creation requested or inferred. Root branch06/HEAD3dadcc26 has only the own operational task note plus unrelated4indexfiles/untracked artifacts dirty. Main currently e52c4850 contains the separate compact-index commit. Preserve root byte state and integrate from a new registered same-clone worktree. Publish explicit feature refs, not --all; no force/reset/stash/foreign code changes. T12active; T11APIactivation remains authorized but ordered after integration, not completed.
