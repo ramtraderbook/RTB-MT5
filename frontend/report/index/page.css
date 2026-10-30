@@ -343,6 +343,26 @@
   color: var(--ink-2);
 }
 
+/* The overview preserves complete evidence text without making it a nowrap
+ * column wider than the stage table. Other metric columns remain unchanged. */
+#index-body .data-table td.index-search-cost {
+  width: 28ch;
+  min-width: 18ch;
+  max-width: 30ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Rows stay in their original table for filtering, links and numeric sorting.
+ * Author table styles must not override the disclosure's hidden state. */
+#index-body .data-table tr[hidden] {
+  display: none;
+}
+
+#index-body .report-history-toggle {
+  margin-bottom: var(--s2);
+}
+
 /* ---------- Monte Carlo ladder (I5) ----------
  *
  * One figure per stored metric. Colour comes from existing tokens only; the

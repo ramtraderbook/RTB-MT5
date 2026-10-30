@@ -142,7 +142,7 @@ comparison/
 grid/
   page.js      the aggregate report for a structure of backtests.
 index/
-  page.js      the index of every generated report.
+  page.js      the overview of every generated report, with older runs on demand.
   page.test.js executed under jsdom; see above.
 walkforward/
   page.js      folds on a real time axis, plus the concentration fold.
@@ -154,6 +154,19 @@ montecarlo/
   page.js      the percentile ladders and the expectancy interval.
   page.test.js executed under jsdom; see above.
 ```
+
+### The index is an overview, not a stage report
+
+The index keeps stage links, dates and headline metrics. Within each pipeline or
+exploratory block, the newest timestamp per stage is visible initially; **Ver
+historial** reveals the older rows in the same sortable table. Counts and filters
+still cover every retained report. Search-cost text wraps without dropping the
+trial count, paired confidence figures or approximation caveat.
+
+Full Monte Carlo distributions, charts, policy and cost explanations belong to
+the linked Monte Carlo report, not repeated panels in the index. Missing legacy
+distributions are explained there too. Saved sidecars and results are unchanged;
+refreshing the index never recomputes a measurement or reruns the pipeline.
 
 ### Robustness pages and the separate persisted fan chart
 

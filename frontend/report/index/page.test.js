@@ -952,267 +952,9 @@ function mcReport(overrides = {}) {
     stage_base: "monte-carlo", url: "cand-001/monte-carlo-20260803-130000.html", ...overrides });
 }
 
-describe("the Monte Carlo distribution in the catalogue", () => {
-  it("draws the stored table with levels, original, worst observed and coverage", () => {
-    renderWithCopy([mcReport({ monte_carlo: monteCarlo() })]);
-    const details = document.querySelector("details.mc-distribution");
-    expect(details.open).toBe(true);
-    const rows = Array.from(details.querySelectorAll(".mc-distribution-table tbody tr"))
-      .map((tr) => Array.from(tr.children).map((cell) => cell.textContent));
-    expect(rows.map((row) => row[0])).toEqual([
-      "Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado",
-      "Simulaciones definidas / evaluadas",
-    ]);
-    const heads = Array.from(details.querySelectorAll("thead th")).map((th) => th.textContent);
-    expect(heads).toEqual(["Nivel", "Beneficio neto (USD)", "Factor de beneficio"]);
-    expect(rows[10][1]).toBe("1,00");
-    expect(rows[11][1]).toBe("-1,00");
-    expect(rows[0][2]).toBe("No disponible");
-    expect(rows[12][2]).toBe("0 / 4 (4 sin operaciones perdedoras)");
-    expect(details.textContent).toContain("Drawdown máximo permitido");
-    expect(details.textContent).toContain("25,00 %");
-  });
-
-  it("renders hostile recorded text as text, never markup", () => {
-    renderWithCopy([mcReport({ monte_carlo: monteCarlo() })]);
-    const details = document.querySelector("details.mc-distribution");
-    expect(details.querySelector("img")).toBeNull();
-    expect(details.textContent).toContain("<img src=x onerror=alert(1)>");
-  });
-
-  it("names an unknown currency instead of defaulting one", () => {
-    renderWithCopy([mcReport({ monte_carlo: monteCarlo({ currency: null }) })]);
-    const heads = Array.from(document.querySelectorAll("details.mc-distribution thead th"))
-      .map((th) => th.textContent);
-    expect(heads[1]).toBe("Beneficio neto (divisa no documentada)");
-  });
-
-  it("says not recorded for an older Monte Carlo row and malformed for a corrupt one", () => {
-    renderWithCopy([
-      mcReport(),
-      mcReport({ name: "monte-carlo-20260803-140000.html", monte_carlo: { status: "malformed" } }),
-    ]);
-    const notes = Array.from(document.querySelectorAll("details.mc-distribution"))
-      .map((node) => node.textContent);
-    expect(notes.some((text) => text.includes("Distribución no registrada"))).toBe(true);
-    expect(document.querySelector("details.mc-distribution [role=alert]").textContent)
-      .toContain("no cumple su formato");
-    expect(document.querySelectorAll("details.mc-distribution table")).toHaveLength(0);
-  });
-
-  // T8: only a declared policy guarantees the evidenced opening capital; a legacy row
-  // (no frozen policy) names the amount it used as a reference, never as recorded.
-  it.each([
-    ["declared", {}, "Capital inicial registrado", "nota de base", "Beneficio neto (% capital inicial)"],
-    ["legacy", { risk_policy: null }, "Capital de referencia (criterio heredado)",
-      "nota de base de referencia", "Beneficio neto (% capital de referencia)"],
-  ])("labels the %s calculation capital honestly", (_kind, overrides, label, note, head) => {
-    const recorded = monteCarlo(overrides);
-    recorded.distribution.metrics.push(mcMetric("net_profit_pct", "percent_of_initial_capital", "lower"));
-    renderWithCopy([mcReport({ monte_carlo: recorded })]);
-    const details = document.querySelector("details.mc-distribution");
-    const pairs = Object.fromEntries(Array.from(details.querySelectorAll("th[scope=row]"))
-      .map((th) => [th.textContent, th.nextElementSibling.textContent]));
-    expect(pairs[label]).toBe("1.000,00 USD");
-    expect(Object.keys(pairs).filter((key) => key.startsWith("Capital"))).toEqual([label]);
-    expect(Array.from(details.querySelectorAll("p.note")).map((p) => p.textContent)).toContain(note);
-    expect(Array.from(details.querySelectorAll("thead th")).map((th) => th.textContent)[3]).toBe(head);
-    expect(Array.from(details.querySelectorAll("tbody tr"))[1].children[3].textContent).toBe("50,00 %");
-  });
-
-  it("adds nothing to a block without a Monte Carlo run", () => {
-    renderWithCopy([report()]);
-    expect(document.querySelector("details.mc-distribution")).toBeNull();
-  });
-});
-
-/* T4.4: the retained cost record reads as labelled evidence, not raw keys. */
-const COST_COPY = {
-  mc_cost_source: "Fuente",
-  mc_cost_observed: "Observado (UTC)",
-  mc_cost_valid: "Vigencia (fechas del servidor)",
-  mc_cost_currency: "Moneda de la cuenta",
-  mc_cost_spread: "Puntos de spread adicionales por operación (mín.–máx.)",
-  mc_cost_swap: "Swap adicional por lote y noche de cargo (mín.–máx.)",
-  mc_cost_cutoff: "Corte de rollover (hora del servidor)",
-  mc_cost_multipliers: "Multiplicadores por día del corte (lunes a domingo)",
-  mc_cost_trades: "Operaciones cubiertas",
-  mc_cost_charged: "Operaciones con noches de cargo",
-  mc_cost_nights: "Noches de cargo ponderadas",
-  mc_cost_lot_nights: "Lotes × noches de cargo",
-  mc_cost_calc_mode: "Modo de cálculo del símbolo (observación actual)",
-  mc_cost_profit_currency: "Moneda de beneficio (observación actual)",
-  mc_cost_profile: "Perfil de ejecución vinculado",
-  mc_cost_limitations: "Límites del modelo",
-  mc_cost_lim_not_a_historical_reconstruction: "No es una reconstrucción del historial de spread ni de swap.",
-  mc_cost_unit_points: "puntos por operación",
-  mc_cost_unit_swap: "{currency} por lote y noche de cargo",
-  mc_cost_weekdays: "lunes,martes,miércoles,jueves,viernes,sábado,domingo",
-  mc_cost_clock: "Base horaria del corte",
-  mc_cost_version: "Versión del formato de costos",
-  mc_cost_model: "Modelo de costo",
-  mc_cost_unlabelled: "Dato registrado sin etiqueta",
-};
-
-/* FX5: the retained exact-close conversion, summarized from its own metadata. */
-const CONVERSION_COPY = {
-  mc_cost_conv_currencies: "Conversión del costo (beneficio → cuenta)",
-  mc_cost_conv_route: "Ruta de conversión (tramo y precio usado)",
-  mc_cost_conv_side_ask: "ask",
-  mc_cost_conv_side_bid_inverse: "1/bid",
-  mc_cost_conv_policy: "Cotización aplicada en cada cierre",
-  mc_cost_conv_quote_latest_at_or_before_close: "última registrada al cierre o antes, como máximo {seconds} s antes",
-  mc_cost_conv_fill_none_outside_evidence_window: "sin relleno fuera de la ventana de evidencia",
-  mc_cost_conv_evidence: "Evidencia de conversión (sha256)",
-  mc_cost_conv_trades: "Operaciones convertidas",
-  mc_cost_lim_extra_spread_converted_at_close_quote_only: "Solo se convierte el spread adicional, con la cotización vigente al cierre de cada operación.",
-};
-
-function conversionRecord(route, overrides = {}) {
-  return costRecord({
-    model: "additional_adverse_cost_v2",
-    instrument: { account_currency: "USD", currency_profit: "JPY", trade_calc_mode: 0,
-      profile_sha256: "f".repeat(64) },
-    limitations: ["not_a_historical_reconstruction", "extra_spread_converted_at_close_quote_only"],
-    conversion: {
-      evidence_sha256: "a".repeat(64),
-      policy: { version: 1, quote: "latest_at_or_before_close", max_quote_age_seconds: 60,
-        pay_profit_currency: "ask_for_profit_base_leg_and_one_over_bid_for_inverse_leg",
-        forward_fill: "none_outside_evidence_window" },
-      route,
-      trades: [{ close_utc: "2020-03-02T11:00:00Z", rate: 0.008,
-        legs: [{ symbol: "USDJPY", side: "bid_inverse", quote_time_utc: "2020-03-02T10:59:30Z", price: 125 }] }],
-      converted_trades: 1,
-      ...overrides,
-    },
-  });
-}
-
-const conversionLeg = (symbol, base, profit, side) => ({ symbol, currency_base: base, currency_profit: profit, side });
-
-describe("FX5 the retained conversion in the catalogue is a compact summary", () => {
-  const ROUTE = "Ruta de conversión (tramo y precio usado)";
-
-  it("names currencies, route side, quote policy, evidence and count", () => {
-    const { details, facts } = costFacts(conversionRecord([conversionLeg("USDJPY", "USD", "JPY", "bid_inverse")]));
-    expect(facts["Conversión del costo (beneficio → cuenta)"]).toBe("JPY → USD");
-    expect(facts[ROUTE]).toBe("USDJPY (USD/JPY, 1/bid)");
-    expect(facts["Cotización aplicada en cada cierre"]).toBe(
-      "última registrada al cierre o antes, como máximo 60 s antes; sin relleno fuera de la ventana de evidencia");
-    expect(facts["Evidencia de conversión (sha256)"]).toBe("a".repeat(64));
-    expect(facts["Operaciones convertidas"]).toBe("1");
-    expect(details.textContent).not.toContain("2020-03-02T10:59:30Z");
-    expect(Object.keys(facts).some((key) => key.includes("conversion"))).toBe(false);
-    const items = [...details.querySelectorAll("li")].map((li) => li.textContent);
-    expect(items).toContain("Solo se convierte el spread adicional, con la cotización vigente al cierre de cada operación.");
-  });
-
-  it("reads direct and suffixed cross legs from metadata", () => {
-    expect(costFacts(conversionRecord([conversionLeg("EURUSD.m", "EUR", "USD", "ask")])).facts[ROUTE])
-      .toBe("EURUSD.m (EUR/USD, ask)");
-    expect(costFacts(conversionRecord([conversionLeg("USDCAD.x", "USD", "CAD", "bid_inverse"),
-      conversionLeg("GBPUSD.x", "GBP", "USD", "ask")])).facts[ROUTE])
-      .toBe("USDCAD.x (USD/CAD, 1/bid) × GBPUSD.x (GBP/USD, ask)");
-  });
-
-  it("keeps hostile symbols as text and unknown conversion fields visible", () => {
-    const { details, facts } = costFacts(conversionRecord(
-      [conversionLeg("<img src=x onerror=alert(1)>", "USD", "JPY", "sideways")], { future_key: "kept" }));
-    expect(details.querySelector("img")).toBeNull();
-    expect(facts[ROUTE]).toBe("<img src=x onerror=alert(1)> (USD/JPY, sideways)");
-    expect(facts["Dato registrado sin etiqueta · conversion.future_key"]).toBe("kept");
-  });
-
-  it("adds no conversion row to a same-currency record", () => {
-    const { facts } = costFacts(costRecord());
-    expect(Object.keys(facts)).not.toContain(ROUTE);
-  });
-
-  // Independent-verification regressions (FX5): an unexpected shape stays visible.
-  const probeRecord = () => conversionRecord([conversionLeg("USDJPY", "USD", "JPY", "bid_inverse")]);
-  const probeNode = (cost) => costFacts(cost).details;
-
-  it.each(["leg-key", "quote", "forward_fill", "side", "evidence_sha256",
-    "converted_trades", "toString", "array-leg"])("FX5 retains %s", (key) => {
-    const cost = probeRecord(), c = cost.conversion, marker = "FX5-KEEP-ME";
-    if (key === "leg-key") c.route[0].broker_note = marker;
-    else if (key === "array-leg") c.route = [[marker]];
-    else if (key === "toString") c.policy[key] = marker;
-    else if (["quote", "forward_fill"].includes(key)) c.policy[key] = { custom: marker };
-    else if (key === "side") c.route[0].side = { custom: marker };
-    else c[key] = { custom: marker };
-    expect(probeNode(cost).textContent).toContain(marker);
-  });
-});
-
-function costRecord(overrides = {}) {
-  return {
-    model: "additional_adverse_cost_v1",
-    declaration: {
-      version: 1, account_currency: "USD", spread_extra_points_min: 1,
-      spread_extra_points_max: 3, swap_extra_per_lot_night_min: 0.1,
-      swap_extra_per_lot_night_max: 0.4, clock_basis: "broker_server", rollover_cutoff: "00:00",
-      cutoff_weekday_multipliers: [1, 1, 1, 3, 1, 0, 0], valid_from: "2015-01-01",
-      valid_to: "2030-12-31", source: "<img src=x onerror=alert(1)>",
-      observed_at_utc: "2015-01-01T00:00:00Z",
-    },
-    instrument: { account_currency: "USD", currency_profit: "USD", trade_calc_mode: 0,
-      profile_sha256: "f".repeat(64) },
-    coverage: { trades: 180, covered_trades: 180, charged_trades: 60,
-      total_charge_nights: 75, total_lot_charge_nights: 7.5 },
-    limitations: ["not_a_historical_reconstruction", "future_limit_code"],
-    ...overrides,
-  };
-}
-
-function costFacts(record) {
-  document.body.innerHTML = SKELETON;
-  document.getElementById("report-data").textContent = JSON.stringify({
-    copy: { ...COPY, ...MC_COPY, ...COST_COPY, ...CONVERSION_COPY }, generated_at: "2026-08-04 07:51:02",
-    root: "reports", api_path: "../reports",
-    reports: [mcReport({ monte_carlo: monteCarlo({ cost_stress: record }) })],
-  });
-  globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
-  new Function(PAGE_JS)();
-  const details = document.querySelector("details.mc-distribution");
-  const facts = {};
-  details.querySelectorAll("th[scope=row]").forEach((th) => { facts[th.textContent] = th.nextElementSibling.textContent; });
-  return { details, facts };
-}
-
-describe("the retained cost record in the catalogue is readable", () => {
-  it("labels every declared value with its unit and the weekday order", () => {
-    const { facts } = costFacts(costRecord());
-    expect(facts["Puntos de spread adicionales por operación (mín.–máx.)"]).toBe("1 – 3 puntos por operación");
-    expect(facts["Swap adicional por lote y noche de cargo (mín.–máx.)"]).toBe("0,1 – 0,4 USD por lote y noche de cargo");
-    expect(facts["Multiplicadores por día del corte (lunes a domingo)"]).toBe(
-      "lunes ×1 · martes ×1 · miércoles ×1 · jueves ×3 · viernes ×1 · sábado ×0 · domingo ×0");
-    expect(facts["Vigencia (fechas del servidor)"]).toBe("2015-01-01 .. 2030-12-31");
-    expect(facts["Operaciones cubiertas"]).toBe("180 / 180");
-    expect(facts["Perfil de ejecución vinculado"]).toBe("f".repeat(64));
-    expect(facts["Base horaria del corte"]).toBe("broker_server");
-    for (const raw of ["spread_extra_points_min", "cutoff_weekday_multipliers", "covered_trades"]) {
-      expect(Object.keys(facts)).not.toContain(raw);
-    }
-  });
-
-  it("explains known limitations and keeps unknown codes and fields as evidence", () => {
-    const { details, facts } = costFacts(costRecord({
-      declaration: { ...costRecord().declaration, future_field: "kept" },
-    }));
-    const items = [...details.querySelectorAll("li")].map((li) => li.textContent);
-    expect(items).toContain("No es una reconstrucción del historial de spread ni de swap.");
-    expect(items).toContain("future_limit_code");
-    expect(facts["Dato registrado sin etiqueta · future_field"]).toBe("kept");
-  });
-
-  it("keeps a hostile source as text", () => {
-    const { details, facts } = costFacts(costRecord());
-    expect(details.querySelector("img")).toBeNull();
-    expect(facts.Fuente).toBe("<img src=x onerror=alert(1)>");
-  });
-});
-
+// Full distribution, currency/cost conversion and ladder rendering belong to
+// the detailed Monte Carlo report, not the index. The overview contract below
+// covers recorded, absent and malformed sidecars without interpreting them.
 
 describe("column explanations are visible and accessible (S6)", () => {
   const measured = (o = {}) => report({ profit_factor: 1.2, trade_count: 40, ...o });
@@ -2141,211 +1883,73 @@ describe("the sort buttons look like header text, not page buttons (I3)", () => 
   });
 });
 
-/* ---------- I5: the Monte Carlo tables in the shared idiom, and a ladder per metric ---------- */
-
-function ladderDetails(recorded) {
-  renderWithCopy([mcReport({ monte_carlo: recorded || monteCarlo() })]);
-  return document.querySelector("details.mc-distribution");
-}
-
-describe("the Monte Carlo tables use the shared table idiom (I5)", () => {
-  it("draws the distribution as a data-table with numeric and null cells inside a focusable region", () => {
-    const details = ladderDetails();
-    const table = details.querySelector("table.mc-distribution-table");
-    expect(table.classList.contains("data-table")).toBe(true);
-    const scroll = table.parentElement;
-    expect(scroll.classList.contains("scroll")).toBe(true);
-    expect(scroll.getAttribute("tabindex")).toBe("0");
-    expect(scroll.getAttribute("role")).toBe("region");
-    expect(scroll.getAttribute("aria-label")).toBe(
-      details.querySelector("summary").textContent + " · cand-001 · monte-carlo-20260803-130000.html");
-    const first = table.querySelector("tbody tr").children;
-    expect(first[0].className).toBe("l");
-    expect(first[1].className).toBe("num");
-    expect(first[2].className).toBe("num cell-null");
-    expect(first[2].textContent).toBe("No disponible");
-  });
-
-  it("gives every region its own name so two runs never share one", () => {
-    renderWithCopy([
+// The index is an overview; detailed stage evidence remains in its linked report.
+describe("compact index overview", () => {
+  it("keeps every Monte Carlo link without embedding recorded, legacy or malformed detail", () => {
+    const reports = [
       mcReport({ monte_carlo: monteCarlo() }),
-      mcReport({ name: "monte-carlo-20260803-140000.html", generated_at: "2026-08-03 14:00:00",
-        monte_carlo: monteCarlo() }),
-    ]);
-    const names = Array.from(document.querySelectorAll("details.mc-distribution > .scroll"))
-      .map((node) => node.getAttribute("aria-label"));
-    expect(names).toHaveLength(2);
-    expect(new Set(names).size).toBe(2);
-  });
-
-  it("names the region by report identity when two candidates share a second", () => {
-    const stamp = "2026-01-01 12:00:00";
-    renderWithCopy([
-      mcReport({ slug: "a", name: "monte-carlo-20260101-120000.html", generated_at: stamp,
-        monte_carlo: monteCarlo() }),
-      mcReport({ slug: "b", name: "monte-carlo-20260101-120000.html", generated_at: stamp,
-        monte_carlo: monteCarlo() }),
-    ]);
-    const names = Array.from(document.querySelectorAll("details.mc-distribution > .scroll"))
-      .map((node) => node.getAttribute("aria-label"));
-    expect(names).toHaveLength(2);
-    expect(new Set(names).size).toBe(2);
-    expect(names[0]).toContain(stamp);
-    expect(names[0]).toContain("a");
-    expect(names[1]).toContain("b");
-  });
-
-  it("names the region with the report name once when generated_at is absent", () => {
-    const name = "monte-carlo-20260803-130000.html";
-    renderWithCopy([mcReport({ generated_at: "", monte_carlo: monteCarlo() })]);
-    const label = document.querySelector("details.mc-distribution > .scroll").getAttribute("aria-label");
-    expect(label.split(name)).toHaveLength(2);
-    expect(label).toContain("cand-001");
-  });
-
-  it("draws the context, policy and cost records as labelled key/value tables", () => {
-    const details = ladderDetails();
-    expect(details.querySelectorAll("dl")).toHaveLength(0);
-    const facts = Array.from(details.querySelectorAll("table.mc-facts"));
-    expect(facts.map((t) => t.getAttribute("aria-label"))).toEqual([
-      "Contexto", "Política de riesgo congelada", "Estrés de costos congelado"]);
-    facts.forEach((table) => {
-      expect(table.classList.contains("data-table")).toBe(true);
-      table.querySelectorAll("tbody tr").forEach((tr) => {
-        expect(tr.children[0].tagName).toBe("TH");
-        expect(tr.children[0].getAttribute("scope")).toBe("row");
-      });
+      mcReport({ name: "legacy.html", url: "cand-001/legacy.html" }),
+      mcReport({ name: "malformed.html", url: "cand-001/malformed.html",
+        monte_carlo: { status: "malformed" } }),
+    ];
+    renderWithCopy(reports);
+    expect(document.querySelector(".mc-distribution")).toBeNull();
+    expect(document.querySelectorAll("#index-body svg")).toHaveLength(0);
+    const links = [...document.querySelectorAll("#index-body tbody tr td:first-child a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(reports.map((r) => r.url));
+    links.forEach((a) => {
+      expect(a.target).toBe("_blank");
+      expect(a.rel).toBe("noopener");
     });
+    expect(JSON.parse(document.getElementById("report-data").textContent).reports).toEqual(reports);
+    expect(document.getElementById("index-count").textContent).toContain("3");
   });
 
-  it("right-aligns plain numbers and marks an unavailable policy value as null", () => {
-    const recorded = monteCarlo();
-    recorded.risk_policy.min_profit_p10_pct = null;
-    const details = ladderDetails(recorded);
-    const rows = Array.from(details.querySelectorAll("table.mc-facts tr"));
-    const row = (label) => rows.find((tr) => tr.children[0].textContent === label).children[1];
-    expect(row("Drawdown máximo permitido").className).toBe("num");
-    expect(row("Límite de ruina").className).toBe("l");
-    expect(row("Beneficio neto P10 mínimo (% capital inicial)").className).toBe("num cell-null");
+  it("shows the newest report per stage and reveals all older links without losing sorting", () => {
+    const reports = [
+      report({ url: "cand-001/old.html", generated_at: "2026-08-03 11:00:00", profit_factor: 0.9 }),
+      report({ stage: "smoke", stage_base: "smoke", url: "cand-001/smoke.html", profit_factor: 1.1 }),
+      report({ url: "cand-001/new.html", generated_at: "2026-08-03 13:00:00", profit_factor: 1.3 }),
+    ];
+    renderPage(reports);
+    const rows = [...document.querySelectorAll("#index-body tbody tr")];
+    const visibleLinks = () => [...document.querySelectorAll("#index-body tbody tr")]
+      .filter((row) => !row.hidden).map((row) => row.querySelector("a").getAttribute("href"));
+    expect(visibleLinks()).toEqual([reports[1].url, reports[2].url]);
+    expect(rows).toHaveLength(3);
+    const toggle = document.querySelector("button.report-history-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("1");
+    const controlled = toggle.getAttribute("aria-controls").split(" ")
+      .map((id) => document.getElementById(id));
+    expect(controlled).toEqual([rows[0]]);
+    expect(controlled[0].hidden).toBe(true);
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(visibleLinks()).toEqual(reports.map((r) => r.url));
+    clickSort("F. ganancia");
+    expect(visibleLinks()).toEqual(reports.map((r) => r.url));
+    expect(sortHead("F. ganancia").getAttribute("aria-sort")).toBe("ascending");
+    toggle.click();
+    expect(visibleLinks()).toEqual([reports[1].url, reports[2].url]);
+    expect(document.getElementById("index-count").textContent).toContain("3");
   });
 
-  it("breaks long identity tokens inside the key/value cells", () => {
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*overflow-wrap:\s*anywhere/);
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s+th,\s*\.mc-distribution\s+\.mc-facts\s+td\s*\{[^}]*white-space:\s*normal/);
-  });
-
-  it("keeps the key labels readable: fixed layout, a declared label share, word breaks only (S34)", () => {
-    expect(PAGE_CSS).toMatch(/\.mc-distribution\s+\.mc-facts\s*\{[^}]*table-layout:\s*fixed/);
-    const label = /\.mc-distribution\s+\.mc-facts\s+th\s*\{([^}]*)\}/.exec(PAGE_CSS)[1];
-    expect(label).toMatch(/width:\s*\d+%/);
-    expect(label).toMatch(/overflow-wrap:\s*break-word/);
-    expect(label).not.toMatch(/overflow-wrap:\s*anywhere/);
-    expect(PAGE_CSS).toMatch(/@media\s*\(min-width:\s*768px\)\s*\{\s*\.mc-distribution\s+\.mc-facts\s+th\s*\{[^}]*width:\s*16rem/);
-  });
-});
-
-describe("the Monte Carlo ladder per metric (I5)", () => {
-  it("draws one ladder per stored metric with only persisted values and existing labels", () => {
-    const details = ladderDetails();
-    const figures = Array.from(details.querySelectorAll("figure.mc-ladder"));
-    expect(figures.map((f) => f.getAttribute("data-metric"))).toEqual(["net_profit", "profit_factor"]);
-    const plot = figures[0].querySelector("svg.ladder-plot");
-    expect(plot.getAttribute("role")).toBe("img");
-    expect(plot.getAttribute("aria-label")).toBe(
-      "Beneficio neto (USD): Secuencia original: 12,50; " +
-      LEVELS.map((level) => `Nivel ${level} %: ${(100 - level).toFixed(2).replace(".", ",")}`).join("; ") +
-      "; Peor observado: -1,00");
-    expect(figures[0].querySelector("figcaption").textContent).toContain(
-      "Simulaciones definidas / evaluadas: 4 / 4");
-    const owned = details.querySelector(".mc-ladders");
-    expect(owned.textContent).not.toMatch(/\?mc_/);
-    owned.querySelectorAll("svg").forEach((svg) => expect(svg.getAttribute("aria-label")).not.toMatch(/\?mc_/));
-  });
-
-  it("puts one dot per available level and a distinct original and worst-observed marker", () => {
-    const plot = ladderDetails().querySelector("figure.mc-ladder svg.ladder-plot");
-    expect(plot.querySelectorAll("circle[data-level]")).toHaveLength(LEVELS.length);
-    expect(plot.querySelector("[data-marker=original]")).not.toBeNull();
-    expect(plot.querySelector("[data-marker=worst_observed]")).not.toBeNull();
-    // Axis = the row's own min..max: worst -1 is the left end, level 50 (value 50) the right end.
-    const x = (value) => Number((16 + ((value + 1) / 51) * 328).toFixed(2));
-    expect(Number(plot.querySelector("[data-marker=original]").getAttribute("data-x"))).toBe(x(12.5));
-    expect(Number(plot.querySelector("[data-marker=worst_observed]").getAttribute("data-x"))).toBe(x(-1));
-    expect(Number(plot.querySelector("circle[data-level='50']").getAttribute("cx"))).toBe(x(50));
-    const text = Array.from(plot.querySelectorAll("text")).map((t) => t.textContent);
-    expect(text).toEqual(["Secuencia original", "Peor observado"]);
-  });
-
-  it("draws no path, polygon or fan and carries no inline style", () => {
-    const details = ladderDetails();
-    expect(details.querySelectorAll("figure.mc-ladder path, figure.mc-ladder polygon, figure.mc-ladder polyline"))
-      .toHaveLength(0);
-    expect(details.querySelector("[style]")).toBeNull();
-    expect(PAGE_JS).not.toMatch(/setAttribute\(\s*"style"/);
-  });
-
-  it("states an unavailable level explicitly and draws no dot for it", () => {
-    const recorded = monteCarlo();
-    recorded.distribution.metrics[0].quantiles[1] = null;
-    const figure = ladderDetails(recorded).querySelector("figure.mc-ladder");
-    expect(figure.querySelectorAll("circle[data-level]")).toHaveLength(LEVELS.length - 1);
-    expect(figure.querySelector("circle[data-level='60']")).toBeNull();
-    expect(figure.querySelector("svg").getAttribute("aria-label")).toContain("Nivel 60 %: No disponible");
-    expect(figure.querySelector(".ladder-readout").textContent).toContain("Nivel 60 %: No disponible");
-  });
-
-  it("shows No disponible and no svg for a row without values", () => {
-    const figures = Array.from(ladderDetails().querySelectorAll("figure.mc-ladder"));
-    expect(figures[1].querySelector("svg")).toBeNull();
-    expect(figures[1].querySelector("p.unavailable").textContent).toBe("No disponible");
-    expect(figures[1].querySelector("figcaption").textContent).toContain("0 / 4");
-  });
-
-  it("explains the three marks with the existing labels", () => {
-    const legend = ladderDetails().querySelector("p.ladder-legend");
-    expect(legend.textContent).toBe("Nivel · Secuencia original · Peor observado");
-    legend.querySelectorAll("i").forEach((key) => expect(key.getAttribute("aria-hidden")).toBe("true"));
-  });
-
-  it("S46: states the per-row axis once per Monte Carlo block, from the label", () => {
-    const note = "La posición usa el rango propio de cada fila y solo es dibujo: los valores impresos son los registrados.";
-    const details = ladderDetails();
-    const notes = details.querySelectorAll(".mc-ladders .ladder-note");
-    expect(notes).toHaveLength(1);
-    expect(notes[0].textContent).toBe(note);
-    expect(details.querySelector(".mc-ladders").firstElementChild.classList.contains("ladder-legend")).toBe(true);
-    renderWithCopy([
-      mcReport({ monte_carlo: monteCarlo() }),
-      mcReport({ name: "monte-carlo-20260803-140000.html", generated_at: "2026-08-03 14:00:00", monte_carlo: monteCarlo() }),
-    ]);
-    const blocks = document.querySelectorAll("details.mc-distribution");
-    expect(blocks).toHaveLength(2);
-    blocks.forEach((block) => expect(block.querySelectorAll(".ladder-note")).toHaveLength(1));
-  });
-
-  it("renders hostile metric names as an attribute, never as markup", () => {
-    const recorded = monteCarlo();
-    recorded.distribution.metrics[0] = mcMetric("<script>alert(1)</script>", "ratio", "lower");
-    const details = ladderDetails(recorded);
-    expect(details.querySelector("script")).toBeNull();
-    expect(details.querySelector("figure.mc-ladder").getAttribute("data-metric"))
-      .toBe("<script>alert(1)</script>");
-  });
-
-  it("keeps a single-valued row on the middle of the axis instead of dividing by zero", () => {
-    const recorded = monteCarlo();
-    recorded.distribution.metrics[0] = mcMetric("net_profit", "account_currency", "lower", {
-      original: 5, worst_observed: 5, quantiles: LEVELS.map(() => 5) });
-    const plot = ladderDetails(recorded).querySelector("svg.ladder-plot");
-    expect(plot.querySelector("[data-marker=original]").getAttribute("data-x")).toBe("180");
-  });
-
-  it("styles the ladder with classes and existing tokens only", () => {
-    for (const selector of [".ladder-plot", ".ladder-range", ".ladder-original", ".ladder-worst",
-      ".ladder-label", ".mc-ladder"]) {
-      expect(PAGE_CSS).toContain(selector);
+  it("wraps search-cost evidence while retaining both confidences and the approximation caveat", () => {
+    const style = document.createElement("style");
+    style.textContent = PAGE_CSS;
+    document.head.appendChild(style);
+    try {
+      renderPage([report({ search_cost: searchCost() })]);
+      const cell = document.querySelector("td.index-search-cost");
+      expect(cell).not.toBeNull();
+      expect(getComputedStyle(cell).whiteSpace).toBe("normal");
+      expect(cell.textContent).toContain("5 intentos");
+      expect(cell.textContent).toContain("sin ajustar 75,1%");
+      expect(cell.textContent).toContain("ajustada por búsqueda 29,8%");
+      expect(cell.textContent).toContain("Aproximación basada en intentos comparables");
+    } finally {
+      style.remove();
     }
-    const block = PAGE_CSS.slice(PAGE_CSS.indexOf("/* ---------- Monte Carlo ladder"));
-    expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 });

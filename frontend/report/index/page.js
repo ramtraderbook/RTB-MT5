@@ -634,7 +634,7 @@
           });
         }
         if (withSearchCost) {
-          cells.push({ text: indexedSearchCostText(report), className: "l" });
+          cells.push({ text: indexedSearchCostText(report), className: "l index-search-cost" });
         }
         cells.push({
           text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit"),
@@ -693,9 +693,46 @@
       });
     });
     table.setAttribute("data-sort-block", reports[0].slug + "|" + titleKey);
+    renderReportHistory(section, table, reports);
     applySort(table);
-    renderMonteCarloDistributions(section, reports);
     return withMetrics;
+  }
+
+  /* Keep every report and its sorting data in the same table. Only visibility
+   * changes: the newest timestamp per stage is the overview, never the best
+   * metric. Equal timestamps retain the listing's existing order. */
+  function renderReportHistory(section, table, reports) {
+    var latest = Object.create(null);
+    reports.forEach(function (report, index) {
+      var stage = stageOf(report) || report.name || report.url;
+      var previous = latest[stage];
+      if (previous === undefined ||
+          (report.generated_at || "") > (reports[previous].generated_at || "")) {
+        latest[stage] = index;
+      }
+    });
+    var rows = table.querySelectorAll("tbody tr");
+    var older = [];
+    var prefix = "report-history-" + encodeURIComponent(table.getAttribute("data-sort-block"));
+    reports.forEach(function (report, index) {
+      var stage = stageOf(report) || report.name || report.url;
+      if (latest[stage] === index) return;
+      rows[index].id = prefix + "-" + index;
+      rows[index].hidden = true;
+      older.push(rows[index]);
+    });
+    if (!older.length) return;
+    var toggle = F.html("button", "report-history-toggle", section);
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", older.map(function (row) { return row.id; }).join(" "));
+    toggle.textContent = "Ver historial (" + older.length + ")";
+    toggle.addEventListener("click", function () {
+      var expanded = toggle.getAttribute("aria-expanded") !== "true";
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = (expanded ? "Ocultar historial (" : "Ver historial (") + older.length + ")";
+      older.forEach(function (row) { row.hidden = !expanded; });
+    });
   }
 
   /* SORTING A BLOCK'S METRIC COLUMNS, in place.
