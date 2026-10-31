@@ -126,7 +126,8 @@ def _receipt_with_broker_clock(clock: BrokerClock):
 
 # T3a: optional native cost facts observed at profile capture (MetaTrader5 values).
 _NATIVE_FACTS = {
-    "trade_calc_mode": 0, "currency_profit": "USD", "swap_mode": 4, "swap_rollover3days": 3,
+    "trade_calc_mode": 0, "currency_profit": "USD", "currency_margin": "USD",
+    "swap_mode": 4, "swap_rollover3days": 3,
 }
 
 
@@ -146,6 +147,31 @@ def _receipt_with_profile_json(profile, profile_json: str):
     )
 
 
+def test_optional_margin_currency_preserves_existing_positional_constructor() -> None:
+    legacy_facts = {name: value for name, value in _NATIVE_FACTS.items()
+                    if name != "currency_margin"}
+    profile = dataclasses.replace(_profile(), **legacy_facts)
+    legacy_arguments = [getattr(profile, field.name) for field in dataclasses.fields(profile)
+                        if field.name != "currency_margin"]
+    rebuilt = type(profile)(*legacy_arguments)
+    assert rebuilt.currency_margin is None
+    assert rebuilt.canonical_json() == profile.canonical_json()
+    assert rebuilt.canonical_sha256() == profile.canonical_sha256()
+
+
+def test_missing_margin_currency_preserves_profile_and_receipt_identity() -> None:
+    legacy_facts = {name: value for name, value in _NATIVE_FACTS.items()
+                    if name != "currency_margin"}
+    profile = dataclasses.replace(_profile(), **legacy_facts)
+    explicit_missing = dataclasses.replace(profile, currency_margin=None)
+    assert "currency_margin" not in json.loads(profile.canonical_json())
+    assert explicit_missing.canonical_json() == profile.canonical_json()
+    assert explicit_missing.canonical_sha256() == profile.canonical_sha256()
+    receipt = _receipt_with_profile_json(profile, profile.canonical_json())
+    snapshot = ExecutionReceiptSnapshot.from_json(receipt.canonical_json())
+    assert snapshot.canonical_sha256 == receipt.canonical_sha256()
+
+
 def test_execution_receipt_snapshot_accepts_a_profile_with_native_cost_facts() -> None:
     profile = dataclasses.replace(_profile(), **_NATIVE_FACTS)
     receipt = _receipt_with_profile_json(profile, profile.canonical_json())
@@ -158,6 +184,7 @@ def test_execution_receipt_snapshot_accepts_a_profile_with_native_cost_facts() -
 @pytest.mark.parametrize("bad", [
     {"swap_mode": "4"}, {"trade_calc_mode": True}, {"trade_calc_mode": 99},
     {"swap_rollover3days": 7}, {"currency_profit": "usd"}, {"currency_profit": ""},
+    {"currency_margin": "usd"}, {"currency_margin": ""}, {"currency_margin": 840},
 ], ids=repr)
 def test_execution_receipt_snapshot_refuses_malformed_native_cost_facts(bad) -> None:
     profile = dataclasses.replace(_profile(), **_NATIVE_FACTS)
