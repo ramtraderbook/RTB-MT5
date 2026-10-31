@@ -269,6 +269,7 @@ def _arguments(code: str, opening: int) -> tuple[str, ...]:
 
 
 def _require_relative_bindings(source, declarations, matches):
+    """Bind each handle once; retain distinct buffer/shift observations of it."""
     code, uncommented, state = mql_code_views(source)
     if state not in {"code", "line_comment"} or "\\" in code:
         raise ValueError("relative dependency source has unsupported lexical syntax")
@@ -286,10 +287,13 @@ def _require_relative_bindings(source, declarations, matches):
         if mql_code_views(source[:match.start()])[2] != "code":
             raise ValueError("relative dependency declaration is not a source comment")
     by_handle = {}
-    for indicator, period, handle, _buffer, _shift, _warmup in declarations:
-        if handle in by_handle:
+    observations = set()
+    for _indicator, period, handle, buffer, shift, _warmup in declarations:
+        observation = (handle, buffer, shift)
+        if (handle in by_handle and by_handle[handle] != period) or observation in observations:
             raise ValueError("relative dependency handle declarations are ambiguous")
-        by_handle[handle] = (indicator, period)
+        by_handle[handle] = period
+        observations.add(observation)
     calls = list(re.finditer(
         r"\b(?:" + "|".join(INDICATOR_HANDLE_FUNCTIONS) + r")\s*\(", code
     ))
@@ -323,7 +327,7 @@ def _require_relative_bindings(source, declarations, matches):
 
     seen = set()
     for assignment in assignments:
-        handle, indicator = assignment[1], assignment[2]
+        handle = assignment[1]
         if handle in seen or handle not in by_handle:
             raise ValueError("relative dependency handle binding is ambiguous")
         seen.add(handle)
@@ -332,7 +336,7 @@ def _require_relative_bindings(source, declarations, matches):
         if not direct_init(assignment.start()) or (prefix and prefix[-1] not in ";}"):
             raise ValueError("relative dependency handle must be a direct OnInit assignment")
         args = _arguments(code, assignment.end() - 1)
-        period = by_handle[handle][1]
+        period = by_handle[handle]
         expected = {"_Period", "PERIOD_CURRENT", "0"} if period == "PERIOD_CURRENT" else {period}
         if len(args) < 2 or args[0] != "_Symbol" or args[1] not in expected:
             raise ValueError("relative dependency constructor timeframe does not match declaration")
