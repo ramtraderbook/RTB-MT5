@@ -35,6 +35,7 @@ from rtb.policy_admission import (
     RiskPolicyAdmissionError,
     require_cost_compatible_profile,
     require_declared_risk_policy,
+    require_declared_sensitivity_criterion,
 )
 from rtb.storage.db import transaction
 from rtb.storage.missions import MissionRepository
@@ -999,6 +1000,23 @@ class MissionCoordinator:
             return self._transition(record, MissionState.REJECTED, record.readiness,
                                     "native_economic_rejection", effect_id)
         if (
+            candidate_state == "CANDIDATE_POSITIVE_INCONCLUSIVE"
+            and record.state is MissionState.ACTIVE
+        ):
+            # The final OOS made money and met every promotion condition except
+            # significance: neither approval nor rejection. The OOS look is spent.
+            execution_evidence = self._native_execution_evidence(binding)
+            if execution_evidence is _NativeExecutionEvidence.TECHNICAL:
+                return self._transition_technical_execution_failure(record, binding)
+            if execution_evidence is _NativeExecutionEvidence.AMBIGUOUS:
+                return self._transition(
+                    record, MissionState.NEEDS_DECISION, record.readiness,
+                    "native_execution_evidence_ambiguous", effect_id,
+                )
+            return self._transition(record, MissionState.INSUFFICIENT_EVIDENCE,
+                                    record.readiness, "native_positive_inconclusive",
+                                    effect_id)
+        if (
             subjects_match
             and candidate_state == "BACKTESTED"
             and record.state is MissionState.ACTIVE
@@ -1337,6 +1355,15 @@ def _risk_policy_conflict(
         return MissionConflict(field, str(exc))
     except (TypeError, ValueError) as exc:
         return MissionConflict("robustness_config.monte_carlo", str(exc))
+    try:
+        require_declared_sensitivity_criterion(
+            bundle.campaign.robustness_config.sensitivity.to_config(),
+            surface="mission authorization",
+        )
+    except RiskPolicyAdmissionError as exc:
+        return MissionConflict("robustness_config.sensitivity.criterion", str(exc))
+    except (TypeError, ValueError) as exc:
+        return MissionConflict("robustness_config.sensitivity", str(exc))
     if conn is None:
         return None
     campaign = bundle.campaign

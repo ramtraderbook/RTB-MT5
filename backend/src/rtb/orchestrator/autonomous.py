@@ -66,6 +66,8 @@ def _terminal_outcome(
         kind = AutonomousOutcomeKind.APPROVED
     elif candidate.state == CandidateState.CANDIDATE_REJECTED.value:
         kind = AutonomousOutcomeKind.REJECTED_BY_GATE
+    elif candidate.state == CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE.value:
+        kind = AutonomousOutcomeKind.POSITIVE_INCONCLUSIVE
     else:
         return None
     return AutonomousOutcome(

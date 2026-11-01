@@ -273,7 +273,10 @@ from rtb.storage.ingest import (
     ingest_report,
     run_hash,
 )
-from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
+from rtb.storage.oos_promotion import (
+    OOSPromotionPolicyRepository,
+    effective_oos_promotion_policy,
+)
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -1625,6 +1628,32 @@ def _parse_trade_exit(value: str) -> datetime:
     except (AttributeError, TypeError, ValueError) as exc:
         raise DegradedInputError("OOS promotion deal exit time is malformed") from exc
     return parsed
+
+
+def _log_oos_sample_advisory(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
+) -> None:
+    """Advisory only (S3): expected vs needed final-OOS trades, before Model4/OOS.
+
+    Computed from the persisted in-sample run with the same net pairing the OOS
+    gate uses. It never stops, asks, dispatches or changes a verdict; any
+    failure to compute it is logged and ignored.
+    """
+    from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
+
+    try:
+        advisory = oos_sample_advisory_for_candidate(conn, candidate.id)
+    except Exception:
+        _LOG.warning("pre-OOS sample advisory unavailable", exc_info=True)
+        return
+    if advisory is None:
+        return
+    _LOG.info(
+        "pre-OOS sample advisory for %s: %s (expected OOS trades %s, trades needed %s); %s",
+        candidate.candidate_id, advisory.status,
+        None if advisory.expected_oos_trades is None else round(advisory.expected_oos_trades, 1),
+        advisory.trades_needed, advisory.caveat,
+    )
 
 
 def _paired_trade_nets(
@@ -3288,6 +3317,7 @@ def _persist_profiled_final_oos_projection(
             snapshot=snapshot,
         )
         raw_metrics_json = _metrics_json(report.metrics)
+        positive_inconclusive = False
         if promotion_policy is None:
             passed = bool(oos_criterion(report.metrics))
             metrics_json = raw_metrics_json
@@ -3302,6 +3332,7 @@ def _persist_profiled_final_oos_projection(
                 preflight=promotion_preflight,
             )
             passed = promotion.verdict is EvidenceVerdict.PASS
+            positive_inconclusive = promotion.verdict is EvidenceVerdict.POSITIVE_INCONCLUSIVE
             metrics_json = oos_decision_metrics_json(
                 raw_metrics_json,
                 result=promotion,
@@ -3318,6 +3349,7 @@ def _persist_profiled_final_oos_projection(
             metrics_json=metrics_json,
             now_utc=now_fn(),
             limits_already_checked=True,
+            positive_inconclusive=positive_inconclusive,
         )
         attempt = FinalOosRepository(conn).active_attempt(
             campaign_id=campaign.id, candidate_id=candidate.id
@@ -4021,6 +4053,7 @@ def _step_optimized(
                     "profile-bound campaign true walk-forward PASS disagrees with its evidence"
                 )
 
+        _log_oos_sample_advisory(conn, campaign=campaign, candidate=candidate)
         if profile_bound:
             # ONE capture channel per drive, created before EITHER Model4 role is
             # dispatched so the funnel revalidation and the legacy/final OOS
@@ -4221,7 +4254,9 @@ def _step_optimized(
                 candidate=oos_candidate,
                 usage=oos_usage,
                 oos_criterion=configs.oos_criterion,
-                promotion_policy=configs.oos_promotion_policy,
+                promotion_policy=effective_oos_promotion_policy(
+                    conn, oos_campaign.id, configs.oos_promotion_policy
+                ),
                 promotion_preflight=promotion_preflight,
                 now_fn=now_fn,
                 artifacts=artifacts,
@@ -4267,7 +4302,11 @@ def _step_optimized(
             max_drawdown_percent=stored.max_drawdown_percent,
     )
     raw_metrics_json = _metrics_json(metrics)
-    if configs.oos_promotion_policy is None:
+    promotion_policy = effective_oos_promotion_policy(
+        conn, oos_campaign.id, configs.oos_promotion_policy
+    )
+    positive_inconclusive = False
+    if promotion_policy is None:
         passed = bool(configs.oos_criterion(metrics))
         metrics_json = raw_metrics_json
     else:
@@ -4277,14 +4316,15 @@ def _step_optimized(
             conn,
             backtest_id=persisted_backtest_id,
             metrics=metrics,
-            policy=configs.oos_promotion_policy,
+            policy=promotion_policy,
             preflight=promotion_preflight,
         )
         passed = promotion.verdict is EvidenceVerdict.PASS
+        positive_inconclusive = promotion.verdict is EvidenceVerdict.POSITIVE_INCONCLUSIVE
         metrics_json = oos_decision_metrics_json(
             raw_metrics_json,
             result=promotion,
-            policy=configs.oos_promotion_policy,
+            policy=promotion_policy,
             search_cost=promotion_preflight.search_cost,
         )
     record_oos_result(
@@ -4296,6 +4336,7 @@ def _step_optimized(
         backtest_id=persisted_backtest_id,
         metrics_json=metrics_json,
         now_utc=now_fn(),
+        positive_inconclusive=positive_inconclusive,
     )
     return persisted_backtest_id
 
@@ -5746,6 +5787,13 @@ def run_candidate_pipeline(
                     kind=OutcomeKind.APPROVED,
                     final_state=state.value,
                     oos_backtest_id=oos_backtest_id,
+                )
+            if state is CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE:
+                return PipelineOutcome(
+                    kind=OutcomeKind.POSITIVE_INCONCLUSIVE,
+                    final_state=state.value,
+                    oos_backtest_id=oos_backtest_id,
+                    stopped_at=last_step,
                 )
 
             last_step = state.value

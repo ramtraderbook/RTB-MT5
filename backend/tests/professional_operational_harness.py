@@ -55,7 +55,8 @@ def campaign_plan(root: Path) -> CampaignPlan:
         "true_walk_forward": {"mode": "ROLLING", "n_windows": 2,
                               "train_days": 20, "validation_days": 20, "step_days": 20},
         "sensitivity": {"perturbations": [{**axis, "min_value": 8, "max_value": 12}],
-                        "max_grid_points": 3},
+                        "max_grid_points": 3, "mode": "distribution-oat-v1",
+                        "criterion": {"version": "distribution-v1"}},
         "optimization": {"axes": [axis], "max_grid_points": 3, "promotion_shortlist_k": 2},
         "monte_carlo": {},
     }

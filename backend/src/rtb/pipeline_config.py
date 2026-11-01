@@ -116,7 +116,7 @@ class PipelineProfile:
 
     def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
         return (
-            OOSPromotionPolicy.calibrated_defaults()
+            OOSPromotionPolicy.current_professional()
             if self.oos_promotion_policy_name == "professional"
             else None
         )

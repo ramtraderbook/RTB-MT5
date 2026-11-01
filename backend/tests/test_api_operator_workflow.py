@@ -74,7 +74,11 @@ _LIMITS = {
 }
 _PROFILE = {
     "walk_forward": {"n_folds": 4, "min_fold_days": 30},
-    "sensitivity": {"perturbations": [{"name": "period", "step": 1, "n_steps": 2}]},
+    # New campaigns must declare the distribution sensitivity criterion.
+    "sensitivity": {
+        "perturbations": [{"name": "period", "step": 1, "n_steps": 2}],
+        "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"},
+    },
     "monte_carlo": {
         "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
         # TEST-ONLY declared risk policy (T2b): fixture values, never program defaults.
@@ -2378,7 +2382,7 @@ def test_admit_candidate_drive_refuses_mismatched_oos_promotion_policy_before_jo
             )
 
         assert "persisted none/v1" in str(captured.value)
-        assert "supplied professional/v3" in str(captured.value)
+        assert "supplied professional/v4" in str(captured.value)
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
 
 

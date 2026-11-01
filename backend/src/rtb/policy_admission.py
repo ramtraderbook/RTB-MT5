@@ -53,6 +53,7 @@ __all__ = [
     "require_cost_compatible_campaign",
     "require_cost_compatible_profile",
     "require_declared_risk_policy",
+    "require_declared_sensitivity_criterion",
     "require_drivable_campaign",
 ]
 
@@ -89,6 +90,28 @@ def require_declared_risk_policy(config: MonteCarloConfig, *, surface: str) -> N
             f"{surface}: a new campaign must declare a sourced monte_carlo.cost_stress; "
             "preparation is paused until the cost evidence is obtained and validated, and "
             "no default cost is applied"
+        )
+
+
+SENSITIVITY_CRITERION_DECLARATION = '"criterion": {"version": "distribution-v1"}'
+"""The sensitivity declaration every NEW campaign carries (axis percent 10 recommended)."""
+
+
+def require_declared_sensitivity_criterion(config: object, *, surface: str) -> None:
+    """Refuse a NEW campaign whose sensitivity config lacks the distribution criterion.
+
+    The neighbour-distribution gate (profitable fraction, median retention and a
+    positive 25th percentile; the worst neighbour is disclosed, never a veto) is
+    the default for new work. It is enforced here, at creation, because every
+    pinned campaign keeps its exact canonical bytes: existing pins, including
+    legacy all-neighbour pins, are never rewritten and drive as before.
+    Duck-typed so this leaf never imports rtb.sensitivity.
+    """
+    if getattr(config, "criterion", None) is None:
+        raise RiskPolicyAdmissionError(
+            f"{surface}: a new campaign must declare the sensitivity distribution criterion; "
+            f"add {SENSITIVITY_CRITERION_DECLARATION} to the percentage-OAT sensitivity "
+            "declaration (axis percent 10 recommended); existing campaigns are unchanged"
         )
 
 

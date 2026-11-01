@@ -315,7 +315,7 @@ def _resolve_oos_promotion_policy(name: Any) -> OOSPromotionPolicy | None:
         return None
     if name != "professional":
         raise ConfigLoadError("oos_promotion_policy must be the fixed name 'professional'")
-    return OOSPromotionPolicy.calibrated_defaults()
+    return OOSPromotionPolicy.current_professional()
 
 
 def _resolve_stop_after_in_sample(value: object) -> bool:
@@ -960,6 +960,7 @@ class LauncherOutcomeKind(StrEnum):
 
     APPROVED = "APPROVED"
     REJECTED_BY_GATE = "REJECTED_BY_GATE"
+    POSITIVE_INCONCLUSIVE = "POSITIVE_INCONCLUSIVE"
     REJECTED_BY_OPERATOR = "REJECTED_BY_OPERATOR"
     OPERATOR_DECISION_REQUIRED = "OPERATOR_DECISION_REQUIRED"
     INCONCLUSIVE = "INCONCLUSIVE"
@@ -972,6 +973,8 @@ _EXIT_CODES: Mapping[LauncherOutcomeKind, int] = MappingProxyType(
         LauncherOutcomeKind.APPROVED: 0,
         LauncherOutcomeKind.FAILED: 1,
         LauncherOutcomeKind.REJECTED_BY_GATE: 3,
+        # A gate outcome like rejection: not approved, OOS spent, no retry helps.
+        LauncherOutcomeKind.POSITIVE_INCONCLUSIVE: 3,
         LauncherOutcomeKind.REJECTED_BY_OPERATOR: 3,
         LauncherOutcomeKind.OPERATOR_DECISION_REQUIRED: 0,
         LauncherOutcomeKind.INCONCLUSIVE: 4,

@@ -294,7 +294,7 @@ def _bundle(profile_id: int, *, model1_dispatches: int = 3) -> dict[str, object]
     )
     campaign = _campaign_body("20260101-eurusd-h1-stdio-mission-001", execution_profile_id=profile_id)
     campaign["robustness_config"]["optimization"] = {"axes": [{"name": "FastPeriod", "step": 1, "n_steps": 1}], "promotion_shortlist_k": 2}
-    campaign["robustness_config"]["sensitivity"] = {"perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}]}
+    campaign["robustness_config"]["sensitivity"] = {"perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}], "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"}}
     return {
         "campaign": campaign,
         "strategy_request": {

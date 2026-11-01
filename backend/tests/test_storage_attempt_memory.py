@@ -358,11 +358,23 @@ class TestTheRestatedStateVocabularyIsPinned:
         real = {state.value for state in CandidateState}
         assert _TERMINAL_CANDIDATE_STATES <= real
 
-    def test_the_terminal_pair_is_exactly_these_two(self) -> None:
+    def test_the_terminal_states_match_the_state_machine(self) -> None:
+        # Derived from the state machine, never hand-enumerated: a new terminal
+        # state (CANDIDATE_POSITIVE_INCONCLUSIVE, migration 097) must count as
+        # terminal here the moment it exists.
+        from rtb.candidate_states import CANDIDATE_TERMINAL_STATES
+
         assert _TERMINAL_CANDIDATE_STATES == {
-            CandidateState.APPROVED_FOR_DEMO.value,
-            CandidateState.CANDIDATE_REJECTED.value,
+            state.value for state in CANDIDATE_TERMINAL_STATES
         }
+
+    def test_a_positive_inconclusive_attempt_is_terminal_and_measured(self) -> None:
+        # It spent the campaign's single OOS look after a real grid, so it must
+        # keep triggering the measured-research warning.
+        attempt = _attempt("20261101-xauusd-h1-macd-001", state="CANDIDATE_POSITIVE_INCONCLUSIVE")
+        assert attempt.is_terminal is True
+        assert attempt.reached_optimization is True
+        assert attempt.spent_measurement is True
 
     def test_the_full_state_vocabulary_matches_the_enum(self) -> None:
         assert _CANDIDATE_STATES == {state.value for state in CandidateState}

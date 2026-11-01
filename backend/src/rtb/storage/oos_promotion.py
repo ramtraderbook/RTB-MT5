@@ -104,6 +104,12 @@ class OOSPromotionPolicyRepository:
         if existing is None:
             return
         supplied_json = canonical_oos_promotion_policy(policy)
+        if policy is not None and existing.policy is not None:
+            # The named `professional` profile resolves to the CURRENT version at
+            # creation; a campaign is always evaluated with its own pinned
+            # professional version (see effective_policy), so a version
+            # difference within the professional family is not a mismatch.
+            return
         if existing.policy_json != supplied_json:
             raise ValueError(
                 "campaign OOS promotion policy mismatch: persisted "
@@ -112,4 +118,31 @@ class OOSPromotionPolicyRepository:
             )
 
 
-__all__ = ["OOSPromotionPolicyPin", "OOSPromotionPolicyRepository"]
+def effective_oos_promotion_policy(
+    conn: object, campaign_id: int, configured: OOSPromotionPolicy | None
+) -> OOSPromotionPolicy | None:
+    """The policy that actually decides a campaign's OOS: its own pin when present.
+
+    A professional pin (v3 or v4) wins over the configured professional policy;
+    without a pin (legacy campaigns, lightweight seams) the configured policy
+    applies exactly as before.
+    """
+    if configured is None or not isinstance(conn, sqlite3.Connection):
+        return configured
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        ("campaign_oos_promotion_policies",),
+    ).fetchone()
+    if table is None:
+        return configured
+    pin = OOSPromotionPolicyRepository(conn).get(campaign_id)
+    if pin is None or pin.policy is None:
+        return configured
+    return pin.policy
+
+
+__all__ = [
+    "OOSPromotionPolicyPin",
+    "OOSPromotionPolicyRepository",
+    "effective_oos_promotion_policy",
+]

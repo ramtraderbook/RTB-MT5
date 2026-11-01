@@ -15,7 +15,11 @@ from rtb.campaign_scope import required_evaluation_windows
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.owned_process import OwnedProcessLauncher
-from rtb.policy_admission import require_cost_compatible_profile, require_declared_risk_policy
+from rtb.policy_admission import (
+    require_cost_compatible_profile,
+    require_declared_risk_policy,
+    require_declared_sensitivity_criterion,
+)
 from rtb.real_tick_admission import (
     CoverageAvailabilityTable,
     require_complete_real_tick_coverage,
@@ -211,6 +215,7 @@ def capture_professional_campaign(
     # T2b/T3c: declaration completeness is refused before the terminal profile
     # capture starts, so nothing is prepared.
     require_declared_risk_policy(configs.monte_carlo, surface="professional capture")
+    require_declared_sensitivity_criterion(configs.sensitivity, surface="professional capture")
     preparation = prepare_professional_profile(
         conn, terminal, request, profile_declarations, configs, launcher=launcher
     )

@@ -4342,15 +4342,22 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
         ),
     ),
 )
+@pytest.mark.parametrize("policy_version", (3, 4), ids=("v3", "v4"))
 def test_oos_promotion_policy_drives_a_binary_selected_evidence_oos_verdict(
     conn: sqlite3.Connection,
     oos_report: BacktestReport,
     expected_passed: bool,
+    policy_version: int,
 ) -> None:
+    policy = (
+        OOSPromotionPolicy.calibrated_defaults()
+        if policy_version == 3
+        else OOSPromotionPolicy.current_professional()
+    )
     campaign = _make_campaign(
         conn,
         campaign_id="camp_oos_policy_pass",
-        oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults(),
+        oos_promotion_policy=policy,
     )
     strategy = _register_strategy(
         conn, strategy_id="strat_oos_policy_pass", magic=_stable_magic("oos_policy_pass")
@@ -4473,11 +4480,60 @@ def test_oos_promotion_policy_drives_a_binary_selected_evidence_oos_verdict(
         conn,
         backtest_id=oos.backtest_id,
         metrics=oos_report.metrics,
-        policy=OOSPromotionPolicy.calibrated_defaults(),
+        policy=policy,
         preflight=preflight,
     )
 
     assert (result.verdict is EvidenceVerdict.PASS) is expected_passed
+    # Only a result whose SOLE failure is a crossing interval becomes
+    # POSITIVE_INCONCLUSIVE, and only under v4; any other failure stays FAIL
+    # (the 20-trade fixture also fails subperiod stability, so it stays FAIL).
+    sole_crossing = [str(code) for code in result.reasons] == [
+        "significance_crosses_breakeven"
+    ]
+    if not expected_passed:
+        expected = (
+            EvidenceVerdict.POSITIVE_INCONCLUSIVE
+            if policy_version == 4 and sole_crossing
+            else EvidenceVerdict.FAIL
+        )
+        assert result.verdict is expected
+
+
+def test_pre_oos_sample_advisory_is_logged_and_never_raises(
+    conn: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    from rtb.orchestrator.driver import _log_oos_sample_advisory
+
+    campaign = _make_campaign(conn, campaign_id="camp_oos_advisory")
+    strategy = _register_strategy(
+        conn, strategy_id="strat_oos_advisory", magic=_stable_magic("oos_advisory")
+    )
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_oos_advisory", strategy=strategy
+    )
+    # No in-sample evidence yet: silently nothing, never an exception.
+    with caplog.at_level("INFO", logger="rtb.orchestrator.driver"):
+        _log_oos_sample_advisory(conn, campaign=campaign, candidate=candidate)
+    assert "pre-OOS sample advisory" not in caplog.text
+
+    binding = StrategyBinding(
+        strategy.strategy_id, strategy.version, strategy.magic_number, "EURUSD", "M15"
+    )
+    ingest_report(
+        conn,
+        _make_significance_oos_report(n_trades=40, wins=24),
+        binding,
+        ingested_at_utc="2020-01-03T00:00:00Z",
+        candidate_stage=CandidateStageBinding(candidate.id, "in-sample", "2020-01-03T00:00:00Z"),
+    )
+    before = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+    with caplog.at_level("INFO", logger="rtb.orchestrator.driver"):
+        _log_oos_sample_advisory(conn, campaign=campaign, candidate=candidate)
+    assert "pre-OOS sample advisory for cand_oos_advisory" in caplog.text
+    assert "trades needed" in caplog.text
+    # Advisory only: nothing recorded, no state change.
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == before
 
 
 def test_professional_oos_policy_rejects_negative_net_profit() -> None:

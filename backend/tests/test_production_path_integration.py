@@ -2566,9 +2566,10 @@ def _write_config_file(
     both grid builders refuse an int base paired with a float step."""
     body = {
         "walk_forward": {},
+        # New campaigns must declare the distribution sensitivity criterion.
         "sensitivity": {"perturbations": [{
             "name": parameter_name, "step": parameter_step, "n_steps": 2,
-        }]},
+        }], "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"}},
         "monte_carlo": {
             "n_simulations": 100, "seed": 12345,
             # TEST-ONLY declared risk policy (T2b); never a program default.
@@ -5350,7 +5351,7 @@ def test_unattended_client_materializes_and_mints_library_version_through_real_d
 
     mission_robustness = {
         **_ROBUSTNESS_CONFIG,
-        "sensitivity": {"perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 2}]},
+        "sensitivity": {"perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 2}], "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"}},
         "optimization": {
             "axes": [{"name": "FastPeriod", "step": 1, "n_steps": 3}],
             "promotion_shortlist_k": 2,

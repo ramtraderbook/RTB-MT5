@@ -804,6 +804,23 @@ def test_rejected_candidate_without_exact_technical_attempt_remains_economic_rej
     assert result.measured_outcome == "native_economic_rejection"
 
 
+def test_positive_inconclusive_candidate_is_insufficient_evidence_not_rejection(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, candidate_state="CANDIDATE_POSITIVE_INCONCLUSIVE"
+    )
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="failed", exit_code=3, stdout="", stderr=""
+    )
+
+    result = coordinator.derive_native_outcome(mission.mission_id)
+
+    assert result.state is MissionState.INSUFFICIENT_EVIDENCE
+    assert result.measured_outcome == "native_positive_inconclusive"
+    # A projection: re-deriving makes no second transition.
+    assert coordinator.derive_native_outcome(mission.mission_id) == result
+
+
 @pytest.mark.parametrize(
     ("corrupt_outcome", "competing_same_timestamp"),
     (
@@ -1687,6 +1704,7 @@ def _case_robustness_config(case: _SyntheticMissionCase) -> dict[str, object]:
         }
         config["sensitivity"] = {
             "perturbations": [{"name": "SignalPeriod", "step": 1, "n_steps": 2}],
+            "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"},
         }
     else:
         # Sensitivity is a robustness perturbation, not an optimization axis:
@@ -1694,6 +1712,7 @@ def _case_robustness_config(case: _SyntheticMissionCase) -> dict[str, object]:
         config["optimization"] = {"axes": [], "promotion_shortlist_k": 2}
         config["sensitivity"] = {
             "perturbations": [{"name": "SignalPeriod", "step": 1, "n_steps": 2}],
+            "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"},
         }
     return config
 

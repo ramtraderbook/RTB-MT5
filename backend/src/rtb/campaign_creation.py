@@ -19,6 +19,7 @@ from rtb.policy_admission import (
     RiskPolicyAdmissionError,
     require_cost_compatible_profile,
     require_declared_risk_policy,
+    require_declared_sensitivity_criterion,
 )
 from rtb.storage.campaigns import (
     Campaign,
@@ -81,7 +82,7 @@ class CampaignCreationRequest:
         if self.oos_promotion_policy == "none":
             return None
         if self.oos_promotion_policy == "professional":
-            return OOSPromotionPolicy.calibrated_defaults()
+            return OOSPromotionPolicy.current_professional()
         raise CampaignCreationError("oos_promotion_policy must be 'professional' or 'none'")
 
 
@@ -236,6 +237,9 @@ def create_profile_bound_campaign(
     try:
         require_declared_risk_policy(
             request.robustness_config.monte_carlo.to_config(), surface="campaign creation"
+        )
+        require_declared_sensitivity_criterion(
+            request.robustness_config.sensitivity.to_config(), surface="campaign creation"
         )
     except RiskPolicyAdmissionError as exc:
         raise CampaignCreationError(str(exc)) from exc

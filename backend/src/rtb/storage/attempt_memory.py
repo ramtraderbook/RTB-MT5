@@ -295,6 +295,7 @@ _POST_OPTIMIZATION_STATES = frozenset(
         "SENSITIVITY_PASSED",
         "MONTE_CARLO_PASSED",
         "APPROVED_FOR_DEMO",
+        "CANDIDATE_POSITIVE_INCONCLUSIVE",
     }
 )
 """States a candidate can only hold once its optimization grid actually
@@ -323,6 +324,7 @@ _CANDIDATE_STATES = frozenset(
         "MONTE_CARLO_PASSED",
         "APPROVED_FOR_DEMO",
         "CANDIDATE_REJECTED",
+        "CANDIDATE_POSITIVE_INCONCLUSIVE",
     }
 )
 """Every candidate state, restated locally so `rejected_from_state` can
@@ -390,7 +392,9 @@ it: a smoke run is a liveness check over a handful of bars, not a
 measurement of the strategy. Everything past `BACKTESTED` implies it
 transitively."""
 
-_TERMINAL_CANDIDATE_STATES = frozenset({"APPROVED_FOR_DEMO", "CANDIDATE_REJECTED"})
+_TERMINAL_CANDIDATE_STATES = frozenset(
+    {"APPROVED_FOR_DEMO", "CANDIDATE_REJECTED", "CANDIDATE_POSITIVE_INCONCLUSIVE"}
+)
 """Restated locally rather than imported from `rtb.campaign.states`.
 
 `rtb.storage` may not import `rtb.campaign`: that package's own

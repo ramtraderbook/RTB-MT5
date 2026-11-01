@@ -1076,7 +1076,8 @@ class TestResearchCampaignCreationDispatch:
             expected = (
                 '{"name":"none","version":1}'
                 if policy_name == "none"
-                else OOSPromotionPolicy.calibrated_defaults().canonical_json()
+                # A NEW campaign pins the current professional version (v4).
+                else OOSPromotionPolicy.current_professional().canonical_json()
             )
             assert pin.policy_json == expected
         finally:

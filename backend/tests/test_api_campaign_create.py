@@ -83,7 +83,9 @@ _ROBUSTNESS_CONFIG = {
         "perturbations": [
             {"name": "fast_period", "step": 2, "n_steps": 2},
             {"name": "slow_period", "step": 5, "n_steps": 2},
-        ]
+        ],
+        # New campaigns must declare the distribution sensitivity criterion.
+        "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"},
     },
     "monte_carlo": {
         "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
@@ -788,6 +790,9 @@ class TestCreateCampaignSuccess:
                 field.get("default_literal", json.dumps(field["default"]))
             )
         robustness["sensitivity"]["perturbations"] = [{"name": "period", "step": 1.0}]
+        # A new campaign requires the distribution sensitivity criterion.
+        robustness["sensitivity"]["mode"] = "distribution-oat-v1"
+        robustness["sensitivity"]["criterion"] = {"version": "distribution-v1"}
         robustness["optimization"]["axes"] = [{"name": "period", "step": 1.0}]
         robustness["true_walk_forward"] = _ROBUSTNESS_CONFIG["true_walk_forward"]
         # The form does not offer the declared risk policy yet (dependent form unit);
@@ -998,12 +1003,18 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
         expected_walk_forward = canonical_config_json(
             WalkForwardConfig(n_folds=4, min_fold_days=30)
         )
+        from rtb.sensitivity.profile_config import (
+            DistributionCriterion,
+            DistributionOatConfig,
+        )
+
         expected_sensitivity = canonical_config_json(
-            SensitivityConfig(
+            DistributionOatConfig(
                 perturbations=(
                     ParameterPerturbation(name="fast_period", step=2, n_steps=2),
                     ParameterPerturbation(name="slow_period", step=5, n_steps=2),
-                )
+                ),
+                criterion=DistributionCriterion("distribution-v1"),
             )
         )
         expected_monte_carlo = canonical_monte_carlo_json(
@@ -1511,7 +1522,8 @@ def test_creation_persists_explicit_none_and_professional_oos_policy(
         )
     assert none is not None and none.policy_json == '{"name":"none","version":1}'
     assert policy is not None
-    assert policy.policy_json == OOSPromotionPolicy.calibrated_defaults().canonical_json()
+    # A NEW campaign pins the current professional version (v4).
+    assert policy.policy_json == OOSPromotionPolicy.current_professional().canonical_json()
 
 
 class TestDeclaredRiskPolicyRequest:

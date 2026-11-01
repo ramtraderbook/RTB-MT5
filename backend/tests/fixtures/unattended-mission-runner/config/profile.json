@@ -1,7 +1,8 @@
 {
   "walk_forward": {"n_folds": 4, "min_fold_days": 30},
   "sensitivity": {
-    "perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}]
+    "perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}],
+    "mode": "distribution-oat-v1", "criterion": {"version": "distribution-v1"}
   },
   "monte_carlo": {
     "n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1,
