@@ -279,6 +279,46 @@ describe("StrategyLibraryPage", () => {
     expect(screen.queryByText(/Same source as/)).not.toBeInTheDocument();
   });
 
+  it("labels name-only aliases as revisions, not as the same source", async () => {
+    const first = strategyLibraryResponse({ library_strategy_id: "library-a", name: "Same Name" });
+    first.versions[0] = { ...first.versions[0], library_strategy_id: "library-a", version_id: "v-a", source_sha256: "1".repeat(64) };
+    const second = strategyLibraryResponse({ library_strategy_id: "library-b", name: "Same Name" });
+    second.versions[0] = { ...second.versions[0], library_strategy_id: "library-b", version_id: "v-b", source_sha256: "2".repeat(64) };
+    mockFetchByPath(catalogueRoutes({ strategies: [first, second], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    await screen.findByRole("heading", { name: "Same Name" });
+    expect(screen.queryByText("Same source")).not.toBeInTheDocument();
+    expect(screen.getByText("Other library identities")).toBeInTheDocument();
+    expect(screen.getByText("Also registered as library-b")).toBeInTheDocument();
+  });
+
+  it("keeps a completed verdict when an alias with the same campaign reports it later", async () => {
+    const first = strategyLibraryResponse({ library_strategy_id: "library-a", name: "Shared", runs: [
+      { campaign_id: "camp-1", candidate_id: "cand-1", symbol: "EURUSD", timeframe: "H1", final_verdict: null, final_results_source: null },
+    ] });
+    first.versions[0] = { ...first.versions[0], library_strategy_id: "library-a", source_sha256: "1".repeat(64) };
+    const second = strategyLibraryResponse({ library_strategy_id: "library-b", name: "Shared", runs: [
+      { campaign_id: "camp-1", candidate_id: "cand-1", symbol: "EURUSD", timeframe: "H1", final_verdict: "approved", final_results_source: "operational" },
+    ] });
+    second.versions[0] = { ...second.versions[0], library_strategy_id: "library-b", version_id: "v-b", source_sha256: "2".repeat(64) };
+    mockFetchByPath(catalogueRoutes({ strategies: [first, second], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const table = await screen.findByRole("table", { name: "Strategy summary" });
+    const cells = within(within(table).getAllByRole("row")[1]).getAllByRole("cell");
+    expect(cells[3]).toHaveTextContent("1");
+    expect(within(cells[5]).getByRole("link", { name: "EURUSD·H1 · approved" })).toHaveAttribute(
+      "href", "/api/reports/final-results.html?source=operational&candidate=cand-1");
+  });
+
+  it("shows the external catalogue origin on a single-source card", async () => {
+    mockFetchByPath(catalogueRoutes({ strategies: [strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN })],
+      unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    await screen.findByRole("heading", { name: "Turtle" });
+    expect(screen.getByText("External catalogue origin")).toBeInTheDocument();
+    expect(screen.getByText(EXTERNAL_ORIGIN)).toBeInTheDocument();
+  });
+
   it("hides a pending registration once its version is published", async () => {
     const pending = {
       pending_id: "pending-old", library_strategy_id: "library-turtle", design_id: "design-1",

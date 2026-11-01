@@ -171,3 +171,35 @@ def test_a_kernel_outside_any_git_repository_only_matches_its_current_bytes(tmp_
     (kernel / "Ctx.mqh").write_bytes(b"current")
     assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"current")) == b"current"
     assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"other")) is None
+
+
+def test_the_script_reports_a_storage_refusal_and_keeps_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+    import sys
+
+    from rtb.storage.errors import StorageError
+
+    env = _build_env(tmp_path)
+    env.conn.close()
+    spec = importlib.util.spec_from_file_location(
+        "export_strategy_library_under_test",
+        Path(__file__).resolve().parents[2] / "scripts" / "export_strategy_library.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    def refuse(service, strategy_id, version_id):
+        raise StorageError("pending durable proof")
+
+    monkeypatch.setattr(script, "build_bundle", refuse)
+    monkeypatch.setattr(sys, "argv", [
+        "export_strategy_library.py", "--db", str(tmp_path / "research.db"),
+        "--artifact-root", str(env.artifact_root), "--out", str(tmp_path / "out"),
+        "--include-unqualified"])
+
+    assert script.main() == 1
+    out = capsys.readouterr().out
+    assert f"refused: {STRATEGY}/{env.version_id}: pending durable proof" in out
+    assert "summary: exported=0, unchanged=0, refused=1" in out
+    assert not (tmp_path / "out").exists()

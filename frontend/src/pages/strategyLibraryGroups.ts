@@ -211,20 +211,25 @@ function buildGroup(members: string[], byId: Map<string, CatalogueSource[]>): St
     }
   }
   const runsKnown = sources.every(({ strategy }) => Array.isArray(strategy.runs));
-  const runKeys = new Set<string>();
-  const markets = new Set<string>();
-  const finals: FinalVerdict[] = [];
+  // One RUN per catalogue and campaign; an alias reporting its completed verdict wins.
+  const runsByKey = new Map<string, StrategyLibraryRunResponse>();
   for (const { originKey, strategy } of sources) {
     for (const run of strategy.runs ?? []) {
       const key = `${originKey ?? "primary"}|${run.campaign_id}`;
-      if (runKeys.has(key)) continue;
-      runKeys.add(key);
-      const market = marketLabel(run);
-      if (market !== null) markets.add(market);
-      if (run.final_verdict !== null) {
-        finals.push({ market: market ?? run.campaign_id, verdict: run.final_verdict,
-          candidateId: run.candidate_id, source: run.final_results_source });
+      const known = runsByKey.get(key);
+      if (known === undefined || (known.final_verdict === null && run.final_verdict !== null)) {
+        runsByKey.set(key, run);
       }
+    }
+  }
+  const markets = new Set<string>();
+  const finals: FinalVerdict[] = [];
+  for (const run of runsByKey.values()) {
+    const market = marketLabel(run);
+    if (market !== null) markets.add(market);
+    if (run.final_verdict !== null) {
+      finals.push({ market: market ?? run.campaign_id, verdict: run.final_verdict,
+        candidateId: run.candidate_id, source: run.final_results_source });
     }
   }
   finals.sort((left, right) => (left.verdict === right.verdict ? 0 : left.verdict === "approved" ? -1 : 1)
@@ -232,7 +237,7 @@ function buildGroup(members: string[], byId: Map<string, CatalogueSource[]>): St
   return {
     libraryStrategyId, aliases: ordered.slice(1).sort(), latestAtUtc: latestTimestamp(sources), head,
     hasPrimary: sources.some((s) => s.originKey === null), sources, versions, pending, duplicatePending,
-    runCount: runsKnown ? runKeys.size : null, markets: [...markets].sort(), finals,
+    runCount: runsKnown ? runsByKey.size : null, markets: [...markets].sort(), finals,
   };
 }
 

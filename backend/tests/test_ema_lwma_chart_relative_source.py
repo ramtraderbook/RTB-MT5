@@ -56,8 +56,10 @@ def test_revision_2_changes_no_trading_rule_input_or_handler():
 
 
 def test_revision_2_declares_every_revision_1_observation_chart_relative():
-    declared = [line for line in _text(_SOURCE).splitlines() if line.startswith("// RTB_DEPENDENCY")]
-    original = [line for line in _text(_REVISION_1).splitlines() if line.startswith("// RTB_DEPENDENCY")]
+    def declarations(path: Path) -> list[str]:
+        return [line for line in _text(path).splitlines() if line.startswith("// RTB_DEPENDENCY")]
+
+    declared, original = declarations(_SOURCE), declarations(_REVISION_1)
     assert declared == [line.replace("PERIOD_H1", "PERIOD_CURRENT") for line in original]
 
 

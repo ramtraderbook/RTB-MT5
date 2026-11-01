@@ -166,7 +166,9 @@ export function StrategyLibraryPage() {
             </header>
             <dl className="library-identity">
               <div><dt>Library identity</dt><dd><code>{group.libraryStrategyId}</code></dd></div>
-              {group.aliases.length > 0 && <div><dt>Same source</dt><dd>Also registered as {group.aliases.join(", ")}</dd></div>}
+              {group.aliases.length > 0 && <div><dt>Other library identities</dt><dd>Also registered as {group.aliases.join(", ")}</dd></div>}
+              {!group.hasPrimary && group.sources.length === 1 && group.sources[0].originKey !== null
+                && <div><dt>External catalogue origin</dt><dd><code>{group.sources[0].originKey}</code></dd></div>}
               <div><dt>Original EA folder</dt><dd><code>{group.sources.find((source) => source.strategy.workspace_directory)?.strategy.workspace_directory ?? "Not recorded"}</code></dd></div>
             </dl>
             {group.versions.length > 0 ? <ul className="library-versions" aria-label={`${head.name ?? group.libraryStrategyId} versions`}>

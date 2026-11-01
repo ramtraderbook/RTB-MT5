@@ -5,6 +5,7 @@ import argparse
 import sqlite3
 from pathlib import Path
 
+from rtb.storage.errors import StorageError
 from rtb.strategy_library.authority import DurableVersionAuthority
 from rtb.strategy_library.catalogue import CatalogueOriginError, open_origin, project_catalogue
 from rtb.strategy_library.export import ExportRefused, build_bundle, write_bundle
@@ -65,7 +66,8 @@ def main() -> int:
                                 args.out / sid / vid, bundle, dry_run=args.dry_run)
                             counts[outcome] += 1
                             print(f'{outcome}: {sid}/{vid}')
-                        except (ExportRefused, CatalogueOriginError, OSError, ValueError) as exc:
+                        except (ExportRefused, CatalogueOriginError, StorageError,
+                                OSError, ValueError) as exc:
                             counts['refused'] += 1
                             print(f'refused: {sid}/{vid}: {exc}')
     except (sqlite3.Error, OSError, ValueError) as exc:
