@@ -330,39 +330,66 @@ def _requested_windows(
     return decoded
 
 
-def _final_results_source_resolver(settings: ApiSettings):
-    """Map a database file identity to the final-results source that serves it.
+def _final_results_sources(settings: ApiSettings):
+    """The same closed source set the final-results report reads, or None.
 
-    The same closed registry the final-results report reads; an unreadable
-    registry yields no links rather than failing the catalogue.
+    An unreadable registry yields no links rather than failing the catalogue.
     """
-    import os
-
     from rtb.api.deps import _REPO_ROOT
     from rtb.final_results_sources import (
+        FinalResultsSource,
         FinalResultsSourceError,
         load_final_results_sources,
     )
 
     registry_path = getattr(settings, "final_results_sources_path", None)
     if registry_path is None:
-        paths = {"operational": Path(settings.db_path)}
-    else:
-        try:
-            sources = load_final_results_sources(
-                registry_path, api_db_path=settings.db_path, repo_root=_REPO_ROOT
-            )
-        except FinalResultsSourceError:
-            return None
-        paths = {source.source_id: source.path for source in sources}
+        return (FinalResultsSource("operational", "Operational database",
+                                   Path(settings.db_path), None),)
+    try:
+        return load_final_results_sources(
+            registry_path, api_db_path=settings.db_path, repo_root=_REPO_ROOT
+        )
+    except FinalResultsSourceError:
+        return None
+
+
+def _final_results_source_resolver(sources):
+    """Map a database file identity to the final-results source that reads it."""
+    import os
+
+    if sources is None:
+        return None
     by_identity: dict[tuple[int, int], str] = {}
-    for source_id, path in paths.items():
+    for source in sources:
         try:
-            stat = os.stat(path)
+            stat = os.stat(source.path)
         except OSError:
             continue
-        by_identity.setdefault((stat.st_dev, stat.st_ino), source_id)
+        by_identity.setdefault((stat.st_dev, stat.st_ino), source.source_id)
     return by_identity.get
+
+
+def _keep_servable_report_links(document: dict[str, object], sources) -> None:
+    """Drop a report link the final-results report itself cannot serve.
+
+    The report refuses schema-incompatible or out-of-scope sources that the
+    catalogue can still read, so each link is checked through the report's own
+    typed lookup; the verdict stays visible as text without a dead link.
+    """
+    if sources is None:
+        return
+    from rtb.storage.final_results_report import get_source_final_evaluation
+
+    for group in document["strategies"]:
+        for run in group.get("runs") or []:
+            source_id, candidate_id = run.get("final_results_source"), run.get("candidate_id")
+            if source_id is None:
+                continue
+            if candidate_id is None or get_source_final_evaluation(
+                sources, source_id, candidate_id
+            ) is None:
+                run["final_results_source"] = None
 
 
 @router.get(
@@ -394,19 +421,21 @@ def list_strategy_library(
     artifact_root = module.default_library_artifact_root(settings.generation_root)
     from rtb.strategy_library.authority import DurableVersionAuthority
 
+    report_sources = _final_results_sources(settings)
     try:
         projection = catalogue.project_catalogue(
             conn,
             artifact_root=artifact_root,
             kernel_root=module.default_kernel_root(),
             durable_authority=DurableVersionAuthority(artifact_root),
-            final_results_source_for=_final_results_source_resolver(settings),
+            final_results_source_for=_final_results_source_resolver(report_sources),
         )
     except StorageError as exc:
         # A PRIMARY failure is this surface's own failure; origin faults are
         # already inside the projection as `unavailable_origins`/`partial`.
         raise _translate(exc) from exc
     document = projection.to_document()
+    _keep_servable_report_links(document, report_sources)
     if name is not None:
         document["strategies"] = [
             group for group in document["strategies"] if group["name"] == name

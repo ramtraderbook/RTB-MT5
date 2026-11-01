@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.storage import final_results_report
 from rtb.strategy_library import run_usage
 from rtb.strategy_library.run_usage import project_run_usage
 from tests.test_strategy_library_preview import (
@@ -31,6 +32,14 @@ from tests.test_strategy_library_preview import (
 )
 
 _STRATEGY_ID = f"strategy-{_DESIGN_ID}"
+
+
+class _Evaluation:
+    """The identity fields the report source check compares."""
+
+    def __init__(self, candidate_id: str, campaign_id: str) -> None:
+        self.candidate_id = candidate_id
+        self.campaign_id = campaign_id
 
 
 class _Final:
@@ -127,6 +136,9 @@ def test_the_catalogue_carries_runs_and_links_completed_ones_to_final_results(
         {"id": "operational", "label": "Operational", "database": "api"},
     ], "discovery_roots": []}), encoding="utf-8")
     monkeypatch.setattr(run_usage, "get_final_evaluation", lambda conn, cid: _Final("approved"))
+    # The report serves this RUN: its own read model finds the completed evaluation.
+    monkeypatch.setattr(final_results_report, "get_final_evaluation",
+                        lambda conn, cid: _Evaluation(cid, _CAMPAIGN_ID))
 
     group = _catalogue_strategy(_client(env, tmp_path, registry))
 
@@ -135,6 +147,26 @@ def test_the_catalogue_carries_runs_and_links_completed_ones_to_final_results(
         "timeframe": _TIMEFRAME, "final_verdict": "approved",
         "final_results_source": "operational",
     }]
+
+
+def test_a_report_that_cannot_serve_the_run_gets_no_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Schema-incompatible or out-of-scope report sources must not yield a dead link."""
+    env = _env_with_shared_root(tmp_path)
+    registry = tmp_path / "final-results-sources.json"
+    registry.write_text(json.dumps({"schema_version": 2, "sources": [
+        {"id": "operational", "label": "Operational", "database": "api",
+         "campaign_id": "20260923-another-campaign-001"},
+    ], "discovery_roots": []}), encoding="utf-8")
+    monkeypatch.setattr(run_usage, "get_final_evaluation", lambda conn, cid: _Final("approved"))
+    monkeypatch.setattr(final_results_report, "get_final_evaluation",
+                        lambda conn, cid: _Evaluation(cid, _CAMPAIGN_ID))
+
+    (run,) = _catalogue_strategy(_client(env, tmp_path, registry))["runs"]
+
+    assert run["final_verdict"] == "approved"
+    assert run["final_results_source"] is None
 
 
 def test_a_run_without_a_final_evaluation_gets_no_report_link(tmp_path: Path) -> None:
