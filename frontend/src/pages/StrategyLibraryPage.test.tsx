@@ -136,8 +136,8 @@ describe("StrategyLibraryPage", () => {
     const rows = within(table).getAllByRole("row").slice(1).map((row) =>
       within(row).getAllByRole("cell").map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["2026-10-05", "Registration pending", "Pending registration", "—", "—", "—", "0", "1"],
-      ["2026-10-02", "Turtle", "Qualified", "—", "—", "—", "1", "2"],
+      ["2026-10-05", "Registration pending", "Pending registration", "—", "—", "—", "0"],
+      ["2026-10-02", "Turtle", "Qualified", "—", "—", "—", "1"],
     ]);
     expect(within(table).getByRole("link", { name: "Turtle" })).toHaveAttribute("href", "#strategy-library-turtle");
     expect(document.getElementById("strategy-library-turtle")).not.toBeNull();
@@ -159,7 +159,7 @@ describe("StrategyLibraryPage", () => {
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     const table = await screen.findByRole("table", { name: "Strategy summary" });
     const headers = within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
-    expect(headers).toEqual(["Date", "EA", "Status", "RUNs", "Markets", "Final verdict", "Versions", "Catalogues"]);
+    expect(headers).toEqual(["Date", "EA", "Status", "RUNs", "Markets", "Final verdict", "Versions"]);
     const [row] = within(table).getAllByRole("row").slice(1);
     const cells = within(row).getAllByRole("cell");
     expect(cells[3]).toHaveTextContent("3");

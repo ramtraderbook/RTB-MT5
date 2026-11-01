@@ -141,7 +141,7 @@ export function StrategyLibraryPage() {
           <table aria-label="Strategy summary">
             <thead><tr>
               <th scope="col">Date</th><th scope="col">EA</th><th scope="col">Status</th><th scope="col">RUNs</th>
-              <th scope="col">Markets</th><th scope="col">Final verdict</th><th scope="col">Versions</th><th scope="col">Catalogues</th>
+              <th scope="col">Markets</th><th scope="col">Final verdict</th><th scope="col">Versions</th>
             </tr></thead>
             <tbody>{visible.map((group) => <tr key={group.libraryStrategyId}>
               <td>{group.latestAtUtc === null ? "—" : <time dateTime={group.latestAtUtc}>{group.latestAtUtc.slice(0, 10)}</time>}</td>
@@ -151,7 +151,6 @@ export function StrategyLibraryPage() {
               <td><Markets markets={group.markets} /></td>
               <td><FinalVerdicts group={group} /></td>
               <td>{group.versions.length}</td>
-              <td>{group.sources.length}</td>
             </tr>)}</tbody>
           </table>
         </div>

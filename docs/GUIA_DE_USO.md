@@ -574,8 +574,9 @@ Las estrategias se ordenan por fecha, la más reciente arriba. La fecha es la m�
 nueva registrada entre la estrategia, sus versiones y sus registros pendientes, en
 cualquier catálogo; una estrategia sin ninguna fecha registrada va al final y no
 recibe una fecha inventada. Arriba de las tarjetas, la tabla **Strategy summary**
-lista cada estrategia con fecha, nombre, estado técnico, cantidad de versiones y de
-catálogos, y enlaza a su tarjeta. El estado es técnico, no una aprobación de mercado.
+lista cada estrategia con fecha, nombre, estado técnico y cantidad de versiones, y
+enlaza a su tarjeta. En qué bases (catálogo principal y bases de cada RUN) figura cada
+EA se ve dentro de su tarjeta, en **Catalogues and RUNs**. El estado es técnico, no una aprobación de mercado.
 
 La tabla también muestra en cuántos RUN del pipeline se usó cada EA (**RUNs**), en qué
 mercados (**Markets**, como `XTIUSD·H1`) y, en **Final verdict**, los RUN que completaron
