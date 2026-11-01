@@ -170,7 +170,12 @@ def build_sensitivity_payload(view: SensitivityView, generated_at: datetime) -> 
     return {
         **({"profile_evidence": profile_evidence_payload(view.profile_evidence_json)}
            if view.profile_evidence_json is not None else {}),
-        "copy": COPY,
+        "copy": ({**COPY,
+                  "sn_c_distribution_available": "Evidencia de distribución disponible",
+                  "sn_c_profitable_fraction": "Fracción de vecinos con beneficio",
+                  "sn_c_median_retention": "Mediana del beneficio de los vecinos (tipo 7)",
+                  "sn_c_p25_profit": "Percentil 25 del beneficio de los vecinos (tipo 7)"}
+                 if any(item.key == "sn_c_p25_profit" for item in view.criteria) else COPY),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "identity": _identity(view.identity),
         "criteria": _criteria(view.criteria),

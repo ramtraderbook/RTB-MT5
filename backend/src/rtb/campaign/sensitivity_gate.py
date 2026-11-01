@@ -308,7 +308,22 @@ def sensitivity_criterion_from_config(config: SensitivityConfig) -> SensitivityC
     its `SensitivityConfig` now actually gets it enforced here, instead
     of every gate silently falling back to
     `default_sensitivity_criterion()`'s fixed constant."""
-    return sensitivity_criterion(config.min_robust_point_fraction)
+    from rtb.sensitivity.profile_config import distribution_statistics
+
+    policy = getattr(config, "criterion", None)
+    if policy is None:
+        return sensitivity_criterion(config.min_robust_point_fraction)
+
+    def _distribution(result: SensitivityResult) -> bool:
+        stats = distribution_statistics(result)
+        return bool(
+            stats is not None and result.baseline_net_profit > 0
+            and stats[0] >= policy.min_profitable_neighbor_fraction
+            and stats[1] >= policy.min_median_retention * result.baseline_net_profit
+            and stats[2] > 0
+        )
+
+    return _distribution
 
 
 def _validate_persisted_point_evidence(

@@ -23,6 +23,42 @@ MODE = "percentage-oat-v1"
 
 
 @dataclass(frozen=True, slots=True)
+class DistributionCriterion:
+    """Distribution gate v1; quantiles use empirical type 7."""
+
+    version: str
+    min_profitable_neighbor_fraction: float = 0.8
+    min_median_retention: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.version != "distribution-v1":
+            raise SensitivityError("unsupported sensitivity criterion version")
+        for value in (self.min_profitable_neighbor_fraction, self.min_median_retention):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+                raise SensitivityError("sensitivity criterion thresholds must be within (0, 1]")
+
+
+def distribution_statistics(result: object) -> tuple[float, float, float] | None:
+    """Neighbour profitable fraction, median and P25; type-7 linear interpolation."""
+    import math
+
+    values = [point.net_profit for point in result.point_results[1:]]
+    if not values or any(not isinstance(x, (int, float)) or not math.isfinite(x) for x in values):
+        return None
+    values.sort()
+
+    def quantile(p: float) -> float:
+        position = (len(values) - 1) * p
+        lower = int(position)
+        upper = values[min(lower + 1, len(values) - 1)]
+        weight = position - lower
+        return (1 - weight) * values[lower] + weight * upper
+
+    stats = sum(x > 0 for x in values) / len(values), quantile(0.5), quantile(0.25)
+    return stats if all(math.isfinite(value) for value in stats) else None
+
+
+@dataclass(frozen=True, slots=True)
 class PercentageOatConfig:
     perturbations: tuple[PercentAxis, ...]
     eligible_parameters: tuple[EligibleParameter, ...]
@@ -57,8 +93,49 @@ class PercentageOatConfig:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class DistributionOatConfig(SensitivityConfig):
+    criterion: DistributionCriterion = DistributionCriterion("distribution-v1")
+    mode: str = "distribution-oat-v1"
+
+    def __post_init__(self) -> None:
+        SensitivityConfig.__post_init__(self)
+        if (self.mode != "distribution-oat-v1"
+                or not isinstance(self.criterion, DistributionCriterion)):
+            raise SensitivityError("invalid distribution OAT declaration")
+
+
+@dataclass(frozen=True, slots=True)
+class DistributionPercentageOatConfig(PercentageOatConfig):
+    criterion: DistributionCriterion = DistributionCriterion("distribution-v1")
+
+    def __post_init__(self) -> None:
+        PercentageOatConfig.__post_init__(self)
+        if not isinstance(self.criterion, DistributionCriterion):
+            raise SensitivityError("invalid distribution OAT declaration")
+
+
 def parse_sensitivity_config(raw: Mapping[str, object]) -> SensitivityConfig | PercentageOatConfig:
     values = dict(raw)
+    if "criterion" in values:
+        try:
+            criterion = DistributionCriterion(**values.pop("criterion"))
+            if values.get("mode") == "distribution-oat-v1":
+                values["perturbations"] = tuple(
+                    ParameterPerturbation(**axis) for axis in values["perturbations"]
+                )
+                return DistributionOatConfig(**values, criterion=criterion)
+            if values.get("mode") == MODE:
+                values["perturbations"] = tuple(
+                    parse_profile_axis(axis) for axis in values["perturbations"]
+                )
+                values["eligible_parameters"] = tuple(
+                    EligibleParameter(**item) for item in values["eligible_parameters"]
+                )
+                return DistributionPercentageOatConfig(**values, criterion=criterion)
+            raise SensitivityError("distribution criterion requires an explicit OAT mode")
+        except (KeyError, TypeError, OptimizationError) as error:
+            raise SensitivityError("invalid distribution criterion declaration") from error
     if "mode" not in values:
         values["perturbations"] = tuple(
             ParameterPerturbation(**axis) for axis in values["perturbations"]

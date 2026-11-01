@@ -369,6 +369,57 @@ class TestSensitivityAgrees:
         assert worst.passed is None
 
 
+@pytest.mark.parametrize(
+    "baseline,neighbours,expected",
+    [
+        (100.0, [100.0] * 4 + [0.0], True),
+        (100.0, [100.0] * 3 + [0.0] * 2, False),
+        (100.0, [50.0] * 5, True),
+        (100.0, [49.9] * 5, False),
+        (100.0, [0.0, 0.0, 100.0, 100.0, 100.0], False),
+        (100.0, [0.1, 0.1, 100.0, 100.0, 100.0], True),
+        (0.0, [100.0] * 5, False),
+        (100.0, [46.7] + [89.5] * 17, True),
+    ],
+)
+def test_distribution_policy_gate_and_panel_agree(baseline, neighbours, expected):
+    from rtb.sensitivity.profile_config import parse_sensitivity_config
+
+    config = parse_sensitivity_config({
+        "mode": "distribution-oat-v1",
+        "perturbations": [{"name": "period", "step": 1.0, "n_steps": 2}],
+        "criterion": {"version": "distribution-v1"},
+    })
+    result = _sensitivity(baseline, neighbours)
+    assert sensitivity_criterion_from_config(config)(result) is expected
+    assert _panel_verdict(sensitivity_view(result, config, IDENTITY)) is expected
+    if len(neighbours) == 18:
+        legacy = dataclasses.replace(SENSITIVITY_CONFIG, min_robust_point_fraction=1.0)
+        assert sensitivity_criterion_from_config(legacy)(result) is False
+
+
+def test_distribution_type7_and_report_labels():
+    from rtb.reporting.html_robustness import build_sensitivity_payload
+    from rtb.sensitivity.profile_config import distribution_statistics, parse_sensitivity_config
+
+    result = _sensitivity(100.0, [20.0, 40.0, 60.0, 80.0])
+    assert distribution_statistics(result) == (1.0, 50.0, 35.0)
+    config = parse_sensitivity_config({
+        "mode": "distribution-oat-v1",
+        "perturbations": [{"name": "period", "step": 1.0}],
+        "criterion": {"version": "distribution-v1"},
+    })
+    view = sensitivity_view(result, config, IDENTITY)
+    payload = build_sensitivity_payload(view, datetime(2026, 1, 1))
+    for key in ("sn_c_profitable_fraction", "sn_c_median_retention", "sn_c_p25_profit"):
+        assert payload["copy"][key] != key
+    assert next(row for row in view.criteria if row.key == "sn_c_worst_point").threshold is None
+    zero_view = sensitivity_view(_sensitivity(100.0, [0.0, 0.0, 100.0, 100.0, 100.0]),
+                                 config, IDENTITY)
+    p25 = next(row for row in zero_view.criteria if row.key == "sn_c_p25_profit")
+    assert p25.measured == 0.0 and p25.strict and p25.passed is False
+
+
 # --------------------------------------------------------------------------
 # monte carlo
 # --------------------------------------------------------------------------

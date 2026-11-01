@@ -573,6 +573,26 @@ def sensitivity_view(
             unit="currency",
         ),
     )
+    policy = getattr(config, "criterion", None)
+    if policy is not None:
+        from rtb.sensitivity.profile_config import distribution_statistics
+
+        stats = distribution_statistics(result)
+        fraction, median, p25 = stats if stats is not None else (None, None, None)
+        evidence = (() if stats is not None else (
+            criterion("sn_c_distribution_available", measured=0.0, threshold=1.0,
+                      direction=AT_LEAST, unit="count", digits=0),
+        ))
+        criteria = (criteria[0], *evidence,
+                    criterion("sn_c_profitable_fraction", measured=fraction,
+                              threshold=policy.min_profitable_neighbor_fraction,
+                              direction=AT_LEAST, unit="fraction"),
+                    criterion("sn_c_median_retention", measured=median,
+                              threshold=baseline * policy.min_median_retention,
+                              direction=AT_LEAST, unit="currency"),
+                    criterion("sn_c_p25_profit", measured=p25, threshold=0.0,
+                              direction=AT_LEAST, unit="currency", strict=True),
+                    *criteria[2:])
     return SensitivityView(
         identity=identity,
         baseline_net_profit=baseline,

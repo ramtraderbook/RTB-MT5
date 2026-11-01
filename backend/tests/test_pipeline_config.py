@@ -279,6 +279,64 @@ def test_percentage_api_and_loaders_refuse_malformed_axis_controls(tmp_path, sec
             load()
 
 
+def test_legacy_sensitivity_canonical_bytes_and_hash_remain_unchanged():
+    from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+    from rtb.sensitivity.profile_config import parse_sensitivity_config
+    from rtb.serialization import canonical_config_json
+
+    legacy = SensitivityConfig((ParameterPerturbation("period", 1),))
+    expected = ('{"max_grid_points":50,"max_neighbor_profit_degradation":0.5,'
+                '"min_robust_point_fraction":0.7,"min_trades_per_point":10,'
+                '"perturbations":[{"max_value":null,"min_value":null,"n_steps":2,'
+                '"name":"period","step":1}]}')
+    assert canonical_config_json(legacy) == expected
+    percentage = percentage_payload()["sensitivity"]
+    percentage_expected = json.dumps(percentage, sort_keys=True, separators=(",", ":"))
+    for config, frozen in ((legacy, expected),
+                           (parse_sensitivity_config(percentage), percentage_expected)):
+        actual = canonical_config_json(config)
+        assert actual == frozen
+        assert hashlib.sha256(actual.encode()).digest() == hashlib.sha256(frozen.encode()).digest()
+
+
+@pytest.mark.parametrize("percentage", [False, True])
+def test_distribution_policy_api_and_loaders_share_pinned_bytes(tmp_path, percentage):
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+    from rtb.serialization import canonical_config_json
+
+    payload = percentage_payload()
+    if not percentage:
+        payload["sensitivity"] = {"mode": "distribution-oat-v1",
+                                  "perturbations": [{"name": "period", "step": 1}]}
+    else:
+        payload["sensitivity"]["perturbations"][0]["percent"] = 10
+    payload["sensitivity"]["criterion"] = {"version": "distribution-v1"}
+    api = RobustnessConfigRequest(**payload)
+    target = tmp_path / "profile.json"
+    target.write_text(json.dumps(payload | {"smoke": {"window_days": 1}}), encoding="utf-8")
+    pinned = api.to_canonical_json().sensitivity_json
+    assert canonical_config_json(load_profile(target).sensitivity) == pinned
+    direct = load_pipeline_configs(json.loads(target.read_text()))
+    assert canonical_config_json(direct.sensitivity) == pinned
+    assert json.loads(pinned)["criterion"]["min_profitable_neighbor_fraction"] == 0.8
+
+
+@pytest.mark.parametrize("criterion", [None, {}, {"version": "unknown"},
+    {"version": "distribution-v1", "extra": 1},
+    {"version": "distribution-v1", "min_median_retention": 0},
+    {"version": "distribution-v1", "min_profitable_neighbor_fraction": True}])
+def test_distribution_declaration_is_fail_closed(criterion):
+    from rtb.sensitivity.errors import SensitivityError
+    from rtb.sensitivity.profile_config import parse_sensitivity_config
+
+    payload = percentage_payload()
+    payload["sensitivity"]["criterion"] = criterion
+    with pytest.raises((ValueError, SensitivityError)):
+        RobustnessConfigRequest(**payload)
+    with pytest.raises((ValueError, SensitivityError)):
+        parse_sensitivity_config(payload["sensitivity"])
+
+
 # --- In-sample checkpoint knob (task `in-sample-checkpoint`, SC1) --------
 
 

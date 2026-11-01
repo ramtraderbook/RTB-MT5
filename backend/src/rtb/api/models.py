@@ -1724,6 +1724,29 @@ class PercentageOatConfigRequest(SensitivityConfigRequest):
         return parse_sensitivity_config(self.model_dump(exclude_unset=True))
 
 
+class DistributionCriterionRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+
+    version: Literal["distribution-v1"]
+    min_profitable_neighbor_fraction: _JsonNumber = 0.8
+    min_median_retention: _JsonNumber = 0.5
+
+
+class DistributionOatConfigRequest(SensitivityConfigRequest):
+    mode: Literal["distribution-oat-v1"]
+    criterion: DistributionCriterionRequest
+
+    def to_config(self) -> SensitivityConfig:
+        return parse_sensitivity_config(self.model_dump(exclude_unset=True))
+
+
+class DistributionPercentageOatConfigRequest(PercentageOatConfigRequest):
+    criterion: DistributionCriterionRequest
+
+    def to_config(self) -> PercentageOatConfig:
+        return parse_sensitivity_config(self.model_dump(exclude_unset=True))
+
+
 class AutomaticProfileConfigRequest(OptimizationConfigRequest):
     """Separate opt-in shape, never nullable extensions to the legacy config."""
 
@@ -1776,7 +1799,10 @@ class RobustnessConfigRequest(BaseModel):
     model_config = _FORBID_EXTRA
 
     walk_forward: WalkForwardConfigRequest
-    sensitivity: PercentageOatConfigRequest | SensitivityConfigRequest
+    sensitivity: (
+        DistributionPercentageOatConfigRequest | DistributionOatConfigRequest
+        | PercentageOatConfigRequest | SensitivityConfigRequest
+    )
     monte_carlo: MonteCarloConfigRequest
     optimization: AutomaticProfileConfigRequest | OptimizationConfigRequest
     true_walk_forward: ProfessionalWalkForwardConfigRequest
