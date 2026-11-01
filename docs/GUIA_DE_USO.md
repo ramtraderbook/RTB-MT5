@@ -585,8 +585,9 @@ autoridad. Un RUN rechazado antes del OOS cuenta en RUNs y Markets, pero no tien
 veredicto final. `—` significa desconocido (un catálogo que no pudo informarlo), no cero.
 El buscador y los filtros de estado y mercado aplican a la tabla y a las tarjetas.
 
-Las entradas que publican exactamente el mismo código se muestran en una sola tarjeta
-("Also registered as"), y un registro pendiente cuyo código ya está publicado se cuenta
+Las entradas que publican exactamente el mismo código, o que comparten el mismo nombre
+confirmado (por ejemplo una revisión portable publicada desde otro diseño), se muestran
+en una sola tarjeta con todas sus versiones ("Also registered as"), y un registro pendiente cuyo código ya está publicado se cuenta
 como duplicado y no como pendiente. Ningún registro se borra: las tablas de la biblioteca
 son de escritura única.
 

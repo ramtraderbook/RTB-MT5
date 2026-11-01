@@ -121,7 +121,10 @@ export function marketLabel(run: Pick<StrategyLibraryRunResponse, "symbol" | "ti
   return run.timeframe ? `${run.symbol}·${run.timeframe}` : run.symbol;
 }
 
-/** Library identities linked by publishing (or registering) the same source bytes. */
+/** Library identities that are one EA: same source bytes, or the same confirmed name.
+ *
+ * A name is human-confirmed publication metadata, so a later revision published
+ * from another design (each design gets its own library identity) joins its EA. */
 function mergeBySource(byId: Map<string, CatalogueSource[]>): string[][] {
   const ids = [...byId.keys()];
   const parent = new Map(ids.map((id) => [id, id]));
@@ -139,6 +142,15 @@ function mergeBySource(byId: Map<string, CatalogueSource[]>): string[][] {
         if (owner === undefined) published.set(version.source_sha256, id);
         else parent.set(find(id), find(owner));
       }
+    }
+  }
+  const named = new Map<string, string>();
+  for (const [id, sources] of byId) {
+    for (const { strategy } of sources) {
+      if (strategy.name === null) continue;
+      const owner = named.get(strategy.name);
+      if (owner === undefined) named.set(strategy.name, id);
+      else parent.set(find(id), find(owner));
     }
   }
   for (const [id, sources] of byId) {

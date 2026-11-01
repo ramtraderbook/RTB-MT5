@@ -255,6 +255,30 @@ describe("StrategyLibraryPage", () => {
     );
   });
 
+  it("shows revisions published under the same confirmed name as one EA", async () => {
+    const revision1 = strategyLibraryResponse({ library_strategy_id: "library-ema-h1", name: "EMA Cross",
+      created_at_utc: "2026-10-27T00:00:00Z" });
+    revision1.versions[0] = { ...revision1.versions[0], library_strategy_id: "library-ema-h1", version_id: "v-1",
+      source_sha256: "1".repeat(64), created_at_utc: "2026-10-27T00:00:00Z" };
+    const revision2 = strategyLibraryResponse({ library_strategy_id: "library-ema-portable", name: "EMA Cross",
+      created_at_utc: "2026-11-01T00:00:00Z" });
+    revision2.versions[0] = { ...revision2.versions[0], library_strategy_id: "library-ema-portable", version_id: "v-2",
+      source_sha256: "2".repeat(64), created_at_utc: "2026-11-01T00:00:00Z" };
+    const other = strategyLibraryResponse({ library_strategy_id: "library-other", name: "Other EA" });
+    other.versions[0] = { ...other.versions[0], library_strategy_id: "library-other", source_sha256: "3".repeat(64) };
+    mockFetchByPath(catalogueRoutes({ strategies: [revision1, revision2, other], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findAllByRole("heading", { name: "EMA Cross" })).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: /Catalogue entries/ })).toHaveTextContent("Catalogue entries 2");
+    expect(screen.getByText("Also registered as library-ema-portable")).toBeInTheDocument();
+    const links = screen.getAllByRole("link", { name: /^Version v-/ }).map((link) => link.getAttribute("href"));
+    expect(links).toEqual([
+      "/strategies/library-ema-h1/versions/v-1",
+      "/strategies/library-ema-portable/versions/v-2",
+    ]);
+    expect(screen.queryByText(/Same source as/)).not.toBeInTheDocument();
+  });
+
   it("hides a pending registration once its version is published", async () => {
     const pending = {
       pending_id: "pending-old", library_strategy_id: "library-turtle", design_id: "design-1",
