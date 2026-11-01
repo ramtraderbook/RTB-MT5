@@ -14,6 +14,7 @@ class EvidenceVerdict(StrEnum):
     PASS = "PASS"
     FAIL = "FAIL"
     INCONCLUSIVE = "INCONCLUSIVE"
+    POSITIVE_INCONCLUSIVE = "POSITIVE_INCONCLUSIVE"
 
 
 class OOSPromotionFailureCode(StrEnum):
@@ -65,7 +66,7 @@ class OOSPromotionPolicy:
     maximum_is_degradation: float
 
     def __post_init__(self) -> None:
-        if self.version != 3:
+        if type(self.version) is not int or self.version not in (3, 4):
             raise ValueError("unsupported professional OOS promotion policy version")
 
     @classmethod
@@ -77,6 +78,17 @@ class OOSPromotionPolicy:
         per-candidate verdict. Search cost is presence evidence only.
         """
         return cls(3, 5, 0.0, 20.0, 0.5, 0.6, 0.5)
+
+    @classmethod
+    def current_professional(cls) -> OOSPromotionPolicy:
+        """The policy a NEW campaign pins for the `professional` profile.
+
+        Version 4 keeps every version-3 threshold and adds one outcome: when the
+        sole failing condition is `significance_crosses_breakeven` the verdict is
+        `POSITIVE_INCONCLUSIVE` instead of `FAIL`. Existing pins keep their exact
+        bytes; a v3 campaign is always evaluated with its own v3 pin.
+        """
+        return cls(4, 5, 0.0, 20.0, 0.5, 0.6, 0.5)
 
     @classmethod
     def conservative_defaults(cls) -> OOSPromotionPolicy:
@@ -202,7 +214,7 @@ def _validate_oos_decision_envelope(envelope: dict[str, object]) -> dict[str, ob
         not isinstance(policy, dict)
         or set(policy) != {"name", "version", "thresholds"}
         or policy["name"] != OOSPromotionPolicy.NAME
-        or policy["version"] != 3
+        or policy["version"] not in (3, 4)
         or not _is_int(policy["version"])
         or not isinstance(policy["thresholds"], dict)
         or set(policy["thresholds"]) != _POLICY_THRESHOLDS

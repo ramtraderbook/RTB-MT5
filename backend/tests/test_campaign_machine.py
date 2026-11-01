@@ -230,6 +230,22 @@ def _make_candidate(
         conn.commit()
         return CandidateRepository(conn).get(candidate_id)
 
+    if state == CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE.value:
+        # Migration 097: entry requires a same-campaign passed=0 OOS row whose
+        # envelope verdict is POSITIVE_INCONCLUSIVE, inserted while OPTIMIZED.
+        _insert_optimization_evidence()
+        conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 0, "
+            "'{\"oos_promotion\":{\"verdict\":\"POSITIVE_INCONCLUSIVE\"}}', "
+            "'2020-01-01T00:00:00Z')",
+            (campaign_row_id, candidate.id),
+        )
+        conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+        conn.commit()
+        return CandidateRepository(conn).get(candidate_id)
+
     if state not in _POST_OOS_STATES:
         conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
         conn.commit()
@@ -263,8 +279,8 @@ class TestStatesAreFixedAndFrozen:
     """Spec `campaign-state-machine`, requirement "Candidate States Are
     Fixed and Enumerable" (task 3.1)."""
 
-    def test_twelve_candidate_states_defined(self) -> None:
-        assert len(ALL_STATES) == 12
+    def test_thirteen_candidate_states_defined(self) -> None:
+        assert len(ALL_STATES) == 13
 
     def test_three_campaign_states_defined(self) -> None:
         assert {s.value for s in CampaignState} == {"ACTIVE", "CAMPAIGN_REJECTED", "COMPLETED"}
@@ -297,9 +313,13 @@ class TestExhaustiveTransitionMatrix:
             candidate_id=f"cand_{source.value}_{target.value}",
         )
 
-        if target is CandidateState.OUT_OF_SAMPLE_PASSED:
+        if target in (
+            CandidateState.OUT_OF_SAMPLE_PASSED,
+            CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE,
+        ):
             # Guard 2 (OOS lock) fires before the table lookup, for every
-            # source -- this generic function never writes that state.
+            # source -- this generic function never writes either state;
+            # only rtb.campaign.service.record_oos_result() may.
             with pytest.raises(OOSWriteOnceViolationError):
                 machine.transition(
                     conn,

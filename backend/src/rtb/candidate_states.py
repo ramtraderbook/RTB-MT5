@@ -34,10 +34,15 @@ class CandidateState(StrEnum):
     MONTE_CARLO_PASSED = "MONTE_CARLO_PASSED"
     APPROVED_FOR_DEMO = "APPROVED_FOR_DEMO"
     CANDIDATE_REJECTED = "CANDIDATE_REJECTED"
+    CANDIDATE_POSITIVE_INCONCLUSIVE = "CANDIDATE_POSITIVE_INCONCLUSIVE"
 
 
 CANDIDATE_TERMINAL_STATES: frozenset[CandidateState] = frozenset(
-    {CandidateState.APPROVED_FOR_DEMO, CandidateState.CANDIDATE_REJECTED}
+    {
+        CandidateState.APPROVED_FOR_DEMO,
+        CandidateState.CANDIDATE_REJECTED,
+        CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE,
+    }
 )
 
 _S = CandidateState
@@ -49,7 +54,10 @@ CANDIDATE_TRANSITIONS: Mapping[CandidateState, frozenset[CandidateState]] = Mapp
         _S.SMOKE_TEST_PASSED: frozenset({_S.BACKTESTED, _S.CANDIDATE_REJECTED}),
         _S.BACKTESTED: frozenset({_S.OPTIMIZED, _S.CANDIDATE_REJECTED}),
         _S.OPTIMIZED: frozenset(
-            {_S.OPTIMIZED, _S.OUT_OF_SAMPLE_PASSED, _S.CANDIDATE_REJECTED}
+            {
+                _S.OPTIMIZED, _S.OUT_OF_SAMPLE_PASSED, _S.CANDIDATE_REJECTED,
+                _S.CANDIDATE_POSITIVE_INCONCLUSIVE,
+            }
         ),
         _S.OUT_OF_SAMPLE_PASSED: frozenset({_S.WALK_FORWARD_PASSED, _S.CANDIDATE_REJECTED}),
         _S.WALK_FORWARD_PASSED: frozenset({_S.SENSITIVITY_PASSED, _S.CANDIDATE_REJECTED}),
@@ -57,6 +65,7 @@ CANDIDATE_TRANSITIONS: Mapping[CandidateState, frozenset[CandidateState]] = Mapp
         _S.MONTE_CARLO_PASSED: frozenset({_S.APPROVED_FOR_DEMO, _S.CANDIDATE_REJECTED}),
         _S.APPROVED_FOR_DEMO: frozenset(),
         _S.CANDIDATE_REJECTED: frozenset(),
+        _S.CANDIDATE_POSITIVE_INCONCLUSIVE: frozenset(),
     }
 )
 

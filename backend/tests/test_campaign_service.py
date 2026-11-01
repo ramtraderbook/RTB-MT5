@@ -180,6 +180,77 @@ def test_direct_oos_writer_refuses_unauthenticated_profile(conn: sqlite3.Connect
     assert OOSResultRepository(conn).get(campaign.id) is None
 
 
+def test_positive_inconclusive_records_a_locked_nonpass(conn: sqlite3.Connection) -> None:
+    from rtb.campaign.professional_gates import (
+        OOSPromotionResult,
+        oos_decision_metrics_json,
+    )
+    from rtb.oos_metrics import (
+        EvidenceVerdict,
+        OOSPromotionFailureCode,
+        OOSPromotionPolicy,
+        OOSSignificanceEvidence,
+    )
+
+    campaign = _make_campaign(conn)
+    candidate = _make_optimized_candidate(conn, campaign.id)
+    significance = OOSSignificanceEvidence(100, 55, 1.0, 55.0, 50.0, 45.0, 65.0, True, "crosses")
+    metrics = oos_decision_metrics_json(
+        '{"total_net_profit":100}',
+        result=OOSPromotionResult(
+            EvidenceVerdict.POSITIVE_INCONCLUSIVE,
+            (OOSPromotionFailureCode.SIGNIFICANCE_CROSSES,), significance,
+        ),
+        policy=OOSPromotionPolicy(4, 5, 0.0, 20.0, 0.5, 0.6, 0.5),
+        search_cost=1,
+    )
+    updated, result = record_oos_result(
+        conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=False,
+        backtest_id=None, metrics_json=metrics, now_utc="2022-02-01T00:00:00Z",
+        positive_inconclusive=True,
+    )
+    assert updated.state == "CANDIDATE_POSITIVE_INCONCLUSIVE"
+    assert result.passed is False and result.metrics_json == metrics
+    assert CampaignRepository(conn).get(campaign.campaign_id).state == "ACTIVE"
+    assert OOSResultRepository(conn).locked(campaign.id)
+
+
+def test_positive_inconclusive_envelope_cannot_be_recorded_as_rejection(
+    conn: sqlite3.Connection,
+) -> None:
+    from rtb.campaign.professional_gates import (
+        OOSPromotionResult,
+        oos_decision_metrics_json,
+    )
+    from rtb.oos_metrics import (
+        EvidenceVerdict,
+        OOSPromotionFailureCode,
+        OOSPromotionPolicy,
+        OOSSignificanceEvidence,
+    )
+
+    campaign = _make_campaign(conn)
+    candidate = _make_optimized_candidate(conn, campaign.id)
+    significance = OOSSignificanceEvidence(100, 55, 1.0, 55.0, 50.0, 45.0, 65.0, True, "crosses")
+    metrics = oos_decision_metrics_json(
+        '{"total_net_profit":100}',
+        result=OOSPromotionResult(
+            EvidenceVerdict.POSITIVE_INCONCLUSIVE,
+            (OOSPromotionFailureCode.SIGNIFICANCE_CROSSES,), significance,
+        ),
+        policy=OOSPromotionPolicy(4, 5, 0.0, 20.0, 0.5, 0.6, 0.5),
+        search_cost=1,
+    )
+    with pytest.raises(ValueError, match="positive_inconclusive=True"):
+        record_oos_result(
+            conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=False,
+            backtest_id=None, metrics_json=metrics, now_utc="2022-02-01T00:00:00Z",
+        )
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+    assert CampaignRepository(conn).get(campaign.campaign_id).state == "ACTIVE"
+
+
 class TestOneLookRecordsExactlyOnce:
     """Spec `oos-write-once-lock`, requirement "The Locked OOS May Be
     Evaluated At Most Once Per Campaign" -- the SINGLE "one look" entry,

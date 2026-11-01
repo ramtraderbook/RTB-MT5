@@ -148,6 +148,12 @@ def transition(
             "no further transitions accepted"
         )
 
+    if target is CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE:
+        raise OOSWriteOnceViolationError(
+            "CANDIDATE_POSITIVE_INCONCLUSIVE may only be entered via "
+            "rtb.campaign.service.record_oos_result()"
+        )
+
     if target is CandidateState.OUT_OF_SAMPLE_PASSED:
         raise OOSWriteOnceViolationError(
             "OUT_OF_SAMPLE_PASSED may only be entered via "

@@ -163,8 +163,8 @@ def evaluate_oos_promotion(
         (significance.verdict == "above", significance_failure),
     )
     failures = tuple(reason for passed, reason in checks if not passed)
-    return OOSPromotionResult(
-        EvidenceVerdict.FAIL if failures else EvidenceVerdict.PASS,
-        failures,
-        significance,
-    )
+    if policy.version == 4 and failures == (OOSPromotionFailureCode.SIGNIFICANCE_CROSSES,):
+        verdict = EvidenceVerdict.POSITIVE_INCONCLUSIVE
+    else:
+        verdict = EvidenceVerdict.FAIL if failures else EvidenceVerdict.PASS
+    return OOSPromotionResult(verdict, failures, significance)

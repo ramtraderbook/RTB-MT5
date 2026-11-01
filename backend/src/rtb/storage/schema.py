@@ -6509,6 +6509,55 @@ WHEN EXISTS (
 BEGIN SELECT RAISE(ABORT,'cost conversion evidence binding identity is write-once'); END;
 """
 
+_MIGRATION_097_CANDIDATE_POSITIVE_INCONCLUSIVE = """
+-- A third terminal candidate outcome: the final OOS made money and met every
+-- professional promotion condition except significance (verdict 'crosses').
+-- It is not an approval and admits no package, export or further state.
+--
+-- WIDENED IN PLACE, NOT REBUILT. candidates has 38 inbound foreign keys (one
+-- ON DELETE CASCADE child guarded by a no-delete trigger) and migrations run in
+-- BEGIN IMMEDIATE with foreign_keys=ON, which cannot be switched off inside a
+-- transaction. A rebuild would either cascade or, with legacy_alter_table,
+-- leave every child FK pointing at the renamed table (measured). Adding one
+-- allowed value to a CHECK changes no stored byte, so this follows SQLite's
+-- documented writable_schema procedure for such definition-only changes: one
+-- exact textual replacement, then RESET to reparse the schema on this
+-- connection. Every existing row, rowid, index, trigger and foreign key is
+-- untouched. If the expected migration-002 CHECK text is absent the json()
+-- call below fails and the whole migration rolls back.
+PRAGMA writable_schema=ON;
+UPDATE sqlite_master
+SET sql = replace(sql, "'CANDIDATE_REJECTED')),",
+                  "'CANDIDATE_REJECTED','CANDIDATE_POSITIVE_INCONCLUSIVE')),")
+WHERE type = 'table' AND name = 'candidates'
+  AND instr(sql, "'CANDIDATE_REJECTED')),") > 0;
+PRAGMA writable_schema=RESET;
+SELECT json('candidates state CHECK was not widened') WHERE NOT EXISTS (
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidates'
+      AND instr(sql, "'CANDIDATE_POSITIVE_INCONCLUSIVE'") > 0);
+
+CREATE TRIGGER candidates_positive_inconclusive_requires_result
+BEFORE UPDATE OF state ON candidates
+WHEN NEW.state = 'CANDIDATE_POSITIVE_INCONCLUSIVE' AND NEW.state IS NOT OLD.state
+ AND NOT EXISTS (
+     SELECT 1 FROM oos_results
+     WHERE candidate_id = NEW.id AND campaign_id = NEW.campaign_id AND passed = 0
+       AND json_valid(metrics_json)
+       AND json_extract(metrics_json, '$.oos_promotion.verdict') = 'POSITIVE_INCONCLUSIVE'
+ )
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs a same-campaign POSITIVE_INCONCLUSIVE oos_results row to enter CANDIDATE_POSITIVE_INCONCLUSIVE');
+END;
+
+CREATE TRIGGER candidates_no_reopen_after_positive_inconclusive
+BEFORE UPDATE OF state ON candidates
+WHEN OLD.state = 'CANDIDATE_POSITIVE_INCONCLUSIVE'
+ AND NEW.state IS NOT 'CANDIDATE_POSITIVE_INCONCLUSIVE'
+BEGIN SELECT RAISE(ABORT,
+    'candidate is CANDIDATE_POSITIVE_INCONCLUSIVE: cannot transition out of it');
+END;
+"""
+
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
@@ -6607,6 +6656,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (94, _MIGRATION_094_POST_MINT_VALIDATION),
                     (95, _MIGRATION_095_POST_MINT_VALIDATION_CLAIM_LINKS),
                     (96, _MIGRATION_096_COST_CONVERSION_EVIDENCE),
+                    (97, _MIGRATION_097_CANDIDATE_POSITIVE_INCONCLUSIVE),
 )
 
 

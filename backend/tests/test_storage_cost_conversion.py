@@ -469,7 +469,7 @@ def test_upgrading_a_populated_95_database_changes_no_existing_row(tmp_path) -> 
     before = rows()
     ledger = conn.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
     schema.apply_migrations(conn)
-    assert schema.current_version(conn) == 96
+    assert schema.current_version(conn) == schema.latest_version()
     assert rows() == before
     assert conn.execute("SELECT * FROM schema_migrations WHERE version <= 95 "
                         "ORDER BY version").fetchall() == ledger

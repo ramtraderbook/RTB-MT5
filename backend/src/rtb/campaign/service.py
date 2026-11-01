@@ -104,6 +104,7 @@ between optimization and OOS evaluation").
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from rtb.campaign.errors import (
@@ -117,6 +118,7 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.causality.precondition import require_oos_causality_precondition
+from rtb.oos_metrics import raw_backtest_metrics_json
 from rtb.storage.campaigns import (
     Campaign,
     Candidate,
@@ -134,6 +136,20 @@ __all__ = [
 ]
 
 
+def _envelope_verdict(metrics_json: str) -> object:
+    """The professional promotion verdict carried by an OOS envelope, if any.
+
+    Legacy raw-metric payloads carry none; they keep their existing path.
+    """
+    try:
+        envelope = json.loads(metrics_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("oos_promotion"), dict):
+        return None
+    return envelope["oos_promotion"].get("verdict")
+
+
 def record_oos_result(
     conn: sqlite3.Connection,
     *,
@@ -146,6 +162,7 @@ def record_oos_result(
     now_utc: str,
     reason: str = "",
     limits_already_checked: bool = False,
+    positive_inconclusive: bool = False,
 ) -> tuple[Candidate, OOSResult]:
     """Record the ONE locked-OOS evaluation `campaign` will ever have,
     for `candidate` (which MUST be `OPTIMIZED`), and advance its state
@@ -197,7 +214,35 @@ def record_oos_result(
         candidate_key=candidate.candidate_id,
     )
 
-    target = CandidateState.OUT_OF_SAMPLE_PASSED if passed else CandidateState.CANDIDATE_REJECTED
+    if positive_inconclusive:
+        if passed:
+            raise ValueError("positive inconclusive OOS result cannot pass")
+        raw_backtest_metrics_json(metrics_json)
+        envelope = json.loads(metrics_json)
+        promotion = envelope.get("oos_promotion", {})
+        if (
+            promotion.get("verdict") != "POSITIVE_INCONCLUSIVE"
+            or promotion.get("failing_conditions") != ["significance_crosses_breakeven"]
+            or promotion.get("policy", {}).get("version") != 4
+            or promotion.get("significance", {}).get("verdict") != "crosses"
+            or promotion.get("significance", {}).get("normal_approximation_adequate") is not True
+            or not isinstance(
+                envelope.get("raw_backtest_metrics", {}).get("total_net_profit"), (int, float)
+            )
+            or isinstance(envelope["raw_backtest_metrics"]["total_net_profit"], bool)
+            or envelope["raw_backtest_metrics"]["total_net_profit"] <= 0
+        ):
+            raise ValueError("invalid positive inconclusive OOS decision evidence")
+        target = CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE
+    else:
+        if _envelope_verdict(metrics_json) == "POSITIVE_INCONCLUSIVE":
+            raise ValueError(
+                "a POSITIVE_INCONCLUSIVE OOS decision must be recorded with "
+                "positive_inconclusive=True"
+            )
+        target = (
+            CandidateState.OUT_OF_SAMPLE_PASSED if passed else CandidateState.CANDIDATE_REJECTED
+        )
 
     # Everything below is ONE atomic unit (change `phase-4b-resilience-hardening`,
     # WU-1, spec `oos-write-once-lock`, requirement "recording ... is now
@@ -319,13 +364,15 @@ def record_oos_result(
                 "write time (concurrent modification or ownership mismatch): OOS recording refused"
             )
 
-        if passed:
+        if passed or positive_inconclusive:
             TransitionLogRepository(conn).append(
                 campaign_id=campaign.id,
                 candidate_id=candidate.id,
                 from_state=current.value,
                 to_state=target.value,
-                reason=reason or "oos:passed",
+                reason=reason or (
+                    "oos:positive-inconclusive" if positive_inconclusive else "oos:passed"
+                ),
                 occurred_at_utc=now_utc,
             )
         else:
