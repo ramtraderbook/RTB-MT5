@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -36,6 +37,54 @@ def test_bundle_and_no_overwrite(tmp_path: Path) -> None:
     with pytest.raises(ExportRefused, match='existing'):
         write_bundle(target, bundle)
     assert (target / expert).read_bytes() == b'changed'
+
+
+def test_junction_refuses_before_any_write(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import ExportRefused, write_bundle
+
+    target = tmp_path / 'output'
+    target.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    link = target / 'MQL5'
+    try:
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(outside)],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip('Windows junction creation unavailable')
+    bundle = {'README.md': b'readme', 'MQL5/Experts/ea.mq5': b'source',
+              'MQL5/Include/RTB/header.mqh': b'header'}
+    for dry_run in (True, False):
+        with pytest.raises(ExportRefused):
+            write_bundle(target, bundle, dry_run=dry_run)
+        assert not (target / 'README.md').exists()
+        assert list(outside.iterdir()) == []
+
+
+def test_path_escape_refuses_before_any_write(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import ExportRefused, write_bundle
+
+    target = tmp_path / 'output'
+    with pytest.raises(ExportRefused):
+        write_bundle(target, {'README.md': b'readme', '../escape': b'escape'})
+    assert not target.exists()
+    assert not (tmp_path / 'escape').exists()
+
+
+def test_symlink_target_refuses_even_when_files_match(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import ExportRefused, write_bundle
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'README.md').write_bytes(b'readme')
+    target = tmp_path / 'output'
+    try:
+        target.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip('symlink creation unavailable')
+    with pytest.raises(ExportRefused):
+        write_bundle(target, {'README.md': b'readme'})
+    assert (outside / 'README.md').read_bytes() == b'readme'
 
 
 def test_missing_pinned_dependency_refuses(tmp_path: Path) -> None:
@@ -83,8 +132,6 @@ def test_http_zip_and_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def _git(repo: Path, *args: str) -> None:
-    import subprocess
-
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 

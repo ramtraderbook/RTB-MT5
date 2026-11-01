@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import stat
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -113,13 +114,37 @@ def write_bundle(target: Path, bundle: dict[str, bytes], *, dry_run: bool = Fals
     """Preflight all files, never overwrite, and create missing files exclusively."""
     target = Path(target)
     missing = []
-    for name, data in bundle.items():
-        path = target.joinpath(*PurePosixPath(name).parts)
-        if path.exists():
-            if not path.is_file() or path.read_bytes() != data:
-                raise ExportRefused(f'existing file differs: {name}')
-        else:
-            missing.append((path, data))
+    try:
+        resolved_target = target.resolve()
+        for name, data in bundle.items():
+            if '\\' in name:
+                raise ExportRefused(f'invalid export path: {name}')
+            parts = PurePosixPath(name).parts
+            path = target.joinpath(*parts)
+            resolved_path = path.resolve()
+            if (not resolved_path.is_relative_to(resolved_target)
+                    or resolved_path == resolved_target):
+                raise ExportRefused(f'file outside export target: {name}')
+            current = target
+            for part in (None, *parts):
+                if part is not None:
+                    current = current / part
+                try:
+                    info = current.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(info.st_mode) or (
+                    getattr(info, 'st_file_attributes', 0)
+                    & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                ):
+                    raise ExportRefused(f'link in export path: {name}')
+            if path.exists():
+                if not path.is_file() or path.read_bytes() != data:
+                    raise ExportRefused(f'existing file differs: {name}')
+            else:
+                missing.append((path, data))
+    except OSError as exc:
+        raise ExportRefused('cannot preflight export paths') from exc
     if not missing:
         return 'unchanged'
     if not dry_run:
