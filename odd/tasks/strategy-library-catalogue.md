@@ -1,0 +1,31 @@
+# Strategy library catalogue — one card per EA, usage summary, cleanup
+Branch feat/strategy-library-catalogue in worktree .rtb-maintenance/strategy-library-catalogue (isolated from the other Pi session).
+Presentation and read-only projections only; no write-once library/pending rows are deleted or rewritten.
+
+## Specs
+- S1: "deberiamos tener una version general bien construida que se pueda utilizar en cualquier activo y time frame" — one card per library strategy; identical versions merged; RUN copies listed inside.
+- S2: "quisera que sea orden de fecha, es decir la ultima arriba y para abajo registras las antiguas" and "una tabla resumen incial o semejante donde detalle la fecha , el nombre de EA y ahi incluir las nuevas EA".
+- S3: "detallar en el tabla el numero de en cuantas corridas/RUN de pipeline se utilizo la EA (sin especificar el activo..) y otra columna para detallar con link hacia http://127.0.0.1:8010/reports/final-results.html? que corresponda para detallar la corrida/run que logro atravezar todo el pipeline y alcanzo el punto de aprobado para demo o rechazado para demo... y claro si esta EA varias veces alcanzo recorrer todo el pipeline completo, pues en la columna se debe detallar sin entorpercer la tabla ni la pagina webb"
+- S4: "si me gusta la idea de detallar en que activos se utilizo la EA para saber donde ya corrimos!! el tema de tiemframe no lo se, creo que si...." — markets shown as SYMBOL·TF chips.
+- S5: "Acepto el tema de buscardor y filtros...."
+- S6: Pending duplicates (byte-identical source to a published version) are labelled as duplicates and not counted as pending; published entries with identical source are grouped; nothing is deleted (write-once triggers).
+- S7: "los 3 not qualified, pues resuelve el tema del smoke..." — one post-mint native smoke each for EMA5 LWMA75/85 MACD Cross, H1 BB-ATR r2, Gold Mine; qualified only on native PASS.
+- S8: Remove the 5 stale origin registry files left by old pytest runs (backend/var/strategy-library/origins/{4621abd2,928c67d6,ccdc534a,d0ca01b4,f91053be}*.json), whose databases no longer exist.
+- S9: "deseo que la web de estrategia detalle en algun lado la direccion de disco en la cual se guardan las EA (mql5 supongo) para cuando necesite la EA pueda tomar al archivo y llevarla a mi MT5 live... y claro todo debe estar bien hecho para que caudno descargo el repositorio en un nuevo PC, pues el link a la carpeta neuva funcione.. recuerda que no debemos estar atados a este VPS/PC"
+
+## Tasks
+- T1 [S1,S2] inline, done (pending commit): grouping, newest-first order, summary table, browser-verified in the main tree before moving here.
+- T2 [S3,S4] backend: additive optional per-version run summaries in the federated catalogue; pending.
+- T3 [S3,S4,S5,S6] frontend: RUNs/markets/final-verdict columns, search and filters, duplicate labels; pending.
+- T4 [S7] native smokes; pending.
+- T5 [S8] stale origin cleanup; pending.
+- T6 [S9] EA file location/delivery; blocked on decision (backend/var is gitignored).
+
+## Log
+### L1 — origin of this work
+User approved (2026-11-01): grouping/order/table (S1-S2), then "Acepto todo lo anterior" and "si acepto.. trabaja en una rama/worktree... para no intervenir en los trabajos de la otra sesion PI..." for the 5-point plan (catalogue run summaries, table columns + search/filters, duplicate labelling, smokes for the 3 not-qualified EAs, deletion of 5 stale origin records), plus S9.
+T1 changes were moved byte-identically from the main worktree (verified by CR-insensitive SHA-256) and removed there; main worktree no longer carries them.
+
+### L2 — evidence
+Explorer mvxt1oft-1-r9ko: final-results.html is the API-served report UI listing completed final evaluations (approved with passing OOS + package, or rejected with failing OOS; storage/evaluation_read_model.py:57-65,130-171), sources from config/final-results-sources.json; deep link ?source=<source_id>&candidate=<candidate_id> (frontend/report/final-results/helpers.mjs:18-34). Reuse RUNs record strategy_library_evaluation_links (symbol, timeframe, candidate); first authorship RUN does not. Catalogue list lacks run data; detail route has evaluation_links per origin.
+Pending study: 4 of 6 pending have source byte-identical to a published version; 2 unique (Pivot R2 2026-09-28 draft; EMA LWMA H4 differs from published H1 only in PERIOD_H1->PERIOD_H4 dependency comment lines). Published EMA5 LWMA and MACD RSI are literal-timeframe (not portable); a portable v2 is out of scope.

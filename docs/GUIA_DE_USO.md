@@ -560,6 +560,23 @@ El catálogo de `/strategies` reúne el origen primario y los catálogos externo
 registrados, cada uno consultado en modo de solo lectura. No se copian filas entre
 bases de datos ni se ejecutan migraciones sobre ellas.
 
+La página muestra **una tarjeta por estrategia de biblioteca**, aunque varios
+catálogos (el primario y la base aislada de cada RUN) contengan la misma versión.
+Una versión con el mismo identificador, manifiesto y fuente se muestra una sola vez
+y su enlace apunta a la copia del catálogo primario; si no existe, a una copia
+calificada de un RUN. Las copias de cada catálogo siguen disponibles en
+**Catalogues and RUNs**, cada una con su propio estado técnico. Si dos catálogos
+informan el mismo identificador con contenido distinto, las versiones se muestran
+por separado. Un registro pendiente que el backend ya resolvió a una versión
+visible deja de listarse; los registros siguen intactos en sus bases.
+
+Las estrategias se ordenan por fecha, la más reciente arriba. La fecha es la más
+nueva registrada entre la estrategia, sus versiones y sus registros pendientes, en
+cualquier catálogo; una estrategia sin ninguna fecha registrada va al final y no
+recibe una fecha inventada. Arriba de las tarjetas, la tabla **Strategy summary**
+lista cada estrategia con fecha, nombre, estado técnico, cantidad de versiones y de
+catálogos, y enlaza a su tarjeta. El estado es técnico, no una aprobación de mercado.
+
 Una versión pendiente de publicación aparece como registro pendiente: es
 visibilidad del trámite y no constituye aprobación técnica ni económica.
 

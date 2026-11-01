@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { StrategyLibraryPage } from "./StrategyLibraryPage";
@@ -6,6 +6,7 @@ import { strategyLibraryResponse } from "../test/fixtures";
 import { mockFetch, mockFetchByPath, mockFetchPending } from "../test/mockFetch";
 
 const EXTERNAL_ORIGIN = "0123456789abcdef".repeat(4);
+const SECOND_ORIGIN = "fedcba9876543210".repeat(4);
 
 /** Both catalogue URLs the client may issue: the legacy array path and the
  * canonical opt-in. The page must be driven the same way whichever it uses. */
@@ -60,12 +61,131 @@ describe("StrategyLibraryPage", () => {
     external.versions[0] = { ...external.versions[0], eligible_for_compatibility_execution: false };
     mockFetchByPath(catalogueRoutes({ strategies: [primary, external], unavailable_origins: [], partial: false }));
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
-    expect(await screen.findByText("2 published versions · 0 pending registrations")).toBeInTheDocument();
-    expect(screen.getByText("Primary catalogue")).toBeInTheDocument();
-    expect(screen.getByText("External catalogue")).toBeInTheDocument();
-    expect(screen.getAllByText("Source evidence")).toHaveLength(2);
-    expect(screen.getByText("not technically qualified for compatibility execution")).toBeInTheDocument();
+    expect(await screen.findByText("1 published version · 0 pending registrations")).toBeInTheDocument();
+    expect(screen.getAllByText("Primary catalogue").length).toBeGreaterThan(0);
+    expect(screen.getByText("RUN catalogue")).toBeInTheDocument();
+    expect(screen.getAllByText("Source evidence")).toHaveLength(1);
+    // The primary copy decides the card; the RUN copy keeps its own honest state.
+    expect(screen.getByText("technically qualified for compatibility preview")).toBeInTheDocument();
+    expect(screen.getByText("not technically qualified in this catalogue")).toBeInTheDocument();
     expect(screen.getByText(/A library version is not market approval/)).toBeInTheDocument();
+  });
+
+  it("shows one card per strategy and links its version to the primary copy", async () => {
+    const primary = strategyLibraryResponse();
+    const originRun = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN });
+    const reuseRun = strategyLibraryResponse({ origin_key: SECOND_ORIGIN });
+    reuseRun.versions[0] = { ...reuseRun.versions[0], eligible_for_compatibility_execution: false,
+      qualified: false, subject_symbol: null, subject_timeframe: null };
+    mockFetchByPath(catalogueRoutes({ strategies: [originRun, primary, reuseRun], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findAllByRole("heading", { name: "Turtle" })).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: /Catalogue entries/ })).toHaveTextContent("Catalogue entries 1");
+    expect(screen.getByText("1 published version · 0 pending registrations")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Version version-1" })).toHaveAttribute(
+      "href", "/strategies/library-turtle/versions/version-1",
+    );
+    expect(screen.getByText("Available in 3 catalogues")).toBeInTheDocument();
+    expect(screen.getByText("Catalogues and RUNs (3)")).toBeInTheDocument();
+    expect(screen.getAllByText("RUN catalogue")).toHaveLength(2);
+    const scoped = screen.getAllByRole("link", { name: "Open in this catalogue" }).map((link) => link.getAttribute("href"));
+    expect(scoped).toEqual([
+      "/strategies/library-turtle/versions/version-1",
+      `/strategies/library-turtle/versions/version-1?origin_key=${EXTERNAL_ORIGIN}`,
+      `/strategies/library-turtle/versions/version-1?origin_key=${SECOND_ORIGIN}`,
+    ]);
+  });
+
+  it("orders strategies newest first and keeps undated entries last", async () => {
+    const oldest = strategyLibraryResponse({ library_strategy_id: "library-old", name: "Old EA",
+      created_at_utc: "2026-09-01T00:00:00Z", versions: [] });
+    const newest = strategyLibraryResponse({ library_strategy_id: "library-new", name: "New EA",
+      created_at_utc: "2026-10-01T00:00:00Z", versions: [] });
+    const undated = strategyLibraryResponse({ library_strategy_id: "library-undated", name: "Undated EA",
+      created_at_utc: null, versions: [], origin_key: EXTERNAL_ORIGIN });
+    const versionLater = strategyLibraryResponse({ library_strategy_id: "library-mid", name: "Updated EA",
+      created_at_utc: "2026-08-01T00:00:00Z" });
+    versionLater.versions[0] = { ...versionLater.versions[0], library_strategy_id: "library-mid",
+      created_at_utc: "2026-09-15T00:00:00Z" };
+    mockFetchByPath(catalogueRoutes({ strategies: [undated, oldest, versionLater, newest],
+      unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    await screen.findByRole("heading", { name: "New EA" });
+    const cards = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)
+      .filter((text) => text !== null && !text.startsWith("Catalogue entries"));
+    expect(cards).toEqual(["New EA", "Updated EA", "Old EA", "Undated EA"]);
+  });
+
+  it("summarizes every strategy in a dated table that links to its card", async () => {
+    const qualified = strategyLibraryResponse({ created_at_utc: "2026-10-02T00:00:00Z" });
+    qualified.versions[0] = { ...qualified.versions[0], created_at_utc: "2026-10-02T00:00:00Z" };
+    const runCopy = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, created_at_utc: "2026-10-02T00:00:00Z" });
+    runCopy.versions[0] = { ...qualified.versions[0] };
+    const pendingOnly = strategyLibraryResponse({
+      library_strategy_id: "library-pending", name: null, description: null, created_at_utc: null, versions: [],
+      pending_registrations: [{
+        pending_id: "pending-9", library_strategy_id: "library-pending", design_id: "design-9",
+        campaign_id: "campaign-9", candidate_id: "candidate-9", provenance_sha256: "9".repeat(64),
+        authored_source_sha256: "8".repeat(64), missing_metadata: ["name"], reason: "Metadata missing.",
+        created_at_utc: "2026-10-05T12:00:00Z", resolved_version_id: null,
+      }],
+    });
+    mockFetchByPath(catalogueRoutes({ strategies: [qualified, runCopy, pendingOnly], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const table = await screen.findByRole("table", { name: "Strategy summary" });
+    const rows = within(table).getAllByRole("row").slice(1).map((row) =>
+      within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    expect(rows).toEqual([
+      ["2026-10-05", "Registration pending", "Pending registration", "0", "1"],
+      ["2026-10-02", "Turtle", "Qualified", "1", "2"],
+    ]);
+    expect(within(table).getByRole("link", { name: "Turtle" })).toHaveAttribute("href", "#strategy-library-turtle");
+    expect(document.getElementById("strategy-library-turtle")).not.toBeNull();
+  });
+
+  it("hides a pending registration once its version is published", async () => {
+    const pending = {
+      pending_id: "pending-old", library_strategy_id: "library-turtle", design_id: "design-1",
+      campaign_id: "campaign-1", candidate_id: "candidate-1", provenance_sha256: "c".repeat(64),
+      authored_source_sha256: "a".repeat(64), missing_metadata: ["name"],
+      reason: "Human publication metadata is incomplete.", created_at_utc: "2026-09-23T00:00:00Z",
+      resolved_version_id: "version-1",
+    };
+    const unresolved = { ...pending, pending_id: "pending-new", provenance_sha256: "f".repeat(64),
+      resolved_version_id: null, candidate_id: "candidate-2" };
+    const primary = strategyLibraryResponse();
+    const originRun = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, pending_registrations: [pending, unresolved] });
+    mockFetchByPath(catalogueRoutes({ strategies: [primary, originRun], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("1 published version · 1 pending registration")).toBeInTheDocument();
+    expect(screen.queryByText("candidate-1")).not.toBeInTheDocument();
+    expect(screen.getByText("candidate-2")).toBeInTheDocument();
+  });
+
+  it("never merges copies whose content differs under one version identity", async () => {
+    const primary = strategyLibraryResponse();
+    const conflicting = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN });
+    conflicting.versions[0] = { ...conflicting.versions[0], manifest_sha256: "9".repeat(64) };
+    mockFetchByPath(catalogueRoutes({ strategies: [primary, conflicting], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("2 published versions · 0 pending registrations")).toBeInTheDocument();
+    const links = screen.getAllByRole("link", { name: "Version version-1" }).map((link) => link.getAttribute("href"));
+    expect(links).toEqual([
+      "/strategies/library-turtle/versions/version-1",
+      `/strategies/library-turtle/versions/version-1?origin_key=${EXTERNAL_ORIGIN}`,
+    ]);
+  });
+
+  it("links to a qualified RUN copy when no primary copy exists", async () => {
+    const stale = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN });
+    stale.versions[0] = { ...stale.versions[0], eligible_for_compatibility_execution: false, qualified: false };
+    const qualified = strategyLibraryResponse({ origin_key: SECOND_ORIGIN });
+    mockFetchByPath(catalogueRoutes({ strategies: [stale, qualified], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByRole("link", { name: "Version version-1" })).toHaveAttribute(
+      "href", `/strategies/library-turtle/versions/version-1?origin_key=${SECOND_ORIGIN}`,
+    );
+    expect(screen.getByText("External catalogue")).toBeInTheDocument();
   });
 
   it("renders the pending state and makes exact version links without inventing metadata", async () => {
@@ -85,7 +205,7 @@ describe("StrategyLibraryPage", () => {
     // list is what makes them a statement about a healthy catalogue.
     mockFetchByPath(catalogueRoutes({ strategies: [strategy], unavailable_origins: [], partial: false }));
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
-    expect(await screen.findByText("Registration pending")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Registration pending" })).toBeInTheDocument();
     expect(screen.getByText("Missing metadata: name, supported_inputs")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Version version-1" })).toHaveAttribute(
       "href", "/strategies/library-turtle/versions/version-1",
@@ -121,7 +241,7 @@ describe("StrategyLibraryPage", () => {
     expect(screen.queryByText("No strategies or pending registrations are recorded")).not.toBeInTheDocument();
   });
 
-  it("keeps one group per catalogue origin and scopes each version link to its own source", async () => {
+  it("groups catalogue origins into one card and scopes each version link to its own source", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const primary = strategyLibraryResponse();
     const external = {
@@ -131,7 +251,7 @@ describe("StrategyLibraryPage", () => {
     mockFetchByPath(catalogueRoutes([primary, external]));
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByRole("heading", { name: "Turtle" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Turtle mirror" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Turtle mirror" })).not.toBeInTheDocument();
     expect(screen.getByText("Some strategy catalogues are unavailable. This list may be incomplete.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Version version-1" })).toHaveAttribute(
       "href", "/strategies/library-turtle/versions/version-1",
