@@ -1,0 +1,126 @@
+"""Portable library export exercises published fixture data, never production state."""
+from __future__ import annotations
+
+import hashlib
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from tests.test_strategy_library_preview import _DESIGN_ID, _SOURCE, _build_env
+
+STRATEGY = f"strategy-{_DESIGN_ID}"
+
+
+def test_bundle_and_no_overwrite(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import ExportRefused, build_bundle, write_bundle
+
+    env = _build_env(tmp_path)
+    bundle = build_bundle(env.service(), STRATEGY, env.version_id)
+    expert = next(key for key in bundle if key.endswith('.mq5'))
+    assert bundle[expert] == _SOURCE.encode()
+    detail = env.service().get_version(env.version_id, library_strategy_id=STRATEGY)
+    for dep in detail.version.dependencies.dependencies:
+        assert hashlib.sha256(bundle['MQL5/' + dep.path]).hexdigest() == dep.sha256
+    assert env.version_id in bundle['README.md'].decode()
+    target = tmp_path / 'output'
+    assert write_bundle(target, bundle, dry_run=True) == 'exported'
+    assert not target.exists()
+    assert write_bundle(target, bundle) == 'exported'
+    assert write_bundle(target, bundle) == 'unchanged'
+    (target / expert).write_bytes(b'changed')
+    with pytest.raises(ExportRefused, match='existing'):
+        write_bundle(target, bundle)
+    assert (target / expert).read_bytes() == b'changed'
+
+
+def test_missing_pinned_dependency_refuses(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import ExportRefused, build_bundle
+
+    env = _build_env(tmp_path)
+    empty = tmp_path / 'empty-kernel'
+    empty.mkdir()
+    with pytest.raises(ExportRefused, match='[.]mqh'):
+        build_bundle(env.service(kernel_root=empty), STRATEGY, env.version_id)
+
+
+def test_http_zip_and_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import rtb.api.routes.strategy_library as route
+    from rtb.strategy_library.preview import StrategyLibraryPreviewService
+
+    root = tmp_path / 'var' / 'generation'
+    env = _build_env(tmp_path, artifact_root=root.parent / 'strategy-library')
+    monkeypatch.setattr(route, '_preview_service', lambda settings, conn:
+        StrategyLibraryPreviewService(
+            conn, artifact_root=env.artifact_root, kernel_root=env.kernel_root))
+    client = TestClient(create_app(ApiSettings(db_path=tmp_path / 'research.db',
+                                              registry_path=tmp_path / 'registry',
+                                              generation_root=root)),
+                        base_url='http://127.0.0.1')
+    url = f'/strategy-library/{STRATEGY}/versions/{env.version_id}/export.zip'
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'application/zip'
+    expected = f'attachment; filename="{STRATEGY}-{env.version_id}.zip"'
+    assert response.headers['content-disposition'] == expected
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        expert = next(name for name in names if name.endswith('.mq5'))
+        assert archive.read(expert) == _SOURCE.encode()
+        assert 'README.md' in names
+    unknown = f'/strategy-library/{STRATEGY}/versions/unknown/export.zip'
+    assert client.get(unknown).status_code == 404
+    empty = tmp_path / 'empty-kernel'
+    empty.mkdir()
+    monkeypatch.setattr(route, '_preview_service', lambda settings, conn:
+        StrategyLibraryPreviewService(conn, artifact_root=env.artifact_root, kernel_root=empty))
+    assert client.get(url).status_code == 409
+
+
+
+def _git(repo: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_a_superseded_kernel_file_is_recovered_byte_exact_from_git_history(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import pinned_kernel_bytes
+
+    repo = tmp_path / "repo"
+    kernel = repo / "backend" / "mql5" / "kernel"
+    kernel.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "test")
+    (kernel / "Ctx.mqh").write_bytes(b"old line\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "old")
+    (kernel / "Ctx.mqh").write_bytes(b"new line\r\n")
+    _git(repo, "commit", "-q", "-am", "new")
+
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"new line\r\n")) == b"new line\r\n"
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"old line\n")) == b"old line\n"
+    # The working copy may hold CRLF while history holds LF: the pinned digest decides.
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"old line\r\n")) == b"old line\r\n"
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"never committed")) is None
+    assert (kernel / "Ctx.mqh").read_bytes() == b"new line\r\n"
+
+
+def test_a_kernel_outside_any_git_repository_only_matches_its_current_bytes(tmp_path: Path) -> None:
+    from rtb.strategy_library.export import pinned_kernel_bytes
+
+    kernel = tmp_path / "kernel"
+    kernel.mkdir()
+    (kernel / "Ctx.mqh").write_bytes(b"current")
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"current")) == b"current"
+    assert pinned_kernel_bytes(kernel, "Ctx.mqh", _sha(b"other")) is None

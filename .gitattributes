@@ -11,3 +11,6 @@ backend/tests/fixtures/historical_metrics/actual-reports/reports/20260805-xauusd
 # The vendored Lightweight Charts 5.2.1 build is byte-exact: keep it verbatim
 # on checkout so its sha256 stays equal to the upstream file.
 frontend/report/final-results/vendor-lightweight-charts.mjs -text
+# Exported strategy bundles are digest-pinned: keep every byte verbatim on
+# checkout, overriding the *.mq5 eol rule above.
+strategies/** -text

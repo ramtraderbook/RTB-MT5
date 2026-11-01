@@ -273,6 +273,7 @@ class TestTheCatalogIsHonest:
         assert {
             "/strategy-library": ["get"],
             "/strategy-library/{library_strategy_id}/versions/{version_id}": ["get"],
+            "/strategy-library/{library_strategy_id}/versions/{version_id}/export.zip": ["get"],
             "/strategy-library/{library_strategy_id}/versions/{version_id}/reuse-preview": [
                 "get"
             ],

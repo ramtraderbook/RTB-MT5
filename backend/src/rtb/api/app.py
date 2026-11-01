@@ -113,6 +113,7 @@ from rtb.api.routes.reports import router as reports_router
 from rtb.api.routes.research import router as research_router
 from rtb.api.routes.results_source import router as results_source_router
 from rtb.api.routes.strategy_library import router as strategy_library_router
+from rtb.api.routes.strategy_library_export import router as strategy_library_export_router
 from rtb.api.routes.workflow import router as workflow_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
@@ -285,6 +286,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     # `test_permissions.py` for the proof that `import rtb.api.app` still leaves
     # `rtb.tester` out of `sys.modules`.
     app.include_router(strategy_library_router)
+    app.include_router(strategy_library_export_router)
     app.include_router(research_router)
     app.include_router(requests_router)
     app.include_router(jobs_router)
