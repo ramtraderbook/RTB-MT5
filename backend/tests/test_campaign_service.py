@@ -71,7 +71,9 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_s"):
+def _make_campaign(
+    conn: sqlite3.Connection, *, campaign_id: str = "camp_s", oos_promotion_policy=None
+):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -83,6 +85,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_s"):
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        oos_promotion_policy=oos_promotion_policy,
     )
 
 
@@ -192,7 +195,9 @@ def test_positive_inconclusive_records_a_locked_nonpass(conn: sqlite3.Connection
         OOSSignificanceEvidence,
     )
 
-    campaign = _make_campaign(conn)
+    campaign = _make_campaign(
+        conn, oos_promotion_policy=OOSPromotionPolicy.current_professional()
+    )
     candidate = _make_optimized_candidate(conn, campaign.id)
     significance = OOSSignificanceEvidence(100, 55, 1.0, 55.0, 50.0, 45.0, 65.0, True, "crosses")
     metrics = oos_decision_metrics_json(
@@ -213,6 +218,45 @@ def test_positive_inconclusive_records_a_locked_nonpass(conn: sqlite3.Connection
     assert result.passed is False and result.metrics_json == metrics
     assert CampaignRepository(conn).get(campaign.campaign_id).state == "ACTIVE"
     assert OOSResultRepository(conn).locked(campaign.id)
+
+
+@pytest.mark.parametrize("pinned", ["v3", "none"])
+def test_positive_inconclusive_requires_a_v4_pinned_campaign(
+    conn: sqlite3.Connection, pinned: str
+) -> None:
+    from rtb.campaign.professional_gates import OOSPromotionResult, oos_decision_metrics_json
+    from rtb.oos_metrics import (
+        EvidenceVerdict,
+        OOSPromotionFailureCode,
+        OOSPromotionPolicy,
+        OOSSignificanceEvidence,
+    )
+
+    campaign = _make_campaign(
+        conn,
+        oos_promotion_policy=(
+            OOSPromotionPolicy.calibrated_defaults() if pinned == "v3" else None
+        ),
+    )
+    candidate = _make_optimized_candidate(conn, campaign.id)
+    significance = OOSSignificanceEvidence(100, 55, 1.0, 55.0, 50.0, 45.0, 65.0, True, "crosses")
+    metrics = oos_decision_metrics_json(
+        '{"total_net_profit":100}',
+        result=OOSPromotionResult(
+            EvidenceVerdict.POSITIVE_INCONCLUSIVE,
+            (OOSPromotionFailureCode.SIGNIFICANCE_CROSSES,), significance,
+        ),
+        policy=OOSPromotionPolicy.current_professional(),
+        search_cost=1,
+    )
+    with pytest.raises(ValueError, match="pinned to professional OOS promotion v4"):
+        record_oos_result(
+            conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=False,
+            backtest_id=None, metrics_json=metrics, now_utc="2022-02-01T00:00:00Z",
+            positive_inconclusive=True,
+        )
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
 
 
 def test_positive_inconclusive_envelope_cannot_be_recorded_as_rejection(

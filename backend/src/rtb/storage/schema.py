@@ -6549,6 +6549,19 @@ BEGIN SELECT RAISE(ABORT,
     'candidate needs a same-campaign POSITIVE_INCONCLUSIVE oos_results row to enter CANDIDATE_POSITIVE_INCONCLUSIVE');
 END;
 
+CREATE TRIGGER candidates_positive_inconclusive_requires_v4_pin
+BEFORE UPDATE OF state ON candidates
+WHEN NEW.state = 'CANDIDATE_POSITIVE_INCONCLUSIVE' AND NEW.state IS NOT OLD.state
+ AND NOT EXISTS (
+     SELECT 1 FROM campaign_oos_promotion_policies
+     WHERE campaign_id = NEW.campaign_id AND json_valid(policy_json)
+       AND json_extract(policy_json, '$.version') = 4
+       AND json_extract(policy_json, '$.name') IS NULL
+ )
+BEGIN SELECT RAISE(ABORT,
+    'CANDIDATE_POSITIVE_INCONCLUSIVE requires a campaign pinned to professional OOS promotion v4');
+END;
+
 CREATE TRIGGER candidates_no_reopen_after_positive_inconclusive
 BEFORE UPDATE OF state ON candidates
 WHEN OLD.state = 'CANDIDATE_POSITIVE_INCONCLUSIVE'

@@ -44,6 +44,25 @@ def _campaign_and_candidate(conn: sqlite3.Connection, *, state: str = "OPTIMIZED
         conn.execute("UPDATE candidates SET state='OPTIMIZED' WHERE id=42")
 
 
+_V4_PIN = (
+    '{"maximum_drawdown_pct":20.0,"maximum_is_degradation":0.5,'
+    '"maximum_profit_concentration":0.5,"minimum_normal_approximation_count":5,'
+    '"minimum_profitable_subperiod_fraction":0.6,"minimum_stressed_net_expectancy":0.0,'
+    '"version":4}'
+)
+
+
+def _pin(conn: sqlite3.Connection, policy_json: str) -> None:
+    import hashlib
+
+    conn.execute(
+        "INSERT INTO campaign_oos_promotion_policies "
+        "(campaign_id,policy_json,policy_sha256,recorded_at_utc) "
+        "VALUES (1,?,?,'2020-01-01T00:00:00Z')",
+        (policy_json, hashlib.sha256(policy_json.encode("utf-8")).hexdigest()),
+    )
+
+
 def _oos_row(conn: sqlite3.Connection, *, passed: int, verdict: str) -> None:
     metrics = json.dumps({"oos_promotion": {"verdict": verdict}})
     conn.execute(
@@ -89,6 +108,7 @@ def test_upgrade_widens_only_the_candidates_check() -> None:
     added = set(objects_after) - set(objects_before)
     assert added == {
         "trigger:candidates_positive_inconclusive_requires_result",
+        "trigger:candidates_positive_inconclusive_requires_v4_pin",
         "trigger:candidates_no_reopen_after_positive_inconclusive",
     }
     assert {key: objects_after[key] for key in objects_before} == objects_before
@@ -119,6 +139,7 @@ def test_new_state_requires_a_positive_inconclusive_oos_row(fresh: bool) -> None
         _campaign_and_candidate(conn)
     else:
         conn, *_ = _upgraded_from_96()
+    _pin(conn, _V4_PIN)
     with pytest.raises(sqlite3.IntegrityError, match="POSITIVE_INCONCLUSIVE oos_results"):
         conn.execute(f"UPDATE candidates SET state='{_NEW}' WHERE id=42")
     _oos_row(conn, passed=0, verdict="POSITIVE_INCONCLUSIVE")
@@ -129,9 +150,23 @@ def test_new_state_requires_a_positive_inconclusive_oos_row(fresh: bool) -> None
             conn.execute(f"UPDATE candidates SET state='{target}' WHERE id=42")
 
 
+@pytest.mark.parametrize("pin", [None, "v3", "none"])
+def test_the_new_state_requires_a_v4_professional_pin(pin) -> None:
+    conn = db.connect(":memory:")
+    _campaign_and_candidate(conn)
+    if pin == "v3":
+        _pin(conn, _V4_PIN.replace('"version":4', '"version":3'))
+    elif pin == "none":
+        _pin(conn, '{"name":"none","version":1}')
+    _oos_row(conn, passed=0, verdict="POSITIVE_INCONCLUSIVE")
+    with pytest.raises(sqlite3.IntegrityError, match="professional OOS promotion v4"):
+        conn.execute(f"UPDATE candidates SET state='{_NEW}' WHERE id=42")
+
+
 def test_a_fail_verdict_row_does_not_admit_the_new_state() -> None:
     conn = db.connect(":memory:")
     _campaign_and_candidate(conn)
+    _pin(conn, _V4_PIN)
     _oos_row(conn, passed=0, verdict="FAIL")
     with pytest.raises(sqlite3.IntegrityError, match="POSITIVE_INCONCLUSIVE oos_results"):
         conn.execute(f"UPDATE candidates SET state='{_NEW}' WHERE id=42")

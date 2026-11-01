@@ -13,9 +13,9 @@ from rtb.oos_metrics import OOSPromotionFailureCode
 from rtb.storage import db
 from rtb.storage.campaigns import CandidateRepository
 from rtb.storage.repositories import StrategyRepository
-from tests.test_api_final_results import _campaign, _client, _final_backtest, _seed_catalog
+from tests.test_api_final_results import _client, _final_backtest, _seed_catalog
 from tests.test_api_operator_workflow import _setup
-from tests.test_campaign_machine import _make_candidate
+from tests.test_campaign_machine import _make_candidate, make_v4_campaign
 from tests.test_campaign_service import _SAFE_USAGE
 from tests.test_oos_positive_inconclusive import SIGNIFICANCE
 from tests.test_oos_sample_evidence import _candidate_with_in_sample
@@ -24,7 +24,7 @@ from tests.test_oos_sample_evidence import _candidate_with_in_sample
 def test_positive_inconclusive_candidate_has_explanation_on_public_surfaces(tmp_path: Path) -> None:
     path = tmp_path / "outcome.db"
     conn = db.connect(path)
-    campaign = _campaign(conn, "inconclusive")
+    campaign = make_v4_campaign(conn, "catalog-inconclusive")
     _make_candidate(
         conn, campaign.id, state="CANDIDATE_POSITIVE_INCONCLUSIVE",
         candidate_id="candidate-inconclusive",
@@ -48,9 +48,7 @@ def test_positive_terminal_readiness_and_professional_evidence(tmp_path: Path, m
     client, path, _ = _setup(tmp_path)
     monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
     conn = db.connect(path)
-    campaign_id = conn.execute(
-        "SELECT id FROM campaigns WHERE campaign_id=?", ("20260813-flow-one",)
-    ).fetchone()[0]
+    campaign_id = make_v4_campaign(conn, "20261101-flow-positive").id
     _make_candidate(
         conn, campaign_id, state="CANDIDATE_POSITIVE_INCONCLUSIVE", candidate_id="cand-positive"
     )
@@ -71,15 +69,20 @@ def test_positive_terminal_readiness_and_professional_evidence(tmp_path: Path, m
     assert "resume" not in professional["next_action"].lower()
 
 
-def test_professional_evidence_never_recommends_resuming_terminal_outcomes(tmp_path: Path) -> None:
+def test_existing_terminal_outcomes_keep_their_prior_guidance(tmp_path: Path) -> None:
+    # Differential: approved and rejected dossiers keep the exact pre-feature
+    # next_action and oos_status; only the new outcome gets new guidance.
     path = tmp_path / "terminal.db"
     _seed_catalog(path)
     client = _client(path, tmp_path)
-    for candidate in ("cand_approved", "candidate-rejected"):
+    for candidate, status in (("cand_approved", "PASS"), ("candidate-rejected", "FAIL")):
         response = client.get(f"/candidates/{candidate}/dossier")
         assert response.status_code == 200
         professional = response.json()["professional_evidence"]
-        assert "resume" not in professional["next_action"].lower()
+        assert professional["next_action"] == (
+            "Resolve professional evidence blockers, then resume the standard driver."
+        )
+        assert professional["oos_status"] in {status, "NOT_SPENT"}
 
 
 def test_candidate_advisory_uses_persisted_in_sample_trades(tmp_path: Path) -> None:
@@ -97,7 +100,7 @@ def test_candidate_advisory_uses_persisted_in_sample_trades(tmp_path: Path) -> N
 def test_final_results_treats_positive_inconclusive_as_distinct(tmp_path: Path) -> None:
     path = tmp_path / "final.db"
     conn = db.connect(path)
-    campaign = _campaign(conn, "final")
+    campaign = make_v4_campaign(conn, "catalog-final")
     strategy = StrategyRepository(conn).register(
         strategy_id="strategy-final", version=1, magic_number=99901, symbol="EURUSD",
         timeframe="H1", created_at_utc="2020-01-01T00:00:00Z",

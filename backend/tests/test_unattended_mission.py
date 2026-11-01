@@ -70,7 +70,7 @@ from tests.test_production_path_integration import _design
 
 def _bundle(
     tmp_path, *, suffix: str = "001", database=None, profile_id: int | None = None,
-    screening_opt_in: bool = False,
+    screening_opt_in: bool = False, oos_promotion_policy: str = "none",
 ) -> tuple[object, MissionBundle]:
     if database is None:
         database = tmp_path / f"mission-{suffix}.sqlite3"
@@ -81,6 +81,7 @@ def _bundle(
         _campaign_body(
             f"20260101-eurusd-h1-mission-{suffix}", execution_profile_id=profile_id,
             symbol="EURUSD", screening_opt_in=screening_opt_in,
+            oos_promotion_policy=oos_promotion_policy,
         )
     )
     campaign = CampaignCreationRequest(
@@ -203,9 +204,12 @@ def test_two_direction_digest_ambiguity_refuses(tmp_path, monkeypatch):
 
 def _admitted(
     tmp_path, *, suffix: str = "001", allow_final_oos: bool = True,
-    screening_opt_in: bool = False,
+    screening_opt_in: bool = False, oos_promotion_policy: str = "none",
 ):
-    database, bundle = _bundle(tmp_path, suffix=suffix, screening_opt_in=screening_opt_in)
+    database, bundle = _bundle(
+        tmp_path, suffix=suffix, screening_opt_in=screening_opt_in,
+        oos_promotion_policy=oos_promotion_policy,
+    )
     conn = db.connect(database)
     now = datetime.now(UTC)
     coordinator = MissionCoordinator(conn, now_fn=lambda: now)
@@ -805,7 +809,9 @@ def test_rejected_candidate_without_exact_technical_attempt_remains_economic_rej
 
 
 def test_positive_inconclusive_candidate_is_insufficient_evidence_not_rejection(tmp_path) -> None:
-    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    coordinator, mission = _admitted(
+        tmp_path, allow_final_oos=True, oos_promotion_policy="professional"
+    )
     _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
         coordinator, mission, candidate_state="CANDIDATE_POSITIVE_INCONCLUSIVE"
     )

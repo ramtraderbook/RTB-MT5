@@ -218,18 +218,16 @@ def test_revalidation_attempts_are_visible_without_asserting_pass(tmp_path, monk
 
 def test_positive_inconclusive_closure_and_sample_advisory(tmp_path):
     from rtb.storage import db
-    from rtb.storage.campaigns import CandidateBacktestRepository, CandidateRepository
+    from rtb.storage.campaigns import CandidateBacktestRepository
     from rtb.storage.repositories import StrategyRepository
-    from tests.recall_fixtures import _seed_campaign
-    from tests.test_campaign_machine import _make_candidate
+    from tests.test_campaign_machine import _make_candidate, make_v4_campaign
     from tests.test_reporting_approval import _backtest, _deals
 
     path = tmp_path / "positive.db"
     conn = db.connect(path)
     StrategyRepository(conn).register(strategy_id="s", version=1, magic_number=990500,
         symbol="EURUSD", timeframe="D1", created_at_utc="2020-01-01T00:00:00Z")
-    _seed_campaign(conn)
-    campaign_id = CandidateRepository(conn).get("cand-recall").campaign_id
+    campaign_id = make_v4_campaign(conn, "camp-positive").id
     candidate = _make_candidate(conn, campaign_id, state="CANDIDATE_POSITIVE_INCONCLUSIVE",
                                 candidate_id="positive-summary")
     backtest = _backtest(conn, "positive-summary-is", trades=2)

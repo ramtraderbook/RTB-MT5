@@ -233,6 +233,14 @@ def record_oos_result(
             or envelope["raw_backtest_metrics"]["total_net_profit"] <= 0
         ):
             raise ValueError("invalid positive inconclusive OOS decision evidence")
+        from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
+
+        pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
+        if pin is None or pin.policy is None or pin.policy.version != 4:
+            raise ValueError(
+                "positive inconclusive OOS requires a campaign pinned to professional "
+                "OOS promotion v4"
+            )
         target = CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE
     else:
         if _envelope_verdict(metrics_json) == "POSITIVE_INCONCLUSIVE":

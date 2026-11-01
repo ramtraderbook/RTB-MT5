@@ -147,7 +147,8 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
                    policy: str = "real-ticks-only", symbol: str = "EURUSD",
-                   screening_opt_in: bool = False) -> dict[str, object]:
+                   screening_opt_in: bool = False,
+                   oos_promotion_policy: str = "none") -> dict[str, object]:
     body: dict[str, object] = {
         "campaign_id": campaign_id,
         "spec": {"symbol": symbol, "timeframe": "H1"},
@@ -170,7 +171,7 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
         },
         "execution_profile_id": execution_profile_id,
         "real_tick_admission_policy": policy,
-        "oos_promotion_policy": "none",
+        "oos_promotion_policy": oos_promotion_policy,
         "screening_opt_in": screening_opt_in,
     }
     if screening_opt_in:

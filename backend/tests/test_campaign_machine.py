@@ -66,7 +66,9 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_m"):
+def _make_campaign(
+    conn: sqlite3.Connection, *, campaign_id: str = "camp_m", oos_promotion_policy=None
+):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -78,6 +80,18 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_m"):
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        oos_promotion_policy=oos_promotion_policy,
+    )
+
+
+def make_v4_campaign(conn: sqlite3.Connection, campaign_id: str):
+    """A campaign pinned to professional OOS promotion v4, the only policy that
+    admits CANDIDATE_POSITIVE_INCONCLUSIVE (migration 097)."""
+    from rtb.oos_metrics import OOSPromotionPolicy
+
+    return _make_campaign(
+        conn, campaign_id=campaign_id,
+        oos_promotion_policy=OOSPromotionPolicy.current_professional(),
     )
 
 
@@ -231,8 +245,10 @@ def _make_candidate(
         return CandidateRepository(conn).get(candidate_id)
 
     if state == CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE.value:
-        # Migration 097: entry requires a same-campaign passed=0 OOS row whose
-        # envelope verdict is POSITIVE_INCONCLUSIVE, inserted while OPTIMIZED.
+        # Migration 097: entry requires a v4 professional promotion pin (create
+        # the campaign with make_v4_campaign) and a same-campaign passed=0 OOS
+        # row whose envelope verdict is POSITIVE_INCONCLUSIVE, inserted while
+        # OPTIMIZED.
         _insert_optimization_evidence()
         conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
         conn.execute(
@@ -305,7 +321,12 @@ class TestExhaustiveTransitionMatrix:
     def test_matrix_cell(
         self, conn: sqlite3.Connection, source: CandidateState, target: CandidateState
     ) -> None:
-        campaign = _make_campaign(conn, campaign_id=f"camp_{source.value}_{target.value}")
+        name = f"camp_{source.value}_{target.value}"
+        campaign = (
+            make_v4_campaign(conn, name)
+            if source is CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE
+            else _make_campaign(conn, campaign_id=name)
+        )
         candidate = _make_candidate(
             conn,
             campaign.id,

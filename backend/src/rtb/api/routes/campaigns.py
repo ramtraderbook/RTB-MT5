@@ -881,16 +881,15 @@ def _professional_evidence_projection(
         if isinstance(selection_total, int) and (selection_total > 0 or ledger_total == 0)
         else ledger_total
     )
-    from rtb.candidate_states import CANDIDATE_TERMINAL_STATES
     from rtb.oos_outcome_explanation import explain_oos_decision
 
     explanation = explain_oos_decision(oos.metrics_json) if oos else None
-    if candidate.state == "APPROVED_FOR_DEMO":
-        next_action = "Review approved package and reproducibility lineage."
-    elif candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE":
+    if candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE":
+        # Only the new terminal outcome gets new guidance; every existing state
+        # keeps its prior wording byte for byte.
         next_action = (explanation.reason_es if explanation else None) or "Positivo no concluyente"
-    elif candidate.state in CANDIDATE_TERMINAL_STATES:
-        next_action = "Review the recorded terminal outcome and evidence."
+    elif integrity == "PASS" and candidate.state == "APPROVED_FOR_DEMO":
+        next_action = "Review approved package and reproducibility lineage."
     elif integrity == "PASS":
         next_action = f"Resume the standard driver from {candidate.state}."
     else:

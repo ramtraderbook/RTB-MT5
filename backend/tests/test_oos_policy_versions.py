@@ -75,6 +75,16 @@ def test_professional_pin_refuses_the_none_profile() -> None:
         repository.require_match(1, None)
 
 
+@pytest.mark.parametrize("configured", [None, V3, V4], ids=["none", "v3", "v4"])
+@pytest.mark.parametrize("pinned", [None, V3, V4], ids=["none-pin", "v3-pin", "v4-pin"])
+def test_a_persisted_pin_is_authoritative_whatever_was_configured(pinned, configured) -> None:
+    conn = _conn_with_campaign()
+    OOSPromotionPolicyRepository(conn).pin(
+        campaign_id=1, policy=pinned, recorded_at_utc="2026-01-01T00:00:00Z"
+    )
+    assert effective_oos_promotion_policy(conn, 1, configured) == pinned
+
+
 def test_without_a_pin_the_configured_policy_applies() -> None:
     conn = _conn_with_campaign()
     assert effective_oos_promotion_policy(conn, 1, V4) == V4
