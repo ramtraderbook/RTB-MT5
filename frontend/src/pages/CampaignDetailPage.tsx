@@ -6,6 +6,7 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import { KeyValueTable } from "../components/KeyValueTable";
 import { JsonBlock } from "../components/JsonBlock";
 import { CampaignComparison } from "../components/CampaignComparison";
+import { OosEvidence } from "../components/OosEvidence";
 import { bindCampaign, getAuthoringGuidance, type AuthoringGuidanceResponse } from "../api/workflow";
 import type { ApiResult } from "../api/client";
 import "../styles/campaign-detail.css";
@@ -34,7 +35,7 @@ export function CampaignDetailPage() {
   if (campaignState.kind !== "ok") return <div className="page-stack campaign-detail"><ErrorMessage result={campaignState} /></div>;
 
   const campaign = campaignState.data;
-  const { spec, limits, ...scalars } = campaign;
+  const { spec, limits, oos_outcome, oos_sample_advisory, ...scalars } = campaign;
 
   return (
     <div className="page-stack campaign-detail">
@@ -45,6 +46,8 @@ export function CampaignDetailPage() {
 
       <section className="campaign-record" aria-label="Campaign record">
         <KeyValueTable data={scalars} />
+        {oos_outcome?.positive_inconclusive && <p>Positivo no concluyente</p>}
+        <OosEvidence outcome={oos_outcome} advisory={oos_sample_advisory} />
         <DeclaredJson title="Declared spec" value={spec} />
         <DeclaredJson title="Declared limits" value={limits} />
       </section>

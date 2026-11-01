@@ -1,3 +1,4 @@
+export type { OosEvidenceFields, OosOutcome, OosSampleAdvisory } from "./types";
 import { apiFetch, type ApiResult } from "./client";
 import { isCandidateDetailResponse, isCandidateDossierResponse, isMonteCarloVisualizationResponse } from "./guards";
 import type {

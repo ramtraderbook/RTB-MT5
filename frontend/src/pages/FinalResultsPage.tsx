@@ -5,6 +5,7 @@ import type { FinalResultReportItem } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/Loading";
 import { MetricValue } from "../components/MetricValue";
+import { OosEvidence, outcomeLabel } from "../components/OosEvidence";
 
 const PAGE_SIZE = 25;
 
@@ -13,7 +14,7 @@ export function FinalResultsPage() {
   const offset = Math.max(0, Number(params.get("offset") ?? "0") || 0);
   const verdictParam = params.get("verdict");
   const query = {
-    verdict: verdictParam === "approved" || verdictParam === "rejected" ? verdictParam : undefined,
+    verdict: verdictParam === "approved" || verdictParam === "rejected" || verdictParam === "positive_inconclusive" ? verdictParam : undefined,
     symbol: params.get("symbol") || undefined,
     timeframe: params.get("timeframe") || undefined,
     campaign_id: params.get("campaign") || undefined,
@@ -47,7 +48,7 @@ export function FinalResultsPage() {
     <p className="eyebrow">Read-only evidence catalogue</p><h2 id="final-results-heading">Final results</h2>
     <div className="final-result-kpis" aria-label="Catalogue totals"><div><strong>{counters.total}</strong><span> completed final evaluations</span></div><div><strong>{counters.approved}</strong><span> approved</span></div><div><strong>{counters.rejected}</strong><span> rejected</span></div></div>
     <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
-      <label>Verdict<select value={query.verdict ?? ""} onChange={(event) => updateFilter("verdict", event.target.value)}><option value="">All verdicts</option><option value="approved">Approved for demo</option><option value="rejected">Rejected</option></select></label>
+      <label>Verdict<select value={query.verdict ?? ""} onChange={(event) => updateFilter("verdict", event.target.value)}><option value="">All verdicts</option><option value="approved">Approved for demo</option><option value="rejected">Rejected</option><option value="positive_inconclusive">Positivo no concluyente</option></select></label>
       <label>Symbol<input value={query.symbol ?? ""} onChange={(event) => updateFilter("symbol", event.target.value)} /></label>
       <label>Timeframe<input value={query.timeframe ?? ""} onChange={(event) => updateFilter("timeframe", event.target.value)} /></label>
       <label>Campaign<input value={query.campaign_id ?? ""} onChange={(event) => updateFilter("campaign", event.target.value)} /></label>
@@ -65,5 +66,5 @@ export function FinalResultsPage() {
 }
 
 function ResultsTable({ items }: { items: FinalResultReportItem[] }) {
-  return <div className="job-table-wrap" tabIndex={0} aria-label="Final evaluation results"><table className="job-table final-results-table"><caption>Persisted final-OOS evidence</caption><thead><tr><th>Strategy</th><th>Source</th><th>Asset</th><th>Final date</th><th>Verdict</th><th>Net profit</th><th>Return / max DD</th><th>Max DD</th><th>Profit factor</th><th>Trades</th></tr></thead><tbody>{items.map((item) => <tr key={item.result_key}><th scope="row"><Link to={finalResultDetailPath(item.source.id, item.candidate_id)}>{item.display_name}</Link><br /><small>{item.campaign_id}</small></th><td data-label="Source">{item.source.label}</td><td data-label="Asset">{item.symbol} {item.timeframe}</td><td data-label="Final date">{item.completed_at_utc}</td><td data-label="Verdict">{item.verdict === "approved" ? "Approved for demo" : "Rejected"}</td><td data-label="Net profit"><MetricValue value={item.metrics.total_net_profit} /></td><td data-label="Return / max DD"><MetricValue value={item.metrics.return_to_max_drawdown} /></td><td data-label="Max DD"><span><MetricValue value={item.metrics.max_drawdown} /> / <MetricValue value={item.metrics.max_drawdown_percent} unit="%" /></span></td><td data-label="Profit factor"><MetricValue value={item.metrics.profit_factor} /></td><td data-label="Trades"><MetricValue value={item.metrics.total_trades} /></td></tr>)}</tbody></table></div>;
+  return <div className="job-table-wrap" tabIndex={0} aria-label="Final evaluation results"><table className="job-table final-results-table"><caption>Persisted final-OOS evidence</caption><thead><tr><th>Strategy</th><th>Source</th><th>Asset</th><th>Final date</th><th>Verdict</th><th>Net profit</th><th>Return / max DD</th><th>Max DD</th><th>Profit factor</th><th>Trades</th></tr></thead><tbody>{items.map((item) => <tr key={item.result_key}><th scope="row"><Link to={finalResultDetailPath(item.source.id, item.candidate_id)}>{item.display_name}</Link><br /><small>{item.campaign_id}</small></th><td data-label="Source">{item.source.label}</td><td data-label="Asset">{item.symbol} {item.timeframe}</td><td data-label="Final date">{item.completed_at_utc}</td><td data-label="Verdict">{outcomeLabel(item.verdict, item.oos_outcome)}<OosEvidence positive={item.verdict === "positive_inconclusive"} outcome={item.oos_outcome} advisory={item.oos_sample_advisory} /></td><td data-label="Net profit"><MetricValue value={item.metrics.total_net_profit} /></td><td data-label="Return / max DD"><MetricValue value={item.metrics.return_to_max_drawdown} /></td><td data-label="Max DD"><span><MetricValue value={item.metrics.max_drawdown} /> / <MetricValue value={item.metrics.max_drawdown_percent} unit="%" /></span></td><td data-label="Profit factor"><MetricValue value={item.metrics.profit_factor} /></td><td data-label="Trades"><MetricValue value={item.metrics.total_trades} /></td></tr>)}</tbody></table></div>;
 }

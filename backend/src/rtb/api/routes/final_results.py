@@ -56,6 +56,8 @@ def _summary(item: FinalEvaluation) -> FinalResultResponse:
     return FinalResultResponse(
         candidate_id=item.candidate_id,
         campaign_id=item.campaign_id,
+        oos_outcome=item.oos_outcome,
+        oos_sample_advisory=item.oos_sample_advisory,
         verdict=item.verdict,
         completion=item.completion,
         evidence_integrity=item.evidence_integrity,
@@ -92,7 +94,7 @@ def _detail_response(item: FinalEvaluation) -> FinalResultDetailResponse:
 @router.get("/final-results", response_model=FinalResultListResponse)
 def list_results(
     conn: Annotated[sqlite3.Connection, Depends(get_conn)],
-    verdict: Literal["approved", "rejected"] | None = None,
+    verdict: Literal["approved", "rejected", "positive_inconclusive"] | None = None,
     symbol: str | None = None,
     timeframe: str | None = None,
     campaign_id: str | None = None,
@@ -128,7 +130,7 @@ def list_results(
 @router.get("/final-results-report")
 def list_visual_results(
     settings: Annotated[object, Depends(get_settings)],
-    verdict: Literal["approved", "rejected"] | None = None,
+    verdict: Literal["approved", "rejected", "positive_inconclusive"] | None = None,
     symbol: str | None = None,
     timeframe: str | None = None,
     campaign_id: str | None = None,

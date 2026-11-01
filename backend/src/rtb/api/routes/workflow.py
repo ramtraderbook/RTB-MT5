@@ -21,6 +21,7 @@ from rtb.api.models import (
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.mission import MissionCoordinator
+from rtb.oos_outcome_explanation import LABEL_ES, explain_oos_decision
 from rtb.operator_jobs.readiness import (
     complexity_preview,
     tick_coverage_preview,
@@ -358,7 +359,19 @@ def candidate_readiness(
                     "--oos-spend-confirmed",
                     "false",
                 ]
+    outcome_fields: dict[str, object] = {}
+    if candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE":
+        row = conn.execute(
+            "SELECT metrics_json FROM oos_results WHERE campaign_id=? AND candidate_id=?",
+            (candidate.campaign_id, candidate.id),
+        ).fetchone()
+        explanation = explain_oos_decision(row[0]) if row else None
+        reason = explanation.reason_es if explanation else None
+        outcome_fields = {"outcome_label": LABEL_ES, "outcome_reason": reason}
+        blockers.append(reason or LABEL_ES)
+        args = None
     return {
+        **outcome_fields,
         "candidate_state": candidate.state,
         "next_stage": _NEXT_STAGE.get(candidate.state),
         "campaign_id": campaign.campaign_id,

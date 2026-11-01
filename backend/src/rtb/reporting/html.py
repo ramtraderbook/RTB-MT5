@@ -417,6 +417,7 @@ def build_payload(
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
     role_snapshot: dict[str, Any] | None = None,
+    oos_outcome: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """The complete data block the page script reads.
 
@@ -456,6 +457,7 @@ def build_payload(
     identity = analysis.identity
     return {
         "copy": COPY,
+        **({"oos_outcome": oos_outcome} if oos_outcome is not None else {}),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "significance": significance_payload(significance_of(analysis)),
         "search_cost": search_cost_payload(
@@ -560,6 +562,7 @@ def render_backtest_page(
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
     role_snapshot: dict[str, Any] | None = None,
+    oos_outcome: dict[str, object] | None = None,
 ) -> str:
     """The whole self-contained page, as a string.
 
@@ -588,6 +591,7 @@ def render_backtest_page(
             trial_count=trial_count,
             search_cost=search_cost,
             role_snapshot=role_snapshot,
+            oos_outcome=oos_outcome,
         )
     )
     document = _SKELETON.format(

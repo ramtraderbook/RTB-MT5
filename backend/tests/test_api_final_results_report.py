@@ -827,7 +827,7 @@ def test_report_routes_aggregate_explicit_readonly_sources_and_preserve_root_end
         assert catalogue.status_code == 200
         payload = catalogue.json()
         assert payload["total"] == 4
-        assert payload["counters"] == {"approved": 2, "rejected": 2, "total": 4}
+        assert payload["counters"] == {"approved": 2, "rejected": 2, "positive_inconclusive": 0, "total": 4}
         assert payload["groups"] == [
             {"symbol": "EURUSD", "timeframe": "H1", "count": 2},
             {"symbol": "GBPUSD", "timeframe": "M15", "count": 2},
@@ -1266,7 +1266,7 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     # These captures retain closing rows, not opening-lifecycle proof.
                     assert value["opened_operations"]["status"] == "unavailable"
                     assert value["opened_operations"]["value"] is None
-                additive = {"recorded_detail", "opened_operations"}
+                additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory"}
                 if value.get("key") == "monte_carlo":
                     # T4.2 additive projection: these archives predate the stored
                     # distribution, so it reads as not recorded -- never recomputed.
@@ -1327,7 +1327,7 @@ def test_source_scoped_typed_detail_is_confined_and_keeps_operational_endpoints(
             "final_oos_recorded_at_utc", "strategy_id", "strategy_version", "symbol",
             "timeframe", "total_net_profit", "profit_factor", "return_to_max_drawdown",
             "max_drawdown", "max_drawdown_percent", "total_trades", "final_oos_metrics",
-            "artifacts",
+            "artifacts", "oos_outcome", "oos_sample_advisory",
         }
         # Collision: one candidate id in two sources stays two distinct results.
         assert operational.json()["candidate_id"] == "cand_approved"

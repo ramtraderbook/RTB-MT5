@@ -56,6 +56,15 @@ function renderPage(entry = "/final-results?verdict=approved") {
 }
 
 describe("FinalResultsPage", () => {
+  it("renders and filters the positive inconclusive result from the API", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify(catalogue({ items: [reportItem({ verdict: "positive_inconclusive", oos_outcome: { positive_inconclusive: true, reason_es: "Razón persistida", trade_count: 84 }, oos_sample_advisory: { status: "likely_inconclusive", expected_oos_trades: 40, trades_needed: 330, caveat: "IS optimista" } })] })), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    renderPage("/final-results?verdict=positive_inconclusive");
+    expect(await screen.findByText("Razón persistida")).toBeInTheDocument();
+    expect(screen.getByText(/Operaciones OOS esperadas 40 · necesarias 330/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Verdict")).toHaveValue("positive_inconclusive");
+    expect(fetch).toHaveBeenCalledWith("/api/final-results-report?verdict=positive_inconclusive&limit=25&offset=0", undefined);
+  });
   it("reads the multi-source report catalogue rather than the operational-only list", async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify(catalogue()), { status: 200 }));
     vi.stubGlobal("fetch", fetch);

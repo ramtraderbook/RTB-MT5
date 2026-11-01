@@ -329,7 +329,10 @@ def test_catalogue_projects_exact_final_backtest_identity_metrics_and_filters(
 
     assert response.status_code == 200
     rows = {item["candidate_id"]: item for item in response.json()["items"]}
-    assert rows["cand_approved"] == {
+    approved = rows["cand_approved"].copy()
+    assert approved.pop("oos_outcome")["verdict"] is None
+    assert approved.pop("oos_sample_advisory") is None
+    assert approved == {
         "candidate_id": "cand_approved",
         "campaign_id": "camp_approved",
         "verdict": "approved",
@@ -407,11 +410,14 @@ def test_catalogue_has_stable_bounded_pagination_and_filter_counters(tmp_path: P
     assert first.json()["counters"] == second.json()["counters"] == {
         "approved": 1,
         "rejected": 1,
+        "positive_inconclusive": 0,
         "total": 2,
     }
     assert first.json()["items"][0]["candidate_id"] != second.json()["items"][0]["candidate_id"]
     assert rejected.json()["total"] == 1
-    assert rejected.json()["counters"] == {"approved": 1, "rejected": 1, "total": 2}
+    assert rejected.json()["counters"] == {
+        "approved": 1, "rejected": 1, "positive_inconclusive": 0, "total": 2,
+    }
     assert client.get("/final-results", params={"limit": 0}).status_code == 422
     assert client.get("/final-results", params={"limit": 101}).status_code == 422
 

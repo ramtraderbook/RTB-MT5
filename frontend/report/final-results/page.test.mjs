@@ -131,6 +131,18 @@ function mockRecordedRun(role, id, net, status = "recorded_only") {
 }
 
 describe("final-results routes and chart inspection", () => {
+  it("renders the recorded positive-inconclusive outcome and reason", async () => {
+    const payload = capturedApiDto();
+    payload.verdict = "positive_inconclusive";
+    payload.oos_outcome = { positive_inconclusive: true, reason_es: "Motivo exacto del OOS" };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")?.textContent).toBe("Positivo no concluyente"));
+      expect(document.querySelector(".notice").textContent).toContain("Motivo exacto del OOS");
+    });
+  });
+
   it.each(["approved", "rejected"])("renders all own recorded roles without upgrading provenance for %s", async (verdict) => {
     const payload = capturedApiDto();
     Object.assign(payload, { verdict, exploratory_is: mockRecordedRun("initial_is", 11, 0),

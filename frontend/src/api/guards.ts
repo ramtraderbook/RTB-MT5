@@ -511,7 +511,7 @@ export function isReportResponse(value: unknown): value is ReportResponse {
 const FINAL_RESULT_FIELDS: FieldSpec = {
   candidate_id: nonEmptyStr,
   campaign_id: nonEmptyStr,
-  verdict: (value) => value === "approved" || value === "rejected",
+  verdict: (value) => value === "approved" || value === "rejected" || value === "positive_inconclusive",
   completion: (value) => value === "complete",
   evidence_integrity: (value) => value === "verified" || value === "inconclusive",
   final_oos_recorded_at_utc: str,
@@ -599,7 +599,7 @@ const finalResultReportItem: FieldCheck = (value) =>
   matchesSpec(value, {
     candidate_id: nonEmptyStr,
     campaign_id: nonEmptyStr,
-    verdict: (item) => item === "approved" || item === "rejected",
+    verdict: (item) => item === "approved" || item === "rejected" || item === "positive_inconclusive",
     symbol: nonEmptyStr,
     timeframe: nonEmptyStr,
     strategy_id: nonEmptyStr,

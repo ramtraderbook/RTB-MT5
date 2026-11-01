@@ -106,7 +106,7 @@ export function decideScreening(
 }
 
 export type OperatorJobKind = "drive" | "export" | "staged_execution";
-export type OperatorJobResearchOutcome = "oos_passed" | "oos_failed" | "insufficient_evidence" | "unknown";
+export type OperatorJobResearchOutcome = "oos_passed" | "oos_failed" | "oos_positive_inconclusive" | "insufficient_evidence" | "unknown";
 
 export interface OperatorJobOutcomeFields {
   execution_outcome: "active" | "completed" | "failed" | "lost" | "unknown";
@@ -141,6 +141,7 @@ export interface OperatorJobOutcomeSummary {
   verified_evaluations_total: number;
   oos_passed: number;
   oos_failed: number;
+  oos_positive_inconclusive?: number;
   unknown_jobs: number;
   oos_pass_percent: number | null;
   oos_failed_percent: number | null;
@@ -233,7 +234,7 @@ const readiness = (value: unknown): value is ReadinessResponse =>
 const JOB_KINDS = new Set(["drive", "export", "staged_execution"]);
 const JOB_STATES = new Set(["queued", "running", "succeeded", "refused", "failed", "lost"]);
 const EXECUTION_OUTCOMES = new Set(["active", "completed", "failed", "lost", "unknown"]);
-const RESEARCH_OUTCOMES = new Set(["oos_passed", "oos_failed", "insufficient_evidence", "unknown"]);
+const RESEARCH_OUTCOMES = new Set(["oos_passed", "oos_failed", "oos_positive_inconclusive", "insufficient_evidence", "unknown"]);
 const DIAGNOSTIC_CATEGORIES = new Set(["none", "present"]);
 const isNonNegativeInteger = (value: unknown): boolean =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;

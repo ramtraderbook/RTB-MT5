@@ -483,6 +483,7 @@ describe("OperatorJobsPage", () => {
       "Verified database-local OOS evaluations: 2",
       "OOS passed: 1 (50%)",
       "OOS failed: 1 (50%)",
+      "Positivo no concluyente: no disponible",
       "Unknown jobs: 5",
       "Distinct candidates: 3",
       "Structural family fingerprints: 2; advisory only, not independent economic strategies.",

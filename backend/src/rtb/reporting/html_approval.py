@@ -94,10 +94,12 @@ def build_approval_payload(
     *,
     significance: dict[str, object] | None = None,
     search_cost: SearchCostReport | None = None,
+    oos_outcome: dict[str, object] | None = None,
 ) -> dict[str, object]:
     identity = view.identity
     return {
         "copy": COPY,
+        **({"oos_outcome": oos_outcome} if oos_outcome is not None else {}),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "identity": {
             "symbol": identity.symbol,
@@ -150,6 +152,7 @@ def render_approval_page(
     generated_at: datetime,
     significance: dict[str, object] | None = None,
     search_cost: SearchCostReport | None = None,
+    oos_outcome: dict[str, object] | None = None,
 ) -> str:
     assets = load_page_assets("approval")
     document = _SKELETON.format(
@@ -194,6 +197,7 @@ def render_approval_page(
                 generated_at,
                 significance=significance,
                 search_cost=search_cost,
+                oos_outcome=oos_outcome,
             )
         ),
     )

@@ -2,6 +2,7 @@ import type { MetricProjection } from "../api/types";
 
 /** Normalize enum-like values only at the presentation boundary. */
 export function displayEnum(value: string): string {
+  if (value === "CANDIDATE_POSITIVE_INCONCLUSIVE" || value === "POSITIVE_INCONCLUSIVE" || value === "positive_inconclusive") return "Positivo no concluyente";
   return value.replaceAll("_", " ");
 }
 

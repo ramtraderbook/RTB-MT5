@@ -14,6 +14,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from rtb.analytics.performance import PerformanceSummary
+from rtb.oos_outcome_explanation import explain_oos_decision
+from rtb.oos_sample_advisory import OOSSampleAdvisory
 from rtb.reporting.approval import _window
 from rtb.storage.campaigns import (
     CandidateBacktestRepository,
@@ -26,6 +28,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.evaluation_read_model import get_final_evaluation
 from rtb.storage.funnel import ExecutionFidelityRepository
+from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
 from rtb.storage.repositories import BacktestOpeningRepository, BacktestRepository
 
 
@@ -58,6 +61,7 @@ class PipelineSummary:
     reason: str
     next_action: str = ""
     reports_url: str | None = None
+    oos_sample_advisory: OOSSampleAdvisory | None = None
 
 
 _SAFE_CODE = re.compile(r"[A-Za-z0-9_.:+/=<>-]{1,240}\Z")
@@ -222,6 +226,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
     gate_rejection_exit = False
     ins = Measurement("unavailable")
     oos = Measurement("unavailable")
+    advisory = None
     if db is not None and candidate_id and db.is_file():
         try:
             with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
@@ -245,9 +250,9 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                 candidate = CandidateRepository(conn).get(candidate_id)
                 if candidate.state == "CANDIDATE_REJECTED" and outcome in {"unknown", "error"}:
                     outcome = "REJECTED"
-                if candidate.state == "CANDIDATE_REJECTED" and job_state == "failed":
-                    # The driver exits 3 for a gate rejection, which the job store
-                    # records as "failed"; present it as the verdict it is.
+                if (candidate.state in {"CANDIDATE_REJECTED", "CANDIDATE_POSITIVE_INCONCLUSIVE"}
+                        and job_state == "failed"):
+                    # Exit 3 denotes a terminal gate outcome, not a technical failure.
                     try:
                         row = conn.execute(
                             "SELECT exit_code FROM operator_jobs WHERE id=? "
@@ -264,6 +269,11 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                             outcome = "APPROVED"
                     except (sqlite3.Error, ValueError, TypeError, OverflowError):
                         pass
+                try:
+                    advisory = oos_sample_advisory_for_candidate(conn, candidate.id)
+                except (sqlite3.Error, ValueError, TypeError, OverflowError,
+                        KeyError, AttributeError):
+                    pass
                 transitions = TransitionLogRepository(conn).list_for_candidate(candidate.id)
                 for transition in transitions:
                     name = _STATES.get(transition.to_state)
@@ -273,7 +283,10 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                             "replayed transition" if "replayed-pre-oos" in transition.reason else ""
                         )
                         stages.append(Stage(name, "passed", detail))
-                    if transition.to_state == "CANDIDATE_REJECTED":
+                    if (transition.to_state == "CANDIDATE_REJECTED" and not (
+                        candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE"
+                        and transition.reason.startswith("oos:")
+                    )):
                         code = _safe(transition.reason, "unavailable")
                         stages.append(Stage(_safe(transition.reason.split(":", 1)[0]),
                                             "rejected", code))
@@ -284,6 +297,13 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                     ins = Measurement("unavailable")
                 try:
                     result = OOSResultRepository(conn).get(candidate.campaign_id)
+                    if (result is not None and result.candidate_id == candidate.id
+                            and candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE"):
+                        explanation = explain_oos_decision(result.metrics_json)
+                        if explanation.positive_inconclusive:
+                            outcome = "POSITIVE_INCONCLUSIVE"
+                            reason = explanation.reason_es or "Details unavailable"
+                            stages.append(Stage("out-of-sample", "positive-inconclusive"))
                     if (result is not None and result.candidate_id == candidate.id
                             and result.backtest_id is not None):
                         oos = _measurement(conn, candidate.id, "out-of-sample",
@@ -359,7 +379,10 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
         stages.append(Stage(failed_stage, "error"))
         if reason == "Details unavailable":
             reason = "Runner error; consult stderr and retained evidence"
-    if gate_rejection_exit:
+    if gate_rejection_exit and outcome == "POSITIVE_INCONCLUSIVE":
+        stages.append(Stage("job", "finished",
+                            "exit 3: positive-inconclusive, not a technical failure"))
+    elif gate_rejection_exit and outcome == "REJECTED":
         stages.append(Stage("job", "finished", "exit 3: gate rejection, not a technical failure"))
     elif job_state in {"failed", "refused", "lost", "running", "queued"}:
         stages.append(Stage("job", job_state))
@@ -376,11 +399,14 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
         unique[stage.name] = stage
     stages = list(unique.values())
     action = (
+        "No aprobado ni rechazado: el OOS ya se usó. Puede observarse en demo "
+        "(decisión del operador) o evaluarse con más historia en una campaña nueva."
+        if outcome == "POSITIVE_INCONCLUSIVE" else
         "Inspect persisted state and retained evidence before continuing"
         if outcome != "APPROVED" else ""
     )
     return PipelineSummary(_safe(run), _safe(symbol), _safe(timeframe), outcome,
-                           tuple(stages), ins, oos, reason, action, reports_url)
+                           tuple(stages), ins, oos, reason, action, reports_url, advisory)
 
 
 def render_ea_reference(
@@ -512,8 +538,19 @@ def render(summary: PipelineSummary) -> str:
                 f"{label} evaluation window: {_cell(measurement.start or 'unknown')} "
                 f"to {_cell(measurement.end or 'unknown')}"
             )
-    lines.append(f"Reason: {_cell(summary.reason)}")
+    if summary.oos_sample_advisory is not None:
+        advisory = summary.oos_sample_advisory
+        lines.append(
+            f"OOS sample advisory: {advisory.status}; expected OOS trades "
+            f"{_metric(advisory.expected_oos_trades)} vs trades needed "
+            f"{_metric(advisory.trades_needed)}; {advisory.caveat}"
+        )
+    reason = (summary.reason.replace("\n", " ").replace("\r", " ")
+              if summary.outcome == "POSITIVE_INCONCLUSIVE" else _cell(summary.reason))
+    lines.append(f"Reason: {reason}")
     lines.append(f"Reports: {_cell(summary.reports_url) if summary.reports_url else 'unavailable'}")
     if summary.next_action:
-        lines.append(f"Next: {_cell(summary.next_action)}")
+        action = (summary.next_action if summary.outcome == "POSITIVE_INCONCLUSIVE"
+                  else _cell(summary.next_action))
+        lines.append(f"Next: {action}")
     return "\n".join(lines)

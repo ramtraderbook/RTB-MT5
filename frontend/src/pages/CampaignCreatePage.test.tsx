@@ -559,7 +559,7 @@ describe("CampaignCreatePage advanced raw robustness JSON", () => {
 
     // Existing behavior, pinned: the guided configuration is the editor of record.
     expect(JSON.parse((screen.getByLabelText("Robustness config (JSON)") as HTMLTextAreaElement)
-      .value)).toEqual({ walk_forward: { n_folds: 51 } });
+      .value)).toEqual({ walk_forward: { n_folds: 51 }, sensitivity: { criterion: { version: "distribution-v1" } } });
   });
 });
 

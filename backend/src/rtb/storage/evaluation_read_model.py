@@ -15,8 +15,10 @@ from typing import Literal
 from rtb.analytics.errors import AnalyticsError
 from rtb.analytics.performance import return_to_max_drawdown
 from rtb.oos_metrics import raw_backtest_metrics_json
+from rtb.oos_outcome_explanation import explain_oos_decision
+from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
 
-Verdict = Literal["approved", "rejected"]
+Verdict = Literal["approved", "rejected", "positive_inconclusive"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +41,8 @@ class FinalEvaluation:
     total_trades: int
     final_oos_metrics: dict[str, object] | None
     approved_package_available: bool
+    oos_outcome: dict[str, object]
+    oos_sample_advisory: dict[str, object] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +57,7 @@ SELECT c.candidate_id, campaign.campaign_id,
        o.passed, o.metrics_json, o.recorded_at_utc,
        b.strategy_id, b.strategy_version, b.symbol, b.timeframe,
        b.total_net_profit, b.profit_factor, b.max_drawdown, b.max_drawdown_percent,
-       b.total_trades, package.id IS NOT NULL
+       b.total_trades, package.id IS NOT NULL, c.id, c.state
 FROM candidates AS c
 JOIN campaigns AS campaign ON campaign.id = c.campaign_id
 JOIN oos_results AS o ON o.candidate_id = c.id AND o.campaign_id = c.campaign_id
@@ -62,11 +66,14 @@ LEFT JOIN approved_packages AS package ON package.candidate_id = c.id
 WHERE (
     (c.state = 'APPROVED_FOR_DEMO' AND o.passed = 1 AND package.id IS NOT NULL)
     OR (c.state = 'CANDIDATE_REJECTED' AND o.passed = 0)
+    OR (c.state = 'CANDIDATE_POSITIVE_INCONCLUSIVE' AND o.passed = 0
+        AND json_valid(o.metrics_json)
+        AND json_extract(o.metrics_json, '$.oos_promotion.verdict') = 'POSITIVE_INCONCLUSIVE')
 )
 """
 
 
-def _project(row: tuple[object, ...]) -> FinalEvaluation | None:
+def _project(conn: sqlite3.Connection, row: tuple[object, ...]) -> FinalEvaluation | None:
     (
         candidate_id,
         campaign_id,
@@ -83,6 +90,8 @@ def _project(row: tuple[object, ...]) -> FinalEvaluation | None:
         max_drawdown_percent,
         total_trades,
         has_package,
+        candidate_row_id,
+        state,
     ) = row
     try:
         metrics = json.loads(raw_backtest_metrics_json(str(metrics_json)))
@@ -100,7 +109,9 @@ def _project(row: tuple[object, ...]) -> FinalEvaluation | None:
         )
     except (AnalyticsError, TypeError, ValueError):
         ratio = None
-    verdict: Verdict = "approved" if passed else "rejected"
+    verdict: Verdict = ("positive_inconclusive" if state == "CANDIDATE_POSITIVE_INCONCLUSIVE"
+                        else "approved" if passed else "rejected")
+    advisory = oos_sample_advisory_for_candidate(conn, int(candidate_row_id))
     return FinalEvaluation(
         candidate_id=str(candidate_id),
         campaign_id=str(campaign_id),
@@ -122,6 +133,8 @@ def _project(row: tuple[object, ...]) -> FinalEvaluation | None:
         total_trades=int(total_trades),
         final_oos_metrics=metrics,
         approved_package_available=bool(has_package),
+        oos_outcome=explain_oos_decision(str(metrics_json)).to_dict(),
+        oos_sample_advisory=advisory.to_dict() if advisory else None,
     )
 
 
@@ -140,10 +153,13 @@ def list_final_evaluations(
     rows = conn.execute(
         _BASE_QUERY + " ORDER BY o.recorded_at_utc DESC, c.candidate_id ASC"
     ).fetchall()
-    evaluations = [item for row in rows if (item := _project(row)) is not None]
+    evaluations = [item for row in rows if (item := _project(conn, row)) is not None]
     counts = {
         "approved": sum(item.verdict == "approved" for item in evaluations),
         "rejected": sum(item.verdict == "rejected" for item in evaluations),
+        "positive_inconclusive": sum(
+            item.verdict == "positive_inconclusive" for item in evaluations
+        ),
         "total": len(evaluations),
     }
     needle = search.casefold() if search is not None else None
@@ -170,7 +186,7 @@ def list_final_evaluations(
 
 def get_final_evaluation(conn: sqlite3.Connection, candidate_id: str) -> FinalEvaluation | None:
     row = conn.execute(_BASE_QUERY + " AND c.candidate_id = ?", (candidate_id,)).fetchone()
-    return _project(row) if row is not None else None
+    return _project(conn, row) if row is not None else None
 
 
 __all__ = [

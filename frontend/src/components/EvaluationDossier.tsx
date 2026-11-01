@@ -13,6 +13,7 @@ import { MonteCarloDrawdownChart } from "./MonteCarloDrawdownChart";
 import "../styles/table-captions.css";
 import { MonteCarloVisualizationState } from "./MonteCarloFanChart";
 import { MetricValue } from "./MetricValue";
+import { OosEvidence, outcomeLabel } from "./OosEvidence";
 import { RoleSnapshot } from "./RoleSnapshot";
 import {
   displayEnum,
@@ -158,8 +159,9 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
     <article className="candidate-dossier">
       <header className="dossier-outcome">
         <h2>{dossier.candidate.candidate_id}</h2>
-        <p><strong>Outcome:</strong> {displayEnum(dossier.outcome)}</p>
+        <p><strong>Outcome:</strong> {outcomeLabel(dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? dossier.candidate.state : dossier.outcome, dossier.oos_outcome ?? dossier.candidate.oos_outcome)}</p>
         <p><strong>Reason:</strong> {dossier.outcome_reason}</p>
+        <OosEvidence positive={dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" || dossier.outcome === "CANDIDATE_POSITIVE_INCONCLUSIVE"} outcome={dossier.oos_outcome ?? dossier.candidate.oos_outcome} advisory={dossier.oos_sample_advisory ?? dossier.candidate.oos_sample_advisory} />
         {dossier.design ? (
           <>
             <p>Campaign: <Link to={`/campaigns/${encodeURIComponent(dossier.design.campaign_id)}`}>{dossier.design.campaign_id}</Link></p>

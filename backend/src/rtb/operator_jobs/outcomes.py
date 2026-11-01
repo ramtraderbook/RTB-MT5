@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -21,6 +22,7 @@ class ExecutionOutcome(StrEnum):
 class ResearchOutcome(StrEnum):
     OOS_PASSED = "oos_passed"
     OOS_FAILED = "oos_failed"
+    OOS_POSITIVE_INCONCLUSIVE = "oos_positive_inconclusive"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     UNKNOWN = "unknown"
 
@@ -69,6 +71,7 @@ class JoinedOosEvidence:
     public_campaign_id: object
     public_candidate_id: object
     candidate_campaign_id: object
+    metrics_json: object = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +150,14 @@ def interpret_joined_operator_job_outcome(
     ):
         return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_invalid")
     research = ResearchOutcome.OOS_PASSED if evidence.passed else ResearchOutcome.OOS_FAILED
+    if not evidence.passed and isinstance(evidence.metrics_json, str):
+        try:
+            metrics = json.loads(evidence.metrics_json)
+        except (ValueError, TypeError):
+            metrics = None
+        promotion = metrics.get("oos_promotion") if isinstance(metrics, dict) else None
+        if isinstance(promotion, dict) and promotion.get("verdict") == "POSITIVE_INCONCLUSIVE":
+            research = ResearchOutcome.OOS_POSITIVE_INCONCLUSIVE
     return OperatorJobOutcome(
         execution, research, "out_of_sample", "bound_oos_result",
         EvaluationIdentity(kind="oos_result", id=evidence.oos_result_id),
@@ -166,7 +177,7 @@ def interpret_operator_job_outcome(
     try:
         rows = conn.execute(
             "SELECT b.campaign_id,b.candidate_id,b.oos_result_id,o.id,o.campaign_id,"
-            "o.candidate_id,o.passed,p.campaign_id,c.candidate_id,c.campaign_id "
+            "o.candidate_id,o.passed,p.campaign_id,c.candidate_id,c.campaign_id,o.metrics_json "
             "FROM operator_job_oos_bindings b "
             "LEFT JOIN oos_results o ON o.id=b.oos_result_id "
             "LEFT JOIN campaigns p ON p.id=b.campaign_id "
@@ -191,6 +202,7 @@ def interpret_operator_job_outcome(
             binding_campaign_id=row[0], binding_candidate_id=row[1], binding_oos_result_id=row[2],
             oos_result_id=row[3], oos_campaign_id=row[4], oos_candidate_id=row[5], passed=row[6],
             public_campaign_id=row[7], public_candidate_id=row[8], candidate_campaign_id=row[9],
+            metrics_json=row[10],
         )
         for row in rows
     )

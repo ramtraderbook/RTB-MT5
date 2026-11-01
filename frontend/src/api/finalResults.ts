@@ -11,7 +11,7 @@ import type {
 } from "./types";
 
 export interface FinalResultsQuery {
-  verdict?: "approved" | "rejected";
+  verdict?: "approved" | "rejected" | "positive_inconclusive";
   symbol?: string;
   timeframe?: string;
   campaign_id?: string;

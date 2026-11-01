@@ -322,9 +322,11 @@ class FinalResultAssetCountResponse(BaseModel):
 
 
 class FinalResultResponse(BaseModel):
+    oos_outcome: dict[str, Any] | None = None
+    oos_sample_advisory: dict[str, Any] | None = None
     candidate_id: str
     campaign_id: str
-    verdict: Literal["approved", "rejected"]
+    verdict: Literal["approved", "rejected", "positive_inconclusive"]
     completion: Literal["complete"]
     evidence_integrity: Literal["verified", "inconclusive"]
     final_oos_recorded_at_utc: str
@@ -374,7 +376,9 @@ class OperatorJobOutcomeItemResponse(BaseModel):
     unit: str | None
     recorded_at_utc: str | None
     execution_outcome: Literal["active", "completed", "failed", "lost", "unknown"]
-    research_outcome: Literal["oos_passed", "oos_failed", "insufficient_evidence", "unknown"]
+    research_outcome: Literal[
+        "oos_passed", "oos_failed", "oos_positive_inconclusive", "insufficient_evidence", "unknown"
+    ]
     research_stage: str | None
     research_reason: str
     evaluation_identity: OperatorJobEvaluationIdentityResponse | None
@@ -389,6 +393,7 @@ class OperatorJobOutcomeSummaryResponse(BaseModel):
     verified_evaluations_total: int
     oos_passed: int
     oos_failed: int
+    oos_positive_inconclusive: int
     unknown_jobs: int
     oos_pass_percent: float | None
     oos_failed_percent: float | None
@@ -742,6 +747,8 @@ class OptimizationResultResponse(BaseModel):
 
 
 class CandidateResponse(BaseModel):
+    oos_outcome: dict[str, Any] | None = None
+    oos_sample_advisory: dict[str, Any] | None = None
     id: int
     campaign_id: int
     candidate_id: str
@@ -1203,6 +1210,8 @@ class RoleSnapshotsProjection(BaseModel):
 
 
 class CandidateDossierResponse(BaseModel):
+    oos_outcome: dict[str, Any] | None = None
+    oos_sample_advisory: dict[str, Any] | None = None
     candidate: CandidateResponse
     outcome: str
     outcome_reason: str
@@ -1293,7 +1302,7 @@ class StagedSearchCostProjection(BaseModel):
 class ProfessionalEvidenceProjection(BaseModel):
     integrity: Literal["PASS", "INCONCLUSIVE", "LEGACY"]
     next_action: str
-    oos_status: Literal["PASS", "FAIL", "NOT_SPENT"]
+    oos_status: Literal["PASS", "FAIL", "NOT_SPENT", "POSITIVE_INCONCLUSIVE"]
     profile: ProfessionalProfileProjection | None
     causality: PersistedEvidenceReference | None
     true_walk_forward: PersistedEvidenceReference | None

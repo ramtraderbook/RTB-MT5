@@ -20,7 +20,10 @@ class OutcomeFilters:
     candidate_public_id: str | None = None
     kind: str | None = None
     research_outcome: (
-        Literal["oos_passed", "oos_failed", "insufficient_evidence", "unknown"] | None
+        Literal[
+            "oos_passed", "oos_failed", "oos_positive_inconclusive",
+            "insufficient_evidence", "unknown"
+        ] | None
     ) = None
     created_from_utc: str | None = None
     created_to_utc: str | None = None
@@ -64,6 +67,7 @@ class OperatorJobOutcomeSummary:
     verified_evaluations_total: int
     oos_passed: int
     oos_failed: int
+    oos_positive_inconclusive: int
     unknown_jobs: int
     oos_pass_percent: float | None
     oos_failed_percent: float | None
@@ -111,7 +115,7 @@ def _evidence() -> str:
       max(o.candidate_id) oos_candidate_id,max(o.passed) passed,
       max(campaign.campaign_id) public_campaign_id,
       max(candidate.candidate_id) public_candidate_id,
-      max(candidate.campaign_id) candidate_campaign_id
+      max(candidate.campaign_id) candidate_campaign_id,max(o.metrics_json) metrics_json
     FROM operator_job_oos_bindings b
     LEFT JOIN oos_results o ON o.id=b.oos_result_id
     LEFT JOIN campaigns campaign ON campaign.id=b.campaign_id
@@ -125,7 +129,7 @@ def _empty_evidence() -> str:
     SELECT NULL operator_job_id,NULL n,NULL binding_campaign_id,NULL binding_candidate_id,
       NULL binding_oos_result_id,NULL oos_result_id,NULL oos_campaign_id,
       NULL oos_candidate_id,NULL passed,NULL public_campaign_id,NULL public_candidate_id,
-      NULL candidate_campaign_id WHERE 0
+      NULL candidate_campaign_id,NULL metrics_json WHERE 0
     """
 
 
@@ -166,7 +170,7 @@ def _select(
           THEN 'none' ELSE 'present' END diagnostic_category,
         e.n,e.binding_campaign_id,e.binding_candidate_id,e.binding_oos_result_id,e.oos_result_id,
         e.oos_campaign_id,e.oos_candidate_id,e.passed,e.public_campaign_id,e.public_candidate_id,
-        e.candidate_campaign_id,designs.fingerprint
+        e.candidate_campaign_id,designs.fingerprint,e.metrics_json
       FROM operator_jobs j
       LEFT JOIN latest_progress latest ON latest.job_id=j.id
       LEFT JOIN operator_job_progress p ON p.job_id=latest.job_id AND p.sequence=latest.sequence
@@ -201,7 +205,11 @@ def _select(
             OR candidate_campaign_id IS NOT binding_campaign_id THEN 'unknown'
           WHEN typeof(oos_result_id) != 'integer' OR oos_result_id <= 0
             OR typeof(passed) != 'integer' OR passed NOT IN (0,1) THEN 'unknown'
-          WHEN passed = 1 THEN 'oos_passed' ELSE 'oos_failed' END sql_research,
+          WHEN passed = 1 THEN 'oos_passed'
+          WHEN CASE WHEN json_valid(metrics_json) THEN
+            json_extract(metrics_json,'$.oos_promotion.verdict') END = 'POSITIVE_INCONCLUSIVE'
+            THEN 'oos_positive_inconclusive'
+          ELSE 'oos_failed' END sql_research,
         CASE
           WHEN kind != 'drive' THEN 'not_a_drive_job'
           WHEN typeof(campaign_public_id) != 'text'
@@ -231,7 +239,7 @@ def _select(
           ELSE 'bound_oos_result' END sql_reason
       FROM base
     ), filtered AS (
-      SELECT *,CASE WHEN sql_research IN ('oos_passed','oos_failed')
+      SELECT *,CASE WHEN sql_research IN ('oos_passed','oos_failed','oos_positive_inconclusive')
         THEN oos_result_id END sql_evaluation_id,
         CASE WHEN sql_research != 'unknown' THEN fingerprint END sql_fingerprint
       FROM classification WHERE ? IS NULL OR sql_research = ?
@@ -249,6 +257,7 @@ def _select(
         (SELECT count(*) FROM evaluations) evaluations_total,
         (SELECT count(*) FROM evaluations WHERE research='oos_passed') passed,
         (SELECT count(*) FROM evaluations WHERE research='oos_failed') failed,
+        (SELECT count(*) FROM evaluations WHERE research='oos_positive_inconclusive') positive,
         coalesce(sum(sql_research='unknown'),0) unknown_jobs,
         count(DISTINCT candidate_public_id) distinct_candidates,
         count(DISTINCT sql_fingerprint) distinct_families,
@@ -260,7 +269,7 @@ def _select(
     )
     SELECT 1 summary_row,
       NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-      total,state_counts,execution_counts,evaluations_total,passed,failed,unknown_jobs,distinct_candidates,distinct_families,unknown_family_jobs
+      total,state_counts,execution_counts,evaluations_total,passed,failed,unknown_jobs,distinct_candidates,distinct_families,unknown_family_jobs,positive
     FROM summary
     UNION ALL
     SELECT 0,
@@ -269,7 +278,7 @@ def _select(
       binding_candidate_id,binding_oos_result_id,oos_result_id,oos_campaign_id,oos_candidate_id,passed,
       public_campaign_id,public_candidate_id,candidate_campaign_id,fingerprint,sql_execution,sql_research,
       sql_reason,sql_evaluation_id,
-      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,metrics_json
     FROM page
     """
     return query, values
@@ -309,7 +318,7 @@ def _load(
 
 
 def _row(raw: tuple[object, ...], legacy: bool) -> OperatorJobOutcomeRow:
-    evidence = JoinedOosEvidence(*raw[17:27])
+    evidence = JoinedOosEvidence(*raw[17:27], metrics_json=raw[42])
     count = raw[16]
     count = count if type(count) is int and count > 0 else 2
     outcome = interpret_joined_operator_job_outcome(
@@ -326,7 +335,8 @@ def _row(raw: tuple[object, ...], legacy: bool) -> OperatorJobOutcomeRow:
     assert sql_outcome == pure_outcome, (sql_outcome, pure_outcome)
     fingerprint = (
         raw[27]
-        if outcome.research in {"oos_passed", "oos_failed"} and isinstance(raw[27], str)
+        if (outcome.research in {"oos_passed", "oos_failed", "oos_positive_inconclusive"}
+            and isinstance(raw[27], str))
         else None
     )
     return OperatorJobOutcomeRow(
@@ -351,7 +361,8 @@ def _summary(raw: tuple[object, ...]) -> OperatorJobOutcomeSummary:
     return OperatorJobOutcomeSummary(
         execution_jobs_total=raw[32], execution_state_counts=states,
         execution_outcome_counts=executions, verified_evaluations_total=evaluations,
-        oos_passed=passed, oos_failed=failed, unknown_jobs=raw[38],
+        oos_passed=passed, oos_failed=failed, oos_positive_inconclusive=raw[42],
+        unknown_jobs=raw[38],
         oos_pass_percent=None if not evaluations else 100 * passed / evaluations,
         oos_failed_percent=None if not evaluations else 100 * failed / evaluations,
         distinct_candidates=raw[39], distinct_families=raw[40], unknown_family_jobs=raw[41],

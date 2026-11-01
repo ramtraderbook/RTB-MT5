@@ -126,6 +126,15 @@
         .replace("{available}", String(D.gates_available))
     );
 
+    if (D.oos_outcome && D.oos_outcome.positive_inconclusive === true) {
+      document.getElementById("outcome").className = "panel verdict warn";
+      document.getElementById("outcome-dot").className = "dot w";
+      text("outcome-flag", "Positivo no concluyente");
+      text("outcome-headline", "Positivo no concluyente");
+      text("outcome-body", D.oos_outcome.reason_es || "Motivo no disponible");
+      text("page-title", "Positivo no concluyente");
+    }
+
     F.kpis(document.getElementById("kpis"), [
       [F.label("ap_m_oos_net"), oos ? F.sgn(oos.net_profit) : F.DASH,
         F.label("ap_m_oos_net_sub"), oos ? F.tone(oos.net_profit) : ""],

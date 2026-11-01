@@ -32,6 +32,7 @@ from rtb.api.models import (
     ThresholdProjection,
 )
 from rtb.oos_metrics import raw_backtest_metrics_json
+from rtb.oos_outcome_explanation import explain_oos_decision
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.models import (
     MAX_VISUALIZATION_JSON_BYTES,
@@ -534,13 +535,19 @@ def candidate_dossier(
                 *_optimization_metrics(optimization),
             ],
         )
+    explanation = explain_oos_decision(oos.metrics_json) if oos is not None else None
     if oos is not None:
+        try:
+            raw_oos_metrics = json.loads(raw_backtest_metrics_json(oos.metrics_json))
+        except ValueError:
+            raw_oos_metrics = {}
         evidence["oos"] = (
             oos.passed,
+            explanation.reason_es if explanation and explanation.positive_inconclusive else
             _gate_reason(oos.passed, transitions, "Persisted OOS gate verdict."),
             oos.recorded_at_utc,
             _metrics(
-                    json.loads(raw_backtest_metrics_json(oos.metrics_json)),
+                    raw_oos_metrics,
                     "oos_results.metrics_json",
                 ),
         )
@@ -702,7 +709,10 @@ def candidate_dossier(
             timeline.append(
                 StageProjection(
                     key=key,
-                    status="passed" if passed else "failed",
+                    status=(
+                        "inconclusive" if key == "oos" and explanation
+                        and explanation.positive_inconclusive else "passed" if passed else "failed"
+                    ),
                     label=label,
                     reason=reason,
                     occurred_at_utc=occurred,
@@ -762,7 +772,10 @@ def candidate_dossier(
         )
         for row in optimization
     ]
-    reason = _last_reason(transitions, "No transition reason was persisted for this legacy record.")
+    reason = (
+        explanation.reason_es if explanation and explanation.positive_inconclusive
+        else _last_reason(transitions, "No transition reason was persisted for this legacy record.")
+    )
     if professional is None:
         legacy_status = "INCONCLUSIVE" if has_execution_profile else "LEGACY"
         professional_summary = ProfessionalDecisionSummary(

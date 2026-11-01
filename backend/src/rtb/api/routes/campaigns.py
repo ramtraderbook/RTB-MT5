@@ -333,6 +333,19 @@ def get_campaign(
         real_tick_admission_policy=pin.real_tick_admission_policy if pin else None)
 
 
+def _candidate_outcome_fields(conn: sqlite3.Connection, candidate: Candidate) -> dict[str, object]:
+    from rtb.oos_outcome_explanation import explain_oos_decision
+    from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
+
+    row = OOSResultRepository(conn).get(candidate.campaign_id)
+    outcome = (
+        explain_oos_decision(row.metrics_json).to_dict()
+        if row and row.candidate_id == candidate.id else None
+    )
+    advisory = oos_sample_advisory_for_candidate(conn, candidate.id)
+    return {"oos_outcome": outcome, "oos_sample_advisory": advisory.to_dict() if advisory else None}
+
+
 @router.get("/campaigns/{campaign_id}/candidates", response_model=list[CandidateResponse])
 def list_campaign_candidates(
     campaign_id: str, conn: sqlite3.Connection = Depends(get_conn)
@@ -342,7 +355,9 @@ def list_campaign_candidates(
     except KeyError as exc:
         raise not_found_from_key_error(exc) from exc
     candidates = CandidateRepository(conn).list_candidates_for_campaign(campaign.id)
-    return [CandidateResponse.from_candidate(candidate) for candidate in candidates]
+    return [CandidateResponse.from_candidate(candidate).model_copy(
+        update=_candidate_outcome_fields(conn, candidate)
+    ) for candidate in candidates]
 
 
 @router.get("/candidates/{candidate_id}", response_model=CandidateDetailResponse)
@@ -397,7 +412,9 @@ def get_candidate(
         divergence_incident(incident, divergence_repository.decision_for(incident.id))
         for incident in divergence_repository.list_for_candidate(candidate.id)
     ]
-    base = CandidateResponse.from_candidate(candidate)
+    base = CandidateResponse.from_candidate(candidate).model_copy(
+        update=_candidate_outcome_fields(conn, candidate)
+    )
     return CandidateDetailResponse(
         **base.model_dump(),
         oos_result=oos_response,
@@ -864,16 +881,28 @@ def _professional_evidence_projection(
         if isinstance(selection_total, int) and (selection_total > 0 or ledger_total == 0)
         else ledger_total
     )
+    from rtb.candidate_states import CANDIDATE_TERMINAL_STATES
+    from rtb.oos_outcome_explanation import explain_oos_decision
+
+    explanation = explain_oos_decision(oos.metrics_json) if oos else None
+    if candidate.state == "APPROVED_FOR_DEMO":
+        next_action = "Review approved package and reproducibility lineage."
+    elif candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE":
+        next_action = (explanation.reason_es if explanation else None) or "Positivo no concluyente"
+    elif candidate.state in CANDIDATE_TERMINAL_STATES:
+        next_action = "Review the recorded terminal outcome and evidence."
+    elif integrity == "PASS":
+        next_action = f"Resume the standard driver from {candidate.state}."
+    else:
+        next_action = "Resolve professional evidence blockers, then resume the standard driver."
+    oos_status = (
+        "POSITIVE_INCONCLUSIVE" if explanation and explanation.positive_inconclusive
+        else "PASS" if getattr(oos, "passed", False) else "FAIL" if oos else "NOT_SPENT"
+    )
     return ProfessionalEvidenceProjection(
         integrity=integrity,
-        next_action=(
-            "Review approved package and reproducibility lineage."
-            if integrity == "PASS" and candidate.state == "APPROVED_FOR_DEMO"
-            else f"Resume the standard driver from {candidate.state}."
-            if integrity == "PASS"
-            else "Resolve professional evidence blockers, then resume the standard driver."
-        ),
-        oos_status=("PASS" if getattr(oos, "passed", False) else "FAIL" if oos else "NOT_SPENT"),
+        next_action=next_action,
+        oos_status=oos_status,
         profile=profile,
         causality=causal_reference,
         true_walk_forward=true_wfo_reference,
@@ -1029,7 +1058,7 @@ def _candidate_dossier(
     if monte_carlo_rule:
         thresholds["monte_carlo"] = monte_carlo_rule
     in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
-    return candidate_dossier(
+    dossier = candidate_dossier(
         candidate=candidate,
         campaign_public_id=campaign.campaign_id,
         design=design_repo.get_by_candidate(candidate.id),
@@ -1068,6 +1097,10 @@ def _candidate_dossier(
             else None
         ),
     )
+    fields = _candidate_outcome_fields(conn, candidate)
+    return dossier.model_copy(update={
+        **fields, "candidate": dossier.candidate.model_copy(update=fields),
+    })
 
 
 def _comparison_metrics(dossier: CandidateDossierResponse) -> list[MetricProjection]:

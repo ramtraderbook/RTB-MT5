@@ -1050,6 +1050,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   // A header shows only the verdict its data carries; a missing or unknown one is stated, never derived.
   function verdictText(verdict) {
     if (verdict === "approved") return "Aprobada para demo";
+    if (verdict === "positive_inconclusive" || verdict === "POSITIVE_INCONCLUSIVE") return "Positivo no concluyente";
     return verdict === "rejected" ? "Rechazada para demo" : "Veredicto no documentado";
   }
 
@@ -1076,7 +1077,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="card-head"><div class="card-identity"><p class="kicker card-eyebrow">${escape(item.symbol)} · ${escape(item.timeframe)}</p>
       <h3 id="${cardHeadingId(item)}"><a href="${escape(detailHref)}">${escape(title)}</a></h3>
       <p class="card-sub">Evaluada ${escape(humanDate(runDate))}</p></div>
-      <div class="card-verdict">${badge(item.verdict)}</div></div>
+      <div class="card-verdict">${badge(item.oos_outcome?.positive_inconclusive === true ? "positive_inconclusive" : item.verdict)}</div></div>
       <dl class="card-stats"><div><dt>Beneficio neto · OOS final</dt><dd class="metric">${money(metrics.total_net_profit, currency)}</dd></div><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, currency)}</small></dd></div><div><dt>Aperturas con evidencia de ciclo</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div>${documentedOperationTile(item, "final-oos", "documented-operations")}</dl>
       <div class="card-middle"><div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
       <div class="card-bottom"><span class="card-phase">OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><span class="card-source">Fuente: ${escape(sourceLabel(item.source))}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>
@@ -1474,13 +1475,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   function renderDetail(payload) {
     const detail = byId("detail");
     const isRun = selectedRun(payload);
-    const reason = payload.recorded_reason || payload.verdict_reason || payload.reason;
+    const positive = payload.oos_outcome?.positive_inconclusive === true;
+    const verdict = positive ? "positive_inconclusive" : payload.verdict;
+    const reason = positive ? payload.oos_outcome.reason_es : payload.recorded_reason || payload.verdict_reason || payload.reason;
     detail.hidden = false; byId("catalogue").hidden = true;
     const title = strategyTitle(payload.identity);
     disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
-      <header class="detail-head"><div><p class="kicker">Informe de estrategia · ${escape(sourceLabel(payload.source))}</p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(payload.verdict)}</header>
-      <div class="notice ${escape(payload.verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
+      <header class="detail-head"><div><p class="kicker">Informe de estrategia · ${escape(sourceLabel(payload.source))}</p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(verdict)}</header>
+      <div class="notice ${escape(verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
       <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>

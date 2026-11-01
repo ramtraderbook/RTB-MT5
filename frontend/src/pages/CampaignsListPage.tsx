@@ -4,6 +4,7 @@ import { useCampaigns, useResearchBinding } from "../api/hooks";
 import { Loading } from "../components/Loading";
 import { ErrorMessage } from "../components/ErrorMessage";
 import type { CampaignResponse } from "../api/types";
+import { OosEvidence, outcomeLabel } from "../components/OosEvidence";
 
 const CAMPAIGNS_PER_PAGE = 25;
 
@@ -94,11 +95,12 @@ function CampaignList({ campaigns }: { campaigns: CampaignResponse[] }) {
   const [search, setSearch] = useState("");
   const [selectedState, setSelectedState] = useState("");
   const [page, setPage] = useState(1);
-  const states = useMemo(() => [...new Set(campaigns.map((campaign) => campaign.state))], [campaigns]);
+  const stateOf = (campaign: CampaignResponse) => campaign.oos_outcome?.positive_inconclusive ? "CANDIDATE_POSITIVE_INCONCLUSIVE" : campaign.state;
+  const states = useMemo(() => [...new Set(campaigns.map(stateOf))], [campaigns]);
   const matchingCampaigns = useMemo(
     () => campaigns.filter((campaign) => (
       campaign.campaign_id.toLocaleLowerCase().includes(search.toLocaleLowerCase())
-      && (selectedState === "" || campaign.state === selectedState)
+      && (selectedState === "" || stateOf(campaign) === selectedState)
     )),
     [campaigns, search, selectedState],
   );
@@ -140,7 +142,7 @@ function CampaignList({ campaigns }: { campaigns: CampaignResponse[] }) {
           State
           <select value={selectedState} onChange={(event) => updateState(event.target.value)}>
             <option value="">All states</option>
-            {states.map((state) => <option key={state} value={state}>{state}</option>)}
+            {states.map((state) => <option key={state} value={state}>{state === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? "Positivo no concluyente" : state}</option>)}
           </select>
         </label>
         <button type="button" onClick={clearFilters}>Clear filters</button>
@@ -168,7 +170,7 @@ function CampaignList({ campaigns }: { campaigns: CampaignResponse[] }) {
               {visibleCampaigns.map((campaign) => (
                 <tr key={campaign.id}>
                   <th scope="row"><Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>{campaign.campaign_id}</Link></th>
-                  <td>{campaign.state}</td>
+                  <td>{stateOf(campaign) === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? outcomeLabel(stateOf(campaign), campaign.oos_outcome) : campaign.state}<OosEvidence outcome={campaign.oos_outcome} advisory={campaign.oos_sample_advisory} /></td>
                   <td>{campaign.created_at_utc}</td>
                   <td>{campaign.train_start_utc} → {campaign.train_end_utc}</td>
                   <td>{campaign.validation_start_utc} → {campaign.validation_end_utc}</td>

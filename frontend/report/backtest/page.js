@@ -82,6 +82,21 @@
     return (from || unknown) + " " + F.label("range_arrow") + " " + (to || unknown);
   }
 
+  /* A supplied persisted outcome is presentation evidence, never recomputed here. */
+  (function () {
+    var outcome = D.oos_outcome;
+    if (!outcome || outcome.positive_inconclusive !== true || M.stage !== "out-of-sample") return;
+    var panel = document.createElement("section");
+    panel.className = "panel verdict warn";
+    var heading = document.createElement("h2");
+    heading.textContent = "Positivo no concluyente";
+    var reason = document.createElement("p");
+    reason.textContent = outcome.reason_es || "Motivo no disponible";
+    panel.append(heading, reason);
+    var main = document.querySelector("main.panel-stack");
+    if (main) main.prepend(panel);
+  })();
+
   /* ---------------- integrity ---------------- */
 
   (function () {

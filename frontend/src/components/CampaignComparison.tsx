@@ -5,6 +5,7 @@ import { reportHref } from "../api/reports";
 import type { CampaignComparisonResponse, ComparisonRow, MetricProjection } from "../api/types";
 import { displayEnum, displayMetricLabel } from "./display";
 import { MetricValue } from "./MetricValue";
+import { OosEvidence, outcomeLabel } from "./OosEvidence";
 
 const PAGE_SIZE = 25;
 
@@ -124,7 +125,7 @@ export function CampaignComparison({ comparison }: { comparison: CampaignCompari
                   {row.design_id ? <Link to={`/designs/${encodeURIComponent(row.design_id)}`}>{row.design_id}</Link> : "Design unavailable"}
                   {row.candidate_id ? <> · <Link to={`/candidates/${encodeURIComponent(row.candidate_id)}`}>{row.candidate_id}</Link></> : null}
                 </th>
-                <td>{displayEnum(row.outcome)}</td><td>{row.reason}</td>
+                <td>{row.oos_outcome?.positive_inconclusive ? outcomeLabel(row.outcome, row.oos_outcome) : displayEnum(row.outcome)}<OosEvidence positive={row.outcome === "CANDIDATE_POSITIVE_INCONCLUSIVE"} outcome={row.oos_outcome} advisory={row.oos_sample_advisory} /></td><td>{row.reason}</td>
                 {columns.map((column) => <td key={column.label}><MetricCell metric={row.metrics.find((item) => item.label === column.label)} /></td>)}
                 <td><ReportCell row={row} reports={reports} /></td>
               </tr>

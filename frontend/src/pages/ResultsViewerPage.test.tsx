@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { InterpretationFor, ResultsViewerPage } from "./ResultsViewerPage";
 
 describe("ResultsViewerPage", () => {
+  it("does not classify a positive inconclusive OOS as rejection", () => {
+    expect(InterpretationFor("CANDIDATE_POSITIVE_INCONCLUSIVE", [
+      { key: "oos", status: "failed", reason: "oos:failed" },
+    ] as never)).toContain("Positivo no concluyente");
+  });
   it("distinguishes an economic gate rejection from software failure", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ candidate: { candidate_id: "candidate", id: 1, campaign_id: 1, state: "CANDIDATE_REJECTED", params: {}, lineage_strategy_id: null, generation: 1, optimization_passes: 0, parameter_count: 0, complexity_score: 0, created_at_utc: "now" }, outcome: "REJECTED_BY_GATE", outcome_reason: "oos:failed", timeline: [{ key: "oos", label: "OOS", status: "failed", reason: "oos:failed", occurred_at_utc: null, source: "stored", metrics: [], thresholds: [] }], report_slugs: [], optimization_attempts: [], design: null, limitations: [], screening: null, funnel_calibration: null, professional_summary: null, professional_evidence: null, optimization_trials: [] }), { status: 200 }));
     render(<MemoryRouter initialEntries={["/candidates/candidate"]}><Routes><Route path="*" element={<ResultsViewerPage source={{ mode: "read_only", source_id: "archive", campaign_id: "camp", database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1 }} />} /></Routes></MemoryRouter>);

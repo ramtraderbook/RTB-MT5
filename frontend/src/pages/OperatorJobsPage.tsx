@@ -18,7 +18,7 @@ const POLL_INTERVAL_MS = 5_000;
 const ACTIVE_STATES = new Set<OperatorJobState>(["queued", "running"]);
 const FILTER_STATES: OperatorJobState[] = ["queued", "running", "succeeded", "refused", "failed", "lost"];
 const FILTER_KINDS: OperatorJobKind[] = ["drive", "export", "staged_execution"];
-const FILTER_OUTCOMES: OperatorJobResearchOutcome[] = ["oos_passed", "oos_failed", "insufficient_evidence", "unknown"];
+const FILTER_OUTCOMES: OperatorJobResearchOutcome[] = ["oos_passed", "oos_failed", "oos_positive_inconclusive", "insufficient_evidence", "unknown"];
 
 type JobListError = Exclude<ApiResult<OperatorJobListResponse>, { kind: "ok" }>;
 
@@ -64,6 +64,7 @@ function rate(value: number | null): string {
 function researchOutcome(job: OperatorJobListItem): string {
   if (job.research_outcome === "oos_passed") return "OOS passed";
   if (job.research_outcome === "oos_failed") return "OOS failed";
+  if (job.research_outcome === "oos_positive_inconclusive") return "Positivo no concluyente";
   if (job.research_outcome === "insufficient_evidence") return "Insufficient evidence";
   return "Unknown";
 }
@@ -239,6 +240,7 @@ export function OperatorJobsPage() {
             <li className="jobs-kpi">Verified database-local OOS evaluations: {summary.verified_evaluations_total}</li>
             <li className="jobs-kpi">OOS passed: {summary.oos_passed} ({rate(summary.oos_pass_percent)})</li>
             <li className="jobs-kpi">OOS failed: {summary.oos_failed} ({rate(summary.oos_failed_percent)})</li>
+            <li className="jobs-kpi">Positivo no concluyente: {summary.oos_positive_inconclusive ?? "no disponible"}</li>
             <li className="jobs-kpi">Unknown jobs: {summary.unknown_jobs}</li>
             <li className="jobs-kpi">Distinct candidates: {summary.distinct_candidates}</li>
             <li className="jobs-kpi jobs-kpi-wide">Structural family fingerprints: {summary.distinct_families}; advisory only, not independent economic strategies.</li>

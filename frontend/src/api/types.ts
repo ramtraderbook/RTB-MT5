@@ -4,7 +4,39 @@
  * field names. Kept as a thin, dependency-free mirror rather than codegen
  * (design decision "Types") — the contract is small and fully enumerated. */
 
-export interface CampaignResponse {
+export interface OosOutcome {
+  verdict?: string | null;
+  failing_conditions?: string[] | null;
+  net_profit?: number | null;
+  trade_count?: number | null;
+  win_count?: number | null;
+  observed_hit_rate_percent?: number | null;
+  breakeven_hit_rate_percent?: number | null;
+  confidence_low_percent?: number | null;
+  confidence_high_percent?: number | null;
+  trades_needed_estimate?: number | null;
+  reason_es?: string | null;
+  positive_inconclusive?: boolean | null;
+}
+
+export interface OosSampleAdvisory {
+  status?: string | null;
+  in_sample_trades?: number | null;
+  in_sample_days?: number | null;
+  oos_days?: number | null;
+  expected_oos_trades?: number | null;
+  trades_needed?: number | null;
+  in_sample_net_hit_rate_percent?: number | null;
+  breakeven_hit_rate_percent?: number | null;
+  caveat?: string | null;
+}
+
+export interface OosEvidenceFields {
+  oos_outcome?: OosOutcome | null;
+  oos_sample_advisory?: OosSampleAdvisory | null;
+}
+
+export interface CampaignResponse extends OosEvidenceFields {
   activated?: boolean | null;
   id: number;
   campaign_id: string;
@@ -33,10 +65,10 @@ export interface FinalResultAssetCountResponse {
 }
 
 /** Complete persisted final-OOS evaluation; nullable metrics are unavailable, never zero. */
-export interface FinalResultResponse {
+export interface FinalResultResponse extends OosEvidenceFields {
   candidate_id: string;
   campaign_id: string;
-  verdict: "approved" | "rejected";
+  verdict: "approved" | "rejected" | "positive_inconclusive";
   completion: "complete";
   evidence_integrity: "verified" | "inconclusive";
   final_oos_recorded_at_utc: string;
@@ -118,10 +150,10 @@ export interface FinalResultReportMetrics {
  * `candidate_id`: the same business candidate id can exist in the
  * operational database and in an isolated pilot, and those are two distinct
  * results. React keys, links and collision handling all key off it. */
-export interface FinalResultReportItem {
+export interface FinalResultReportItem extends OosEvidenceFields {
   candidate_id: string;
   campaign_id: string;
-  verdict: "approved" | "rejected";
+  verdict: "approved" | "rejected" | "positive_inconclusive";
   symbol: string;
   timeframe: string;
   strategy_id: string;
@@ -252,7 +284,7 @@ export interface OptimizationResultResponse {
   recorded_at_utc: string;
 }
 
-export interface CandidateResponse {
+export interface CandidateResponse extends OosEvidenceFields {
   id: number;
   campaign_id: number;
   candidate_id: string;
@@ -413,7 +445,7 @@ export interface FunnelCalibrationProjection {
   status: "CALIBRATING" | "REVIEW_REQUIRED" | "ACCEPTABLE";
 }
 
-export interface CandidateDossierResponse {
+export interface CandidateDossierResponse extends OosEvidenceFields {
   candidate: CandidateResponse;
   outcome: string;
   outcome_reason: string;
@@ -629,7 +661,7 @@ export interface DesignDossierResponse {
   candidate_id: string | null;
 }
 
-export interface ComparisonRow {
+export interface ComparisonRow extends OosEvidenceFields {
   design_id: string | null;
   candidate_id: string | null;
   outcome: string;

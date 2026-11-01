@@ -216,6 +216,92 @@ def test_revalidation_attempts_are_visible_without_asserting_pass(tmp_path, monk
     )
 
 
+def test_positive_inconclusive_closure_and_sample_advisory(tmp_path):
+    from rtb.storage import db
+    from rtb.storage.campaigns import CandidateBacktestRepository, CandidateRepository
+    from rtb.storage.repositories import StrategyRepository
+    from tests.recall_fixtures import _seed_campaign
+    from tests.test_campaign_machine import _make_candidate
+    from tests.test_reporting_approval import _backtest, _deals
+
+    path = tmp_path / "positive.db"
+    conn = db.connect(path)
+    StrategyRepository(conn).register(strategy_id="s", version=1, magic_number=990500,
+        symbol="EURUSD", timeframe="D1", created_at_utc="2020-01-01T00:00:00Z")
+    _seed_campaign(conn)
+    campaign_id = CandidateRepository(conn).get("cand-recall").campaign_id
+    candidate = _make_candidate(conn, campaign_id, state="CANDIDATE_POSITIVE_INCONCLUSIVE",
+                                candidate_id="positive-summary")
+    backtest = _backtest(conn, "positive-summary-is", trades=2)
+    _deals(conn, backtest, [("buy", "in", 0.0), ("sell", "out", 10.0),
+                            ("buy", "in", 0.0), ("sell", "out", -5.0)])
+    CandidateBacktestRepository(conn).record(candidate_id=candidate.id, stage="in-sample",
+        backtest_id=backtest, recorded_at_utc="2020-01-01T00:00:00Z")
+    conn.commit()
+    conn.close()
+    text = render(project(path, "positive-summary", {"status": "success"}))
+    assert text == "\n".join([
+        "RUN: unknown | Asset: unknown | Timeframe: unknown",
+        "Outcome: POSITIVE_INCONCLUSIVE",
+        "| Stage | Status | Detail |",
+        "| --- | --- | --- |",
+        "| out-of-sample | positive-inconclusive |  |",
+        *[f"| {name} | unknown |  |" for name in (
+            "generation", "compile", "static", "smoke", "semantic", "mint", "in-sample",
+            "optimization", "walk-forward", "sensitivity", "monte-carlo",
+            "winner-revalidation", "approval")],
+        "| Measurement | Status | Net profit | Profit factor | Trades | Max DD % | "
+        "Return/DD | Stagnation days |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| IS | unavailable | unavailable | unavailable | unavailable | unavailable | "
+        "unavailable | unavailable |",
+        "IS opening capital: unavailable; currency: unavailable",
+        "| OOS | unavailable | unavailable | unavailable | unavailable | unavailable | "
+        "unavailable | unavailable |",
+        "OOS opening capital: unavailable; currency: unavailable",
+        "OOS sample advisory: likely_inconclusive; expected OOS trades 1.169398907103825 "
+        "vs trades needed 35; Estimate from the optimized in-sample window: usually optimistic, "
+        "so the trades needed are a lower bound. Advisory only; it never changes a verdict.",
+        "Reason: Positivo no concluyente: ganó no disponible en el OOS y cumplió todas las "
+        "condiciones salvo la significancia estadística. Acierto no disponible frente a no "
+        "disponible necesario para el equilibrio; el intervalo del 95% (no disponible a no "
+        "disponible) incluye el equilibrio, así que con no disponible operaciones la ventaja "
+        "todavía no se distingue de la suerte. Operaciones necesarias: no disponible. "
+        "No es una aprobación ni un rechazo.",
+        "Reports: unavailable",
+        "Next: No aprobado ni rechazado: el OOS ya se usó. Puede observarse en demo "
+        "(decisión del operador) o evaluarse con más historia en una campaña nueva.",
+    ])
+
+
+def test_positive_inconclusive_exit_three_is_not_a_failed_job(tmp_path, monkeypatch):
+    from tests.test_oos_outcome_explanation import _envelope
+
+    path = tmp_path / "job.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE operator_jobs (id TEXT, candidate_public_id TEXT, "
+                 "kind TEXT, state TEXT, exit_code INTEGER)")
+    conn.execute("INSERT INTO operator_jobs VALUES ('job', 'candidate', 'drive', 'failed', 3)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1,
+                                             state="CANDIDATE_POSITIVE_INCONCLUSIVE")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(
+            to_state="CANDIDATE_REJECTED", reason="oos:failed")]))
+    monkeypatch.setattr(summary_module, "OOSResultRepository", lambda conn: SimpleNamespace(
+        get=lambda campaign: SimpleNamespace(candidate_id=1, backtest_id=None,
+                                               metrics_json=_envelope("POSITIVE_INCONCLUSIVE"))))
+    result = project(path, "candidate", {"status": "success", "outcome": {
+        "job_state": "failed", "job_id": "job"}})
+    text = render(result)
+    assert "| job | finished | exit 3: positive-inconclusive, not a technical failure |" in text
+    assert "| job | failed |" not in text
+    assert text.count("| out-of-sample |") == 1
+    assert "| oos | rejected |" not in text
+
+
 def test_unrelated_success_is_not_an_approval(tmp_path):
     path = tmp_path / "empty.db"
     sqlite3.connect(path).close()

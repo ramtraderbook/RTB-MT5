@@ -159,6 +159,10 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
       if (parts[0] === "limits") assign(limits, parts.slice(1), value);
       if (parts[0] === "robustness_config") assign(robustness, parts.slice(1), value);
     }
+    assign(robustness, ["sensitivity", "criterion"], { version: "distribution-v1" });
+    if (descriptors.some((field) => field.path === "robustness_config.sensitivity.perturbations")) {
+      assign(robustness, ["sensitivity", "mode"], "distribution-oat-v1");
+    }
     onLimits(configJson(limits));
     onRobustness(configJson(robustness));
     setError(null);
@@ -224,6 +228,7 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
 
   return <section>
     <h3>Guided immutable configuration</h3>
+    <p>Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 &gt; 0; el peor vecino se informa pero no veta.</p>
     {policyFields.length > 0 && <fieldset>
       <legend>Monte Carlo risk policy (required)</legend>
       <p>No value is pre-selected: declare every limit for this campaign. Drawdown, P10 and

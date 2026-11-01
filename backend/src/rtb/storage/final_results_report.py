@@ -1088,6 +1088,8 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         "candidate_id": item.candidate_id,
         "campaign_id": item.campaign_id,
         "verdict": item.verdict,
+        "oos_outcome": item.oos_outcome,
+        "oos_sample_advisory": item.oos_sample_advisory,
         "completion": item.completion,
         "evidence_integrity": item.evidence_integrity,
         "recorded_summary": _recorded_summary(item),
@@ -1137,6 +1139,8 @@ def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str,
                 "candidate_id": item.candidate_id,
                 "campaign_id": item.campaign_id,
                 "verdict": item.verdict,
+                "oos_outcome": item.oos_outcome,
+                "oos_sample_advisory": item.oos_sample_advisory,
                 "symbol": item.symbol,
                 "timeframe": item.timeframe,
                 "strategy_id": item.strategy_id,
@@ -1583,6 +1587,8 @@ def _source_card(
         "candidate_id": item.candidate_id,
         "campaign_id": item.campaign_id,
         "verdict": item.verdict,
+        "oos_outcome": item.oos_outcome,
+        "oos_sample_advisory": item.oos_sample_advisory,
         "symbol": item.symbol,
         "timeframe": item.timeframe,
         "strategy_id": item.strategy_id,
@@ -1637,6 +1643,7 @@ def list_multi_source_report_catalogue(
                                  "cause": "unreadable"})
         counts = {"approved": sum(item.verdict == "approved" for _, item, _ in all_items),
                   "rejected": sum(item.verdict == "rejected" for _, item, _ in all_items),
+                  "positive_inconclusive": sum(item.verdict == "positive_inconclusive" for _, item, _ in all_items),
                   "total": len(all_items)}
         needle = filters["search"].casefold() if filters["search"] else None
         filtered = [entry for entry in all_items if

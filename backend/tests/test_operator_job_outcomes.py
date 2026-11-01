@@ -36,7 +36,8 @@ def _conn() -> sqlite3.Connection:
             id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id TEXT, state TEXT
         );
         CREATE TABLE oos_results (
-            id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id INTEGER, passed INTEGER
+            id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id INTEGER, passed INTEGER,
+            metrics_json TEXT
         );
         CREATE TABLE operator_job_oos_bindings (
             operator_job_id TEXT PRIMARY KEY, campaign_id INTEGER, candidate_id INTEGER,
@@ -67,7 +68,7 @@ def _outcome(conn: sqlite3.Connection, job_id: str) -> dict[str, object]:
 def _bind_oos(conn: sqlite3.Connection, job_id: str, *, passed: int) -> None:
     conn.execute("INSERT INTO campaigns VALUES (1, 'campaign')")
     conn.execute("INSERT INTO candidates VALUES (2, 1, 'candidate', 'OPTIMIZED')")
-    conn.execute("INSERT INTO oos_results VALUES (3, 1, 2, ?)", (passed,))
+    conn.execute("INSERT INTO oos_results VALUES (3, 1, 2, ?, NULL)", (passed,))
     conn.execute("INSERT INTO operator_job_oos_bindings VALUES (?, 1, 2, 3)", (job_id,))
 
 
@@ -92,7 +93,7 @@ def test_bound_oos_outcomes_expose_stable_database_local_evaluation_identity() -
     _job(conn, job_id="failed", campaign="campaign-2", candidate="candidate-2")
     conn.execute("INSERT INTO campaigns VALUES (4, 'campaign-2')")
     conn.execute("INSERT INTO candidates VALUES (5, 4, 'candidate-2', 'OPTIMIZED')")
-    conn.execute("INSERT INTO oos_results VALUES (6, 4, 5, 0)")
+    conn.execute("INSERT INTO oos_results VALUES (6, 4, 5, 0, NULL)")
     conn.execute("INSERT INTO operator_job_oos_bindings VALUES ('failed', 4, 5, 6)")
     _job(conn, job_id="historical")
 
@@ -252,6 +253,21 @@ def test_tampered_binding_subject_result_and_multiplicity_fail_closed() -> None:
         "INSERT INTO operator_job_oos_bindings VALUES ('conflict', 1, 2, 3)", [(), ()]
     )
     assert _outcome(conn, "conflict")["reason"] == "conflicting_oos_bindings"
+
+
+def test_positive_inconclusive_bound_result_is_distinct_from_rejection() -> None:
+    evidence = JoinedOosEvidence(
+        binding_campaign_id=1, binding_candidate_id=2, binding_oos_result_id=3,
+        oos_result_id=3, oos_campaign_id=1, oos_candidate_id=2, passed=0,
+        public_campaign_id="campaign", public_candidate_id="candidate", candidate_campaign_id=1,
+        metrics_json='{"oos_promotion":{"verdict":"POSITIVE_INCONCLUSIVE"}}',
+    )
+    result = interpret_joined_operator_job_outcome(
+        kind="drive", state="failed", candidate_id="candidate", campaign_id="campaign",
+        evidence_rows=(evidence,),
+    )
+    assert result.research == "oos_positive_inconclusive"
+    assert result.evaluation_identity.id == 3
 
 
 def test_bound_oos_projection_is_select_only() -> None:

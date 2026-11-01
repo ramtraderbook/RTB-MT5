@@ -5,6 +5,7 @@ import { getCandidateDossier } from "../api/candidates";
 import { apiHref, type ApiResult } from "../api/client";
 import type { CandidateDossierResponse, CandidateResponse, CampaignResponse } from "../api/types";
 import { EvaluationDossier } from "../components/EvaluationDossier";
+import { OosEvidence, outcomeLabel } from "../components/OosEvidence";
 import { ResultsStageTimeline } from "../components/ResultsStageTimeline";
 import { DesignDetailPage } from "./DesignDetailPage";
 import { FinalResultsPage } from "./FinalResultsPage";
@@ -12,6 +13,7 @@ import { FinalResultDetailPage } from "./FinalResultDetailPage";
 import type { ReadOnlyResultsSource } from "../api/resultsSource";
 
 function outcomeText(value: string) {
+  if (value === "CANDIDATE_POSITIVE_INCONCLUSIVE") return "Positivo no concluyente";
   if (value === "APPROVED_FOR_DEMO") return "Approved for demo";
   return value.replaceAll("_", " ");
 }
@@ -44,7 +46,7 @@ function Banner({ source }: { source: ReadOnlyResultsSource }) {
 function CampaignList({ source }: { source: ReadOnlyResultsSource }) {
   const campaigns = useLoaded("campaigns", () => getCampaigns());
   if (campaigns?.kind !== "ok") return <p>{campaigns ? "Campaign history is unavailable." : "Loading campaign history…"}</p>;
-  return <section><ViewerHeader source={source} /><h2>Campaign history</h2><ul>{campaigns.data.map((campaign) => <li key={campaign.campaign_id}><Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>{campaign.campaign_id}</Link> — {outcomeText(campaign.state)}</li>)}</ul><a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a></section>;
+  return <section><ViewerHeader source={source} /><h2>Campaign history</h2><ul>{campaigns.data.map((campaign) => <li key={campaign.campaign_id}><Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>{campaign.campaign_id}</Link> — {campaign.oos_outcome?.positive_inconclusive ? outcomeLabel(campaign.state, campaign.oos_outcome) : outcomeText(campaign.state)}<OosEvidence outcome={campaign.oos_outcome} advisory={campaign.oos_sample_advisory} /></li>)}</ul><a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a></section>;
 }
 
 function CampaignDetail({ source }: { source: ReadOnlyResultsSource }) {
@@ -53,7 +55,7 @@ function CampaignDetail({ source }: { source: ReadOnlyResultsSource }) {
   const candidates = useLoaded(`candidates:${campaignId}`, () => getCampaignCandidates(campaignId));
   if (campaign?.kind !== "ok" || candidates?.kind !== "ok") return <p>Persisted campaign is unavailable.</p>;
   const value: CampaignResponse = campaign.data;
-  return <section><ViewerHeader source={source} /><h2>{value.campaign_id}</h2><p>Outcome: {outcomeText(value.state)}</p><p>Development: {value.train_start_utc} → {value.train_end_utc}; OOS: {value.oos_start_utc} → {value.oos_end_utc}.</p><h3>Candidates</h3><ul>{candidates.data.map((candidate: CandidateResponse) => <li key={candidate.candidate_id}><Link to={`/candidates/${encodeURIComponent(candidate.candidate_id)}`}>{candidate.candidate_id}</Link> — {outcomeText(candidate.state)}</li>)}</ul></section>;
+  return <section><ViewerHeader source={source} /><h2>{value.campaign_id}</h2><p>Outcome: {value.oos_outcome?.positive_inconclusive ? outcomeLabel(value.state, value.oos_outcome) : outcomeText(value.state)}</p><OosEvidence outcome={value.oos_outcome} advisory={value.oos_sample_advisory} /><p>Development: {value.train_start_utc} → {value.train_end_utc}; OOS: {value.oos_start_utc} → {value.oos_end_utc}.</p><h3>Candidates</h3><ul>{candidates.data.map((candidate: CandidateResponse) => <li key={candidate.candidate_id}><Link to={`/candidates/${encodeURIComponent(candidate.candidate_id)}`}>{candidate.candidate_id}</Link> — {candidate.oos_outcome?.positive_inconclusive ? outcomeLabel(candidate.state, candidate.oos_outcome) : outcomeText(candidate.state)}<OosEvidence positive={candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE"} outcome={candidate.oos_outcome} advisory={candidate.oos_sample_advisory} /></li>)}</ul></section>;
 }
 
 export function InterpretationFor(
@@ -83,6 +85,9 @@ export function InterpretationFor(
       .some((reason) => /\b(?:insufficient|inconclusive)\b/i.test(reason ?? ""))
     || (enteredEconomicPipeline && unavailableRequiredEconomicEvidence);
 
+  if (outcome === "CANDIDATE_POSITIVE_INCONCLUSIVE") {
+    return "Positivo no concluyente";
+  }
   if (outcome === "APPROVED_FOR_DEMO") {
     return "Approved for demo: the persisted candidate outcome is APPROVED_FOR_DEMO.";
   }
@@ -110,7 +115,7 @@ function CandidateDetail({ source }: { source: ReadOnlyResultsSource }) {
   if (dossier?.kind !== "ok") return <p>{dossier ? "Candidate evidence is unavailable." : "Loading candidate evidence…"}</p>;
   const value: CandidateDossierResponse = dossier.data;
   const fidelity = value.professional_evidence?.profile?.model;
-  const interpretation = InterpretationFor(value.outcome, value.timeline, value.outcome_reason);
+  const interpretation = InterpretationFor(value.oos_outcome?.positive_inconclusive || value.candidate.oos_outcome?.positive_inconclusive || value.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? "CANDIDATE_POSITIVE_INCONCLUSIVE" : value.outcome, value.timeline, value.outcome_reason);
   return <section><ViewerHeader source={source} /><h2>Result interpretation</h2><p><strong>Raw outcome:</strong> {value.outcome}</p><p><strong>Raw reason:</strong> {value.outcome_reason || "Unavailable"}</p><p>{interpretation}</p>{fidelity === undefined ? <p>Professional model fidelity: unavailable.</p> : <p>Professional model fidelity: Model {fidelity}.</p>}<ResultsStageTimeline stages={value.timeline} /><EvaluationDossier dossier={value} /></section>;
 }
 

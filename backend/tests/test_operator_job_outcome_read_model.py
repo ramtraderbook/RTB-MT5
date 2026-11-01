@@ -22,7 +22,7 @@ def _conn(*, bindings: bool = True, designs: bool = True) -> sqlite3.Connection:
         CREATE TABLE campaigns (id INTEGER PRIMARY KEY, campaign_id TEXT);
         CREATE TABLE candidates (id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id TEXT);
         CREATE TABLE oos_results (id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id INTEGER,
-          passed INTEGER);
+          passed INTEGER, metrics_json TEXT);
     """)
     if bindings:
         conn.executescript("""
@@ -52,13 +52,32 @@ def _evidence(
 ) -> None:
     conn.execute("INSERT OR IGNORE INTO campaigns VALUES (?,?)", (number, campaign))
     conn.execute("INSERT OR IGNORE INTO candidates VALUES (?,?,?)", (number, number, candidate))
-    conn.execute("INSERT INTO oos_results VALUES (?,?,?,?)", (number, number, number, passed))
+    conn.execute("INSERT INTO oos_results VALUES (?,?,?,?,NULL)", (number, number, number, passed))
     conn.execute(
         "INSERT INTO operator_job_oos_bindings VALUES (?,?,?,?)",
         (job_id, number, number, number),
     )
     if fingerprint is not None:
         conn.execute("INSERT INTO strategy_designs VALUES (?,?,?)", (number, number, fingerprint))
+
+
+def test_positive_inconclusive_is_separate_from_pass_and_fail() -> None:
+    conn = _conn()
+    for index, (job, passed) in enumerate((("pass", 1), ("fail", 0), ("positive", 0)), 1):
+        _job(conn, job, candidate=job)
+        conn.execute("INSERT INTO campaigns VALUES (?,?)", (index, "camp"))
+        conn.execute("INSERT INTO candidates VALUES (?,?,?)", (index, index, job))
+        metrics = '{"oos_promotion":{"verdict":"POSITIVE_INCONCLUSIVE"}}' if job == "positive" else '{}'
+        conn.execute("INSERT INTO oos_results VALUES (?,?,?,?,?)", (index, index, index, passed, metrics))
+        conn.execute("INSERT INTO operator_job_oos_bindings VALUES (?,?,?,?)", (job, index, index, index))
+    page = read_operator_job_outcomes(conn)
+    assert {row.job_id: row.research_outcome for row in page.items} == {
+        "pass": "oos_passed", "fail": "oos_failed", "positive": "oos_positive_inconclusive",
+    }
+    assert (page.summary.oos_passed, page.summary.oos_failed, page.summary.oos_positive_inconclusive) == (1, 1, 1)
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(research_outcome="oos_positive_inconclusive")
+    ).items] == ["positive"]
 
 
 def test_bulk_page_limit_summary_and_safe_latest_progress() -> None:

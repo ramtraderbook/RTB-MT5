@@ -35,6 +35,15 @@ const schema = {
 };
 
 describe("CampaignGuidedConfig", () => {
+  it("publishes the mandatory distribution policy for step-based sensitivity", async () => {
+    mockFetch(200, schema);
+    const onRobustness = vi.fn();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
+    await screen.findByText("Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 > 0; el peor vecino se informa pero no veta.");
+    const sensitivity = JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).sensitivity;
+    expect(sensitivity.criterion).toEqual({ version: "distribution-v1" });
+    expect(sensitivity.mode).toBe("distribution-oat-v1");
+  });
   it("renders backend fields and omits untouched optional values instead of null", async () => {
     mockFetch(200, schema);
     const onLimits = vi.fn();
