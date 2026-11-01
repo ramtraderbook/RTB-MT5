@@ -664,6 +664,12 @@ Una terminación abrupta puede impedir este resumen:
 inspeccioná el estado persistido antes de continuar. Un límite de sondeos no
 prueba que el trabajo externo se haya detenido.
 
+Antes de M4/OOS se registra un aviso de muestra: operaciones OOS esperadas (IS ×
+días OOS / días IS) frente a las necesarias para un resultado concluyente con la
+ventaja medida en el IS. También aparece en el cierre y en las fichas. Como el IS
+es el período optimizado, la estimación es optimista. Es solo informativa: nunca
+detiene, pregunta ni cambia un veredicto.
+
 El resumen también debe llegar a la conversación: la sesión que lanzó la corrida
 lee su salida al recibir el evento de finalización y presenta aquí la tabla de
 etapas, IS/OOS disponibles, motivo concreto y siguiente paso. No espere otra
@@ -946,6 +952,19 @@ defecto técnico, falta de operaciones o evidencia contraria antes de iterar.
 
 La campaña pasa a `CAMPAIGN_REJECTED` y OOS queda consumido. No cambie criterios
 para repetir el mismo período como si fuera desconocido.
+
+### `CANDIDATE_POSITIVE_INCONCLUSIVE` (Positivo no concluyente)
+
+Solo en campañas nuevas, que fijan la política profesional de promoción v4. El OOS
+final ganó dinero y cumplió todas las condiciones de promoción salvo la
+significancia estadística: el intervalo del 95 % del acierto neto incluye el acierto
+de equilibrio. No es aprobación ni rechazo. El OOS queda consumido y la campaña
+sigue `ACTIVE`, pero cerrada a nuevos candidatos. No se crea paquete aprobado ni se
+exporta. El motivo muestra el acierto observado y el de equilibrio, el intervalo,
+las operaciones y una estimación de las operaciones necesarias. La misión queda en
+`INSUFFICIENT_EVIDENCE` (`native_positive_inconclusive`) y el launcher sale con 3.
+Observarlo en demo es una decisión del operador. Para reevaluarlo con más historia,
+cree una campaña nueva. Las campañas con política v3 siguen rechazando este caso.
 
 ### `INCONCLUSIVE`
 

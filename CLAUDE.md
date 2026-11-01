@@ -219,6 +219,18 @@ current status: `docs/ROADMAP.md`. Operator setup and execution:
 `docs/GUIA_DE_USO.md`. Backtesting IS/OOS result semantics, the metric
 catalog and the existing results surfaces: `docs/BACKTESTING.md`.
 
+## New-campaign OOS and sensitivity defaults
+
+New campaigns pin professional OOS promotion v4 and must declare the distribution
+sensitivity criterion (`docs/SENSITIVITY-ANALYSIS.md`); every campaign is judged by
+its own pin, so v3 campaigns are unchanged. Under v4, a final OOS whose only failing
+condition is `significance_crosses_breakeven` ends in the terminal state
+`CANDIDATE_POSITIVE_INCONCLUSIVE` (migration 097, widened in place because
+`candidates` has 38 inbound foreign keys). It is neither approval nor rejection and
+admits no package or export. Its reason comes from `rtb.oos_outcome_explanation`. A
+read-only pre-OOS sample advisory (`rtb.oos_sample_advisory`) compares expected with
+needed OOS trades and never changes a verdict. See `docs/GUIA_DE_USO.md` section 12.
+
 ## Screening fidelity at campaign creation
 
 Every new campaign pins the canonical `execution_fidelity` `funnel-v1` policy

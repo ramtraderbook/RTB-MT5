@@ -90,6 +90,26 @@ Sources: [optimization/profile_config.py](../backend/src/rtb/optimization/profil
 [sensitivity/profile_config.py](../backend/src/rtb/sensitivity/profile_config.py) and
 [legacy optimization config](../backend/src/rtb/optimization/config.py).
 
+## Distribution criterion (mandatory for new campaigns)
+
+Every NEW campaign declares `"criterion": {"version": "distribution-v1"}` in its
+percentage-OAT sensitivity declaration (step-based shapes also declare
+`"mode": "distribution-oat-v1"`); creation, professional capture and mission
+authorization refuse an undeclared one before any write. A result passes when the
+baseline is profitable, at least `min_profitable_neighbor_fraction` (default 0.8) of
+the neighbours are profitable, the median neighbour keeps at least
+`min_median_retention` (default 0.5) of the baseline profit, and the 25th-percentile
+neighbour (empirical type 7) is profitable. The worst neighbour is disclosed but is
+never a veto on its own. Axis `percent` 10 is recommended for new campaigns.
+
+These thresholds follow the neighbourhood-distribution practice of StrategyQuant's
+optimization profile and Build Alpha's parameter permutation test. They are
+conventions, not calibrated statistics. With the default fraction, a non-positive
+P25 is already implied by a failing fraction, so P25 decides alone only when a lower
+fraction is declared. Existing pinned campaigns keep their exact canonical bytes,
+including the legacy all-neighbour rule, and drive unchanged. A second ±20%
+informative sweep was deferred because it would double the Model1 cost.
+
 ## Ranges, nominal steps and effective levels
 
 For anchor `a`, percentage `p>0` and requested level count `L`, half-width is
