@@ -284,7 +284,7 @@ class TestOosCriterionResolution:
         assert result.oos_promotion_policy.canonical_json() == (
             '{"maximum_drawdown_pct":20.0,"maximum_is_degradation":0.5,'
             '"maximum_profit_concentration":0.5,"minimum_normal_approximation_count":5,"minimum_profitable_subperiod_fraction":0.6,'
-            '"minimum_stressed_net_expectancy":0.0,"version":3}'
+            '"minimum_stressed_net_expectancy":0.0,"version":4}'
         )
 
     def test_explicit_default_name_resolves_the_same_callable(self) -> None:
@@ -1090,6 +1090,7 @@ class TestBuildResultDocumentRefusedAndFailed:
             LauncherOutcomeKind.APPROVED: 0,
             LauncherOutcomeKind.FAILED: 1,
             LauncherOutcomeKind.REJECTED_BY_GATE: 3,
+            LauncherOutcomeKind.POSITIVE_INCONCLUSIVE: 3,
             LauncherOutcomeKind.REJECTED_BY_OPERATOR: 3,
             LauncherOutcomeKind.OPERATOR_DECISION_REQUIRED: 0,
             LauncherOutcomeKind.INCONCLUSIVE: 4,

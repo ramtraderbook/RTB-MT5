@@ -1846,7 +1846,7 @@ def test_oos_promotion_policy_preflight_refuses_pinned_none_before_work(
         with pytest.raises(orchestrator_main._Refusal) as captured:
             orchestrator_main._verify_campaign_config(conn, campaign, configs)
         assert "persisted none/v1" in str(captured.value)
-        assert "supplied professional/v3" in str(captured.value)
+        assert "supplied professional/v4" in str(captured.value)
     finally:
         conn.close()
 
