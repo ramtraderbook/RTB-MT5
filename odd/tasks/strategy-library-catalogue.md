@@ -14,12 +14,12 @@ Presentation and read-only projections only; no write-once library/pending rows 
 - S9: "deseo que la web de estrategia detalle en algun lado la direccion de disco en la cual se guardan las EA (mql5 supongo) para cuando necesite la EA pueda tomar al archivo y llevarla a mi MT5 live... y claro todo debe estar bien hecho para que caudno descargo el repositorio en un nuevo PC, pues el link a la carpeta neuva funcione.. recuerda que no debemos estar atados a este VPS/PC"
 
 ## Tasks
-- T1 [S1,S2] inline, done (pending commit): grouping, newest-first order, summary table, browser-verified in the main tree before moving here.
-- T2 [S3,S4] backend: additive optional per-version run summaries in the federated catalogue; pending.
-- T3 [S3,S4,S5,S6] frontend: RUNs/markets/final-verdict columns, search and filters, duplicate labels; pending.
-- T4 [S7] native smokes; pending.
-- T5 [S8] stale origin cleanup; pending.
-- T6 [S9] worker: export module + scripts/export_strategy_library.py + GET /strategy-library/{id}/versions/{vid}/export.zip + tracked strategies/<library_strategy_id>/<version_id>/ (mq5 + pinned Include/RTB headers + README); frontend shows path + download; pending.
+- T1 [S1,S2] inline, done: grouping, newest-first order, summary table; commit 9114d918.
+- T2 [S3,S4] inline, done: optional per-strategy runs in the federated catalogue + final-results source resolution + missions discovery; commit ce353cbb.
+- T3 [S3,S4,S5,S6] inline, done: RUNs/Markets/Final verdict columns, search and filters, same-source merge, duplicate pending labels; commits 49a117f6, 9315f378.
+- T4 [S7] inline, done: one post-mint native smoke each, all PASS, all three versions qualified; operational (backend/var/library-maintenance-20261101), no commit.
+- T5 [S8] inline, done: 5 stale origin descriptors moved (reversible) to backend/var/strategy-library-stale-origins-20261101; catalogue partial=false; operational, no commit.
+- T6 [S9] worker + inline, done: export module, scripts/export_strategy_library.py, zip route, git-history kernel recovery, .gitattributes -text, web export path + download; commits ff0a9c3e (code), 4c8d7ae9 (16 bundles).
 
 ## Log
 ### L1 — origin of this work
@@ -32,3 +32,12 @@ Pending study: 4 of 6 pending have source byte-identical to a published version;
 
 ### L3 — S9 decision
 backend/var/ is gitignored, so library source blobs (backend/var/strategy-library/sources/<sha>) do not travel with a clone, have no .mq5 name and need the RTB kernel headers to compile. User: "si acepto y autorizo" to: versioned strategies/ folder filled by an explicit export command, repo-relative path in the web, zip download. Convention fixed: strategies/<library_strategy_id>/<version_id>/ and GET /strategy-library/{library_strategy_id}/versions/{version_id}/export.zip.
+
+### L4 — verification and operations
+Backend: 485 passed (library, API, permissions, MCP authoring, final-results sources/report, run usage, export); ruff clean. Frontend: tsc/oxlint 0, page+islands 44 passed; full vitest earlier 1758 passed with one islands color-literal failure, fixed (token only).
+Real data (worktree code, main paths, read-only): 79 final-results sources with missions discovery, 0 unavailable origins; Kumo 2 RUNs EURUSD/XTIUSD H1; Momentum Elder 12 RUNs; 3 completed final verdicts resolve to operational, discovered-d522d396..., mission-20261023-xauusd-h4-macd-rsi-003.
+T4: requalify_smoke.py, grants per mission, smoke passed for v-7823fde8 (EMA5 LWMA), v-29315003 (BB-ATR r2), v-96e03240 (Gold Mine); checks all passed, qualified.
+T5: main API now partial=false, unavailable_origins [].
+T6: 16 qualified versions exported, 0 refused; 5 September versions recover kernel fd98e7a6 bytes from git (LF->CRLF form matches pinned digest). Committed blobs byte-identical to export (96 files); git archive of HEAD re-checked by the exporter: unchanged=16.
+Browser (isolated preview: DB copy, worktree API 8020, vite 5190, temporary junction; all removed afterwards, main backend/var untouched, 8010/5183 untouched): desktop 1440 and mobile 390, 0 console errors, 0 page overflow, 16 rows, filters/search, export path, real zip download, Pivot merged with aliases and duplicate label. Preview partial=true and missing report links were junction artifacts (paths resolve outside the worktree); confirmed by real-path run. Final-results deep link verified on 8010 (Pivot R2 XTIUSD H1, rejected for demo).
+Not done: merge to main and restart of 8010/5183 (user decision); main config/final-results-sources.json still lacks missions discovery until merged.
