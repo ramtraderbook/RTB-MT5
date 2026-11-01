@@ -1,20 +1,42 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { apiHref } from "../api/client";
+import { finalResultsReportHref } from "../api/finalResults";
 import { useStrategyCatalogue } from "../api/hooks";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/Loading";
 import "../styles/strategy-library.css";
-import { groupCatalogue, groupStatus, type StrategyGroup } from "./strategyLibraryGroups";
+import {
+  groupCatalogue,
+  groupStatus,
+  type GroupStatus,
+  type StrategyGroup,
+} from "./strategyLibraryGroups";
 
 /** A partial list is a lower bound, never evidence of absence. */
 const PARTIAL_CATALOGUE_WARNING = "Some strategy catalogues are unavailable. This list may be incomplete.";
 const EMPTY_PARTIAL_COPY = "No catalogue entries were returned.";
 const EMPTY_COMPLETE_COPY = "No strategies or pending registrations are recorded.";
+const STATUSES: GroupStatus[] = ["Qualified", "Not qualified", "Pending registration", "Authored draft", "No version"];
+/** Markets shown inline before the rest collapse into a count. */
+const MARKET_CHIPS = 4;
+
+function originQuery(originKey: string | null): string {
+  return originKey === null ? "" : `?origin_key=${encodeURIComponent(originKey)}`;
+}
 
 /** A version link scoped to the catalogue that holds the copy. */
 function versionHref(strategyId: string, versionId: string, originKey: string | null): string {
-  const originQuery = originKey === null ? "" : `?origin_key=${encodeURIComponent(originKey)}`;
-  return `/strategies/${encodeURIComponent(strategyId)}/versions/${encodeURIComponent(versionId)}${originQuery}`;
+  return `/strategies/${encodeURIComponent(strategyId)}/versions/${encodeURIComponent(versionId)}${originQuery(originKey)}`;
+}
+
+/** The repository-relative folder the export command writes this version to. */
+function exportFolder(strategyId: string, versionId: string): string {
+  return `strategies/${strategyId}/${versionId}/`;
+}
+
+function exportZipHref(strategyId: string, versionId: string, originKey: string | null): string {
+  return apiHref(`/strategy-library/${encodeURIComponent(strategyId)}/versions/${encodeURIComponent(versionId)}/export.zip${originQuery(originKey)}`);
 }
 
 /** The display name shared by the summary row and its card. */
@@ -27,8 +49,48 @@ function cardId(group: StrategyGroup): string {
   return `strategy-${group.libraryStrategyId}`;
 }
 
+function matchesSearch(group: StrategyGroup, needle: string): boolean {
+  if (needle === "") return true;
+  const haystack = [groupTitle(group), group.libraryStrategyId, ...group.aliases].join(" ").toLowerCase();
+  return haystack.includes(needle.toLowerCase());
+}
+
+function verdictCount(group: StrategyGroup): string {
+  const approved = group.finals.filter((item) => item.verdict === "approved").length;
+  const rejected = group.finals.length - approved;
+  return [approved && `${approved} approved`, rejected && `${rejected} rejected`].filter(Boolean).join(" · ");
+}
+
+function FinalVerdicts({ group }: { group: StrategyGroup }) {
+  if (group.finals.length === 0) return <>—</>;
+  return <details className="library-finals">
+    <summary>{verdictCount(group)}</summary>
+    <ul>{group.finals.map((item, index) => {
+      const label = `${item.market} · ${item.verdict}`;
+      return <li key={`${item.source ?? "none"}:${item.candidateId ?? index}`}>
+        {item.source !== null && item.candidateId !== null
+          ? <a href={apiHref(finalResultsReportHref(item.source, item.candidateId))} target="_blank" rel="noreferrer">{label}</a>
+          : <span title="No final-results report source serves this RUN's database">{label}</span>}
+      </li>;
+    })}</ul>
+  </details>;
+}
+
+function Markets({ markets }: { markets: string[] }) {
+  if (markets.length === 0) return <>—</>;
+  const shown = markets.slice(0, MARKET_CHIPS);
+  const hidden = markets.slice(MARKET_CHIPS);
+  return <ul className="library-markets">
+    {shown.map((market) => <li key={market}>{market}</li>)}
+    {hidden.length > 0 && <li className="library-markets-more" title={hidden.join(", ")}>+{hidden.length}</li>}
+  </ul>;
+}
+
 export function StrategyLibraryPage() {
   const [refreshKey, setRefreshKey] = useState(0);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [market, setMarket] = useState("");
   const state = useStrategyCatalogue(refreshKey);
   const refresh = <button type="button" disabled={state.loading}
     onClick={() => setRefreshKey((previous) => previous + 1)}>Refresh catalogue</button>;
@@ -36,12 +98,17 @@ export function StrategyLibraryPage() {
   if (state.loading) return <div className="page-stack strategy-library"><Loading />{refresh}</div>;
   if (state.kind !== "ok") return <div className="page-stack strategy-library"><ErrorMessage result={state} />{refresh}</div>;
 
-  // Every origin and version stays reachable; one card per library strategy, no selection verdict.
+  // Every origin and version stays reachable; one card per EA, no selection verdict.
   const { strategies, unavailable_origins: unavailableOrigins, partial } = state.data;
   const sourceHealthUnknown = unavailableOrigins.some((origin) => origin.origin_key === null);
   const groups = groupCatalogue(strategies);
   const versions = groups.reduce((count, group) => count + group.versions.length, 0);
   const pending = groups.reduce((count, group) => count + group.pending.length, 0);
+  const allMarkets = [...new Set(groups.flatMap((group) => group.markets))].sort();
+  const filtering = search !== "" || status !== "" || market !== "";
+  const visible = groups.filter((group) => matchesSearch(group, search.trim())
+    && (status === "" || groupStatus(group) === status)
+    && (market === "" || group.markets.includes(market)));
   return <div className="page-stack strategy-library">
     <section aria-labelledby="strategy-library-heading">
       <header className="library-heading">
@@ -57,19 +124,38 @@ export function StrategyLibraryPage() {
           <h3>Catalogue entries <span>{groups.length}</span></h3>
           <p>{versions} published version{versions === 1 ? "" : "s"} · {pending} pending registration{pending === 1 ? "" : "s"}</p>
         </div>
+        <div className="library-filters" role="search">
+          <input type="search" aria-label="Search EA" placeholder="Search EA" value={search}
+            onChange={(event) => setSearch(event.target.value)} />
+          <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">All statuses</option>
+            {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select aria-label="Market" value={market} onChange={(event) => setMarket(event.target.value)}>
+            <option value="">All markets</option>
+            {allMarkets.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          {filtering && <p role="status">Showing {visible.length} of {groups.length}</p>}
+        </div>
         <div className="library-summary">
           <table aria-label="Strategy summary">
-            <thead><tr><th scope="col">Date</th><th scope="col">EA</th><th scope="col">Status</th><th scope="col">Versions</th><th scope="col">Catalogues</th></tr></thead>
-            <tbody>{groups.map((group) => <tr key={group.libraryStrategyId}>
+            <thead><tr>
+              <th scope="col">Date</th><th scope="col">EA</th><th scope="col">Status</th><th scope="col">RUNs</th>
+              <th scope="col">Markets</th><th scope="col">Final verdict</th><th scope="col">Versions</th><th scope="col">Catalogues</th>
+            </tr></thead>
+            <tbody>{visible.map((group) => <tr key={group.libraryStrategyId}>
               <td>{group.latestAtUtc === null ? "—" : <time dateTime={group.latestAtUtc}>{group.latestAtUtc.slice(0, 10)}</time>}</td>
               <td><a href={`#${cardId(group)}`}>{groupTitle(group)}</a></td>
               <td>{groupStatus(group)}</td>
+              <td title="Pipeline RUNs that used this EA">{group.runCount === null ? "—" : group.runCount}</td>
+              <td><Markets markets={group.markets} /></td>
+              <td><FinalVerdicts group={group} /></td>
               <td>{group.versions.length}</td>
               <td>{group.sources.length}</td>
             </tr>)}</tbody>
           </table>
         </div>
-        <div className="campaign-list">{groups.map((group) => {
+        <div className="campaign-list">{visible.map((group) => {
           const { head } = group;
           return <section className="evidence-card library-entry" id={cardId(group)} key={group.libraryStrategyId}>
             <header className="library-entry-heading">
@@ -80,33 +166,44 @@ export function StrategyLibraryPage() {
             </header>
             <dl className="library-identity">
               <div><dt>Library identity</dt><dd><code>{group.libraryStrategyId}</code></dd></div>
+              {group.aliases.length > 0 && <div><dt>Same source</dt><dd>Also registered as {group.aliases.join(", ")}</dd></div>}
               <div><dt>Original EA folder</dt><dd><code>{group.sources.find((source) => source.strategy.workspace_directory)?.strategy.workspace_directory ?? "Not recorded"}</code></dd></div>
             </dl>
             {group.versions.length > 0 ? <ul className="library-versions" aria-label={`${head.name ?? group.libraryStrategyId} versions`}>
-              {group.versions.map(({ key, reference, copies }) => <li className="library-version" key={key}>
-                <div className="library-version-heading">
-                  <Link to={versionHref(group.libraryStrategyId, reference.version.version_id, reference.originKey)}>
-                    Version {reference.version.version_id}
-                  </Link>
-                  <time dateTime={reference.version.created_at_utc}>{reference.version.created_at_utc}</time>
-                </div>
-                <p className={`library-qualification${reference.version.eligible_for_compatibility_execution ? "" : " library-qualification-pending"}`}>
-                  {reference.version.eligible_for_compatibility_execution ? "technically qualified for compatibility preview" : "not technically qualified for compatibility execution"}
-                </p>
-                {copies.length > 1 && <p className="library-copies">Available in {copies.length} catalogues</p>}
-                <details className="library-evidence">
-                  <summary>Source evidence</summary>
-                  <p>source SHA-256 <code>{reference.version.source_sha256}</code></p>
-                </details>
-              </li>)}
+              {group.versions.map(({ key, reference, copies, sameSourceAs }) => {
+                const strategyId = reference.version.library_strategy_id;
+                const versionId = reference.version.version_id;
+                return <li className="library-version" key={key}>
+                  <div className="library-version-heading">
+                    <Link to={versionHref(strategyId, versionId, reference.originKey)}>Version {versionId}</Link>
+                    <time dateTime={reference.version.created_at_utc}>{reference.version.created_at_utc}</time>
+                  </div>
+                  <p className={`library-qualification${reference.version.eligible_for_compatibility_execution ? "" : " library-qualification-pending"}`}>
+                    {reference.version.eligible_for_compatibility_execution ? "technically qualified for compatibility preview" : "not technically qualified for compatibility execution"}
+                  </p>
+                  {sameSourceAs !== null && <p className="library-copies">Same source as Version {sameSourceAs}</p>}
+                  {copies.length > 1 && <p className="library-copies">Available in {copies.length} catalogues</p>}
+                  <div className="library-export">
+                    <span>Export folder</span> <code>{exportFolder(strategyId, versionId)}</code>
+                    <a href={exportZipHref(strategyId, versionId, reference.originKey)} download>Download EA (.zip)</a>
+                  </div>
+                  <details className="library-evidence">
+                    <summary>Source evidence</summary>
+                    <p>source SHA-256 <code>{reference.version.source_sha256}</code></p>
+                  </details>
+                </li>;
+              })}
             </ul> : <p className="library-no-version">No published version is available.</p>}
+            {group.duplicatePending > 0 && <p className="library-copies">
+              {group.duplicatePending} duplicate registration{group.duplicatePending === 1 ? "" : "s"} of a published source
+            </p>}
             {group.sources.length > 1 && <details className="library-sources">
               <summary>Catalogues and RUNs ({group.sources.length})</summary>
-              <ul>{group.sources.map(({ originKey, strategy }) => <li key={originKey ?? "primary"}>
+              <ul>{group.sources.map(({ originKey, strategy }) => <li key={`${originKey ?? "primary"}:${strategy.library_strategy_id}`}>
                 <strong>{originKey === null ? "Primary catalogue" : "RUN catalogue"}</strong>
                 {originKey !== null && <code>{originKey}</code>}
                 <ul>{strategy.versions.map((version) => <li key={version.version_id}>
-                  <Link to={versionHref(group.libraryStrategyId, version.version_id, originKey)}>Open in this catalogue</Link>
+                  <Link to={versionHref(strategy.library_strategy_id, version.version_id, originKey)}>Open in this catalogue</Link>
                   <span>{version.version_id}{version.subject_symbol ? ` · ${version.subject_symbol} ${version.subject_timeframe ?? ""}`.trimEnd() : ""}</span>
                   <span className={version.eligible_for_compatibility_execution ? "" : "library-qualification-pending"}>
                     {version.eligible_for_compatibility_execution ? "qualified in this catalogue" : "not technically qualified in this catalogue"}

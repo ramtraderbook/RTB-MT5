@@ -136,11 +136,123 @@ describe("StrategyLibraryPage", () => {
     const rows = within(table).getAllByRole("row").slice(1).map((row) =>
       within(row).getAllByRole("cell").map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["2026-10-05", "Registration pending", "Pending registration", "0", "1"],
-      ["2026-10-02", "Turtle", "Qualified", "1", "2"],
+      ["2026-10-05", "Registration pending", "Pending registration", "—", "—", "—", "0", "1"],
+      ["2026-10-02", "Turtle", "Qualified", "—", "—", "—", "1", "2"],
     ]);
     expect(within(table).getByRole("link", { name: "Turtle" })).toHaveAttribute("href", "#strategy-library-turtle");
     expect(document.getElementById("strategy-library-turtle")).not.toBeNull();
+  });
+
+  it("summarizes RUN usage, markets and final verdict links across catalogue copies", async () => {
+    const primary = strategyLibraryResponse({ runs: [] });
+    const originRun = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, runs: [
+      { campaign_id: "camp-eurusd", candidate_id: "cand-eurusd", symbol: "EURUSD", timeframe: "H1",
+        final_verdict: "rejected", final_results_source: "discovered-abc" },
+    ] });
+    const reuseRun = strategyLibraryResponse({ origin_key: SECOND_ORIGIN, runs: [
+      { campaign_id: "camp-xti", candidate_id: "cand-xti", symbol: "XTIUSD", timeframe: "H1",
+        final_verdict: null, final_results_source: null },
+      { campaign_id: "camp-eurusd-2", candidate_id: "cand-e2", symbol: "EURUSD", timeframe: "H1",
+        final_verdict: "approved", final_results_source: "operational" },
+    ] });
+    mockFetchByPath(catalogueRoutes({ strategies: [primary, originRun, reuseRun], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const table = await screen.findByRole("table", { name: "Strategy summary" });
+    const headers = within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headers).toEqual(["Date", "EA", "Status", "RUNs", "Markets", "Final verdict", "Versions", "Catalogues"]);
+    const [row] = within(table).getAllByRole("row").slice(1);
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[3]).toHaveTextContent("3");
+    expect(within(cells[4]).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["EURUSD·H1", "XTIUSD·H1"]);
+    expect(cells[5]).toHaveTextContent("1 approved · 1 rejected");
+    const links = within(cells[5]).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
+    expect(links).toEqual([
+      ["EURUSD·H1 · approved", "/api/reports/final-results.html?source=operational&candidate=cand-e2"],
+      ["EURUSD·H1 · rejected", "/api/reports/final-results.html?source=discovered-abc&candidate=cand-eurusd"],
+    ]);
+  });
+
+  it("shows unknown RUN usage as a dash and lists a final verdict without a report source as text", async () => {
+    const legacy = strategyLibraryResponse();
+    const unlinked = strategyLibraryResponse({ library_strategy_id: "library-two", name: "Second", runs: [
+      { campaign_id: "camp-1", candidate_id: "cand-1", symbol: "XAUUSD", timeframe: "H4",
+        final_verdict: "rejected", final_results_source: null },
+    ] });
+    unlinked.versions[0] = { ...unlinked.versions[0], library_strategy_id: "library-two", source_sha256: "7".repeat(64) };
+    mockFetchByPath(catalogueRoutes({ strategies: [legacy, unlinked], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const table = await screen.findByRole("table", { name: "Strategy summary" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    const byName = Object.fromEntries(rows.map((row) => [within(row).getAllByRole("cell")[1].textContent,
+      within(row).getAllByRole("cell")]));
+    expect(byName.Turtle[3]).toHaveTextContent("—");
+    expect(byName.Turtle[5]).toHaveTextContent("—");
+    expect(byName.Second[5]).toHaveTextContent("XAUUSD·H4 · rejected");
+    expect(within(byName.Second[5]).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("filters the table and the cards by search text, status and market", async () => {
+    const turtle = strategyLibraryResponse({ runs: [
+      { campaign_id: "c1", candidate_id: null, symbol: "XAUUSD", timeframe: "H1", final_verdict: null, final_results_source: null },
+    ] });
+    const kumo = strategyLibraryResponse({ library_strategy_id: "library-kumo", name: "Kumo Breakout", runs: [
+      { campaign_id: "c2", candidate_id: null, symbol: "XTIUSD", timeframe: "H1", final_verdict: null, final_results_source: null },
+    ] });
+    kumo.versions[0] = { ...kumo.versions[0], library_strategy_id: "library-kumo", source_sha256: "6".repeat(64),
+      eligible_for_compatibility_execution: false, qualified: false };
+    mockFetchByPath(catalogueRoutes({ strategies: [turtle, kumo], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    await screen.findByRole("table", { name: "Strategy summary" });
+    const visibleCards = () => screen.queryAllByRole("heading", { level: 3 }).map((h) => h.textContent)
+      .filter((text) => text !== null && !text.startsWith("Catalogue entries"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search EA" }), { target: { value: "kumo" } });
+    expect(visibleCards()).toEqual(["Kumo Breakout"]);
+    expect(screen.getByText("Showing 1 of 2")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search EA" }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "Qualified" } });
+    expect(visibleCards()).toEqual(["Turtle"]);
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Market" }), { target: { value: "XTIUSD·H1" } });
+    expect(visibleCards()).toEqual(["Kumo Breakout"]);
+    expect(within(screen.getByRole("table", { name: "Strategy summary" })).getAllByRole("row")).toHaveLength(2);
+  });
+
+  it("merges entries that publish the same source and labels duplicate pending registrations", async () => {
+    const first = strategyLibraryResponse({ library_strategy_id: "library-pivot-a", name: "Pivot",
+      created_at_utc: "2026-09-29T00:00:00Z" });
+    first.versions[0] = { ...first.versions[0], library_strategy_id: "library-pivot-a", version_id: "v-a" };
+    const second = strategyLibraryResponse({ library_strategy_id: "library-pivot-b", name: "Pivot",
+      created_at_utc: "2026-09-30T00:00:00Z" });
+    second.versions[0] = { ...second.versions[0], library_strategy_id: "library-pivot-b", version_id: "v-b",
+      manifest_sha256: "8".repeat(64) };
+    const duplicatePending = strategyLibraryResponse({
+      library_strategy_id: "library-pivot-c", name: null, description: null, versions: [], origin_key: EXTERNAL_ORIGIN,
+      pending_registrations: [{
+        pending_id: "pending-dup", library_strategy_id: "library-pivot-c", design_id: "d", campaign_id: "camp-dup",
+        candidate_id: "cand-dup", provenance_sha256: "9".repeat(64), authored_source_sha256: "a".repeat(64),
+        missing_metadata: ["name"], reason: "Metadata missing.", created_at_utc: "2026-10-01T00:00:00Z",
+        resolved_version_id: null,
+      }],
+    });
+    mockFetchByPath(catalogueRoutes({ strategies: [first, second, duplicatePending], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findAllByRole("heading", { name: "Pivot" })).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: /Catalogue entries/ })).toHaveTextContent("Catalogue entries 1");
+    expect(screen.getByText("2 published versions · 0 pending registrations")).toBeInTheDocument();
+    expect(screen.getByText("Also registered as library-pivot-b, library-pivot-c")).toBeInTheDocument();
+    expect(screen.getByText("Same source as Version v-a")).toBeInTheDocument();
+    expect(screen.getByText("1 duplicate registration of a published source")).toBeInTheDocument();
+    expect(screen.queryByText("Awaiting publication metadata")).not.toBeInTheDocument();
+  });
+
+  it("shows where each version is exported and offers its zip download", async () => {
+    const external = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN });
+    mockFetchByPath(catalogueRoutes({ strategies: [external], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    expect(await screen.findByText("strategies/library-turtle/version-1/")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Download EA (.zip)" })).toHaveAttribute(
+      "href", `/api/strategy-library/library-turtle/versions/version-1/export.zip?origin_key=${EXTERNAL_ORIGIN}`,
+    );
   });
 
   it("hides a pending registration once its version is published", async () => {
@@ -152,7 +264,7 @@ describe("StrategyLibraryPage", () => {
       resolved_version_id: "version-1",
     };
     const unresolved = { ...pending, pending_id: "pending-new", provenance_sha256: "f".repeat(64),
-      resolved_version_id: null, candidate_id: "candidate-2" };
+      authored_source_sha256: "f".repeat(64), resolved_version_id: null, candidate_id: "candidate-2" };
     const primary = strategyLibraryResponse();
     const originRun = strategyLibraryResponse({ origin_key: EXTERNAL_ORIGIN, pending_registrations: [pending, unresolved] });
     mockFetchByPath(catalogueRoutes({ strategies: [primary, originRun], unavailable_origins: [], partial: false }));
@@ -195,7 +307,7 @@ describe("StrategyLibraryPage", () => {
       pending_registrations: [{
         pending_id: "pending-1", library_strategy_id: "library-turtle", design_id: "design-1",
         campaign_id: "campaign-1", candidate_id: "candidate-1", provenance_sha256: "c".repeat(64),
-        authored_source_sha256: "a".repeat(64), missing_metadata: ["name", "supported_inputs"],
+        authored_source_sha256: "e".repeat(64), missing_metadata: ["name", "supported_inputs"],
         reason: "Human publication metadata is incomplete.", created_at_utc: "2026-09-23T00:00:00Z",
         resolved_version_id: null,
       }],

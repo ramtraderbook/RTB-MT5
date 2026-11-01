@@ -577,6 +577,26 @@ recibe una fecha inventada. Arriba de las tarjetas, la tabla **Strategy summary*
 lista cada estrategia con fecha, nombre, estado técnico, cantidad de versiones y de
 catálogos, y enlaza a su tarjeta. El estado es técnico, no una aprobación de mercado.
 
+La tabla también muestra en cuántos RUN del pipeline se usó cada EA (**RUNs**), en qué
+mercados (**Markets**, como `XTIUSD·H1`) y, en **Final verdict**, los RUN que completaron
+la evaluación final (OOS registrado), cada uno enlazado a `/reports/final-results.html`
+con su fuente y candidato. No se muestran cifras de rendimiento: el reporte final es la
+autoridad. Un RUN rechazado antes del OOS cuenta en RUNs y Markets, pero no tiene
+veredicto final. `—` significa desconocido (un catálogo que no pudo informarlo), no cero.
+El buscador y los filtros de estado y mercado aplican a la tabla y a las tarjetas.
+
+Las entradas que publican exactamente el mismo código se muestran en una sola tarjeta
+("Also registered as"), y un registro pendiente cuyo código ya está publicado se cuenta
+como duplicado y no como pendiente. Ningún registro se borra: las tablas de la biblioteca
+son de escritura única.
+
+Cada versión indica su carpeta de exportación `strategies/<library_strategy_id>/<version_id>/`
+y ofrece **Download EA (.zip)**. La carpeta está versionada en git, así que viaja con el
+repositorio; se llena con `scripts/export_strategy_library.py` (ver `strategies/README.md`).
+
+`config/final-results-sources.json` descubre las bases aisladas de `backend/var/missions`
+además de `backend/var/pilots`, para que esos enlaces funcionen con cualquier misión.
+
 Una versión pendiente de publicación aparece como registro pendiente: es
 visibilidad del trámite y no constituye aprobación técnica ni económica.
 

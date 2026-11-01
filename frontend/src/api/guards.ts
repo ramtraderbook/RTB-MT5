@@ -734,6 +734,12 @@ const optionalNullable =
   (value) =>
     value === undefined || value === null || check(value);
 
+const libraryRun: FieldCheck = (value) => matchesSpec(value, {
+  campaign_id: nonEmptyStr, candidate_id: nullable(str), symbol: nullable(str), timeframe: nullable(str),
+  final_verdict: nullable((item) => item === "approved" || item === "rejected"),
+  final_results_source: nullable(nonEmptyStr),
+});
+
 const libraryStrategy: FieldCheck = (value) =>
   matchesSpec(value, {
     library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
@@ -741,7 +747,8 @@ const libraryStrategy: FieldCheck = (value) =>
     pending_registrations: arrayOf(libraryPending),
   }) && isJsonObject(value) && optionalNullable(originKey)(value.origin_key)
     && optionalNullable((state) => state === "authored_draft" || state === "registered")(value.authorship)
-    && optionalNullable(nonEmptyStr)(value.workspace_directory);
+    && optionalNullable(nonEmptyStr)(value.workspace_directory)
+    && optionalNullable(arrayOf(libraryRun))(value.runs);
 
 const libraryEvidence: FieldCheck = (value) => matchesSpec(value, {
   evidence_id: nonEmptyStr, check_kind: nonEmptyStr, state: nonEmptyStr,

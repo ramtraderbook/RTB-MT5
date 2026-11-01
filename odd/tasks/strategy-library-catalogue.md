@@ -19,7 +19,7 @@ Presentation and read-only projections only; no write-once library/pending rows 
 - T3 [S3,S4,S5,S6] frontend: RUNs/markets/final-verdict columns, search and filters, duplicate labels; pending.
 - T4 [S7] native smokes; pending.
 - T5 [S8] stale origin cleanup; pending.
-- T6 [S9] EA file location/delivery; blocked on decision (backend/var is gitignored).
+- T6 [S9] worker: export module + scripts/export_strategy_library.py + GET /strategy-library/{id}/versions/{vid}/export.zip + tracked strategies/<library_strategy_id>/<version_id>/ (mq5 + pinned Include/RTB headers + README); frontend shows path + download; pending.
 
 ## Log
 ### L1 — origin of this work
@@ -29,3 +29,6 @@ T1 changes were moved byte-identically from the main worktree (verified by CR-in
 ### L2 — evidence
 Explorer mvxt1oft-1-r9ko: final-results.html is the API-served report UI listing completed final evaluations (approved with passing OOS + package, or rejected with failing OOS; storage/evaluation_read_model.py:57-65,130-171), sources from config/final-results-sources.json; deep link ?source=<source_id>&candidate=<candidate_id> (frontend/report/final-results/helpers.mjs:18-34). Reuse RUNs record strategy_library_evaluation_links (symbol, timeframe, candidate); first authorship RUN does not. Catalogue list lacks run data; detail route has evaluation_links per origin.
 Pending study: 4 of 6 pending have source byte-identical to a published version; 2 unique (Pivot R2 2026-09-28 draft; EMA LWMA H4 differs from published H1 only in PERIOD_H1->PERIOD_H4 dependency comment lines). Published EMA5 LWMA and MACD RSI are literal-timeframe (not portable); a portable v2 is out of scope.
+
+### L3 — S9 decision
+backend/var/ is gitignored, so library source blobs (backend/var/strategy-library/sources/<sha>) do not travel with a clone, have no .mq5 name and need the RTB kernel headers to compile. User: "si acepto y autorizo" to: versioned strategies/ folder filled by an explicit export command, repo-relative path in the web, zip download. Convention fixed: strategies/<library_strategy_id>/<version_id>/ and GET /strategy-library/{library_strategy_id}/versions/{version_id}/export.zip.

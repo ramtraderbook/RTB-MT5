@@ -1,5 +1,6 @@
 import type {
   StrategyLibraryPendingResponse,
+  StrategyLibraryRunResponse,
   StrategyLibraryStrategyResponse,
   StrategyLibraryVersionResponse,
 } from "../api/types";
@@ -15,6 +16,8 @@ export interface VersionGroup {
   key: string;
   reference: VersionCopy;
   copies: VersionCopy[];
+  /** An earlier version in this card publishing byte-identical source, if any. */
+  sameSourceAs: string | null;
 }
 
 export interface CatalogueSource {
@@ -27,9 +30,19 @@ export interface PendingItem {
   item: StrategyLibraryPendingResponse;
 }
 
-/** Every catalogue projection of one library strategy, shown as a single card. */
+/** One final verdict a RUN reached, with its report link when a source serves it. */
+export interface FinalVerdict {
+  market: string;
+  verdict: "approved" | "rejected";
+  candidateId: string | null;
+  source: string | null;
+}
+
+/** Every catalogue projection of one EA, shown as a single card. */
 export interface StrategyGroup {
   libraryStrategyId: string;
+  /** Other library identities merged here because they publish the same source. */
+  aliases: string[];
   /** Latest recorded registration, version or pending timestamp; null when none exists. */
   latestAtUtc: string | null;
   head: StrategyLibraryStrategyResponse;
@@ -37,7 +50,15 @@ export interface StrategyGroup {
   sources: CatalogueSource[];
   versions: VersionGroup[];
   pending: PendingItem[];
+  /** Unresolved registrations whose source is already published in this card. */
+  duplicatePending: number;
+  /** Distinct RUNs, or null when any catalogue copy could not report them. */
+  runCount: number | null;
+  markets: string[];
+  finals: FinalVerdict[];
 }
+
+export type GroupStatus = "Qualified" | "Not qualified" | "Pending registration" | "Authored draft" | "No version";
 
 function originOf(strategy: StrategyLibraryStrategyResponse): string | null {
   // Only null/undefined denote primary, as before grouping existed.
@@ -56,10 +77,8 @@ function chooseReference(copies: VersionCopy[]): VersionCopy {
     ?? copies[0];
 }
 
-/** A pending registration is history once the backend resolved it to a version shown here. */
-function isResolved(item: StrategyLibraryPendingResponse, versions: VersionGroup[]): boolean {
-  return item.resolved_version_id !== null && versions.some((group) =>
-    group.copies.some(({ version }) => version.version_id === item.resolved_version_id));
+function isTimestamp(stamp: unknown): stamp is string {
+  return typeof stamp === "string" && !Number.isNaN(Date.parse(stamp));
 }
 
 /** Newest recorded timestamp across every catalogue copy; never invents a date. */
@@ -68,9 +87,16 @@ function latestTimestamp(sources: CatalogueSource[]): string | null {
     strategy.created_at_utc,
     ...strategy.versions.map((version) => version.created_at_utc),
     ...strategy.pending_registrations.map((item) => item.created_at_utc),
-  ]).filter((stamp): stamp is string => typeof stamp === "string" && !Number.isNaN(Date.parse(stamp)));
+  ]).filter(isTimestamp);
   if (stamps.length === 0) return null;
   return stamps.reduce((latest, stamp) => (Date.parse(stamp) > Date.parse(latest) ? stamp : latest));
+}
+
+/** Oldest version timestamp, used to pick the identity a merged card is shown under. */
+function earliestVersion(sources: CatalogueSource[]): number {
+  const stamps = sources.flatMap(({ strategy }) => strategy.versions.map((v) => v.created_at_utc))
+    .filter(isTimestamp).map((stamp) => Date.parse(stamp));
+  return stamps.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...stamps);
 }
 
 /** Newest first; undated groups keep their returned order at the end. */
@@ -81,8 +107,6 @@ function byNewest(left: StrategyGroup, right: StrategyGroup): number {
   return Date.parse(right.latestAtUtc) - Date.parse(left.latestAtUtc);
 }
 
-export type GroupStatus = "Qualified" | "Not qualified" | "Pending registration" | "Authored draft" | "No version";
-
 /** A summary label derived only from the copies a reader would act on. */
 export function groupStatus(group: StrategyGroup): GroupStatus {
   if (group.versions.some(({ reference }) => reference.version.eligible_for_compatibility_execution)) return "Qualified";
@@ -92,7 +116,115 @@ export function groupStatus(group: StrategyGroup): GroupStatus {
   return "No version";
 }
 
-/** Groups the catalogue by library identity, newest first (stable for equal or missing dates). */
+export function marketLabel(run: Pick<StrategyLibraryRunResponse, "symbol" | "timeframe">): string | null {
+  if (!run.symbol) return null;
+  return run.timeframe ? `${run.symbol}·${run.timeframe}` : run.symbol;
+}
+
+/** Library identities linked by publishing (or registering) the same source bytes. */
+function mergeBySource(byId: Map<string, CatalogueSource[]>): string[][] {
+  const ids = [...byId.keys()];
+  const parent = new Map(ids.map((id) => [id, id]));
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.get(root) !== root) root = parent.get(root) as string;
+    parent.set(id, root);
+    return root;
+  };
+  const published = new Map<string, string>();
+  for (const [id, sources] of byId) {
+    for (const { strategy } of sources) {
+      for (const version of strategy.versions) {
+        const owner = published.get(version.source_sha256);
+        if (owner === undefined) published.set(version.source_sha256, id);
+        else parent.set(find(id), find(owner));
+      }
+    }
+  }
+  for (const [id, sources] of byId) {
+    for (const { strategy } of sources) {
+      for (const item of strategy.pending_registrations) {
+        const owner = published.get(item.authored_source_sha256);
+        if (owner !== undefined) parent.set(find(id), find(owner));
+      }
+    }
+  }
+  const clusters = new Map<string, string[]>();
+  for (const id of ids) {
+    const root = find(id);
+    clusters.set(root, [...(clusters.get(root) ?? []), id]);
+  }
+  return [...clusters.values()];
+}
+
+function buildGroup(members: string[], byId: Map<string, CatalogueSource[]>): StrategyGroup {
+  // The card is shown under the identity that published first; the rest are aliases.
+  const ordered = [...members].sort((left, right) =>
+    earliestVersion(byId.get(left) ?? []) - earliestVersion(byId.get(right) ?? []));
+  const libraryStrategyId = ordered[0];
+  const unordered = ordered.flatMap((id) => byId.get(id) ?? []);
+  // Primary catalogue first, then RUN catalogues in their returned order.
+  const sources = [...unordered.filter((s) => s.originKey === null),
+    ...unordered.filter((s) => s.originKey !== null)];
+  const head = (byId.get(libraryStrategyId) ?? []).find((s) => s.strategy.name !== null)?.strategy
+    ?? sources.find((s) => s.strategy.name !== null)?.strategy ?? sources[0].strategy;
+  const versionsByKey = new Map<string, VersionCopy[]>();
+  for (const { originKey, strategy } of sources) {
+    for (const version of strategy.versions) {
+      const copies = versionsByKey.get(contentKey(version)) ?? [];
+      copies.push({ originKey, version });
+      versionsByKey.set(contentKey(version), copies);
+    }
+  }
+  const firstBySource = new Map<string, string>();
+  const versions = [...versionsByKey.entries()].map(([key, copies]) => {
+    const reference = chooseReference(copies);
+    const earlier = firstBySource.get(reference.version.source_sha256) ?? null;
+    if (earlier === null) firstBySource.set(reference.version.source_sha256, reference.version.version_id);
+    return { key, reference, copies, sameSourceAs: earlier };
+  });
+  const shownIds = new Set(versions.flatMap((group) => group.copies.map(({ version }) => version.version_id)));
+  const publishedSources = new Set(versions.map((group) => group.reference.version.source_sha256));
+  let duplicatePending = 0;
+  const pending: PendingItem[] = [];
+  for (const { originKey, strategy } of sources) {
+    for (const item of strategy.pending_registrations) {
+      // A registration the backend resolved to a shown version is history.
+      if (item.resolved_version_id !== null && shownIds.has(item.resolved_version_id)) continue;
+      if (publishedSources.has(item.authored_source_sha256)) {
+        duplicatePending += 1;
+        continue;
+      }
+      pending.push({ originKey, item });
+    }
+  }
+  const runsKnown = sources.every(({ strategy }) => Array.isArray(strategy.runs));
+  const runKeys = new Set<string>();
+  const markets = new Set<string>();
+  const finals: FinalVerdict[] = [];
+  for (const { originKey, strategy } of sources) {
+    for (const run of strategy.runs ?? []) {
+      const key = `${originKey ?? "primary"}|${run.campaign_id}`;
+      if (runKeys.has(key)) continue;
+      runKeys.add(key);
+      const market = marketLabel(run);
+      if (market !== null) markets.add(market);
+      if (run.final_verdict !== null) {
+        finals.push({ market: market ?? run.campaign_id, verdict: run.final_verdict,
+          candidateId: run.candidate_id, source: run.final_results_source });
+      }
+    }
+  }
+  finals.sort((left, right) => (left.verdict === right.verdict ? 0 : left.verdict === "approved" ? -1 : 1)
+    || left.market.localeCompare(right.market));
+  return {
+    libraryStrategyId, aliases: ordered.slice(1).sort(), latestAtUtc: latestTimestamp(sources), head,
+    hasPrimary: sources.some((s) => s.originKey === null), sources, versions, pending, duplicatePending,
+    runCount: runsKnown ? runKeys.size : null, markets: [...markets].sort(), finals,
+  };
+}
+
+/** Groups the catalogue into one card per EA, newest first (stable for equal or missing dates). */
 export function groupCatalogue(strategies: StrategyLibraryStrategyResponse[]): StrategyGroup[] {
   const byId = new Map<string, CatalogueSource[]>();
   for (const strategy of strategies) {
@@ -100,27 +232,5 @@ export function groupCatalogue(strategies: StrategyLibraryStrategyResponse[]): S
     sources.push({ originKey: originOf(strategy), strategy });
     byId.set(strategy.library_strategy_id, sources);
   }
-  return [...byId.entries()].map(([libraryStrategyId, unordered]) => {
-    // Primary catalogue first, then RUN catalogues in their returned order.
-    const sources = [...unordered.filter((s) => s.originKey === null),
-      ...unordered.filter((s) => s.originKey !== null)];
-    const head = sources.find((s) => s.strategy.name !== null)?.strategy ?? sources[0].strategy;
-    const versionsByKey = new Map<string, VersionCopy[]>();
-    for (const { originKey, strategy } of sources) {
-      for (const version of strategy.versions) {
-        const copies = versionsByKey.get(contentKey(version)) ?? [];
-        copies.push({ originKey, version });
-        versionsByKey.set(contentKey(version), copies);
-      }
-    }
-    const versions = [...versionsByKey.entries()].map(([key, copies]) => (
-      { key, reference: chooseReference(copies), copies }));
-    const pending = sources.flatMap(({ originKey, strategy }) => strategy.pending_registrations
-      .filter((item) => !isResolved(item, versions))
-      .map((item) => ({ originKey, item })));
-    return {
-      libraryStrategyId, latestAtUtc: latestTimestamp(sources), head,
-      hasPrimary: sources.some((s) => s.originKey === null), sources, versions, pending,
-    };
-  }).sort(byNewest);
+  return mergeBySource(byId).map((members) => buildGroup(members, byId)).sort(byNewest);
 }

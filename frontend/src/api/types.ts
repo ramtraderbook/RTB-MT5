@@ -767,6 +767,18 @@ export interface StrategyLibraryPendingResponse {
   resolved_version_id: string | null;
 }
 
+/** One RUN of a catalogue's own database that used the strategy. No performance
+ * figure travels here: `final_verdict` only says a completed final evaluation
+ * exists, and `final_results_source` names the report source that serves it. */
+export interface StrategyLibraryRunResponse {
+  campaign_id: string;
+  candidate_id: string | null;
+  symbol: string | null;
+  timeframe: string | null;
+  final_verdict: "approved" | "rejected" | null;
+  final_results_source: string | null;
+}
+
 export interface StrategyLibraryStrategyResponse {
   library_strategy_id: string;
   name: string | null;
@@ -785,6 +797,10 @@ export interface StrategyLibraryStrategyResponse {
   authorship?: "authored_draft" | "registered" | null;
   /** Validated directory reference, not a file download or OS action. */
   workspace_directory?: string | null;
+  /** RUNs recorded for this strategy in THIS catalogue's database. Absent on an
+   * older server and `null` when the database could not be read: both mean
+   * unknown, never "no RUN". */
+  runs?: StrategyLibraryRunResponse[] | null;
 }
 
 /** One declared origin whose results could not be read.
