@@ -314,10 +314,18 @@ def get_execution_profile(
 def _campaign_oos_outcome(
     conn: sqlite3.Connection, campaign_row_id: int, *, with_advisory: bool
 ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
-    """The campaign's persisted final-OOS explanation, read only from its OOS row."""
+    """The campaign's persisted final-OOS explanation, read only from its OOS row.
+
+    Read-only viewers may serve a minimal database without the OOS table; the
+    campaign then simply has no OOS explanation, never an error.
+    """
     from rtb.oos_outcome_explanation import explain_oos_decision
     from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
 
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oos_results'"
+    ).fetchone() is None:
+        return None, None
     row = OOSResultRepository(conn).get(campaign_row_id)
     if row is None:
         return None, None
