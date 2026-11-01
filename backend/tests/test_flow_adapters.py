@@ -1610,3 +1610,35 @@ def test_diagnostic_selects_complete_agent_not_clipped_terminal(tmp_path, monkey
             adapter(expert, {})
         assert not emitted
     assert not (root / "MQL5/Experts/rtb-generation/workspace").exists()
+
+
+# MT5 build observed 2026-11-01 wrote the finish line of EURUSD H4 diagnostic runs
+# with an empty symbol/timeframe context ("... on  thread finished"); the start line
+# still named EURUSD,H4. The expert path, not the context, attributes the run.
+_EMPTY_CONTEXT_START = ("CS\t0\t09:30:44.351\tTester\tEURUSD,H4: testing of {name} from "
+                        "2022.01.01 00:00 to 2025.10.31 00:00 started with inputs:")
+_EMPTY_CONTEXT_FINISH = "CS\t0\t09:30:45.039\tTester\ttest {name} on  thread finished"
+
+
+def test_a_finish_line_with_an_empty_market_context_still_closes_its_own_run():
+    marker = r"Experts\rtb-generation\design-001\design-001.ex5"
+    payload = "RTB|1.15.0|SIGNAL_EVAL|bar_time=2022.01.03 00:00:00"
+    delta = "\n".join([_EMPTY_CONTEXT_START.format(name=marker), payload,
+                       _EMPTY_CONTEXT_FINISH.format(name=marker)]) + "\n"
+
+    selected, starts = adapters_module._select_agent_payloads(
+        delta, adapters_module.ntpath.normcase(marker), require_finish=True)
+
+    assert starts == 1
+    assert len(selected) == 1 and selected[0].endswith(payload)
+
+
+def test_an_empty_context_finish_for_another_expert_is_still_refused():
+    marker = r"Experts\rtb-generation\design-001\design-001.ex5"
+    other = r"Experts\rtb-generation\design-002\design-002.ex5"
+    delta = "\n".join([_EMPTY_CONTEXT_START.format(name=marker),
+                       _EMPTY_CONTEXT_FINISH.format(name=other)]) + "\n"
+
+    with pytest.raises(ValueError, match="unmatched-execution-finish"):
+        adapters_module._select_agent_payloads(
+            delta, adapters_module.ntpath.normcase(marker), require_finish=True)

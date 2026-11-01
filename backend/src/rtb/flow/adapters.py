@@ -442,8 +442,10 @@ def _select_agent_payloads(delta, marker, own_starts=0, *, require_finish=False)
         normalized = line.replace("/", "\\").casefold()
         start = re.search(
             r"(?:^|[\t ])testing of (.+?) from .+ started with inputs:$", normalized)
+        # The market context may be empty ("on  thread finished"): MT5 has written it
+        # so for H4 runs. The expert path below, never the context, attributes the run.
         finish = re.search(
-            r"(?:^|[\t ])test (.+?) on .+ thread finished$", normalized)
+            r"(?:^|[\t ])test (.+?) on .* thread finished$", normalized)
         if start:
             if ntpath.normcase(ntpath.normpath(start[1])) != marker:
                 raise ValueError("overlapping-execution")
