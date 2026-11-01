@@ -625,6 +625,31 @@ Una terminación abrupta puede impedir este resumen:
 inspeccioná el estado persistido antes de continuar. Un límite de sondeos no
 prueba que el trabajo externo se haya detenido.
 
+El resumen también debe llegar a la conversación: la sesión que lanzó la corrida
+lee su salida al recibir el evento de finalización y presenta aquí la tabla de
+etapas, IS/OOS disponibles, motivo concreto y siguiente paso. No espere otra
+pregunta de estado ni sustituya esos datos por un enlace web. La CLI escribe en
+stdout; enviar ese contenido al chat sigue siendo responsabilidad de la sesión
+que la invoca, no del servidor web.
+
+Para recuperar una salida perdida o truncada, sin repetir investigación:
+
+```bash
+./.venv/Scripts/python.exe scripts/run_unattended_mission.py --config <misma-config.json> --summary-only
+```
+
+`--summary-only` requiere la configuración original válida y el JSON de evidencia
+final existente. Solo imprime la proyección canónica: no abre MCP, no despacha
+backtests, no reconcilia jobs ni modifica evidencia. Devuelve 0 si pudo realizar
+la inspección (no significa aprobación), o 1 si falta o es inválida la evidencia.
+No es un monitor de una corrida activa ni reconstruye eventos ausentes.
+Un fallo IPC con pérdida de identidad del terminal se explica solo si el job
+fallido exacto del candidato conserva esos hechos; los diagnósticos arbitrarios
+no se copian al resumen. Los casos no reconocidos conservan el motivo registrado.
+El driver termina con código 3 ante un rechazo de gate y el registro de jobs lo
+guarda como `failed`; el resumen lo muestra como `job | finished` con la aclaración
+de que es un rechazo y no un fallo técnico. El dato almacenado no cambia.
+
 Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
 `source_mode: "library"` y todos los campos siguientes. Este fragmento es solo
 ilustrativo y **no es ejecutable**: cada marcador debe sustituirse por datos

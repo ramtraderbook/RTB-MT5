@@ -97,6 +97,27 @@ def _reason(value: object) -> str:
     )
 
 
+def _technical_job_reason(conn: sqlite3.Connection, job_id: object,
+                          candidate_id: str, reason: str) -> str:
+    """Translate only recognized retained facts, never arbitrary diagnostic text."""
+    if reason != "technical_execution_failure" or not isinstance(job_id, str):
+        return reason
+    try:
+        row = conn.execute(
+            "SELECT error FROM operator_jobs WHERE id=? AND candidate_public_id=? "
+            "AND kind='drive' AND state='failed'", (job_id, candidate_id),
+        ).fetchone()
+    except sqlite3.Error:
+        return reason
+    error = row[0] if row else None
+    if (isinstance(error, str)
+            and error.startswith("rtb.tester.errors.ProcessLaunchError:")
+            and "IPC send failed" in error
+            and "owned terminal lease lost authenticated identity" in error):
+        return reason + ": MT5 communication failed (IPC); the owned terminal identity was lost"
+    return reason
+
+
 def _report_url(value: object) -> str | None:
     if not isinstance(value, str) or len(value) > 500 or any(c in value for c in "\r\n| "):
         return None
@@ -198,6 +219,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
     } else ("error" if status == "error" else "unknown")
     stages: list[Stage] = list(authoring.values())
     reason = "Details unavailable"
+    gate_rejection_exit = False
     ins = Measurement("unavailable")
     oos = Measurement("unavailable")
     if db is not None and candidate_id and db.is_file():
@@ -214,12 +236,27 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                             "APPROVED", "REJECTED", "NEEDS_DECISION", "INSUFFICIENT_EVIDENCE"
                         }:
                             outcome = row[0]
-                            reason = _safe(row[1], "Mission detail unavailable")
+                            reason = _technical_job_reason(
+                                conn, outcome_data.get("job_id"), candidate_id,
+                                _safe(row[1], "Mission detail unavailable"),
+                            )
                     except sqlite3.Error:
                         pass
                 candidate = CandidateRepository(conn).get(candidate_id)
                 if candidate.state == "CANDIDATE_REJECTED" and outcome in {"unknown", "error"}:
                     outcome = "REJECTED"
+                if candidate.state == "CANDIDATE_REJECTED" and job_state == "failed":
+                    # The driver exits 3 for a gate rejection, which the job store
+                    # records as "failed"; present it as the verdict it is.
+                    try:
+                        row = conn.execute(
+                            "SELECT exit_code FROM operator_jobs WHERE id=? "
+                            "AND candidate_public_id=? AND kind='drive' AND state='failed'",
+                            (outcome_data.get("job_id"), candidate_id),
+                        ).fetchone()
+                        gate_rejection_exit = bool(row) and type(row[0]) is int and row[0] == 3
+                    except sqlite3.Error:
+                        pass
                 if candidate.state == "APPROVED_FOR_DEMO" and outcome == "unknown":
                     try:
                         final = get_final_evaluation(conn, candidate_id)
@@ -322,7 +359,9 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
         stages.append(Stage(failed_stage, "error"))
         if reason == "Details unavailable":
             reason = "Runner error; consult stderr and retained evidence"
-    if job_state in {"failed", "refused", "lost", "running", "queued"}:
+    if gate_rejection_exit:
+        stages.append(Stage("job", "finished", "exit 3: gate rejection, not a technical failure"))
+    elif job_state in {"failed", "refused", "lost", "running", "queued"}:
         stages.append(Stage("job", job_state))
     if not stages:
         stages.append(Stage("pipeline", "unknown"))

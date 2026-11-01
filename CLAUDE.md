@@ -2841,6 +2841,24 @@ step. Follow the canonical closure guidance in `docs/GUIA_DE_USO.md`. Missing
 or unreadable evidence is unavailable, never zero. Verification runs report
 their verification outcome, not a performance table.
 
+**Deliver the closure here, not only on the web.** The session that launches a
+pipeline owns the user-facing closure in the same chat/terminal conversation.
+On its background completion event, read the final stdout and deliver the stage
+status table, available IS/OOS measurements, concrete retained reason and necessary
+next step without waiting for a status question. An exit notification, a saved
+artifact, a web link or "finished" alone does not satisfy this requirement.
+Distinguish a technical stop from economic rejection and actual approval; runner
+exit 0 only means the client completed its protocol.
+
+If stdout was lost or truncated, recover the closure with
+`./.venv/Scripts/python.exe scripts/run_unattended_mission.py --config <same-config.json> --summary-only`.
+This inspection reads retained evidence and the existing database; it never starts
+MCP, dispatches tester work, reconciles a job or writes evidence. It requires the
+original valid config and final evidence. Missing evidence is not proof of a
+stopped job: report it as unavailable, inspect persisted state read-only, and
+never rerun research just to recover a summary. A standalone CLI prints stdout;
+it cannot itself send a message into an unrelated or closed chat session.
+
 ### Measurement backtests report their numbers, unprompted
 
 **Never report a gate verdict without the measurement behind it.** After

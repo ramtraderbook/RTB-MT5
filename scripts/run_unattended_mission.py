@@ -708,6 +708,10 @@ def main(argv: list[str] | None = None) -> int:
                      "and retained EA reference.")
     )
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--summary-only", action="store_true",
+        help="Print retained closure only; never start MCP, dispatch work, or write evidence.",
+    )
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -717,6 +721,18 @@ def main(argv: list[str] | None = None) -> int:
     config = None
     try:
         config = load_config(args.config.resolve())
+        if args.summary_only:
+            try:
+                evidence = json.loads(config.evidence_path.read_text(encoding="utf-8"))
+                if not isinstance(evidence, dict) or evidence.get("status") not in (
+                    "success", "error"
+                ):
+                    raise ValueError("invalid retained evidence")
+            except (OSError, ValueError):
+                raise ConfigError("retained closure evidence unavailable or invalid") from None
+            _print_closure(config, evidence)
+            # Success means the inspection ran, not that the research was approved.
+            return 0
         _refuse_output_collisions(config)
         evidence = asyncio.run(_run(config))
         write_evidence(config.evidence_path, evidence)

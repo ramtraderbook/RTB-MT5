@@ -28,6 +28,67 @@ def _source(period="PERIOD_CURRENT", handle="_Period", context="_Period"):
     return f"// RTB_DEPENDENCY iMA {period} g_ma_handle 0 1 20\n" + text
 
 
+def _multi_observation_source():
+    source = _source().replace("RTB_DEPENDENCY iMA", "RTB_DEPENDENCY MACDMain")
+    source = source.replace(
+        "iMA(_Symbol, _Period, FastPeriod, 0, MODE_SMA, PRICE_CLOSE)",
+        "iMACD(_Symbol, _Period, 12, 26, 9, PRICE_CLOSE)",
+    )
+    source = (
+        "// RTB_DEPENDENCY MACDSignal PERIOD_CURRENT g_ma_handle 1 1 35\n"
+        "// RTB_DEPENDENCY MACDPrior PERIOD_CURRENT g_ma_handle 0 2 36\n"
+        "// RTB_DEPENDENCY Daily PERIOD_D1 daily 0 1 50\n"
+        "int daily = INVALID_HANDLE;\n" + source
+    )
+    return source.replace(
+        "   return INIT_SUCCEEDED;",
+        "   daily = iMA(_Symbol, PERIOD_D1, 50, 0, MODE_SMA, PRICE_CLOSE);\n"
+        "   return INIT_SUCCEEDED;",
+    )
+
+
+@pytest.mark.parametrize("period", ["M30", "M15", "H1"])
+def test_multi_observation_plan_and_instrumentation(period):
+    source = _multi_observation_source()
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    assert _dependency_findings(source) == []
+    probes, manifest = parse_mql_dependency_plan(source, run_timeframe=period)
+    assert [(p.indicator, p.timeframe, p.handle, p.buffer, p.shift) for p in probes] == [
+        ("Daily", "PERIOD_D1", "daily", 0, 1),
+        ("MACDMain", f"PERIOD_{period}", "g_ma_handle", 0, 1),
+        ("MACDPrior", f"PERIOD_{period}", "g_ma_handle", 0, 2),
+        ("MACDSignal", f"PERIOD_{period}", "g_ma_handle", 1, 1),
+    ]
+    assert manifest == (("Daily", "D1", 50), ("MACDMain", period, 20),
+                        ("MACDPrior", period, 36), ("MACDSignal", period, 35))
+    out = instrument_mql_lifecycle(
+        source, generation_input_sha256="a" * 64, dependencies=probes, run_timeframe=period,
+    )
+    assert parse_mql_dependency_plan(out, run_timeframe=period) == (probes, manifest)
+    for probe in probes:
+        assert f"CopyBuffer({probe.handle},{probe.buffer},{probe.shift},1,observed)" in out
+        assert f"iTime(_Symbol,{probe.timeframe},{probe.shift})" in out
+    assert hashlib.sha256(source.encode()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("fault", ["conflict", "duplicate"])
+def test_multi_observation_invalid_contract_refuses(fault):
+    source = _multi_observation_source()
+    if fault == "conflict":
+        source = source.replace("MACDSignal PERIOD_CURRENT", "MACDSignal PERIOD_H1")
+    else:
+        source = source.replace("MACDSignal PERIOD_CURRENT g_ma_handle 1 1 35",
+                                "MACDSignal PERIOD_CURRENT g_ma_handle 0 1 35")
+    before = hashlib.sha256(source.encode()).hexdigest()
+    assert _dependency_findings(source)
+    with pytest.raises(TickAttestationError):
+        parse_mql_dependency_plan(source, run_timeframe="H1")
+    with pytest.raises(TickAttestationError):
+        instrument_mql_lifecycle(source, generation_input_sha256="a" * 64,
+                                 dependencies=(), run_timeframe="H1")
+    assert hashlib.sha256(source.encode()).hexdigest() == before
+
+
 def _dependency_findings(source):
     return [f for f in run_static_checks(
         source, _ONE_PARAM_DESIGN, require_dependency_declarations=True
