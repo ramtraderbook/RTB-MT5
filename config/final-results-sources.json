@@ -25,6 +25,10 @@
     {
       "root": "backend/var/pilots",
       "database": "pilot.db"
+    },
+    {
+      "root": "backend/var/missions",
+      "database": "research.db"
     }
   ]
 }

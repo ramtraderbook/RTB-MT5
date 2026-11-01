@@ -330,6 +330,41 @@ def _requested_windows(
     return decoded
 
 
+def _final_results_source_resolver(settings: ApiSettings):
+    """Map a database file identity to the final-results source that serves it.
+
+    The same closed registry the final-results report reads; an unreadable
+    registry yields no links rather than failing the catalogue.
+    """
+    import os
+
+    from rtb.api.deps import _REPO_ROOT
+    from rtb.final_results_sources import (
+        FinalResultsSourceError,
+        load_final_results_sources,
+    )
+
+    registry_path = getattr(settings, "final_results_sources_path", None)
+    if registry_path is None:
+        paths = {"operational": Path(settings.db_path)}
+    else:
+        try:
+            sources = load_final_results_sources(
+                registry_path, api_db_path=settings.db_path, repo_root=_REPO_ROOT
+            )
+        except FinalResultsSourceError:
+            return None
+        paths = {source.source_id: source.path for source in sources}
+    by_identity: dict[tuple[int, int], str] = {}
+    for source_id, path in paths.items():
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        by_identity.setdefault((stat.st_dev, stat.st_ino), source_id)
+    return by_identity.get
+
+
 @router.get(
     "/strategy-library",
     response_model=list[StrategyLibraryStrategyResponse] | StrategyLibraryCatalogueResponse,
@@ -365,6 +400,7 @@ def list_strategy_library(
             artifact_root=artifact_root,
             kernel_root=module.default_kernel_root(),
             durable_authority=DurableVersionAuthority(artifact_root),
+            final_results_source_for=_final_results_source_resolver(settings),
         )
     except StorageError as exc:
         # A PRIMARY failure is this surface's own failure; origin faults are

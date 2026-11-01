@@ -59,7 +59,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -172,6 +172,7 @@ def project_catalogue(
     artifact_root: str | Path,
     kernel_root: str | Path,
     durable_authority=None,
+    final_results_source_for: Callable[[tuple[int, int]], str | None] | None = None,
 ) -> StrategyCatalogueProjection:
     """The catalogue: the primary database's groups, then every readable origin's.
 
@@ -194,11 +195,19 @@ def project_catalogue(
     versions the program's durable authority retains, through the same verified
     preview projection; live origins are read exactly as before. Without it the
     primary is the database alone, as for every earlier caller.
+
+    Every strategy document carries `runs`: the RUNs of ITS OWN database that used it
+    (see `rtb.strategy_library.run_usage`). `final_results_source_for` maps a
+    database file identity to the final-results report source that serves it, so a
+    RUN with a completed final evaluation can link to its report; without it, or for
+    an unregistered database, `final_results_source` stays `None`.
     """
     root = Path(os.path.abspath(str(artifact_root)))
     kernels = Path(os.path.abspath(str(kernel_root)))
     primary_identity = _primary_identity(conn)
-    groups = [_primary_group(conn, root, kernels, durable_authority)]
+    primary_source = _resolve_source(final_results_source_for, primary_identity)
+    first = _primary_group(conn, root, kernels, durable_authority)
+    groups = [CatalogueOriginGroup(None, _with_runs(conn, first.strategies, primary_source))]
     unavailable: list[CatalogueOriginUnavailable] = []
     keys, registry_fault = _enumerate_origins(root)
     if registry_fault is not None:
@@ -216,9 +225,9 @@ def project_catalogue(
         ) == primary_identity:
             primary = groups[0]
             groups[0] = CatalogueOriginGroup(
-                None, _source_documents(
+                None, _with_runs(conn, _source_documents(
                     conn, root, key, primary.strategies, unavailable
-                ),
+                ), primary_source),
             )
             continue
         try:
@@ -229,6 +238,13 @@ def project_catalogue(
                 documents = _source_documents(
                     session.connection, root, key,
                     tuple(view.to_document() for view in views), unavailable,
+                )
+                documents = _with_runs(
+                    session.connection, documents,
+                    _resolve_source(
+                        final_results_source_for,
+                        (registration.device, registration.file_index),
+                    ),
                 )
             if len(documents) > MAX_ENUMERATED_ENTRIES_PER_ORIGIN:
                 raise CatalogueOriginError(
@@ -280,6 +296,35 @@ def strategy_source_reference(conn, *, artifact_root, origin_key, strategy_docum
     )
     return {field: selected[field] for field in ("workspace_directory", "authorship")
             if field in selected}
+
+
+def _resolve_source(
+    resolver: Callable[[tuple[int, int]], str | None] | None,
+    identity: tuple[int, int] | None,
+) -> str | None:
+    """The report source serving one database file, or None when none is known."""
+    if resolver is None or identity is None:
+        return None
+    try:
+        return resolver(identity)
+    except Exception:
+        logger.warning("final-results source lookup failed", exc_info=True)
+        return None
+
+
+def _with_runs(conn, documents, report_source):
+    """Each strategy document plus the RUNs its own database recorded for it."""
+    from rtb.strategy_library.run_usage import project_run_usage
+
+    result = []
+    for document in documents:
+        runs = project_run_usage(conn, str(document["library_strategy_id"]))
+        if runs is not None:
+            runs = [{**run, "final_results_source": (
+                report_source if run["final_verdict"] is not None else None
+            )} for run in runs]
+        result.append({**dict(document), "runs": runs})
+    return tuple(result)
 
 
 def _source_documents(conn, root, key, documents, unavailable):

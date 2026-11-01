@@ -2127,6 +2127,24 @@ class StrategyLibraryPendingResponse(BaseModel):
     resolved_version_id: StrictStr | None = None
 
 
+class StrategyLibraryRunResponse(BaseModel):
+    """One RUN of the strategy's own database that used it; no performance figure.
+
+    `final_verdict` is set only for a completed final evaluation (the same read
+    model the final-results report uses); `final_results_source` names the report
+    source serving that database, or `None` when no registered source does.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    campaign_id: StrictStr
+    candidate_id: StrictStr | None = None
+    symbol: StrictStr | None = None
+    timeframe: StrictStr | None = None
+    final_verdict: Literal["approved", "rejected"] | None = None
+    final_results_source: StrictStr | None = None
+
+
 class StrategyLibraryStrategyResponse(BaseModel):
     """One library strategy grouping: identity, versions and pending items.
 
@@ -2146,6 +2164,7 @@ class StrategyLibraryStrategyResponse(BaseModel):
     origin_key: StrictStr | None = None
     authorship: Literal["authored_draft", "registered"] | None = None
     workspace_directory: StrictStr | None = None
+    runs: list[StrategyLibraryRunResponse] | None = None
 
     @field_validator("origin_key")
     @classmethod
