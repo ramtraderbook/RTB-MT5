@@ -27,3 +27,17 @@ M15 readiness is not authorization to launch an M15 RUN. No live installation or
 trading authority is granted by this file.
 
 Tracking and verification: `odd/tasks/macd-rsi-chart-relative.md` at repository root.
+
+# EMA5 LWMA75/85 MACD Cross — technical revision 2
+
+`Ema5Lwma7585MacdCross.mq5` keeps revision 1's trading rules, inputs and handlers
+byte-for-byte. Revision 1 already evaluated the runtime chart period; only its nine
+`RTB_DEPENDENCY` verification declarations were literal `PERIOD_H1`, and a local `tf`
+alias stood where the chart-relative contract requires `_Period`.
+
+Revision 2 declares every observation `PERIOD_CURRENT` and passes `_Period` directly,
+so one source can be validated on any RUN timeframe. It is an authored source, not a
+qualified library version: it needs its own compile, static, smoke, semantic and mint
+evidence. `backend/tests/test_ema_lwma_chart_relative_source.py` pins the equivalence
+with the exported revision 1 and the H1/H4/M30 dependency plans; those checks are not
+native compilation, broker execution or profitability proof.
