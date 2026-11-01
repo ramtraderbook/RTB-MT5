@@ -188,6 +188,41 @@ class TestAMissingThresholdIsRefusedRatherThanDefaulted:
             recall_walk_forward(conn, "cand-partial")
 
 
+class TestPinnedDistributionCriterionIsRecalled:
+    """A distribution-v1 pin is recalled with its own criterion, not the legacy rule."""
+
+    def _seed(self, conn, *, neighbours, passed):
+        from rtb.sensitivity.config import ParameterPerturbation
+        from rtb.sensitivity.profile_config import DistributionCriterion, DistributionOatConfig
+        from rtb.serialization import canonical_config_json
+        from tests.recall_fixtures import _seed_campaign, _seed_out_of_sample
+
+        pinned = json.loads(canonical_config_json(DistributionOatConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1.0, n_steps=2),),
+            criterion=DistributionCriterion("distribution-v1"),
+        )))
+        _seed_campaign(conn, campaign_id="camp-dist", candidate_id="cand-dist",
+                       sensitivity=pinned)
+        _seed_out_of_sample(conn, "camp-dist", "cand-dist")
+        _insert_sensitivity(conn, baseline=100.0, neighbours=neighbours, passed=passed,
+                            campaign_id="camp-dist", candidate_id="cand-dist")
+
+    def test_a_distribution_pass_that_the_legacy_rule_fails_is_recalled(self, conn):
+        # Legacy robust fraction 0.6, yet distribution-v1 passes (all profitable,
+        # median 60 >= 50, P25 20 > 0): the recalled panel must agree with the gate.
+        self._seed(conn, neighbours=[20.0, 20.0, 60.0, 60.0, 60.0], passed=True)
+        view = recall_sensitivity(conn, "cand-dist")
+        keys = {item.key for item in view.criteria}
+        assert {"sn_c_profitable_fraction", "sn_c_median_retention", "sn_c_p25_profit"} <= keys
+
+    def test_a_distribution_fail_is_recalled_as_a_fail(self, conn):
+        # Median 40 < 50: distribution-v1 fails although every neighbour is profitable.
+        self._seed(conn, neighbours=[40.0, 40.0, 40.0], passed=False)
+        view = recall_sensitivity(conn, "cand-dist")
+        by_key = {item.key: item for item in view.criteria}
+        assert by_key["sn_c_median_retention"].passed is False
+
+
 class TestSensitivityComesBackWhole:
     def test_the_perturbed_value_survives_on_the_grid_point(self, conn):
         """`GridPoint.params` is the only carrier of the value, and it is

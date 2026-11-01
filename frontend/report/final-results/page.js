@@ -1472,6 +1472,20 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return retained || displayed || null;
   }
 
+  // Advisory only: expected vs needed final-OOS trades; missing numbers stay unavailable.
+  function sampleAdvisory(advisory) {
+    if (!advisory || typeof advisory !== "object") return "";
+    const count = (value) => typeof value === "number" && Number.isFinite(value)
+      ? value.toLocaleString("es", { maximumFractionDigits: 1 }) : "no disponible";
+    const status = {
+      likely_conclusive: "Probablemente concluyente",
+      likely_inconclusive: "Probablemente no concluyente",
+      no_in_sample_edge: "Sin ventaja en el in-sample",
+      unavailable: "No disponible",
+    }[advisory.status] || "No disponible";
+    return `<aside class="notice sample-advisory" role="note"><strong>Aviso previo de muestra OOS</strong><span>${escape(status)} · operaciones OOS esperadas ${escape(count(advisory.expected_oos_trades))} · necesarias ${escape(count(advisory.trades_needed))}</span><small>${escape(advisory.caveat || "")}</small></aside>`;
+  }
+
   function renderDetail(payload) {
     const detail = byId("detail");
     const isRun = selectedRun(payload);
@@ -1484,6 +1498,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
       <header class="detail-head"><div><p class="kicker">Informe de estrategia · ${escape(sourceLabel(payload.source))}</p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(verdict)}</header>
       <div class="notice ${escape(verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
+      ${sampleAdvisory(payload.oos_sample_advisory)}
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
       <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>

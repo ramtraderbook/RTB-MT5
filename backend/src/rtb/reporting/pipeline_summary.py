@@ -227,6 +227,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
     ins = Measurement("unavailable")
     oos = Measurement("unavailable")
     advisory = None
+    mission_measured = None
     if db is not None and candidate_id and db.is_file():
         try:
             with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
@@ -241,6 +242,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                             "APPROVED", "REJECTED", "NEEDS_DECISION", "INSUFFICIENT_EVIDENCE"
                         }:
                             outcome = row[0]
+                            mission_measured = row[1]
                             reason = _technical_job_reason(
                                 conn, outcome_data.get("job_id"), candidate_id,
                                 _safe(row[1], "Mission detail unavailable"),
@@ -300,10 +302,20 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                     if (result is not None and result.candidate_id == candidate.id
                             and candidate.state == "CANDIDATE_POSITIVE_INCONCLUSIVE"):
                         explanation = explain_oos_decision(result.metrics_json)
+                        # A technical or ambiguous execution stop keeps precedence:
+                        # the outcome is claimed only when the mission projected it or
+                        # no mission/job evidence contradicts it.
+                        claim = (
+                            (outcome == "INSUFFICIENT_EVIDENCE"
+                             and mission_measured == "native_positive_inconclusive")
+                            or (outcome in {"unknown", "error"}
+                                and job_state not in {"lost", "refused", "running", "queued"})
+                        )
                         if explanation.positive_inconclusive:
-                            outcome = "POSITIVE_INCONCLUSIVE"
-                            reason = explanation.reason_es or "Details unavailable"
                             stages.append(Stage("out-of-sample", "positive-inconclusive"))
+                            if claim:
+                                outcome = "POSITIVE_INCONCLUSIVE"
+                                reason = explanation.reason_es or "Details unavailable"
                     if (result is not None and result.candidate_id == candidate.id
                             and result.backtest_id is not None):
                         oos = _measurement(conn, candidate.id, "out-of-sample",

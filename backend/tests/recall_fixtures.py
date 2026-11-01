@@ -143,6 +143,7 @@ def _seed_campaign(
     walk_forward: dict | None = None,
     monte_carlo: dict | None = None,
     lineage_strategy_id: str | None = None,
+    sensitivity: dict | None = None,
 ) -> None:
     """One campaign with its pinned config and one candidate at IDEA.
 
@@ -168,7 +169,9 @@ def _seed_campaign(
         walk_forward_json=json.dumps(
             _WALK_FORWARD_CONFIG if walk_forward is None else walk_forward, sort_keys=True
         ),
-        sensitivity_json=json.dumps(_SENSITIVITY_CONFIG, sort_keys=True),
+        sensitivity_json=json.dumps(
+            _SENSITIVITY_CONFIG if sensitivity is None else sensitivity, sort_keys=True
+        ),
         monte_carlo_json=json.dumps(
             _MONTE_CARLO_CONFIG if monte_carlo is None else monte_carlo, sort_keys=True
         ),

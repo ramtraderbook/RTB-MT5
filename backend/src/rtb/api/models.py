@@ -566,6 +566,10 @@ class CampaignResponse(BaseModel):
     created_at_utc: str
     real_tick_admission_policy: str | None = None
     screening_opt_in: bool = False
+    oos_outcome: dict[str, Any] | None = None
+    """The campaign's single final-OOS decision explained; null before any OOS."""
+    oos_sample_advisory: dict[str, Any] | None = None
+    """Pre-OOS sample advisory of the OOS candidate; detail route only."""
 
     @classmethod
     def from_campaign(
@@ -574,6 +578,8 @@ class CampaignResponse(BaseModel):
         *,
         activated: bool | None = None,
         real_tick_admission_policy: str | None = None,
+        oos_outcome: dict[str, Any] | None = None,
+        oos_sample_advisory: dict[str, Any] | None = None,
     ) -> CampaignResponse:
         return cls(
             activated=activated,
@@ -591,6 +597,8 @@ class CampaignResponse(BaseModel):
             created_at_utc=campaign.created_at_utc,
             real_tick_admission_policy=real_tick_admission_policy,
             screening_opt_in=campaign.screening_opt_in,
+            oos_outcome=oos_outcome,
+            oos_sample_advisory=oos_sample_advisory,
         )
 
 

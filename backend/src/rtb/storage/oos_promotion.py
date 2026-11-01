@@ -125,9 +125,11 @@ def effective_oos_promotion_policy(
 
     A persisted pin is authoritative whatever was configured: a professional pin
     (v3 or v4) returns that exact policy and an explicit none/v1 pin returns None.
-    Without a pin (legacy campaigns, lightweight seams) the configured policy
-    applies exactly as before. Family mismatches are refused earlier by
-    require_match; this never swaps one family for another.
+    A campaign with NO pin predates migration 064 and is legacy: a configured
+    professional policy is evaluated as v3, the behaviour it was created under,
+    so the v4 positive-inconclusive outcome never reaches a campaign that cannot
+    record it. Family mismatches are refused earlier by require_match; this never
+    swaps one family for another. Non-sqlite seams return the configured policy.
     """
     if not isinstance(conn, sqlite3.Connection):
         return configured
@@ -135,12 +137,12 @@ def effective_oos_promotion_policy(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
         ("campaign_oos_promotion_policies",),
     ).fetchone()
-    if table is None:
-        return configured
-    pin = OOSPromotionPolicyRepository(conn).get(campaign_id)
-    if pin is None:
-        return configured
-    return pin.policy
+    pin = OOSPromotionPolicyRepository(conn).get(campaign_id) if table is not None else None
+    if pin is not None:
+        return pin.policy
+    if configured is not None and configured.version != 3:
+        return OOSPromotionPolicy.calibrated_defaults()
+    return configured
 
 
 __all__ = [

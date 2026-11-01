@@ -143,6 +143,35 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it("renders the pre-OOS sample advisory when the payload carries it", async () => {
+    const payload = capturedApiDto();
+    payload.oos_sample_advisory = {
+      status: "likely_inconclusive", expected_oos_trades: 95.1, trades_needed: 391,
+      caveat: "Estimate from the optimized in-sample window.",
+    };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".sample-advisory")).not.toBeNull());
+      const text = document.querySelector(".sample-advisory").textContent;
+      expect(text).toContain("Probablemente no concluyente");
+      expect(text).toContain("esperadas 95,1");
+      expect(text).toContain("necesarias 391");
+      expect(text).toContain("Estimate from the optimized in-sample window.");
+    });
+  });
+
+  it("renders no sample advisory when the payload has none", async () => {
+    const payload = capturedApiDto();
+    delete payload.oos_sample_advisory;
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".detail-head")).not.toBeNull());
+      expect(document.querySelector(".sample-advisory")).toBeNull();
+    });
+  });
+
   it.each(["approved", "rejected"])("renders all own recorded roles without upgrading provenance for %s", async (verdict) => {
     const payload = capturedApiDto();
     Object.assign(payload, { verdict, exploratory_is: mockRecordedRun("initial_is", 11, 0),

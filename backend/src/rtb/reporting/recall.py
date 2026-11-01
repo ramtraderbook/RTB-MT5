@@ -474,11 +474,29 @@ class _Thresholds:
     max_fold_profit_share: float | None = None
     min_robust_point_fraction: float | None = None
     ruin_threshold_pct: float | None = None
+    criterion: object | None = None
+    """The pinned sensitivity distribution criterion, when the campaign declared one."""
 
 
 # --------------------------------------------------------------------------
 # sensitivity
 # --------------------------------------------------------------------------
+
+
+def _pinned_sensitivity_criterion(pinned: dict[str, Any]) -> object | None:
+    """The campaign's own distribution criterion, or None for a legacy pin.
+
+    A malformed declaration is a MalformedRow, never a silent legacy reading.
+    """
+    raw = pinned.get("criterion") if isinstance(pinned, dict) else None
+    if raw is None:
+        return None
+    from rtb.sensitivity.profile_config import DistributionCriterion
+
+    if not isinstance(raw, dict):
+        raise MalformedRow("the pinned sensitivity criterion is not an object")
+    with _reconstructing("the pinned sensitivity criterion"):
+        return DistributionCriterion(**raw)
 
 
 def recall_sensitivity(
@@ -534,6 +552,7 @@ def recall_sensitivity(
         min_robust_point_fraction=_threshold(
             row.sensitivity, "min_robust_point_fraction", "sensitivity"
         ),
+        criterion=_pinned_sensitivity_criterion(row.sensitivity),
     )
     view = sensitivity_view(result, config, _identity(row, "sensitivity", identity))
     _check_verdict(view, record.passed, "sensitivity")

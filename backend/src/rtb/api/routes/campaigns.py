@@ -311,13 +311,33 @@ def get_execution_profile(
     return StoredExecutionProfileResponse.from_projection(profile)
 
 
+def _campaign_oos_outcome(
+    conn: sqlite3.Connection, campaign_row_id: int, *, with_advisory: bool
+) -> tuple[dict[str, object] | None, dict[str, object] | None]:
+    """The campaign's persisted final-OOS explanation, read only from its OOS row."""
+    from rtb.oos_outcome_explanation import explain_oos_decision
+    from rtb.storage.oos_sample_evidence import oos_sample_advisory_for_candidate
+
+    row = OOSResultRepository(conn).get(campaign_row_id)
+    if row is None:
+        return None, None
+    outcome = explain_oos_decision(row.metrics_json).to_dict()
+    advisory = None
+    if with_advisory:
+        found = oos_sample_advisory_for_candidate(conn, row.candidate_id)
+        advisory = found.to_dict() if found is not None else None
+    return outcome, advisory
+
+
 @router.get("/campaigns", response_model=list[CampaignResponse])
 def list_campaigns(conn: sqlite3.Connection = Depends(get_conn)) -> list[CampaignResponse]:
     campaigns = CampaignRepository(conn).list_campaigns()
     pins = CampaignRobustnessConfigRepository(conn)
     return [CampaignResponse.from_campaign(campaign,
         real_tick_admission_policy=(pin.real_tick_admission_policy
-        if (pin := pins.get(campaign.id)) else None)) for campaign in campaigns]
+        if (pin := pins.get(campaign.id)) else None),
+        oos_outcome=_campaign_oos_outcome(conn, campaign.id, with_advisory=False)[0])
+        for campaign in campaigns]
 
 
 @router.get("/campaigns/{campaign_id}", response_model=CampaignResponse)
@@ -329,8 +349,10 @@ def get_campaign(
     except KeyError as exc:
         raise not_found_from_key_error(exc) from exc
     pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    outcome, advisory = _campaign_oos_outcome(conn, campaign.id, with_advisory=True)
     return CampaignResponse.from_campaign(campaign,
-        real_tick_admission_policy=pin.real_tick_admission_policy if pin else None)
+        real_tick_admission_policy=pin.real_tick_admission_policy if pin else None,
+        oos_outcome=outcome, oos_sample_advisory=advisory)
 
 
 def _candidate_outcome_fields(conn: sqlite3.Connection, candidate: Candidate) -> dict[str, object]:

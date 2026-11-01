@@ -85,10 +85,45 @@ def test_a_persisted_pin_is_authoritative_whatever_was_configured(pinned, config
     assert effective_oos_promotion_policy(conn, 1, configured) == pinned
 
 
-def test_without_a_pin_the_configured_policy_applies() -> None:
-    conn = _conn_with_campaign()
-    assert effective_oos_promotion_policy(conn, 1, V4) == V4
+def _unpinned_legacy_campaign() -> sqlite3.Connection:
+    # A campaign created at schema 63 has no promotion pin and keeps none after
+    # upgrading: the pin table did not exist when it was created.
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn, target_version=63)
+    conn.execute(
+        "INSERT INTO campaigns (campaign_id,spec_json,limits_json,train_start_utc,train_end_utc,"
+        "validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,state,created_at_utc) "
+        "VALUES ('camp', '{}', '{}', '2020-01-01', '2020-01-01', '2020-01-01', '2020-01-01',"
+        "'2020-01-01', '2020-01-02', 'ACTIVE', '2026-01-01T00:00:00Z')"
+    )
+    conn.commit()
+    apply_migrations(conn)
+    return conn
+
+
+def test_an_unpinned_legacy_campaign_is_evaluated_with_v3() -> None:
+    conn = _unpinned_legacy_campaign()
+    assert OOSPromotionPolicyRepository(conn).get(1) is None
+    assert effective_oos_promotion_policy(conn, 1, V4) == V3
+    assert effective_oos_promotion_policy(conn, 1, V3) == V3
     assert effective_oos_promotion_policy(conn, 1, None) is None
+
+
+def test_an_unpinned_legacy_crossing_is_still_a_rejection() -> None:
+    from rtb.campaign.professional_gates import evaluate_oos_promotion
+    from rtb.oos_metrics import EvidenceVerdict
+    from tests.test_oos_positive_inconclusive import METRICS, SIGNIFICANCE
+
+    conn = _unpinned_legacy_campaign()
+    policy = effective_oos_promotion_policy(conn, 1, V4)
+    result = evaluate_oos_promotion(
+        METRICS, policy=policy, search_cost=1, significance=SIGNIFICANCE
+    )
+    assert result.verdict is EvidenceVerdict.FAIL
+
+
+def test_lightweight_seams_keep_the_configured_policy() -> None:
+    assert effective_oos_promotion_policy(object(), 1, V4) == V4
 
 
 def test_a_pinned_policy_is_write_once_across_versions() -> None:

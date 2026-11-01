@@ -13,7 +13,7 @@ from rtb.oos_metrics import OOSPromotionFailureCode
 from rtb.storage import db
 from rtb.storage.campaigns import CandidateRepository
 from rtb.storage.repositories import StrategyRepository
-from tests.test_api_final_results import _client, _final_backtest, _seed_catalog
+from tests.test_api_final_results import _campaign, _client, _final_backtest, _seed_catalog
 from tests.test_api_operator_workflow import _setup
 from tests.test_campaign_machine import _make_candidate, make_v4_campaign
 from tests.test_campaign_service import _SAFE_USAGE
@@ -42,6 +42,24 @@ def test_positive_inconclusive_candidate_has_explanation_on_public_surfaces(tmp_
         assert body["oos_sample_advisory"] is None
     listing = client.get("/campaigns/catalog-inconclusive/candidates").json()
     assert listing[0]["oos_outcome"]["positive_inconclusive"] is True
+    # The campaign itself carries its one final-OOS decision on list and detail.
+    campaigns = {item["campaign_id"]: item for item in client.get("/campaigns").json()}
+    assert campaigns["catalog-inconclusive"]["oos_outcome"]["positive_inconclusive"] is True
+    assert campaigns["catalog-inconclusive"]["oos_sample_advisory"] is None
+    detail = client.get("/campaigns/catalog-inconclusive").json()
+    assert detail["oos_outcome"]["verdict"] == "POSITIVE_INCONCLUSIVE"
+    assert detail["state"] == "ACTIVE"
+
+
+def test_a_campaign_without_an_oos_result_has_no_outcome(tmp_path: Path) -> None:
+    path = tmp_path / "no-oos.db"
+    conn = db.connect(path)
+    _campaign(conn, "no-oos")
+    conn.commit()
+    conn.close()
+    client = _client(path, tmp_path)
+    detail = client.get("/campaigns/catalog-no-oos").json()
+    assert detail["oos_outcome"] is None and detail["oos_sample_advisory"] is None
 
 
 def test_positive_terminal_readiness_and_professional_evidence(tmp_path: Path, monkeypatch) -> None:

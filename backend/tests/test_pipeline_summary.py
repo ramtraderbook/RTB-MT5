@@ -4,6 +4,8 @@ from __future__ import annotations
 import sqlite3
 from types import SimpleNamespace
 
+import pytest
+
 import rtb.reporting.pipeline_summary as summary_module
 from rtb.reporting.pipeline_summary import Measurement, project, render
 
@@ -257,9 +259,11 @@ def test_positive_inconclusive_closure_and_sample_advisory(tmp_path):
         "| OOS | unavailable | unavailable | unavailable | unavailable | unavailable | "
         "unavailable | unavailable |",
         "OOS opening capital: unavailable; currency: unavailable",
+        # Only the initial in-sample run exists here, so the caveat says so.
         "OOS sample advisory: likely_inconclusive; expected OOS trades 1.169398907103825 "
-        "vs trades needed 35; Estimate from the optimized in-sample window: usually optimistic, "
-        "so the trades needed are a lower bound. Advisory only; it never changes a verdict.",
+        "vs trades needed 35; Estimate from the initial (pre-optimization) in-sample run; "
+        "the selected parameters may trade differently, and in-sample edges are usually "
+        "optimistic. Advisory only; it never changes a verdict.",
         "Reason: Positivo no concluyente: ganó no disponible en el OOS y cumplió todas las "
         "condiciones salvo la significancia estadística. Acierto no disponible frente a no "
         "disponible necesario para el equilibrio; el intervalo del 95% (no disponible a no "
@@ -270,6 +274,38 @@ def test_positive_inconclusive_closure_and_sample_advisory(tmp_path):
         "Next: No aprobado ni rechazado: el OOS ya se usó. Puede observarse en demo "
         "(decisión del operador) o evaluarse con más historia en una campaña nueva.",
     ])
+
+
+@pytest.mark.parametrize(("mission_state", "job_state"), [
+    ("NEEDS_DECISION", "lost"), ("unknown", "lost"), ("unknown", "refused"),
+])
+def test_a_technical_or_ambiguous_stop_keeps_precedence_over_the_outcome(
+    tmp_path, mission_state, job_state,
+):
+    from rtb.storage import db
+    from rtb.storage.campaigns import CandidateRepository
+    from tests.test_campaign_machine import _make_candidate, make_v4_campaign
+
+    path = tmp_path / "ambiguous.db"
+    conn = db.connect(path)
+    campaign_id = make_v4_campaign(conn, "camp-ambiguous").id
+    _make_candidate(conn, campaign_id, state="CANDIDATE_POSITIVE_INCONCLUSIVE",
+                    candidate_id="ambiguous-summary")
+    assert CandidateRepository(conn).get("ambiguous-summary").state == (
+        "CANDIDATE_POSITIVE_INCONCLUSIVE"
+    )
+    conn.commit()
+    conn.close()
+    summary = project(path, "ambiguous-summary", {
+        "status": "success",
+        "outcome": {"mission_state": mission_state, "job_state": job_state},
+    })
+    assert summary.outcome != "POSITIVE_INCONCLUSIVE"
+    assert "Positivo no concluyente" not in summary.reason
+    assert "observarse en demo" not in summary.next_action
+    # The persisted stage fact is still shown, never hidden.
+    assert any(stage.name == "out-of-sample" and stage.status == "positive-inconclusive"
+               for stage in summary.stages)
 
 
 def test_positive_inconclusive_exit_three_is_not_a_failed_job(tmp_path, monkeypatch):

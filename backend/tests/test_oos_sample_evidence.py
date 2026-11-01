@@ -69,3 +69,32 @@ def test_in_sample_nets_and_advisory_come_from_persisted_rows(conn: sqlite3.Conn
         "likely_conclusive", "likely_inconclusive", "no_in_sample_edge", "unavailable"
     }
     assert conn.total_changes == changes_before  # SELECT-only
+    # Only the initial run exists: the caveat says so.
+    assert advisory.caveat.startswith("Estimate from the initial (pre-optimization)")
+
+
+def test_the_selected_configuration_is_preferred_over_the_initial_run(
+    conn: sqlite3.Connection,
+) -> None:
+    candidate = _candidate_with_in_sample(conn, wins=24, trades=40)
+    strategy_row = conn.execute(
+        "SELECT strategy_id, version, magic_number FROM strategies LIMIT 1"
+    ).fetchone()
+    binding = StrategyBinding(strategy_row[0], strategy_row[1], strategy_row[2],
+                              "EURUSD", "M15")
+    ingest_report(
+        conn,
+        _make_significance_oos_report(n_trades=100, wins=55),
+        binding,
+        ingested_at_utc="2020-01-04T00:00:00Z",
+        candidate_stage=CandidateStageBinding(
+            candidate.id, "sensitivity:0", "2020-01-04T00:00:00Z",
+            inputs_json='{"period": 14}', evaluation_from_utc="2020-01-01",
+            evaluation_to_utc="2020-12-31",
+        ),
+    )
+    nets = in_sample_net_results(conn, candidate.id)
+    assert nets is not None and len(nets) == 100
+    advisory = oos_sample_advisory_for_candidate(conn, candidate.id)
+    assert advisory.in_sample_trades == 100
+    assert advisory.caveat.startswith("Estimate from the optimized in-sample window")
