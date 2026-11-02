@@ -155,3 +155,25 @@ def test_s4_s6_locked_wal_never_falsely_claims_restoration(tmp_path):
     print("LOCKED_WAL", report.summary_lines())
     entry = report.entries[0]
     assert not ("RESTORE FAILED" in (entry.detail or "") and entry.outcome == "restored")
+
+
+def test_aside_fingerprint_error_recovers_or_reports_attention(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    path = root / "backend/var/missions/a/research.db"
+    _old_database(path)
+    before = path.read_bytes()
+
+    def unreadable(_aside):
+        raise PermissionError("transient fingerprint read failure")
+
+    monkeypatch.setattr(upgrade, "_fingerprint_of_aside", unreadable)
+    report = _run(root)
+    assert report.exit_code == 1
+    entry = report.entries[0]
+    if entry.outcome == "failed":
+        assert path.read_bytes() == before
+    else:
+        assert entry.outcome == "attention"
+        aside = Path(str(root / entry.backup) + ".original")
+        assert aside.read_bytes() == before
+        assert str(aside) in entry.detail

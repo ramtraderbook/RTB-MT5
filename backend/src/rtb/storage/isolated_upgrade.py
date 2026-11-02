@@ -369,14 +369,28 @@ def _swap(
             if sidecar.exists():
                 os.rename(sidecar, _sidecar(aside, suffix))
                 moved.append((_sidecar(aside, suffix), sidecar))
-    except OSError as exc:
+    except Exception as exc:
         problem = _put_back(moved)
         _discard(work)
         if problem:
             return entry("attention", f"could not move the original back ({problem}); "
                                       f"it is intact at {aside}")
         return entry("in_use", f"the database is open by another process; not changed ({exc})")
-    if _fingerprint_of_aside(aside) != fingerprint:
+    # From here on the original is OFF its path: every exception must put it
+    # back, or report exactly where it is. Nothing may escape to the caller's
+    # generic "not changed" handler.
+    try:
+        unchanged = _fingerprint_of_aside(aside) == fingerprint
+    except Exception as exc:
+        problem = _put_back(moved)
+        _discard(work)
+        if problem:
+            return entry("attention", f"could not verify or move back the original "
+                                      f"({type(exc).__name__}: {exc}; {problem}); it is "
+                                      f"intact at {aside}")
+        return entry("failed", f"could not verify the original before installing "
+                               f"({type(exc).__name__}: {exc}); the original is unchanged")
+    if not unchanged:
         problem = _put_back(moved)
         _discard(work)
         if problem:
@@ -385,7 +399,7 @@ def _swap(
         return entry("in_use", "changed during the upgrade; not changed, retried later")
     try:
         os.rename(work, path)
-    except OSError as exc:
+    except Exception as exc:
         problem = _put_back(moved)
         _discard(work)
         if problem:
