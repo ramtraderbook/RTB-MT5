@@ -3531,8 +3531,9 @@ binds time, prices, and volumes. Validation and identity are separate guarantees
 
 The instrumented observer reports the design parameters AND, when the source passes
 `run_static_checks()`, the five kernel-reserved inputs (`KERNEL_INPUT_TYPES`, equal to the
-static contract, which then guarantees each is declared once, unconditionally, with its
-type). A statically invalid source gets no kernel entries, so MCP mint keeps its
+static contract, which then guarantees each is declared unconditionally with its type;
+duplicates are not a static finding and fail MQL compilation instead). A statically
+invalid source gets no kernel entries, so MCP mint keeps its
 structured static rejection even though it instruments before that blocking check
 (`rtb.flow.generation.observer_input_kinds`). Every input the dispatch
 authority names must be observed with exactly its value; an observed kernel input the
@@ -3541,7 +3542,12 @@ accepted, and any other extra or missing key refuses. Before 2026-11-02 the obse
 reported only the design parameters, so every attested Model4 dispatch of a linked
 library reuse (whose authority adds the kernel inputs and target-owned magic) was
 refused; mission `20261101-xauusd-h1-macd-rsi-003` spent one revalidation on it.
-Previously compiled EX5s keep their old observer; a reused target must recompile.
+Previously compiled EX5s keep their old observer, and a minted candidate cannot be
+recompiled into its frozen `code_sha256`: recovery is a NEW materialization and mint of a
+fresh target design. Doubles are still serialized with `DoubleToString(value,17)`; MQL5
+documents 0..16 digits, so a value needing more than 8 decimals may be observed rounded
+and refused (pre-existing for design doubles; unverified natively; grid values are not
+affected).
 
 ### What the funnel costs, measured on this machine (2026-08-27)
 

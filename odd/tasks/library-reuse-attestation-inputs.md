@@ -13,8 +13,8 @@ Branch: fix/library-reuse-attestation-inputs. Origin: odd/tasks/run-xauusd-h1-ma
 
 ## Tasks
 - T1 [done] (S2-S6) RED tests, observer kinds + kernel inputs at both instrumentation sites, subset-exact comparison (route: inline; commit: see L3).
-- T2 [in_progress] (S3,S5) Independent verification: round 1 FAIL (L4), round 2 FAIL (L7); final re-judgment pending (route: gentle-ai-verify; commit: none).
-- T3 [pending] (S1) Merge to main after verification.
+- T2 [done] (S3,S5) Judgment Day APPROVED, 0 fix rounds (L11) (route: jd-judge-a/b; commit: none).
+- T3 [in_progress] (S1) Merge to main and push (route: inline).
 
 ## Log
 - L1 User: "corrijw el defecto!!"
@@ -25,3 +25,6 @@ Branch: fix/library-reuse-attestation-inputs. Origin: odd/tasks/run-xauusd-h1-ma
 - L6 Round-2 affected suites (attestation, static gate, relative sources, production path, flow, strategy library, professional, MCP verification, staticcheck): 3777 passed, 8 deselected.
 - L7 Verify round 2 (task mvz8a584-15-nk6v) on 00e61ff6: FAIL S4 only: a declaration inside an inactive #ifdef was counted by declared_kernel_inputs, reproducing the undeclared observer reference; S1-S3, S5, S6 PASS; differential unchanged; 9 declaration-form probes agree.
 - L8 Round-2 fix: declared_kernel_inputs removed; observer_input_kinds adds KERNEL_INPUT_TYPES only when run_static_checks(source, design).passed (static bans conditional compilation and enforces the reserved-input contract). Duplicated declarations pass static and fail MQL compile independently of this change, so they are not covered. RED: verifier conditional regression failed on 00e61ff6; GREEN 20 focused tests; ruff clean.
+- L9 User: "si skill dia del juicio y luego continua con el plan establecido". Round-2 fix committed b9e8dfb1 (tree c5e8c26c...). Judgment Day launched with two blind judges (mvz8zdmj-16-kjhq, mvz8zdp2-17-ue9m), scope: the three fix commits plus the linked-reuse dispatch -> attested Model4 -> observer boundary (driver, preflight, producers, backtest, materialization). Plan after APPROVED: merge to main, launch prepared mission 20261102-xauusd-h1-macd-rsi-004.
+- L10 Round-3 affected suites on b9e8dfb1 content: 3778 passed, 8 deselected.
+- L11 Judgment Day on b9e8dfb1: judge A JD-A-001 HIGH (DoubleToString(value,17) is outside MQL5 0..16 digits so >8-decimal doubles may be observed rounded); judge B JD-B-002 same issue as WARNING, JD-B-001 WARNING (no driver-level linked-reuse Model4 e2e test; fake START echoes the .set map), JD-B-003/004 SUGGESTION (doc: recompile wording, "declared once" overstated). No severe row confirmed by both: JUDGMENT: APPROVED; final verification = round-3 suites 3778 passed on this tree. Precision issue is pre-existing for design doubles and does not affect this run (grid values 1-2 decimals, risk 50.0, approved H4 passed); kept as informational follow-up with the e2e test. B-003/B-004 doc wording corrected outside the JD fix boundary.

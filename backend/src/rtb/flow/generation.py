@@ -1564,7 +1564,8 @@ def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
 
     The design's own parameters plus, when `source` passes the static checks,
     every kernel-reserved input: the static contract then guarantees each is
-    declared exactly once, unconditionally, with its contract type. A linked
+    declared unconditionally with its contract type (a duplicate is left to the
+    MQL compiler, which refuses it). A linked
     library-reuse dispatch configures those kernel inputs (including the
     target-owned magic), so the observer must report them for that dispatch to
     be attested; an authored dispatch simply observes their compiled defaults.
