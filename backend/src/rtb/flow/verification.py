@@ -94,6 +94,7 @@ from rtb.flow.generation import (
     GenerationResult,
     _kernel_hashes,
     _verify_kernel_integrity,
+    observer_input_kinds,
 )
 from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import PositionSizingMode, StrategyDesign
@@ -514,12 +515,7 @@ def _ensure_mcp_generation_authority(
     instrumented = instrument_mql_lifecycle(
         authored_source,
         generation_input_sha256=generation_input,
-        inputs={
-            parameter.name: {"integer": "int", "float": "double"}.get(
-                parameter.type.value, parameter.type.value
-            )
-            for parameter in design.parameters
-        },
+        inputs=observer_input_kinds(design),
         dependencies=probes,
         **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
     )

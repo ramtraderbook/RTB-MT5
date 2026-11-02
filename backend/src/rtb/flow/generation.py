@@ -1234,12 +1234,7 @@ def _run_generation_loop_owned(
                 source = instrument_mql_lifecycle(
                     authored_source,
                     generation_input_sha256=generation_input,
-                    inputs={
-                        parameter.name: {"integer": "int", "float": "double"}.get(
-                            parameter.type.value, parameter.type.value
-                        )
-                        for parameter in design.parameters
-                    },
+                    inputs=observer_input_kinds(design),
                     dependencies=probes,
                     **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
                 )
@@ -1562,3 +1557,23 @@ def run_generation_loop(
             kernel_root=kernel_root,
             workspace_id=workspace_id,
         )
+
+
+def observer_input_kinds(design: StrategyDesign) -> dict[str, str]:
+    """The MQL input kinds the instrumented observer reports at runtime.
+
+    The design's own parameters plus every kernel-reserved input, which the
+    static contract requires each Expert to declare with these types. A linked
+    library-reuse dispatch configures those kernel inputs (including the
+    target-owned magic), so the observer must report them for that dispatch to
+    be attested; an authored dispatch simply observes their compiled defaults.
+    """
+    from rtb.tester.attestation import KERNEL_INPUT_TYPES
+
+    kinds = {
+        parameter.name: {"integer": "int", "float": "double"}.get(
+            parameter.type.value, parameter.type.value
+        )
+        for parameter in design.parameters
+    }
+    return {**kinds, **KERNEL_INPUT_TYPES}

@@ -51,6 +51,42 @@ _MQL_TIMEFRAMES = frozenset(
     f"PERIOD_{value}"
     for value in "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split()
 )
+KERNEL_INPUT_TYPES: dict[str, str] = {
+    "InpMagicNumber": "long",
+    "InpMaxPositions": "int",
+    "InpRiskPerTrade": "double",
+    "InpFixedLot": "double",
+    "InpDiagnosticMode": "bool",
+}
+"""The kernel-reserved inputs every statically checked Expert declares.
+
+The instrumented observer reports them beside the design parameters, so a
+dispatch whose authority names them (a linked library reuse configures the
+target-owned magic and the pinned kernel values) is attested at runtime. It must
+equal `rtb.flow.staticcheck._RESERVED_INPUT_TYPES`; a test pins that agreement.
+"""
+
+def _observed_inputs_match(observed: object, authority: object) -> bool:
+    """Whether every authorized input was observed with exactly its value.
+
+    The authority is the full map a dispatch configures. Every one of its
+    entries must be observed, with an equal value and the same boolean-ness
+    (`True == 1` in Python). The observer may additionally report a
+    kernel-reserved input the authority does not name -- an authored dispatch
+    leaves those at the compiled defaults -- but any other observed key, or any
+    authorized key that was not observed, refuses.
+    """
+    if not isinstance(observed, dict) or not isinstance(authority, dict):
+        return False
+    for name, value in authority.items():
+        if name not in observed:
+            return False
+        seen = observed[name]
+        if isinstance(seen, bool) is not isinstance(value, bool) or seen != value:
+            return False
+    return all(name in authority or name in KERNEL_INPUT_TYPES for name in observed)
+
+
 _MT5_PERIOD_CODES = {
     **{f"M{value}": value for value in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30)},
     **{f"H{value}": 16384 + value for value in (1, 2, 3, 4, 6, 8, 12)},
@@ -1036,9 +1072,9 @@ class IndependentRunObserver:
                 period = expected_inputs.period
             except (TypeError, ValueError, json.JSONDecodeError) as exc:
                 raise TickAttestationError("expected run authority is malformed") from exc
-            if actual.get("inputs") != parameters or actual.get("period") != _MT5_PERIOD_CODES.get(
-                period
-            ):
+            if not _observed_inputs_match(actual.get("inputs"), parameters) or actual.get(
+                "period"
+            ) != _MT5_PERIOD_CODES.get(period):
                 raise TickAttestationError("observed parameters or period differ from authority")
         expected = self.expected_configuration
         if expected is None:
@@ -1113,12 +1149,13 @@ def mql_tick_attestation_source(
     pieces: list[str] = []
     for name in sorted(fields):
         kind = fields[name]
-        if not name.isidentifier() or kind not in {"bool", "double", "int", "string"}:
+        if not name.isidentifier() or kind not in {"bool", "double", "int", "long", "string"}:
             raise TickAttestationError("unsupported MQL input declaration")
         expression = {
             "bool": f'({name}?"true":"false")',
             "double": f"DoubleToString({name},17)",
             "int": f"IntegerToString({name})",
+            "long": f"IntegerToString({name})",
             "string": f'"\\""+RTBJson({name})+"\\""',
         }[kind]
         pieces.append(f'"\\"{name}\\":"+{expression}')
