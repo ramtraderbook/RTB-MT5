@@ -201,6 +201,15 @@ python scripts/install_autostart.py --status
 python scripts/install_autostart.py --remove
 ```
 
+Antes de iniciar la API, `scripts/dev.py` actualiza automáticamente las bases de
+datos de las corridas aisladas (misiones y pilotos) que quedaron en un formato
+anterior del programa, para que sus resultados sigan visibles en la página de
+resultados finales. Primero guarda una copia de seguridad verificada en
+`backend/var/db-backups/isolated-upgrade-<fecha>/`; si algo falla, restaura esa
+copia. Nunca toca una corrida en ejecución ni cambia resultados guardados, y
+nunca impide que la API arranque. Para hacerlo a mano:
+`python -m rtb.api --db research.db --upgrade-isolated-databases`.
+
 La tarea se ejecuta **al iniciar sesión**, cuando existe un escritorio capaz de
 mostrar las ventanas de MetaTrader 5. Usa `scripts/dev.py --ensure-running`: la
 identidad de los procesos sigue anclada a este repositorio y, si la API ya está

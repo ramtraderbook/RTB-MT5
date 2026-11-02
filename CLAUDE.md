@@ -437,6 +437,17 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #      ./.venv/Scripts/python.exe scripts/dev.py --status   # look only
 #      ./.venv/Scripts/python.exe scripts/dev.py --only api
 #
+#    BEFORE IT STARTS THE API it runs `python -m rtb.api --db research.db
+#    --upgrade-isolated-databases` (also when `--ensure-running` starts a
+#    missing API). That command reads the final-results page's own source set
+#    (`config/final-results-sources.json`), never the operational --db, and
+#    for each isolated database below the latest schema writes a verified
+#    backup under `backend/var/db-backups/isolated-upgrade-<UTC>/`, migrates
+#    it, checks integrity, attestation and unchanged pre-existing rows, and
+#    restores the backup on any failure. Busy (queued/running job), newer or
+#    foreign databases are skipped and reported. It never blocks the start;
+#    the page groups remaining older-format sources into one notice.
+#
 #    IT NEVER KILLS BY PORT, and that is not caution in the abstract: on
 #    the first run it found port 5173 held by RTB-Flow-v1.0's dev server,
 #    reported it, and left it alone. It matches the process COMMAND LINE

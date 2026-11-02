@@ -17,10 +17,11 @@ Branch: feat/isolated-db-upgrade. Origin: odd/tasks/final-results-visibility-mig
 ## Tasks
 - T1 [done] (S2-S6, S9) Backend module rtb/storage/isolated_upgrade.py + `--upgrade-isolated-databases` CLI; 11 tests (route: inline; commit: see L3).
 - T2 [done] (S7) dev.py runs the command before starting the API (restart and ensure-running), never blocks; 6 tests (route: inline; commit: see L3).
-- T3 [pending] (S8) Final-results page notice (route: inline; commit: pending).
+- T3 [done] (S8) Final-results page groups older-format sources into one plain-language status notice; other causes still listed (route: inline; commit: see L4).
 - T4 [pending] Docs, independent verification, merge (route: gentle-ai-verify).
 
 ## Log
 - L1 User accepted the recommendation: upgrade automatically at program update time, with backups and a clear page notice ("si").
 - L2 Evidence: 84 isolated databases (~191 MB); /final-results-report opens only sources with user_version == latest_version() (rtb/storage/final_results_report.py:1568); the page already lists unavailable sources with raw causes (frontend/src/pages/FinalResultsPage.tsx:61), about 72 warnings today.
 - L3 RED: test_isolated_db_upgrade.py failed on collection (no module); 6 new dev.py tests failed before integration. GREEN: 11 + 18 dev tests pass; ruff clean. Data-drift simulation that altered the schema was caught by migration attestation and restored (fail-safe); the committed drift test deletes rows only.
+- L4 Frontend RED: 2 new FinalResultsPage tests failed before the change (run in the root checkout because vitest skips dot-directory worktrees; files restored with git checkout afterwards). GREEN: 11/11; tsc clean. Docs: CLAUDE.md dev.py section and docs/GUIA_DE_USO.md.

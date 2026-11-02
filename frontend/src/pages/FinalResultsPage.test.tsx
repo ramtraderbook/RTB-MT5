@@ -106,13 +106,46 @@ describe("FinalResultsPage", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
       source_coverage: [
         { source_id: "operational", label: "Operational database", available: true, count: 1, schema: 64, cause: null },
-        { source_id: "pilot", label: "Pilot 006", available: false, count: 0, schema: null, cause: "incompatible_schema" },
+        { source_id: "pilot", label: "Pilot 006", available: false, count: 0, schema: null, cause: "unreadable" },
       ],
     })), { status: 200 }));
     renderPage("/final-results");
     const warnings = await screen.findByLabelText("Unavailable final results sources");
     expect(warnings).toHaveTextContent("Pilot 006");
-    expect(warnings).toHaveTextContent("incompatible_schema");
+    expect(warnings).toHaveTextContent("unreadable");
+  });
+
+  it("groups older-format sources into one plain-language upgrade notice", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      source_coverage: [
+        { source_id: "operational", label: "Operational database", available: true, count: 1, schema: 97, cause: null },
+        { source_id: "a", label: "Mission A", available: false, count: 0, schema: 96, cause: "incompatible_schema" },
+        { source_id: "b", label: "Mission B", available: false, count: 0, schema: 85, cause: "incompatible_schema" },
+        { source_id: "c", label: "Pilot C", available: false, count: 0, schema: null, cause: "missing" },
+      ],
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const notice = await screen.findByRole("status", { name: "Older-format sources" });
+    expect(notice).toHaveTextContent(
+      "2 saved runs use an older database format and are upgraded automatically the next time the program restarts (scripts/dev.py); their results appear after that.",
+    );
+    expect(notice).not.toHaveTextContent("incompatible_schema");
+    expect(notice).not.toHaveTextContent("Mission A");
+    const warnings = screen.getByLabelText("Unavailable final results sources");
+    expect(warnings).toHaveTextContent("Pilot C is unavailable (missing)");
+    expect(warnings).not.toHaveTextContent("Mission A");
+  });
+
+  it("uses the singular for one older-format source and omits the empty warning list", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      source_coverage: [
+        { source_id: "a", label: "Mission A", available: false, count: 0, schema: 96, cause: "incompatible_schema" },
+      ],
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const notice = await screen.findByRole("status", { name: "Older-format sources" });
+    expect(notice).toHaveTextContent("1 saved run uses an older database format and is upgraded automatically");
+    expect(screen.queryByLabelText("Unavailable final results sources")).not.toBeInTheDocument();
   });
 
   it("keeps explicit pagination offsets in the URL and fetches each page", async () => {
