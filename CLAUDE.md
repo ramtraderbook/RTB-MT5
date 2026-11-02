@@ -3529,8 +3529,11 @@ service bit that Model4 omits while the price-bearing fields are identical; hash
 that transport metadata made equal market data appear different. The digest still
 binds time, prices, and volumes. Validation and identity are separate guarantees.
 
-The instrumented observer reports the design parameters AND the five kernel-reserved
-inputs (`KERNEL_INPUT_TYPES`, equal to the static contract). Every input the dispatch
+The instrumented observer reports the design parameters AND each kernel-reserved input
+(`KERNEL_INPUT_TYPES`, equal to the static contract) the source declares exactly once
+with its contract type (`rtb.flow.staticcheck.declared_kernel_inputs`); an unsound
+declaration is never referenced, so MCP mint keeps its structured static rejection even
+though it instruments before that blocking check. Every input the dispatch
 authority names must be observed with exactly its value; an observed kernel input the
 authority does not name (an authored dispatch leaves it at the compiled default) is
 accepted, and any other extra or missing key refuses. Before 2026-11-02 the observer

@@ -1234,7 +1234,7 @@ def _run_generation_loop_owned(
                 source = instrument_mql_lifecycle(
                     authored_source,
                     generation_input_sha256=generation_input,
-                    inputs=observer_input_kinds(design),
+                    inputs=observer_input_kinds(design, authored_source),
                     dependencies=probes,
                     **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
                 )
@@ -1559,16 +1559,19 @@ def run_generation_loop(
         )
 
 
-def observer_input_kinds(design: StrategyDesign) -> dict[str, str]:
+def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
     """The MQL input kinds the instrumented observer reports at runtime.
 
-    The design's own parameters plus every kernel-reserved input, which the
-    static contract requires each Expert to declare with these types. A linked
-    library-reuse dispatch configures those kernel inputs (including the
-    target-owned magic), so the observer must report them for that dispatch to
-    be attested; an authored dispatch simply observes their compiled defaults.
+    The design's own parameters plus each kernel-reserved input `source`
+    soundly declares with its contract type. A linked library-reuse dispatch
+    configures those kernel inputs (including the target-owned magic), so the
+    observer must report them for that dispatch to be attested; an authored
+    dispatch simply observes their compiled defaults. An undeclared or mistyped
+    reserved input is left out so instrumentation never introduces an undeclared
+    reference: the blocking static check still rejects that source, and any
+    dispatch authority naming the missing input is refused at attestation.
     """
-    from rtb.tester.attestation import KERNEL_INPUT_TYPES
+    from rtb.flow.staticcheck import declared_kernel_inputs
 
     kinds = {
         parameter.name: {"integer": "int", "float": "double"}.get(
@@ -1576,4 +1579,4 @@ def observer_input_kinds(design: StrategyDesign) -> dict[str, str]:
         )
         for parameter in design.parameters
     }
-    return {**kinds, **KERNEL_INPUT_TYPES}
+    return {**kinds, **declared_kernel_inputs(source)}

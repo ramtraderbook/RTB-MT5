@@ -515,7 +515,7 @@ def _ensure_mcp_generation_authority(
     instrumented = instrument_mql_lifecycle(
         authored_source,
         generation_input_sha256=generation_input,
-        inputs=observer_input_kinds(design),
+        inputs=observer_input_kinds(design, authored_source),
         dependencies=probes,
         **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
     )

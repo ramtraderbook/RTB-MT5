@@ -3216,6 +3216,32 @@ def _check_exit_expectation_unreferenced(
     ]
 
 
+def declared_kernel_inputs(source: str) -> dict[str, str]:
+    """The kernel-reserved inputs `source` declares exactly once, with their contract type.
+
+    Uses the same tokenized code view and declaration grammar as
+    `run_static_checks()`, so comments and strings never count. A reserved input
+    that is missing, declared with another type, or declared more than once is
+    omitted: the instrumented observer must never reference an identifier the
+    source does not soundly declare, and the static check still reports it.
+    """
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    code_view, comment_free_view, _final_state = _tokenize(source)
+    code_view, _comment_free_view, _hits = _normalize_directive_whitespace(
+        code_view, comment_free_view
+    )
+    counts: dict[str, int] = {}
+    types: dict[str, str] = {}
+    for decl in _parse_input_decls(code_view):
+        counts[decl.name] = counts.get(decl.name, 0) + 1
+        types[decl.name] = decl.mql5_type
+    return {
+        name: kind
+        for name, kind in _RESERVED_INPUT_TYPES.items()
+        if counts.get(name) == 1 and types[name] == kind
+    }
+
+
 def run_static_checks(
     source: str,
     design: StrategyDesign,

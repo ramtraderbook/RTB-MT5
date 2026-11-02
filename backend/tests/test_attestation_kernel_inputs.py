@@ -130,9 +130,18 @@ def _design() -> StrategyDesign:
     return StrategyDesign.model_validate_json(synthetic_design_json(strategy_id="kernel-inputs"))
 
 
+_KERNEL_DECLARATIONS = """
+input long InpMagicNumber = 1;
+input int InpMaxPositions = 1;
+input double InpRiskPerTrade = 50.0;
+input double InpFixedLot = 0.0;
+input bool InpDiagnosticMode = false;
+"""
+
+
 def test_observer_input_kinds_cover_design_parameters_and_kernel_inputs() -> None:
     design = _design()
-    kinds = observer_input_kinds(design)
+    kinds = observer_input_kinds(design, _KERNEL_DECLARATIONS)
     expected = {
         parameter.name: {"integer": "int", "float": "double"}.get(
             parameter.type.value, parameter.type.value
@@ -159,7 +168,33 @@ def test_every_input_a_linked_reuse_dispatch_authorizes_is_observed() -> None:
     selected = {parameter.name: parameter.default for parameter in design.parameters}
     authority = _dispatch_parameters(selected, 7, linked, declared)
 
-    kinds = observer_input_kinds(design)
+    kinds = observer_input_kinds(design, _KERNEL_DECLARATIONS)
     assert set(authority) <= set(kinds)
     observed = {name: authority[name] for name in kinds}
     _observer(authority)._verify_actual(_start(observed))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _KERNEL_DECLARATIONS.replace("input double InpRiskPerTrade = 50.0;\n", ""),
+        _KERNEL_DECLARATIONS.replace("input double InpRiskPerTrade", "input int InpRiskPerTrade"),
+        _KERNEL_DECLARATIONS + "input double InpRiskPerTrade = 25.0;\n",
+        _KERNEL_DECLARATIONS.replace(
+            "input double InpRiskPerTrade = 50.0;", "// input double InpRiskPerTrade = 50.0;"
+        ),
+    ],
+    ids=["missing", "mistyped", "duplicated", "commented"],
+)
+def test_an_unsound_kernel_declaration_is_never_referenced_by_the_observer(source: str) -> None:
+    kinds = observer_input_kinds(_design(), source)
+    assert "InpRiskPerTrade" not in kinds
+    assert set(KERNEL_INPUT_TYPES) - {"InpRiskPerTrade"} <= set(kinds)
+    assert "InpRiskPerTrade" not in mql_tick_attestation_source(kinds)
+
+
+def test_an_authority_naming_an_unobserved_kernel_input_is_refused() -> None:
+    authority = {**_DESIGN_PARAMETERS, **_KERNEL_VALUES}
+    observed = {name: value for name, value in authority.items() if name != "InpRiskPerTrade"}
+    with pytest.raises(TickAttestationError, match="observed parameters or period differ"):
+        _observer(authority)._verify_actual(_start(observed))
