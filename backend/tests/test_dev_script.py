@@ -227,3 +227,89 @@ def test_ensure_running_never_restarts_a_live_api(monkeypatch) -> None:
 
     kill.assert_not_called()
     launch.assert_called_once_with("web")
+
+
+def _restart_doubles(monkeypatch, module, *, running=()):
+    calls: list[str] = []
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(module, "_running", lambda: list(running))
+    monkeypatch.setattr(module, "_report", lambda _rows: None)
+    monkeypatch.setattr(module, "_preflight", lambda _wanted: None)
+    monkeypatch.setattr(module, "_port_holder", lambda _port: None)
+    monkeypatch.setattr(module, "_kill", lambda _process: True)
+    monkeypatch.setattr(
+        module, "_launch", lambda kind: calls.append(f"launch:{kind}") or SimpleNamespace(pid=7)
+    )
+    monkeypatch.setattr(
+        module, "_upgrade_isolated_databases", lambda: calls.append("upgrade")
+    )
+    return calls
+
+
+def test_restarting_the_api_upgrades_isolated_databases_first(monkeypatch) -> None:
+    module = _module()
+    calls = _restart_doubles(monkeypatch, module, running=[SimpleNamespace(kind="api", pid=41)])
+
+    assert module.main(["--only", "api"]) == 0
+
+    assert calls == ["upgrade", "launch:api"]
+
+
+def test_restarting_only_the_web_does_not_upgrade_databases(monkeypatch) -> None:
+    module = _module()
+    calls = _restart_doubles(monkeypatch, module)
+
+    assert module.main(["--only", "web"]) == 0
+
+    assert calls == ["launch:web"]
+
+
+def test_ensure_running_upgrades_only_when_it_starts_the_api(monkeypatch) -> None:
+    module = _module()
+    calls = _restart_doubles(monkeypatch, module, running=[SimpleNamespace(kind="web", pid=9)])
+
+    assert module.main(["--ensure-running"]) == 0
+
+    assert calls == ["upgrade", "launch:api"]
+
+
+def test_upgrade_runs_the_sanctioned_command_and_never_blocks(monkeypatch, capsys) -> None:
+    module = _module()
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"], seen["kwargs"] = argv, kwargs
+        return SimpleNamespace(
+            returncode=1, stdout="isolated databases: 2 checked, 1 upgraded\n  restored: x\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    module._upgrade_isolated_databases()
+
+    assert seen["argv"][1:] == [
+        "-m", "rtb.api", "--db", "research.db", "--upgrade-isolated-databases"
+    ]
+    assert seen["kwargs"]["cwd"] == str(module.REPO_ROOT)
+    out = capsys.readouterr()
+    assert "isolated databases: 2 checked, 1 upgraded" in out.out
+    assert "the API starts anyway" in out.err
+
+
+def test_upgrade_that_cannot_run_is_reported_and_never_blocks(monkeypatch, capsys) -> None:
+    module = _module()
+
+    def broken(argv, **kwargs):
+        raise OSError("python missing")
+
+    monkeypatch.setattr(module.subprocess, "run", broken)
+    module._upgrade_isolated_databases()
+
+    assert "could not run" in capsys.readouterr().err
+
+
+def test_the_upgrade_command_is_never_mistaken_for_the_serving_api(monkeypatch) -> None:
+    module = _module()
+    command = " ".join(module._upgrade_command())
+
+    assert not module._is_serving_api_command(command)

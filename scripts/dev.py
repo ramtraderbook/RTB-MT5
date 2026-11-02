@@ -105,6 +105,56 @@ def _api_command() -> list[str]:
     ]
 
 
+def _upgrade_command() -> list[str]:
+    """The sanctioned maintenance command that upgrades isolated databases.
+
+    It names `--db research.db` only so the operational database is EXCLUDED;
+    it never serves, so `_is_serving_api_command()` never selects it.
+    """
+    return [
+        str(VENV_PYTHON), "-m", "rtb.api", "--db", "research.db",
+        "--upgrade-isolated-databases",
+    ]
+
+
+def _upgrade_isolated_databases() -> None:
+    """Back up and upgrade old isolated databases before the API starts.
+
+    Keeps the final-results page complete after every program update. It
+    reports and never blocks: a failure (already restored from its backup by
+    the command itself) or a command that cannot run still lets the API start.
+    """
+    print("upgrading isolated databases ...")
+    try:
+        completed = subprocess.run(
+            _upgrade_command(),
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=1800,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"  isolated database upgrade could not run ({exc}); the API starts anyway",
+            file=sys.stderr,
+        )
+        return
+    for line in (completed.stdout or "").strip().splitlines():
+        print(f"  {line}")
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip().splitlines()
+        if detail:
+            print(f"  {detail[-1]}", file=sys.stderr)
+        print(
+            "  some isolated databases could not be upgraded (each was restored from its "
+            "backup); the API starts anyway",
+            file=sys.stderr,
+        )
+
+
 def _command_tokens(command: str) -> list[str]:
     """Use Windows' argv parser, the same grammar used to start the process."""
     if not command:
@@ -431,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 3
+        if "api" in missing:
+            _upgrade_isolated_databases()
         for kind in missing:
             child = _launch(kind)
             print(f"started missing [{kind}] pid {child.pid}")
@@ -463,6 +515,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 3
 
+    if "api" in wanted:
+        _upgrade_isolated_databases()
     children = []
     for kind in wanted:
         print(f"starting [{kind}] ...")

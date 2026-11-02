@@ -1,0 +1,299 @@
+"""Automatic upgrade of isolated mission/pilot databases (odd/tasks/isolated-db-upgrade.md).
+
+Every test builds a throwaway repository root with its own final-results registry
+and discovery roots, so nothing here reads or writes a real research database.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from rtb.final_results_sources import load_final_results_sources
+from rtb.storage import isolated_upgrade
+from rtb.storage.isolated_upgrade import upgrade_isolated_databases
+from rtb.storage.schema import apply_migrations, latest_version
+
+_NOW = "2026-11-02T18:00:00Z"
+_STRATEGY = ("strategy-x", 1, 7, "XAUUSD", "H1", "2026-01-01T00:00:00Z")
+
+
+def _old_database(path: Path, *, version: int | None = None, job_state: str | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        apply_migrations(conn, target_version=version or latest_version() - 1)
+        conn.execute(
+            "INSERT INTO strategies(strategy_id,version,magic_number,symbol,timeframe,"
+            "created_at_utc) VALUES (?,?,?,?,?,?)",
+            _STRATEGY,
+        )
+        if job_state is not None:
+            conn.execute(
+                "INSERT INTO operator_jobs(id,kind,state,candidate_public_id,arguments_json,"
+                "created_at_utc,deadline_at_utc,owner_kind,owner_name,finished_at_utc) "
+                "VALUES ('job-1','drive',?,'cand-1','[]',?,?,'windows-job','owner',?)",
+                (job_state, _NOW, "2026-11-03T00:00:00Z",
+                 None if job_state == "queued" else _NOW),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    (root / "config").mkdir(parents=True)
+    (root / "backend/var/missions").mkdir(parents=True)
+    (root / "backend/var/pilots").mkdir(parents=True)
+    (root / "config/final-results-sources.json").write_text(
+        json.dumps({
+            "schema_version": 2,
+            "sources": [{"id": "operational", "label": "Operational database", "database": "api"}],
+            "discovery_roots": [
+                {"root": "backend/var/pilots", "database": "pilot.db"},
+                {"root": "backend/var/missions", "database": "research.db"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    return root
+
+
+def _sources(root: Path):
+    return load_final_results_sources(
+        root / "config/final-results-sources.json",
+        api_db_path=root / "research.db",
+        repo_root=root,
+    )
+
+
+def _run(root: Path):
+    return upgrade_isolated_databases(
+        _sources(root), repo_root=root, api_db_path=root / "research.db", now_utc=_NOW
+    )
+
+
+def _version(path: Path) -> int:
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _strategies(path: Path) -> list[tuple]:
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        return conn.execute(
+            "SELECT strategy_id,version,magic_number,symbol,timeframe,created_at_utc "
+            "FROM strategies"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _entry(report, name: str):
+    (match,) = [entry for entry in report.entries if name in entry.path]
+    return match
+
+
+def test_an_old_isolated_database_is_backed_up_upgraded_and_verified(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-old-001/research.db"
+    _old_database(db)
+
+    report = _run(root)
+
+    entry = _entry(report, "20260101-old-001")
+    assert entry.outcome == "upgraded"
+    assert (entry.from_version, entry.to_version) == (latest_version() - 1, latest_version())
+    assert _version(db) == latest_version()
+    assert _strategies(db) == [_STRATEGY]
+    backup = root / entry.backup
+    assert backup.is_file()
+    assert backup.is_relative_to(root / "backend/var/db-backups")
+    assert "isolated-upgrade-20261102T180000Z" in backup.as_posix()
+    assert backup.as_posix().endswith("backend/var/missions/20260101-old-001/research.db")
+    assert _version(backup) == latest_version() - 1
+    assert _strategies(backup) == [_STRATEGY]
+    assert report.ok
+    assert report.exit_code == 0
+
+
+def test_a_current_database_is_untouched_and_gets_no_backup(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/pilots/20260101-current-001/pilot.db"
+    _old_database(db, version=latest_version())
+    before = db.read_bytes()
+
+    report = _run(root)
+
+    entry = _entry(report, "20260101-current-001")
+    assert entry.outcome == "current"
+    assert entry.backup is None
+    assert db.read_bytes() == before
+    assert not (root / "backend/var/db-backups").exists()
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_a_database_with_an_active_operator_job_is_never_migrated(
+    tmp_path: Path, state: str
+) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-busy-001/research.db"
+    if state == "running":
+        _old_database(db)
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "INSERT INTO operator_jobs(id,kind,state,candidate_public_id,arguments_json,"
+            "created_at_utc,started_at_utc,heartbeat_at_utc,pid,process_started_at_utc,"
+            "executable_path,command_fingerprint,owner_kind,owner_name,deadline_at_utc) "
+            "VALUES ('job-1','drive','running','cand-1','[]',?,?,?,1,?, 'python.exe','f',"
+            "'windows-job','owner',?)",
+            (_NOW, _NOW, _NOW, _NOW, "2026-11-03T00:00:00Z"),
+        )
+        conn.commit()
+        conn.close()
+    else:
+        _old_database(db, job_state=state)
+    before = db.read_bytes()
+
+    report = _run(root)
+
+    entry = _entry(report, "20260101-busy-001")
+    assert entry.outcome == "in_use"
+    assert db.read_bytes() == before
+    assert report.exit_code == 0
+
+
+def test_a_newer_schema_is_reported_and_untouched(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-newer-001/research.db"
+    _old_database(db, version=latest_version())
+    conn = sqlite3.connect(db)
+    conn.execute(f"PRAGMA user_version={latest_version() + 1}")
+    conn.commit()
+    conn.close()
+    before = db.read_bytes()
+
+    entry = _entry(_run(root), "20260101-newer-001")
+
+    assert entry.outcome == "newer"
+    assert db.read_bytes() == before
+
+
+def test_foreign_or_non_sqlite_files_are_reported_and_untouched(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    junk = root / "backend/var/missions/20260101-junk-001/research.db"
+    junk.parent.mkdir(parents=True)
+    junk.write_bytes(b"not a database")
+    foreign = root / "backend/var/missions/20260101-foreign-001/research.db"
+    foreign.parent.mkdir(parents=True)
+    conn = sqlite3.connect(foreign)
+    conn.execute("CREATE TABLE notes(text TEXT)")
+    conn.commit()
+    conn.close()
+    junk_before, foreign_before = junk.read_bytes(), foreign.read_bytes()
+
+    report = _run(root)
+
+    assert _entry(report, "20260101-junk-001").outcome == "unavailable"
+    assert _entry(report, "20260101-foreign-001").outcome == "unavailable"
+    assert junk.read_bytes() == junk_before
+    assert foreign.read_bytes() == foreign_before
+    assert report.exit_code == 0
+
+
+def test_the_operational_database_is_never_part_of_the_upgrade(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _old_database(root / "research.db")
+    before = (root / "research.db").read_bytes()
+
+    report = _run(root)
+
+    assert all("research.db" != Path(entry.path).name or "missions" in entry.path
+               for entry in report.entries)
+    assert (root / "research.db").read_bytes() == before
+
+
+def test_a_failed_migration_restores_the_original_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-fail-001/research.db"
+    _old_database(db)
+    original_version = _version(db)
+
+    def boom(path):
+        raise sqlite3.OperationalError("simulated migration failure")
+
+    monkeypatch.setattr(isolated_upgrade, "db_connect", boom)
+    report = _run(root)
+
+    entry = _entry(report, "20260101-fail-001")
+    assert entry.outcome == "restored"
+    assert "simulated migration failure" in entry.detail
+    assert _version(db) == original_version
+    assert _strategies(db) == [_STRATEGY]
+    assert not report.ok
+    assert report.exit_code == 1
+
+
+def test_a_migration_that_changes_existing_rows_is_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-drift-001/research.db"
+    _old_database(db, job_state="succeeded")
+    real_connect = isolated_upgrade.db_connect
+
+    def drifting(path):
+        conn = real_connect(path)
+        conn.execute("DELETE FROM operator_jobs")
+        conn.commit()
+        return conn
+
+    monkeypatch.setattr(isolated_upgrade, "db_connect", drifting)
+    entry = _entry(_run(root), "20260101-drift-001")
+
+    assert entry.outcome == "restored"
+    assert "operator_jobs" in entry.detail
+    assert _version(db) == latest_version() - 1
+    assert _strategies(db) == [_STRATEGY]
+
+
+def test_the_summary_names_every_non_current_database(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _old_database(root / "backend/var/missions/20260101-old-001/research.db")
+    _old_database(root / "backend/var/missions/20260101-current-001/research.db",
+                  version=latest_version())
+
+    lines = _run(root).summary_lines()
+
+    assert lines[0].startswith("isolated databases: 2 checked, 1 upgraded, 1 current, 0 in use")
+    assert any("20260101-old-001" in line and "upgraded" in line for line in lines[1:])
+    assert not any("20260101-current-001" in line for line in lines[1:])
+
+
+def test_the_cli_upgrades_and_prints_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from rtb.api import __main__ as api_main
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-old-001/research.db"
+    _old_database(db)
+    monkeypatch.setattr(api_main, "_repository_root", lambda: root)
+
+    with pytest.raises(SystemExit) as exited:
+        api_main.main(["--db", str(root / "research.db"), "--upgrade-isolated-databases"])
+
+    assert exited.value.code == 0
+    out = capsys.readouterr().out
+    assert "isolated databases: 1 checked, 1 upgraded" in out
+    assert _version(db) == latest_version()
+    assert not (root / "research.db").exists()

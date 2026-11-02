@@ -88,7 +88,11 @@ import uvicorn
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
-from rtb.final_results_sources import default_final_results_sources_path
+from rtb.final_results_sources import (
+    FinalResultsSourceError,
+    default_final_results_sources_path,
+    load_final_results_sources,
+)
 from rtb.operator_jobs.diagnostics import record_exception
 from rtb.operator_jobs.recovery import recover_legacy_jobs
 from rtb.operator_jobs.supervisor import run_owned_job
@@ -297,6 +301,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--owner-handoff-token", default=None, help=argparse.SUPPRESS)
     maintenance.add_argument(
+        "--upgrade-isolated-databases",
+        action="store_true",
+        help=(
+            "Back up, migrate and verify every isolated mission/pilot database the "
+            "final-results page reads (never the --db database), then exit. A failed "
+            "upgrade restores its backup; busy, newer or foreign databases are skipped."
+        ),
+    )
+    maintenance.add_argument(
         "--recover-operator-jobs",
         action="store_true",
         help=(
@@ -312,13 +325,52 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if (
         not args.init_db
         and not args.recover_operator_jobs
+        and not args.upgrade_isolated_databases
         and not args.own_operator_job
         and args.registry is None
     ):
         parser.error(
-            "--registry is required (omit it only for --init-db or --recover-operator-jobs)"
+            "--registry is required (omit it only for --init-db, "
+            "--upgrade-isolated-databases or --recover-operator-jobs)"
         )
     return args
+
+
+def _repository_root() -> Path:
+    """The checkout root that owns `config/final-results-sources.json`."""
+    return Path(__file__).resolve().parents[4]
+
+
+def _upgrade_isolated_databases(db_path: str) -> None:
+    """Upgrade the isolated sources the final-results page reads, then exit.
+
+    The source set is the page's own (`load_final_results_sources()`), so the
+    two can never disagree about which databases exist. The `--db` database is
+    excluded and never opened or created. Exits 0 unless an upgrade failed and
+    was restored from its backup.
+    """
+    from datetime import UTC, datetime
+
+    from rtb.storage.isolated_upgrade import upgrade_isolated_databases
+
+    root = _repository_root()
+    try:
+        sources = load_final_results_sources(
+            default_final_results_sources_path(root), api_db_path=db_path, repo_root=root
+        )
+    except FinalResultsSourceError as exc:
+        raise SystemExit(
+            f"python -m rtb.api: final-results source registry is invalid: {exc}"
+        ) from exc
+    report = upgrade_isolated_databases(
+        sources,
+        repo_root=root,
+        api_db_path=db_path,
+        now_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    for line in report.summary_lines():
+        print(line)
+    raise SystemExit(report.exit_code)
 
 
 def _init_db(db_path: str) -> None:
@@ -443,6 +495,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.init_db:
         _init_db(args.db)
         return
+    if args.upgrade_isolated_databases:
+        _upgrade_isolated_databases(args.db)
     if args.own_operator_job:
         path = Path(args.db).resolve()
         if not path.is_file():
@@ -467,9 +521,7 @@ def main(argv: list[str] | None = None) -> None:
     settings = ApiSettings(
         db_path=args.db,
         registry_path=args.registry,
-        final_results_sources_path=default_final_results_sources_path(
-            Path(__file__).resolve().parents[4]
-        ),
+        final_results_sources_path=default_final_results_sources_path(_repository_root()),
         **_operator_decision_settings_from_environment(),
         **({} if args.reports_root is None else {"reports_root": args.reports_root}),
     )
