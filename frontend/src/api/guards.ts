@@ -631,6 +631,8 @@ const FINAL_RESULTS_REPORT_FIELDS: FieldSpec = {
   limit: integer,
   offset: integer,
   source_coverage: arrayOf(isFinalResultSourceCoverageItem),
+  // Optional: a response from an older API omits it.
+  latest_schema: (value) => value === undefined || value === null || integer(value),
 };
 
 /** `result_key` must BE the row's own source-qualified identity, and no two

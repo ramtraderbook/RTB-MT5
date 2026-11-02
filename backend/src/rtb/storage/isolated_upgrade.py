@@ -7,25 +7,35 @@ made explicit and repeatable: ``python -m rtb.api --upgrade-isolated-databases``
 runs it, and ``scripts/dev.py`` runs that command before (re)starting the API.
 
 It enumerates EXACTLY the sources the page reads (the caller passes
-``load_final_results_sources()``), never the operational database, and for each
-database below the latest schema it:
+``load_final_results_sources()``), never the operational database (compared by
+file identity, so a hard link cannot smuggle it in), and the ORIGINAL file is
+never migrated in place:
 
-1. refuses to touch anything that is missing, not SQLite, not an RTB database,
+1. inspect: refuse anything missing, damaged, not SQLite, not an RTB database,
    newer than this build, or carrying an active (``queued``/``running``)
-   operator job;
-2. writes a backup through the SQLite backup API and checks its integrity;
-3. migrates through the sanctioned ``rtb.storage.db.connect()`` path;
-4. verifies integrity, migration attestation and that every pre-existing table
-   still holds the same rows over its pre-existing columns;
-5. restores the backup on any failure.
+   operator job; fingerprint the original bytes (main file and ``-wal``);
+2. back up: a logical snapshot through the SQLite backup API, written with an
+   exclusive create into a confined, non-aliased directory under
+   ``backend/var/db-backups/isolated-upgrade-<UTC>/``;
+3. migrate a separate WORK COPY of that snapshot through the sanctioned
+   ``rtb.storage.db.connect()`` path, then verify its integrity, migration
+   attestation, and that every pre-existing table still holds the same rows
+   over its pre-existing columns;
+4. swap: re-check jobs, move the original aside into the backup directory
+   (Windows refuses while any process holds it open), require that its bytes
+   still equal the fingerprint, and only then move the verified work copy into
+   place. Any change or open handle puts the original back untouched and
+   reports ``in_use``; it is retried on a later restart.
 
-A database already at the latest schema is not opened for writing and gets no
-backup. Stored results are never edited: a migration that changed existing rows
-is treated as a failure and rolled back.
+A failure before the swap never changes the original. A database already at the
+latest schema is not opened for writing and gets no backup. Stored results are
+never edited: a migration that changed existing rows is a failure.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import shutil
 import sqlite3
 from collections.abc import Iterable
@@ -39,6 +49,7 @@ from rtb.storage.schema import latest_version, register_sqlite_functions
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _ACTIVE_JOB_STATES = ("queued", "running")
 _LEDGER_TABLES = frozenset({"schema_migrations", "sqlite_sequence"})
+_SIDECARS = ("-wal", "-shm")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +59,8 @@ class IsolatedUpgradeEntry:
     label: str
     path: str
     outcome: str
-    """``upgraded``, ``current``, ``in_use``, ``newer``, ``unavailable`` or ``restored``."""
+    """``upgraded``, ``current``, ``in_use``, ``newer``, ``unavailable``,
+    ``failed`` (original unchanged) or ``attention`` (needs a person)."""
     from_version: int | None = None
     to_version: int | None = None
     backup: str | None = None
@@ -64,7 +76,7 @@ class IsolatedUpgradeReport:
 
     @property
     def ok(self) -> bool:
-        return self.count("restored") == 0
+        return self.count("failed") == 0 and self.count("attention") == 0
 
     @property
     def exit_code(self) -> int:
@@ -75,7 +87,7 @@ class IsolatedUpgradeReport:
             f"isolated databases: {len(self.entries)} checked, {self.count('upgraded')} upgraded, "
             f"{self.count('current')} current, {self.count('in_use')} in use, "
             f"{self.count('newer')} newer, {self.count('unavailable')} unavailable, "
-            f"{self.count('restored')} failed and restored"
+            f"{self.count('failed')} failed (unchanged), {self.count('attention')} need attention"
         ]
         for entry in self.entries:
             if entry.outcome == "current":
@@ -108,23 +120,30 @@ def upgrade_isolated_databases(
 ) -> IsolatedUpgradeReport:
     """Upgrade every isolated source database below the latest schema."""
     root = Path(repo_root).resolve()
-    operational = Path(api_db_path).resolve()
     stamp = now_utc.replace("-", "").replace(":", "").replace(".", "")
-    backup_root = root / "backend" / "var" / "db-backups" / f"isolated-upgrade-{stamp}"
-    seen: set[Path] = set()
+    run = _BackupRun(root, f"isolated-upgrade-{stamp}")
+    excluded = {_identity(Path(api_db_path))} - {None}
+    excluded_paths = {Path(api_db_path).resolve()}
     entries: list[IsolatedUpgradeEntry] = []
     for source in sources:
         path = Path(source.path).resolve()
-        if path == operational or path in seen:
+        identity = _identity(path)
+        if path in excluded_paths or (identity is not None and identity in excluded):
             continue
-        seen.add(path)
-        entries.append(_upgrade_one(source.label, path, root=root, backup_root=backup_root))
+        excluded_paths.add(path)
+        if identity is not None:
+            excluded.add(identity)
+        try:
+            entries.append(_upgrade_one(source.label, path, root=root, run=run))
+        except Exception as exc:  # one bad source never aborts the batch
+            entries.append(IsolatedUpgradeEntry(
+                source.label, _display(path, root), "unavailable",
+                detail=f"not changed: {type(exc).__name__}: {exc}",
+            ))
     return IsolatedUpgradeReport(tuple(entries))
 
 
-def _upgrade_one(
-    label: str, path: Path, *, root: Path, backup_root: Path
-) -> IsolatedUpgradeEntry:
+def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> IsolatedUpgradeEntry:
     shown = _display(path, root)
     try:
         version = _inspect(path)
@@ -138,34 +157,33 @@ def _upgrade_one(
     if version > target:
         return IsolatedUpgradeEntry(
             label, shown, "newer", version, None, None,
-            f"schema newer than this build ({target}); not changed",
+            f"schema newer than this build ({target}); update the program; not changed",
         )
-    backup = backup_root / path.relative_to(root)
+    fingerprint = _fingerprint(path)
+    try:
+        directory = run.directory_for(path)
+    except _Refused as refused:
+        return IsolatedUpgradeEntry(label, shown, "unavailable", version, None, None,
+                                    refused.detail)
+    backup = directory / path.name
     try:
         _backup(path, backup)
     except (OSError, sqlite3.Error, _Refused) as exc:
         return IsolatedUpgradeEntry(
-            label, shown, "unavailable", version, None, None, f"backup failed: {exc}"
+            label, shown, "unavailable", version, None, None,
+            f"backup failed, not changed: {exc}",
         )
     backup_shown = _display(backup, root)
+    work = directory / f"{path.name}.upgraded"
     try:
-        conn = db_connect(path)
-        try:
-            _verify(conn, backup)
-            reached = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        finally:
-            conn.close()
-    except Exception as exc:  # restore on ANY failure, then report it
-        detail = f"{type(exc).__name__}: {exc}"
-        try:
-            _restore(backup, path)
-        except OSError as restore_exc:
-            detail += f"; RESTORE FAILED ({restore_exc}); recover from the backup by hand"
+        reached = _migrate_work_copy(backup, work)
+    except Exception as exc:
+        _discard(work)
         return IsolatedUpgradeEntry(
-            label, shown, "restored", version, None, backup_shown,
-            f"upgrade failed and the backup was restored: {detail}",
+            label, shown, "failed", version, None, backup_shown,
+            f"upgrade failed; the original is unchanged: {type(exc).__name__}: {exc}",
         )
-    return IsolatedUpgradeEntry(label, shown, "upgraded", version, reached, backup_shown)
+    return _swap(label, shown, path, work, directory, fingerprint, version, reached, backup_shown)
 
 
 def _open(path: Path, *, readonly: bool) -> sqlite3.Connection:
@@ -183,47 +201,221 @@ def _inspect(path: Path) -> int:
     with path.open("rb") as handle:
         if handle.read(16) != _SQLITE_HEADER:
             raise _Refused("unavailable", "not a SQLite database; not changed")
-    conn = _open(path, readonly=True)
     try:
-        conn.execute("PRAGMA query_only=ON")
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        tables = {
-            row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        if "campaigns" not in tables or "schema_migrations" not in tables:
-            raise _Refused("unavailable", "not an RTB research database; not changed", version)
-        if "operator_jobs" in tables:
-            active = conn.execute(
-                "SELECT COUNT(*) FROM operator_jobs WHERE state IN (?,?)", _ACTIVE_JOB_STATES
-            ).fetchone()[0]
-            if active:
-                raise _Refused(
-                    "in_use",
-                    f"{active} active operator job(s); upgraded on a later restart",
-                    version,
-                )
-        return version
-    finally:
-        conn.close()
+        conn = _open(path, readonly=True)
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if "campaigns" not in tables or "schema_migrations" not in tables:
+                raise _Refused("unavailable", "not an RTB research database; not changed",
+                               version)
+            _refuse_active_jobs(conn, tables, version)
+            return version
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise _Refused("unavailable", f"damaged or unreadable database; not changed: {exc}") \
+            from exc
+
+
+def _refuse_active_jobs(conn: sqlite3.Connection, tables: set[str], version: int) -> None:
+    if "operator_jobs" not in tables:
+        return
+    active = conn.execute(
+        "SELECT COUNT(*) FROM operator_jobs WHERE state IN (?,?)", _ACTIVE_JOB_STATES
+    ).fetchone()[0]
+    if active:
+        raise _Refused(
+            "in_use", f"{active} active operator job(s); upgraded on a later restart", version
+        )
+
+
+def _fingerprint(path: Path) -> tuple[tuple[str, int, str] | None, ...]:
+    """The exact bytes of the main file and its sidecars, to detect any change."""
+    result = []
+    for candidate in (path, *(_sidecar(path, suffix) for suffix in _SIDECARS[:1])):
+        if candidate.exists():
+            data = candidate.read_bytes()
+            result.append((candidate.name, len(data), hashlib.sha256(data).hexdigest()))
+        else:
+            result.append(None)
+    return tuple(result)
+
+
+class _BackupRun:
+    """One confined, non-aliased backup directory per upgrade run."""
+
+    def __init__(self, root: Path, name: str) -> None:
+        self._root = root
+        self._name = name
+        self._directory: Path | None = None
+
+    def directory_for(self, path: Path) -> Path:
+        base = self._root / "backend" / "var" / "db-backups"
+        if self._directory is None:
+            self._directory = self._create_run_directory(base)
+        relative = path.relative_to(self._root)
+        directory = self._directory / relative.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        _require_confined(directory, self._root / "backend" / "var", self._root)
+        return directory
+
+    def _create_run_directory(self, base: Path) -> Path:
+        base.mkdir(parents=True, exist_ok=True)
+        _require_confined(base, self._root / "backend" / "var", self._root)
+        for index in range(1000):
+            candidate = base / (self._name if index == 0 else f"{self._name}-{index}")
+            try:
+                candidate.mkdir()
+            except FileExistsError:
+                continue
+            _require_confined(candidate, self._root / "backend" / "var", self._root)
+            return candidate
+        raise _Refused("unavailable", "no free backup directory name")
+
+
+def _require_confined(directory: Path, var_root: Path, root: Path) -> None:
+    """Every component from the repository down must be a real directory."""
+    current = root
+    for part in directory.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink() or _is_junction(current):
+            raise _Refused("unavailable", f"backup directory {current} is an alias; not changed")
+    try:
+        directory.resolve(strict=True).relative_to(var_root.resolve(strict=True))
+    except (OSError, ValueError) as exc:
+        raise _Refused("unavailable", "backup directory escapes backend/var; not changed") \
+            from exc
+
+
+def _is_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction()) if callable(is_junction) else False
 
 
 def _backup(path: Path, backup: Path) -> None:
-    if backup.exists():
-        raise _Refused("unavailable", f"backup already exists at {backup}")
-    backup.parent.mkdir(parents=True, exist_ok=True)
+    """Write a logical snapshot to `backup` with an exclusive create.
+
+    The snapshot is built in memory and written through one exclusively
+    created handle, so a file that appears at `backup` is never overwritten and
+    the backup is never reopened for writing.
+    """
     source = _open(path, readonly=True)
     try:
-        target = _open(backup, readonly=False)
+        memory = sqlite3.connect(":memory:")
         try:
-            source.backup(target)
-            target.execute("PRAGMA journal_mode=DELETE")
-            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise _Refused("unavailable", "backup failed its integrity check")
+            source.backup(memory)
+            data = bytearray(memory.serialize())
         finally:
-            target.close()
+            memory.close()
     finally:
         source.close()
+    if len(data) >= 20 and data[18:20] == b"\x02\x02":
+        data[18:20] = b"\x01\x01"  # rollback journal: the copy is one self-contained file
+    with backup.open("xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    check = _open(backup, readonly=True)
+    try:
+        if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise _Refused("unavailable", "backup failed its integrity check")
+    finally:
+        check.close()
+
+
+def _migrate_work_copy(backup: Path, work: Path) -> int:
+    with backup.open("rb") as source, work.open("xb") as target:
+        shutil.copyfileobj(source, target)
+    conn = db_connect(work)
+    try:
+        _verify(conn, backup)
+        reached = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if reached != latest_version():
+            raise RuntimeError(f"work copy reached schema {reached}, not {latest_version()}")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        conn.close()
+    for suffix in _SIDECARS:
+        if _sidecar(work, suffix).exists():
+            raise RuntimeError(f"work copy kept a {suffix} file after checkpoint")
+    return reached
+
+
+def _swap(
+    label: str, shown: str, path: Path, work: Path, directory: Path,
+    fingerprint: tuple, version: int, reached: int, backup_shown: str,
+) -> IsolatedUpgradeEntry:
+    def entry(outcome: str, detail: str | None = None, to: int | None = None):
+        return IsolatedUpgradeEntry(label, shown, outcome, version, to, backup_shown, detail)
+
+    try:
+        _inspect(path)
+    except _Refused as refused:
+        _discard(work)
+        return entry("in_use" if refused.outcome == "in_use" else "unavailable", refused.detail)
+    aside = directory / f"{path.name}.original"
+    moved: list[tuple[Path, Path]] = []
+    try:
+        os.rename(path, aside)
+        moved.append((aside, path))
+        for suffix in _SIDECARS:
+            sidecar = _sidecar(path, suffix)
+            if sidecar.exists():
+                os.rename(sidecar, _sidecar(aside, suffix))
+                moved.append((_sidecar(aside, suffix), sidecar))
+    except OSError as exc:
+        problem = _put_back(moved)
+        _discard(work)
+        if problem:
+            return entry("attention", f"could not move the original back ({problem}); "
+                                      f"it is intact at {aside}")
+        return entry("in_use", f"the database is open by another process; not changed ({exc})")
+    if _fingerprint_of_aside(aside) != fingerprint:
+        problem = _put_back(moved)
+        _discard(work)
+        if problem:
+            return entry("attention", f"changed during the upgrade and could not be moved back "
+                                      f"({problem}); it is intact at {aside}")
+        return entry("in_use", "changed during the upgrade; not changed, retried later")
+    try:
+        os.rename(work, path)
+    except OSError as exc:
+        problem = _put_back(moved)
+        _discard(work)
+        if problem:
+            return entry("attention", f"could not install the upgrade or move the original back "
+                                      f"({exc}; {problem}); it is intact at {aside}")
+        return entry("failed", f"could not install the upgrade; the original is unchanged ({exc})")
+    return entry("upgraded", to=reached)
+
+
+def _fingerprint_of_aside(aside: Path) -> tuple:
+    original_name = aside.name.removesuffix(".original")
+    result = []
+    for candidate, name in ((aside, original_name), (_sidecar(aside, "-wal"),
+                                                     original_name + "-wal")):
+        if candidate.exists():
+            data = candidate.read_bytes()
+            result.append((name, len(data), hashlib.sha256(data).hexdigest()))
+        else:
+            result.append(None)
+    return tuple(result)
+
+
+def _put_back(moved: list[tuple[Path, Path]]) -> str | None:
+    """Undo moves in reverse order; os.rename never overwrites on Windows."""
+    for source, destination in reversed(moved):
+        try:
+            os.rename(source, destination)
+        except OSError as exc:
+            return f"{source} -> {destination}: {exc}"
+    return None
 
 
 def _verify(conn: sqlite3.Connection, backup: Path) -> None:
@@ -238,17 +430,16 @@ def _verify(conn: sqlite3.Connection, backup: Path) -> None:
             if table in _LEDGER_TABLES:
                 continue
             columns = [row[1] for row in reference.execute(f'PRAGMA table_info("{table}")')]
+            present = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+            missing = [name for name in columns if name not in present]
+            if missing:
+                raise RuntimeError(f"table {table} lost column(s) {missing} during migration")
             selected = ",".join(f'"{name}"' for name in columns)
             order = ",".join(str(index + 1) for index in range(len(columns)))
             before = reference.execute(
                 f'SELECT {selected} FROM "{table}" ORDER BY {order}'
             ).fetchall()
-            try:
-                after = conn.execute(
-                    f'SELECT {selected} FROM "{table}" ORDER BY {order}'
-                ).fetchall()
-            except sqlite3.Error as exc:
-                raise RuntimeError(f"table {table} is no longer readable: {exc}") from exc
+            after = conn.execute(f'SELECT {selected} FROM "{table}" ORDER BY {order}').fetchall()
             if before != after:
                 raise RuntimeError(f"stored rows in table {table} changed during migration")
     finally:
@@ -265,12 +456,24 @@ def _tables(conn: sqlite3.Connection) -> list[str]:
     ]
 
 
-def _restore(backup: Path, path: Path) -> None:
-    for suffix in ("-wal", "-shm"):
-        sidecar = path.with_name(path.name + suffix)
-        if sidecar.exists():
-            sidecar.unlink()
-    shutil.copyfile(backup, path)
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino)
+
+
+def _sidecar(path: Path, suffix: str) -> Path:
+    return path.with_name(path.name + suffix)
+
+
+def _discard(work: Path) -> None:
+    for candidate in (work, *(_sidecar(work, suffix) for suffix in _SIDECARS)):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _display(path: Path, root: Path) -> str:

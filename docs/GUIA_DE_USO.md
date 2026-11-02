@@ -205,9 +205,11 @@ Antes de iniciar la API, `scripts/dev.py` actualiza automáticamente las bases d
 datos de las corridas aisladas (misiones y pilotos) que quedaron en un formato
 anterior del programa, para que sus resultados sigan visibles en la página de
 resultados finales. Primero guarda una copia de seguridad verificada en
-`backend/var/db-backups/isolated-upgrade-<fecha>/`; si algo falla, restaura esa
-copia. Nunca toca una corrida en ejecución ni cambia resultados guardados, y
-nunca impide que la API arranque. Para hacerlo a mano:
+`backend/var/db-backups/isolated-upgrade-<fecha>/`, actualiza una copia aparte y
+solo reemplaza la original si nadie la está usando y no cambió mientras tanto;
+la original queda guardada junto a la copia. Si algo falla, la original queda
+sin cambios. Nunca toca una corrida en ejecución ni cambia resultados guardados,
+y nunca impide que la API arranque. Para hacerlo a mano:
 `python -m rtb.api --db research.db --upgrade-isolated-databases`.
 
 La tarea se ejecuta **al iniciar sesión**, cuando existe un escritorio capaz de

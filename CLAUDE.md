@@ -440,13 +440,18 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    BEFORE IT STARTS THE API it runs `python -m rtb.api --db research.db
 #    --upgrade-isolated-databases` (also when `--ensure-running` starts a
 #    missing API). That command reads the final-results page's own source set
-#    (`config/final-results-sources.json`), never the operational --db, and
-#    for each isolated database below the latest schema writes a verified
-#    backup under `backend/var/db-backups/isolated-upgrade-<UTC>/`, migrates
-#    it, checks integrity, attestation and unchanged pre-existing rows, and
-#    restores the backup on any failure. Busy (queued/running job), newer or
-#    foreign databases are skipped and reported. It never blocks the start;
-#    the page groups remaining older-format sources into one notice.
+#    (`config/final-results-sources.json`), never the operational --db (by
+#    file identity, so a hard link cannot alias it). For each isolated
+#    database below the latest schema it writes an exclusive-create backup
+#    under a non-aliased `backend/var/db-backups/isolated-upgrade-<UTC>/`,
+#    migrates a separate WORK COPY, verifies integrity, attestation and
+#    unchanged pre-existing rows, then swaps it in only if the original is
+#    closed and byte-identical to its pre-upgrade fingerprint (the original
+#    is kept beside the backup as `<name>.original`). Any failure leaves the
+#    original unchanged; an open, changed, busy (queued/running job), damaged,
+#    newer or foreign database is reported and skipped. It never blocks the
+#    start; the page groups older-format sources (schema below
+#    `latest_schema`) into one notice and tells a newer one to update.
 #
 #    IT NEVER KILLS BY PORT, and that is not caution in the abstract: on
 #    the first run it found port 5173 held by RTB-Flow-v1.0's dev server,

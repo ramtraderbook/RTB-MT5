@@ -220,13 +220,14 @@ def test_the_operational_database_is_never_part_of_the_upgrade(tmp_path: Path) -
     assert (root / "research.db").read_bytes() == before
 
 
-def test_a_failed_migration_restores_the_original_database(
+def test_a_failed_migration_leaves_the_original_database_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _repo(tmp_path)
     db = root / "backend/var/missions/20260101-fail-001/research.db"
     _old_database(db)
     original_version = _version(db)
+    before = db.read_bytes()
 
     def boom(path):
         raise sqlite3.OperationalError("simulated migration failure")
@@ -235,15 +236,16 @@ def test_a_failed_migration_restores_the_original_database(
     report = _run(root)
 
     entry = _entry(report, "20260101-fail-001")
-    assert entry.outcome == "restored"
+    assert entry.outcome == "failed"
     assert "simulated migration failure" in entry.detail
     assert _version(db) == original_version
     assert _strategies(db) == [_STRATEGY]
+    assert db.read_bytes() == before
     assert not report.ok
     assert report.exit_code == 1
 
 
-def test_a_migration_that_changes_existing_rows_is_restored(
+def test_a_migration_that_changes_existing_rows_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _repo(tmp_path)
@@ -260,7 +262,7 @@ def test_a_migration_that_changes_existing_rows_is_restored(
     monkeypatch.setattr(isolated_upgrade, "db_connect", drifting)
     entry = _entry(_run(root), "20260101-drift-001")
 
-    assert entry.outcome == "restored"
+    assert entry.outcome == "failed"
     assert "operator_jobs" in entry.detail
     assert _version(db) == latest_version() - 1
     assert _strategies(db) == [_STRATEGY]
@@ -274,7 +276,10 @@ def test_the_summary_names_every_non_current_database(tmp_path: Path) -> None:
 
     lines = _run(root).summary_lines()
 
-    assert lines[0].startswith("isolated databases: 2 checked, 1 upgraded, 1 current, 0 in use")
+    assert lines[0] == (
+        "isolated databases: 2 checked, 1 upgraded, 1 current, 0 in use, 0 newer, "
+        "0 unavailable, 0 failed (unchanged), 0 need attention"
+    )
     assert any("20260101-old-001" in line and "upgraded" in line for line in lines[1:])
     assert not any("20260101-current-001" in line for line in lines[1:])
 

@@ -1917,3 +1917,12 @@ def test_vendor_integrity_guard_rejects_crlf_byte_drift(tmp_path, monkeypatch) -
     monkeypatch.setattr(final_results_report, "_asset_paths", lambda name: (altered, tmp_path / "missing"))
     with pytest.raises(AssertionError):
         test_vendored_lightweight_charts_matches_the_pinned_published_build()
+
+
+def test_catalogue_states_the_schema_this_build_reads(tmp_path: Path) -> None:
+    from rtb.storage.schema import latest_version
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    payload = _client(database, tmp_path).get("/final-results-report").json()
+    assert payload["latest_schema"] == latest_version()

@@ -123,6 +123,7 @@ describe("FinalResultsPage", () => {
         { source_id: "b", label: "Mission B", available: false, count: 0, schema: 85, cause: "incompatible_schema" },
         { source_id: "c", label: "Pilot C", available: false, count: 0, schema: null, cause: "missing" },
       ],
+      latest_schema: 97,
     })), { status: 200 }));
     renderPage("/final-results");
     const notice = await screen.findByRole("status", { name: "Older-format sources" });
@@ -141,11 +142,39 @@ describe("FinalResultsPage", () => {
       source_coverage: [
         { source_id: "a", label: "Mission A", available: false, count: 0, schema: 96, cause: "incompatible_schema" },
       ],
+      latest_schema: 97,
     })), { status: 200 }));
     renderPage("/final-results");
     const notice = await screen.findByRole("status", { name: "Older-format sources" });
     expect(notice).toHaveTextContent("1 saved run uses an older database format and is upgraded automatically");
     expect(screen.queryByLabelText("Unavailable final results sources")).not.toBeInTheDocument();
+  });
+
+  it("tells a newer-format source to update the program instead of promising an upgrade", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      source_coverage: [
+        { source_id: "n", label: "Newer build", available: false, count: 0, schema: 98, cause: "incompatible_schema" },
+      ],
+      latest_schema: 97,
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const warnings = await screen.findByLabelText("Unavailable final results sources");
+    expect(warnings).toHaveTextContent(
+      "Newer build uses a newer database format than this program; update the program to see its results.",
+    );
+    expect(screen.queryByRole("status", { name: "Older-format sources" })).not.toBeInTheDocument();
+  });
+
+  it("never promises an upgrade when the API does not state its schema", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      source_coverage: [
+        { source_id: "a", label: "Mission A", available: false, count: 0, schema: 96, cause: "incompatible_schema" },
+      ],
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const warnings = await screen.findByLabelText("Unavailable final results sources");
+    expect(warnings).toHaveTextContent("Mission A is unavailable (incompatible_schema)");
+    expect(screen.queryByRole("status", { name: "Older-format sources" })).not.toBeInTheDocument();
   });
 
   it("keeps explicit pagination offsets in the URL and fetches each page", async () => {

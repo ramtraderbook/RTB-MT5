@@ -1678,6 +1678,9 @@ def list_multi_source_report_catalogue(
             "limit": filters["limit"],
             "offset": filters["offset"],
             "source_coverage": coverage,
+            # The one schema this build reads: lets a client tell an OLDER source
+            # (upgraded automatically on the next restart) from a NEWER one.
+            "latest_schema": latest_version(),
         }
     finally:
         for conn in opened:

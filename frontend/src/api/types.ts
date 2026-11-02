@@ -180,6 +180,10 @@ export interface FinalResultReportResponse {
   limit: number;
   offset: number;
   source_coverage: FinalResultSourceCoverageItem[];
+  /** The schema this API build reads; absent from older APIs. A source below
+   * it is upgraded automatically on the next restart; one above it needs a
+   * newer program. */
+  latest_schema?: number | null;
 }
 
 export interface OOSResultResponse {
