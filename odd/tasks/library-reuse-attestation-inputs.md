@@ -14,7 +14,7 @@ Branch: fix/library-reuse-attestation-inputs. Origin: odd/tasks/run-xauusd-h1-ma
 ## Tasks
 - T1 [done] (S2-S6) RED tests, observer kinds + kernel inputs at both instrumentation sites, subset-exact comparison (route: inline; commit: see L3).
 - T2 [done] (S3,S5) Judgment Day APPROVED, 0 fix rounds (L11) (route: jd-judge-a/b; commit: none).
-- T3 [in_progress] (S1) Merge to main and push (route: inline).
+- T3 [done] (S1) Fast-forwarded main to 7e0cf76d and pushed origin; user's 7 uncommitted root files untouched.
 
 ## Log
 - L1 User: "corrijw el defecto!!"
@@ -28,3 +28,4 @@ Branch: fix/library-reuse-attestation-inputs. Origin: odd/tasks/run-xauusd-h1-ma
 - L9 User: "si skill dia del juicio y luego continua con el plan establecido". Round-2 fix committed b9e8dfb1 (tree c5e8c26c...). Judgment Day launched with two blind judges (mvz8zdmj-16-kjhq, mvz8zdp2-17-ue9m), scope: the three fix commits plus the linked-reuse dispatch -> attested Model4 -> observer boundary (driver, preflight, producers, backtest, materialization). Plan after APPROVED: merge to main, launch prepared mission 20261102-xauusd-h1-macd-rsi-004.
 - L10 Round-3 affected suites on b9e8dfb1 content: 3778 passed, 8 deselected.
 - L11 Judgment Day on b9e8dfb1: judge A JD-A-001 HIGH (DoubleToString(value,17) is outside MQL5 0..16 digits so >8-decimal doubles may be observed rounded); judge B JD-B-002 same issue as WARNING, JD-B-001 WARNING (no driver-level linked-reuse Model4 e2e test; fake START echoes the .set map), JD-B-003/004 SUGGESTION (doc: recompile wording, "declared once" overstated). No severe row confirmed by both: JUDGMENT: APPROVED; final verification = round-3 suites 3778 passed on this tree. Precision issue is pre-existing for design doubles and does not affect this run (grid values 1-2 decimals, risk 50.0, approved H4 passed); kept as informational follow-up with the e2e test. B-003/B-004 doc wording corrected outside the JD fix boundary.
+- L12 main 39987eee..7e0cf76d pushed. Root checkout imports the fix. Mission 20261102-xauusd-h1-macd-rsi-004 (prepared, preview executable both directions, 0 campaigns) launched as job-35.
