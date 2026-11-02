@@ -52,3 +52,19 @@ def test_missing_kernel_input_keeps_structured_static_rejection(tmp_path):
         assert result["stage"] == "static"
     finally:
         conn.close()
+
+
+def test_inactive_kernel_declaration_keeps_static_rejection(tmp_path, monkeypatch):
+    """Round-2 verifier regression: a declaration inside an inactive #ifdef."""
+    register = support._register_and_author
+
+    def with_inactive_declaration(*args, **kwargs):
+        source = kwargs["source"]
+        assert "RTB_ABSENT_INPUT_FLAG" not in source
+        kwargs["source"] = source + (
+            "\n#ifdef RTB_ABSENT_INPUT_FLAG\ninput double InpRiskPerTrade=50.0;\n#endif\n"
+        )
+        return register(*args, **kwargs)
+
+    monkeypatch.setattr(support, "_register_and_author", with_inactive_declaration)
+    test_missing_kernel_input_keeps_structured_static_rejection(tmp_path)

@@ -124,72 +124,71 @@ def test_observer_serializes_long_inputs_as_integers() -> None:
     assert '"\\"InpMagicNumber\\":"+IntegerToString(InpMagicNumber)' in source
 
 
-def _design() -> StrategyDesign:
-    from tests.funnel_test_support import synthetic_design_json
+def _reference() -> tuple[StrategyDesign, str]:
+    """The repository's reference design and statically valid source."""
+    from tests import test_flow_verification as support
 
-    return StrategyDesign.model_validate_json(synthetic_design_json(strategy_id="kernel-inputs"))
-
-
-_KERNEL_DECLARATIONS = """
-input long InpMagicNumber = 1;
-input int InpMaxPositions = 1;
-input double InpRiskPerTrade = 50.0;
-input double InpFixedLot = 0.0;
-input bool InpDiagnosticMode = false;
-"""
+    return support._design(), support._GOOD_SOURCE
 
 
-def test_observer_input_kinds_cover_design_parameters_and_kernel_inputs() -> None:
-    design = _design()
-    kinds = observer_input_kinds(design, _KERNEL_DECLARATIONS)
-    expected = {
+def _design_kinds(design: StrategyDesign) -> dict[str, str]:
+    return {
         parameter.name: {"integer": "int", "float": "double"}.get(
             parameter.type.value, parameter.type.value
         )
         for parameter in design.parameters
     }
-    assert kinds == {**expected, **KERNEL_INPUT_TYPES}
+
+
+def test_a_statically_valid_source_observes_parameters_and_every_kernel_input() -> None:
+    design, source = _reference()
+    assert observer_input_kinds(design, source) == {**_design_kinds(design), **KERNEL_INPUT_TYPES}
 
 
 def test_every_input_a_linked_reuse_dispatch_authorizes_is_observed() -> None:
     """The real linked dispatch map and the real observer kinds agree.
 
     Builds the linked effective inputs exactly as materialization does, overlays
-    the optimizer-selected design parameters and the target-owned magic through
-    the production dispatch seam, then feeds an observation of every input the
-    observer reports back to the verifier.
+    the design parameters and the target-owned magic through the production
+    dispatch seam, then feeds an observation of every input the observer
+    reports back to the verifier.
     """
     from rtb.orchestrator.preflight import _dispatch_parameters
     from rtb.strategy_library.materialization import _effective_inputs
 
-    design = _design()
+    design, source = _reference()
     linked = {**_effective_inputs(design, {}), "InpMagicNumber": 7}
     declared = frozenset(parameter.name for parameter in design.parameters)
     selected = {parameter.name: parameter.default for parameter in design.parameters}
     authority = _dispatch_parameters(selected, 7, linked, declared)
 
-    kinds = observer_input_kinds(design, _KERNEL_DECLARATIONS)
+    kinds = observer_input_kinds(design, source)
     assert set(authority) <= set(kinds)
     observed = {name: authority[name] for name in kinds}
     _observer(authority)._verify_actual(_start(observed))
 
 
+_RISK_LINE = "input double InpRiskPerTrade   = 50.0;"
+
+
 @pytest.mark.parametrize(
-    "source",
+    "edit",
     [
-        _KERNEL_DECLARATIONS.replace("input double InpRiskPerTrade = 50.0;\n", ""),
-        _KERNEL_DECLARATIONS.replace("input double InpRiskPerTrade", "input int InpRiskPerTrade"),
-        _KERNEL_DECLARATIONS + "input double InpRiskPerTrade = 25.0;\n",
-        _KERNEL_DECLARATIONS.replace(
-            "input double InpRiskPerTrade = 50.0;", "// input double InpRiskPerTrade = 50.0;"
+        lambda source: source.replace(_RISK_LINE, ""),
+        lambda source: source.replace(_RISK_LINE, "input int InpRiskPerTrade = 50;"),
+        lambda source: source.replace(_RISK_LINE, "// " + _RISK_LINE),
+        lambda source: source.replace(
+            _RISK_LINE, "#ifdef RTB_ABSENT_INPUT_FLAG\n" + _RISK_LINE + "\n#endif"
         ),
     ],
-    ids=["missing", "mistyped", "duplicated", "commented"],
+    ids=["missing", "mistyped", "commented", "conditional"],
 )
-def test_an_unsound_kernel_declaration_is_never_referenced_by_the_observer(source: str) -> None:
-    kinds = observer_input_kinds(_design(), source)
-    assert "InpRiskPerTrade" not in kinds
-    assert set(KERNEL_INPUT_TYPES) - {"InpRiskPerTrade"} <= set(kinds)
+def test_a_statically_invalid_source_never_references_kernel_inputs(edit) -> None:
+    design, source = _reference()
+    edited = edit(source)
+    assert edited != source
+    kinds = observer_input_kinds(design, edited)
+    assert kinds == _design_kinds(design)
     assert "InpRiskPerTrade" not in mql_tick_attestation_source(kinds)
 
 

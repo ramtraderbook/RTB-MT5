@@ -1562,16 +1562,18 @@ def run_generation_loop(
 def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
     """The MQL input kinds the instrumented observer reports at runtime.
 
-    The design's own parameters plus each kernel-reserved input `source`
-    soundly declares with its contract type. A linked library-reuse dispatch
-    configures those kernel inputs (including the target-owned magic), so the
-    observer must report them for that dispatch to be attested; an authored
-    dispatch simply observes their compiled defaults. An undeclared or mistyped
-    reserved input is left out so instrumentation never introduces an undeclared
-    reference: the blocking static check still rejects that source, and any
-    dispatch authority naming the missing input is refused at attestation.
+    The design's own parameters plus, when `source` passes the static checks,
+    every kernel-reserved input: the static contract then guarantees each is
+    declared exactly once, unconditionally, with its contract type. A linked
+    library-reuse dispatch configures those kernel inputs (including the
+    target-owned magic), so the observer must report them for that dispatch to
+    be attested; an authored dispatch simply observes their compiled defaults.
+    A source that fails the static checks gets no kernel entries, so
+    instrumentation never introduces a reference the source may not soundly
+    declare: the blocking static check still returns its structured rejection,
+    and any dispatch authority naming an unobserved input is refused.
     """
-    from rtb.flow.staticcheck import declared_kernel_inputs
+    from rtb.tester.attestation import KERNEL_INPUT_TYPES
 
     kinds = {
         parameter.name: {"integer": "int", "float": "double"}.get(
@@ -1579,4 +1581,6 @@ def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
         )
         for parameter in design.parameters
     }
-    return {**kinds, **declared_kernel_inputs(source)}
+    if not run_static_checks(source, design).passed:
+        return kinds
+    return {**kinds, **KERNEL_INPUT_TYPES}
