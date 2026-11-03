@@ -60,6 +60,7 @@ APPROVED_STATE = "APPROVED_FOR_DEMO"
 _RECEIPT_RELPATH = Path(".rtb-verification") / "compile-receipt.json"
 _KERNEL_RELDIR = Path("Include") / "RTB"
 _EXPERTS_RELDIR = Path("Experts")
+_PRESETS_RELDIR = Path("Presets")
 _STAGING_DIRNAME = ".staging"
 _SUPERSEDED_SUFFIX = ".superseded"
 
@@ -93,6 +94,34 @@ def default_approved_root() -> Path:
     the same thing for the same reason)."""
     # <repo>/backend/src/rtb/approved/export.py -> <repo>/backend
     return Path(__file__).resolve().parents[3] / "var" / APPROVED_DIRECTORY_NAME
+
+
+def _preset_name(strategy_id: str) -> str:
+    return f"{strategy_id}.set"
+
+
+def _preset_bytes(values: dict[str, object]) -> bytes:
+    """MT5 preset bytes for `values`, in the order given.
+
+    Byte-identical to `rtb.tester.config_gen.write_ea_set_file` (a test pins
+    that): UTF-16LE with a leading BOM and clean CRLF endings, lowercase
+    `true`/`false` booleans, `str()` for everything else. Reimplemented here
+    only because this module must import nothing from `rtb`.
+    """
+    lines: list[str] = []
+    for key, value in values.items():
+        text = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        if (
+            not isinstance(key, str) or not key or "=" in key
+            or any(char in key + text for char in "\r\n\x00")
+        ):
+            raise ApprovedExportError(
+                f"approved input {key!r} cannot be written to an MT5 preset safely"
+            )
+        lines.append(f"{key}={text}")
+    if not lines:
+        return b""
+    return ("\ufeff" + "\r\n".join(lines) + "\r\n").encode("utf-16-le")
 
 
 def _sha256_file(path: Path) -> str:
@@ -376,6 +405,10 @@ def export_approved_package(
                 shutil.rmtree(stale)
         (staging / _EXPERTS_RELDIR).mkdir(parents=True)
         (staging / _KERNEL_RELDIR).mkdir(parents=True)
+        (staging / _PRESETS_RELDIR).mkdir(parents=True)
+        (staging / _PRESETS_RELDIR / _preset_name(strategy_id)).write_bytes(
+            _preset_bytes(dict(sorted(approved_params.items())))
+        )
 
         shutil.copy2(mq5_path, staging / _EXPERTS_RELDIR / mq5_path.name)
         shutil.copy2(ex5_path, staging / _EXPERTS_RELDIR / ex5_path.name)
@@ -491,6 +524,7 @@ def _reuse_existing_bundle(
         str(_EXPERTS_RELDIR / mq5_path.name),
         str(_EXPERTS_RELDIR / ex5_path.name),
         *(str(_KERNEL_RELDIR / item.name) for item in kernel_files),
+        str(_PRESETS_RELDIR / _preset_name(strategy_id)),
         "params.json",
         "MANIFEST.json",
         "README.md",
@@ -545,6 +579,8 @@ def _reuse_existing_bundle(
             )
             and _load_json(destination / "params.json", what="existing bundle params")
             == approved_params
+            and (destination / _PRESETS_RELDIR / _preset_name(strategy_id)).read_bytes()
+            == _preset_bytes(dict(sorted(approved_params.items())))
             and isinstance(exported_at, str)
             and actual_manifest == expected_manifest
             and (destination / "README.md").read_text("utf-8") == expected_readme
@@ -637,7 +673,7 @@ Candidate `{candidate_id}` of campaign `{campaign_public_id}`, exported by
 
 ## Install
 
-Copy `Experts/` and `Include/` into the terminal's `MQL5/` directory,
+Copy `Experts/`, `Include/` and `Presets/` into the terminal's `MQL5/` directory,
 keeping them at the same level. The Expert includes the audited kernel by
 the relative path `../Include/RTB/...`, so it does not compile if the
 headers are left behind.
@@ -645,12 +681,16 @@ headers are left behind.
     MQL5/Experts/{mq5_name}
     MQL5/Experts/{ex5_name}
     MQL5/Include/RTB/*.mqh
+    MQL5/Presets/{strategy_id}.set
 
-## Inputs — set these by hand
+## Inputs — load the preset
 
 **The compiled defaults are NOT the approved values.** The optimization
 ran after the Expert was built, so the binary still carries the design's
-original defaults. Load these on the chart:
+original defaults. Copy `Presets/` into `MQL5/` as well, then in the
+Expert's Inputs tab press **Load** and pick
+`MQL5/Presets/{strategy_id}.set`. It holds exactly these values; check
+them on the chart before starting:
 
 | Input | Approved value |
 |---|---|

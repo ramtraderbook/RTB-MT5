@@ -593,3 +593,70 @@ def test_refuses_a_receipt_strategy_id_that_escapes_the_experts_directory(
     with pytest.raises(ApprovedExportError, match="receipt strategy_id"):
         _export(conn, workspace, tmp_path)
     assert not (tmp_path / "approved").exists()
+
+
+# --------------------------------------------------------------------------
+# MT5 preset (odd/tasks/retention-demo-package.md S4): the approved values in
+# one loadable file, byte-identical to the tester's own `.set` writer.
+# --------------------------------------------------------------------------
+
+
+def test_the_bundle_carries_an_mt5_preset_with_exactly_the_approved_values(
+    conn, workspace, tmp_path
+) -> None:
+    from rtb.tester.config_gen import write_ea_set_file
+
+    outcome = _export(conn, workspace, tmp_path)
+
+    preset = outcome.destination / "Presets" / f"{_STRATEGY_ID}.set"
+    assert preset.is_file()
+    assert f"Presets/{_STRATEGY_ID}.set" in {name.replace("\\", "/") for name in outcome.files}
+    reference = write_ea_set_file(
+        dict(sorted(_APPROVED_PARAMS.items())), tmp_path / "reference.set"
+    )
+    assert preset.read_bytes() == reference.read_bytes()
+    text = preset.read_bytes().decode("utf-16-le")
+    assert text.startswith("\ufeff") and text.endswith("\r\n") and "\r\r\n" not in text
+    assert text.lstrip("\ufeff").split("\r\n")[:-1] == [
+        f"{name}={value}" for name, value in sorted(_APPROVED_PARAMS.items())
+    ]
+
+
+def test_the_preset_matches_the_tester_writer_for_every_value_type(tmp_path) -> None:
+    from rtb.approved import export
+    from rtb.tester.config_gen import write_ea_set_file
+
+    values = {"InpFlag": True, "InpOff": False, "InpCount": 14, "InpRatio": 2.2,
+              "InpWhole": 50.0, "InpLabel": "macd"}
+    reference = write_ea_set_file(values, tmp_path / "reference.set")
+    assert export._preset_bytes(values) == reference.read_bytes()
+
+
+def test_the_readme_points_at_the_preset(conn, workspace, tmp_path) -> None:
+    outcome = _export(conn, workspace, tmp_path)
+    readme = (outcome.destination / "README.md").read_text("utf-8")
+    assert f"MQL5/Presets/{_STRATEGY_ID}.set" in readme
+    assert "Load" in readme
+
+
+def test_a_tampered_preset_makes_the_existing_bundle_divergent(conn, workspace, tmp_path) -> None:
+    first = _export(conn, workspace, tmp_path)
+    preset = first.destination / "Presets" / f"{_STRATEGY_ID}.set"
+    preset.write_bytes("\ufeffInpSLAtrMult=9\r\n".encode("utf-16-le"))
+
+    with pytest.raises(ApprovedExportError, match="divergent"):
+        _export(conn, workspace, tmp_path)
+    assert preset.read_bytes() == "\ufeffInpSLAtrMult=9\r\n".encode("utf-16-le")
+
+
+def test_a_bundle_exported_before_presets_existed_is_refused_not_rewritten(
+    conn, workspace, tmp_path
+) -> None:
+    first = _export(conn, workspace, tmp_path)
+    shutil.rmtree(first.destination / "Presets")
+
+    with pytest.raises(ApprovedExportError, match="divergent"):
+        _export(conn, workspace, tmp_path)
+    assert not (first.destination / "Presets").exists()
+    _export(conn, workspace, tmp_path, overwrite=True)
+    assert (first.destination / "Presets" / f"{_STRATEGY_ID}.set").is_file()

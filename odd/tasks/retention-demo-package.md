@@ -13,7 +13,7 @@ Branch: feat/retention-demo-package. Origin: odd/tasks/isolated-db-upgrade.md.
 
 ## Tasks
 - T1 [done] (S2,S3) prune_isolated_upgrade_backups (name-stamp age, 15 days, alias-safe, keeps only-copy originals) run by the CLI after each upgrade (route: inline; commit: see L3).
-- T2 [pending] (S4,S6) Preset in rtb/approved/export.py via a location leaf, tests first (route: inline; commit: pending).
+- T2 [done] (S4,S6) Presets/<strategy_id>.set written by export.py with its own byte-identical serializer (export.py must import nothing from rtb); README and reuse verification updated (route: inline; commit: see L4).
 - T3 [pending] (S5,S6) API detail field + FinalResultDetailPage section, tests first (route: inline; commit: pending).
 - T4 [pending] Docs, independent verification, merge, export the approved XAUUSD H1 bundle.
 
@@ -21,3 +21,4 @@ Branch: feat/retention-demo-package. Origin: odd/tasks/isolated-db-upgrade.md.
 - L1 User: "si implementar... la dirección de la carpeta la deberíamos detallar en algún lado!!! en la página web donde se registra aprobada para demo o rechazado o no concluyente?"
 - L2 Evidence: export writes backend/var/approved/<candidate_id>/ with Experts/*.mq5, *.ex5, Include/RTB/*.mqh (5), params.json, MANIFEST.json, README.md (README asks for approved inputs to be typed by hand because compiled defaults differ); rtb.tester.config_gen.write_ea_set_file writes UTF-16LE CRLF .set files; rtb.api only names rtb.approved as a subprocess string.
 - L3 T1 RED: test_isolated_backup_retention.py failed on import (no prune function). GREEN: 11 retention tests + 56 upgrade tests pass; ruff clean.
+- L4 T2 RED: 5 new export tests failed, 38 existing passed. GREEN: 43 export tests (byte-identical to rtb.tester.config_gen.write_ea_set_file for bool/int/float/str); ruff clean. An escape-processing heredoc wrote a literal NUL/BOM into export.py; detected by a control-byte scan and rewritten before commit. A bundle exported before presets is refused as divergent and needs --overwrite (pinned).
