@@ -209,7 +209,9 @@ resultados finales. Primero guarda una copia de seguridad verificada en
 solo reemplaza la original si nadie la está usando y no cambió mientras tanto;
 la original queda guardada junto a la copia. Si algo falla, la original queda
 sin cambios. Nunca toca una corrida en ejecución ni cambia resultados guardados,
-y nunca impide que la API arranque. Para hacerlo a mano:
+y nunca impide que la API arranque. Después borra solo las carpetas
+`isolated-upgrade-<fecha>` con más de 15 días (nunca otras copias, y nunca una
+que guarde la única copia de una base). Para hacerlo a mano:
 `python -m rtb.api --db research.db --upgrade-isolated-databases`.
 
 La tarea se ejecuta **al iniciar sesión**, cuando existe un escritorio capaz de
@@ -988,6 +990,16 @@ aprobación. Revise `failure`, `stopped_at`, `attempts` y `retry_hint`.
 Superó los gates, tiene evidencia completa, parámetros congelados y paquete
 aprobado. Solo merece incubación controlada en demo. No garantiza rentabilidad,
 no autoriza real y no instala automáticamente.
+
+La ficha del resultado en la página de resultados finales muestra la sección
+**Demo package**: la carpeta del paquete (`backend/var/approved/<candidato>/`) o,
+si todavía no se exportó, el comando exacto para crearlo. El paquete trae la EA
+(`.mq5` y `.ex5`), las 5 piezas auditadas del kernel (`.mqh`),
+`Presets/<estrategia>.set` con los parámetros aprobados, `params.json`,
+`MANIFEST.json` y `README.md`. Copie `Experts`, `Include` y `Presets` dentro de
+la carpeta `MQL5` de la terminal demo y, en la pestaña de entradas de la EA, use
+**Cargar** con ese `.set`: los valores compilados por defecto no son los
+aprobados.
 
 ## 13. Iterar sin contaminar OOS
 

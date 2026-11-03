@@ -15,7 +15,7 @@ Branch: feat/retention-demo-package. Origin: odd/tasks/isolated-db-upgrade.md.
 - T1 [done] (S2,S3) prune_isolated_upgrade_backups (name-stamp age, 15 days, alias-safe, keeps only-copy originals) run by the CLI after each upgrade (route: inline; commit: see L3).
 - T2 [done] (S4,S6) Presets/<strategy_id>.set written by export.py with its own byte-identical serializer (export.py must import nothing from rtb); README and reuse verification updated (route: inline; commit: see L4).
 - T3 [done] (S5,S6) rtb/approved_location.py leaf; FinalResultDetailResponse.demo_package for approved verdicts (both detail routes); FinalResultDetailPage "Demo package" section (route: inline; commit: see L5).
-- T4 [pending] Docs, independent verification, merge, export the approved XAUUSD H1 bundle.
+- T4 [in_progress] Docs done (CLAUDE.md dev.py and approved sections, GUIA_DE_USO); independent verification next (route: gentle-ai-verify).
 
 ## Log
 - L1 User: "si implementar... la dirección de la carpeta la deberíamos detallar en algún lado!!! en la página web donde se registra aprobada para demo o rechazado o no concluyente?"

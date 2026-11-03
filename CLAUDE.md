@@ -452,6 +452,10 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    newer or foreign database is reported and skipped. It never blocks the
 #    start; the page groups older-format sources (schema below
 #    `latest_schema`) into one notice and tells a newer one to update.
+#    After upgrading, the same command deletes `isolated-upgrade-<stamp>`
+#    run folders whose NAME stamp is more than 15 days old (never any other
+#    backup, never through an alias, and never a run that still holds the
+#    only copy of an original), and prints what it freed.
 #
 #    IT NEVER KILLS BY PORT, and that is not caution in the abstract: on
 #    the first run it found port 5173 held by RTB-Flow-v1.0's dev server,
@@ -676,7 +680,13 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 # 5. The APPROVED bundle -- the last mile to paper trading. Resolves one
 #    APPROVED_FOR_DEMO candidate into ONE directory the operator copies into a
 #    terminal: the Expert, the audited kernel headers it includes by relative
-#    path, a params.json, a MANIFEST.json and a README.
+#    path, `Presets/<strategy_id>.set` (the approved inputs as a one-click MT5
+#    preset, byte-identical to the tester's own `.set` writer), a params.json,
+#    a MANIFEST.json and a README. The final-results detail of an approved
+#    result shows the bundle folder, or the exact export command for its own
+#    source when it was not exported yet (`rtb.approved_location`, a leaf the
+#    API shares with the exporter). A bundle exported before presets existed
+#    is refused as divergent; re-export it with `--overwrite`.
 #
 #    It exists because three sources disagree and the operator would otherwise
 #    have to reconcile them by hand. The workspace `params.json` was written at
