@@ -124,8 +124,75 @@ def test_live_alias_of_original_keeps_run(tmp_path: Path, alias_kind: str) -> No
 
     assert aside.is_file()
     assert report.pruned == ()
-    assert report.kept and ("alias" in report.kept[0].reason
-                            or "same file" in report.kept[0].reason)
+    assert report.kept and any(
+        word in report.kept[0].reason for word in ("alias", "same file", "hard link")
+    )
+
+
+def _expired_run_with_independent_live(root: Path) -> tuple[Path, Path, Path]:
+    """An expired run whose `.original` is genuinely preserved by a live copy."""
+    from tests.test_isolated_db_upgrade import _old_database
+
+    run = _run_dir(root, "isolated-upgrade-20261001T000000Z")
+    aside = run / "backend/var/missions/m1/research.db.original"
+    _old_database(aside)
+    live = root / "backend/var/missions/m1/research.db"
+    live.parent.mkdir(parents=True)
+    live.write_bytes(aside.read_bytes())
+    return run, aside, live
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("alias_kind", ["symlink", "hardlink"])
+def test_a_live_sidecar_aliasing_the_run_keeps_it(
+    tmp_path: Path, suffix: str, alias_kind: str
+) -> None:
+    """JD round-2 evidence: a live sidecar pointing into the run supplies rows from it."""
+    root = tmp_path / "repo"
+    run, aside, live = _expired_run_with_independent_live(root)
+    target = run / "backend/var/missions/m1/retained-sidecar"
+    target.write_bytes(b"rows the proof would read from the run")
+    sidecar = live.with_name(live.name + suffix)
+    try:
+        if alias_kind == "symlink":
+            sidecar.symlink_to(target)
+        else:
+            os.link(target, sidecar)
+    except OSError as exc:
+        pytest.skip(f"cannot create {alias_kind}: {exc}")
+
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+
+    assert aside.is_file() and target.is_file()
+    assert report.pruned == ()
+    assert report.kept and suffix in report.kept[0].reason
+
+
+def test_a_live_database_with_another_name_on_disk_keeps_the_run(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    run, aside, live = _expired_run_with_independent_live(root)
+    elsewhere = tmp_path / "elsewhere.db"
+    try:
+        os.link(live, elsewhere)
+    except OSError as exc:
+        pytest.skip(f"cannot create a hard link: {exc}")
+
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+
+    assert aside.is_file()
+    assert report.pruned == ()
+    assert report.kept and "another name" in report.kept[0].reason
+
+
+def test_regular_independent_sidecars_still_allow_pruning(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    run, _aside, live = _expired_run_with_independent_live(root)
+    live.with_name(live.name + "-shm").write_bytes(b"\x00" * 32)
+
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+
+    assert not run.exists()
+    assert [item.name for item in report.pruned] == ["isolated-upgrade-20261001T000000Z"]
 
 
 def test_attention_original_survives_phantom_and_next_upgrade(

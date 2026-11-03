@@ -670,6 +670,28 @@ def _own_files(top: Path):
                     yield Path(entry.path), entry.stat(follow_symlinks=False).st_size
 
 
+_PROOF_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _proof_file_problem(path: Path, aside: Path, run: Path, root: Path) -> str | None:
+    """Why `path` cannot serve as independent evidence, or None when it can."""
+    component = root
+    for part in path.relative_to(root).parts:
+        component = component / part
+        if component.is_symlink() or _is_junction(component):
+            return "is reached through an alias"
+    status = path.lstat()
+    if not stat.S_ISREG(status.st_mode):
+        return "is not a regular file"
+    if status.st_nlink != 1:
+        return "has another name on disk (hard link)"
+    if os.path.samefile(path, aside):
+        return "is the same file as the original"
+    if path.resolve(strict=True).is_relative_to(run.resolve(strict=True)):
+        return "lies inside the backup run"
+    return None
+
+
 def _only_copy_reason(run: Path, root: Path) -> str | None:
     for aside, _size in _own_files(run):
         if not aside.name.endswith(".original"):
@@ -677,17 +699,17 @@ def _only_copy_reason(run: Path, root: Path) -> str | None:
         live = root / aside.relative_to(run).with_name(aside.name.removesuffix(".original"))
         shown = live.relative_to(root).as_posix()
         try:
-            component = root
-            for part in live.relative_to(root).parts:
-                component = component / part
-                if component.is_symlink() or _is_junction(component):
-                    return f"cannot prove live database {shown}: path is an alias"
-            if not stat.S_ISREG(live.lstat().st_mode):
-                return f"cannot prove live database {shown}: not a regular file"
-            if os.path.samefile(live, aside):
-                return f"cannot prove live database {shown}: same file as original"
-            if live.resolve(strict=True).is_relative_to(run.resolve(strict=True)):
-                return f"cannot prove live database {shown}: inside backup run"
+            if not os.path.lexists(live):
+                raise FileNotFoundError(live)
+            # SQLite reads the live file AND its sidecars, so every file the
+            # proof could read must be an independent regular file: a sidecar
+            # aliasing the run would let the run vouch for itself.
+            for candidate in (live, *(_sidecar(live, suffix) for suffix in _PROOF_SIDECARS)):
+                if candidate is not live and not os.path.lexists(candidate):
+                    continue
+                problem = _proof_file_problem(candidate, aside, run, root)
+                if problem is not None:
+                    return f"cannot prove live database {shown}: {candidate.name} {problem}"
             reference = _open(aside, readonly=True)
             try:
                 current = _open(live, readonly=True)
