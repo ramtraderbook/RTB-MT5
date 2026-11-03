@@ -36,10 +36,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from rtb.storage.attestation import verify_migration_attestation
@@ -533,3 +535,124 @@ def _display(path: Path, root: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
+
+
+_RUN_NAME = re.compile(r"isolated-upgrade-(\d{8}T\d{6}Z)(?:-\d+)?")
+BACKUP_RETENTION_DAYS = 15
+"""Automatic upgrade backups older than this many days are deleted."""
+
+
+@dataclass(frozen=True, slots=True)
+class PrunedBackupRun:
+    name: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class KeptBackupRun:
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class BackupRetentionReport:
+    pruned: tuple[PrunedBackupRun, ...]
+    kept: tuple[KeptBackupRun, ...]
+    refused: str | None = None
+    keep_days: int = BACKUP_RETENTION_DAYS
+
+    @property
+    def freed_bytes(self) -> int:
+        return sum(item.size_bytes for item in self.pruned)
+
+    def summary_lines(self) -> list[str]:
+        lines: list[str] = []
+        if self.pruned:
+            folders = "folder" if len(self.pruned) == 1 else "folders"
+            lines.append(
+                f"upgrade backups: {len(self.pruned)} {folders} older than {self.keep_days} "
+                f"days deleted ({self.freed_bytes / (1024 * 1024):.1f} MB freed)"
+            )
+        for item in self.kept:
+            lines.append(f"  kept {item.name}: {item.reason}")
+        if self.refused:
+            lines.append(f"upgrade backups: not pruned: {self.refused}")
+        return lines
+
+
+def prune_isolated_upgrade_backups(
+    repo_root: Path, *, now_utc: str, keep_days: int = BACKUP_RETENTION_DAYS
+) -> BackupRetentionReport:
+    """Delete automatic upgrade backup runs older than `keep_days`.
+
+    Only directories named ``isolated-upgrade-<UTC stamp>[-n]`` directly under
+    ``backend/var/db-backups`` are candidates, and their age is read from the
+    NAME, never from file times (copying a folder must not reset or fake its
+    age). Nothing is followed through a symlink or junction. A run that holds
+    the only surviving copy of an original -- a ``<name>.original`` whose live
+    database path is missing -- is kept and reported.
+    """
+    if isinstance(keep_days, bool) or not isinstance(keep_days, int) or keep_days <= 0:
+        raise ValueError("keep_days must be a positive integer")
+    root = Path(repo_root).resolve()
+    var_root = root / "backend" / "var"
+    base = var_root / "db-backups"
+    if not base.exists() and not base.is_symlink():
+        return BackupRetentionReport((), (), keep_days=keep_days)
+    try:
+        _require_confined(base, var_root, root)
+    except _Refused as refused:
+        return BackupRetentionReport((), (), refused.detail, keep_days)
+    cutoff = _parse_stamp(now_utc) - timedelta(days=keep_days)
+    pruned: list[PrunedBackupRun] = []
+    kept: list[KeptBackupRun] = []
+    for entry in sorted(base.iterdir(), key=lambda item: item.name):
+        match = _RUN_NAME.fullmatch(entry.name)
+        if match is None:
+            continue
+        if entry.is_symlink() or _is_junction(entry):
+            kept.append(KeptBackupRun(entry.name, "is an alias; never followed"))
+            continue
+        if not entry.is_dir():
+            continue
+        try:
+            stamp = _parse_stamp(match.group(1))
+        except ValueError:
+            continue
+        if stamp >= cutoff:
+            continue
+        reason = _only_copy_reason(entry, root)
+        if reason is not None:
+            kept.append(KeptBackupRun(entry.name, reason))
+            continue
+        size = _tree_size(entry)
+        shutil.rmtree(entry)
+        pruned.append(PrunedBackupRun(entry.name, size))
+    return BackupRetentionReport(tuple(pruned), tuple(kept), keep_days=keep_days)
+
+
+def _parse_stamp(value: str) -> datetime:
+    for layout in ("%Y%m%dT%H%M%SZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(value, layout).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+    raise ValueError(f"not a UTC timestamp: {value!r}")
+
+
+def _only_copy_reason(run: Path, root: Path) -> str | None:
+    for aside in run.rglob("*.original"):
+        if aside.is_symlink() or not aside.is_file():
+            continue
+        live = root / aside.relative_to(run).with_name(aside.name.removesuffix(".original"))
+        if not live.exists():
+            return f"holds the only copy of {live.relative_to(root).as_posix()}"
+    return None
+
+
+def _tree_size(path: Path) -> int:
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            total += item.stat().st_size
+    return total

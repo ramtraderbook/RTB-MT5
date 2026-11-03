@@ -351,7 +351,10 @@ def _upgrade_isolated_databases(db_path: str) -> None:
     """
     from datetime import UTC, datetime
 
-    from rtb.storage.isolated_upgrade import upgrade_isolated_databases
+    from rtb.storage.isolated_upgrade import (
+        prune_isolated_upgrade_backups,
+        upgrade_isolated_databases,
+    )
 
     root = _repository_root()
     try:
@@ -362,14 +365,21 @@ def _upgrade_isolated_databases(db_path: str) -> None:
         raise SystemExit(
             f"python -m rtb.api: final-results source registry is invalid: {exc}"
         ) from exc
+    now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = upgrade_isolated_databases(
-        sources,
-        repo_root=root,
-        api_db_path=db_path,
-        now_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        sources, repo_root=root, api_db_path=db_path, now_utc=now_utc
     )
     for line in report.summary_lines():
         print(line)
+    # Retention runs AFTER the upgrade so this run's fresh backups are never
+    # candidates; a pruning problem is reported and never changes the exit code.
+    try:
+        retention = prune_isolated_upgrade_backups(root, now_utc=now_utc)
+    except OSError as exc:
+        print(f"upgrade backups: not pruned: {type(exc).__name__}: {exc}")
+    else:
+        for line in retention.summary_lines():
+            print(line)
     raise SystemExit(report.exit_code)
 
 
