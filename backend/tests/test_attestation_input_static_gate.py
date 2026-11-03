@@ -32,7 +32,7 @@ def test_missing_kernel_input_keeps_structured_static_rejection(tmp_path):
     support._write_fake_ex5(tmp_path, "missing-kernel", design.strategy_id)
 
     def compile_fn(compiled_path):
-        if "DoubleToString(InpRiskPerTrade,17)" in compiled_path.read_text(encoding="utf-8"):
+        if 'StringFormat("%.17g",InpRiskPerTrade)' in compiled_path.read_text(encoding="utf-8"):
             raise CompileError("undeclared InpRiskPerTrade in observer")
         return support._default_compile_fn(compiled_path)
 

@@ -929,7 +929,7 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     )
     assert "Bars(_Symbol" not in source
     assert "RTBInputJson()" in source
-    assert "DoubleToString(Risk,17)" in source
+    assert 'StringFormat("%.17g",Risk)' in source
     assert '(Enabled?"true":"false")' in source
     assert "SymbolInfoSessionTrade(_Symbol" in source
     assert "void RTBSHA256Transform()" in source

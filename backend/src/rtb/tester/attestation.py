@@ -1153,7 +1153,10 @@ def mql_tick_attestation_source(
             raise TickAttestationError("unsupported MQL input declaration")
         expression = {
             "bool": f'({name}?"true":"false")',
-            "double": f"DoubleToString({name},17)",
+            # 17 significant digits round-trip every IEEE double exactly; the old
+            # DoubleToString(v,17) prints 16 FIXED decimals (measured on MT5
+            # build 6230), which truncates tiny values with long tails.
+            "double": f'StringFormat("%.17g",{name})',
             "int": f"IntegerToString({name})",
             "long": f"IntegerToString({name})",
             "string": f'"\\""+RTBJson({name})+"\\""',
