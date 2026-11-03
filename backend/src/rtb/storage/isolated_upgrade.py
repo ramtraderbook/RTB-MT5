@@ -155,7 +155,58 @@ def upgrade_isolated_databases(
                 source.label, _display(path, root), "unavailable",
                 detail=f"not changed: {type(exc).__name__}: {exc}",
             ))
+    reported = {entry.path for entry in entries}
+    entries.extend(
+        entry for entry in _interrupted_swaps(root) if entry.path not in reported
+    )
     return IsolatedUpgradeReport(tuple(entries))
+
+
+def _interrupted_swaps(root: Path) -> list[IsolatedUpgradeEntry]:
+    """Originals moved aside whose live database never came back.
+
+    A crash, kill or power loss between moving the original aside and installing
+    the upgrade leaves the live path missing; the source is then no longer
+    discovered, so without this scan every later run would stay silent. Each
+    case is reported as `attention` (exit 1) on every run until resolved; the
+    original is never moved or deleted here.
+    """
+    base = root / "backend" / "var" / "db-backups"
+    if not base.is_dir():
+        return []
+    try:
+        _require_confined(base, root / "backend" / "var", root)
+    except _Refused:
+        return []
+    found: list[IsolatedUpgradeEntry] = []
+    for entry in sorted(base.iterdir(), key=lambda item: item.name):
+        if (
+            _RUN_NAME.fullmatch(entry.name) is None
+            or entry.is_symlink() or _is_junction(entry) or not entry.is_dir()
+        ):
+            continue
+        try:
+            files = list(_own_files(entry))
+        except OSError:
+            continue
+        for aside, _size in files:
+            if not aside.name.endswith(".original"):
+                continue
+            live = root / aside.relative_to(entry).with_name(
+                aside.name.removesuffix(".original")
+            )
+            if os.path.lexists(live):
+                continue
+            found.append(IsolatedUpgradeEntry(
+                "Interrupted upgrade", _display(live, root), "attention",
+                backup=_display(aside, root),
+                detail=(
+                    "an earlier upgrade was interrupted after moving the original aside; "
+                    f"the database is missing and its intact original is at "
+                    f"{_display(aside, root)} (move it back to restore it)"
+                ),
+            ))
+    return found
 
 
 def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> IsolatedUpgradeEntry:
