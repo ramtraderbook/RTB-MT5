@@ -692,7 +692,15 @@ def prune_isolated_upgrade_backups(
             kept.append(KeptBackupRun(entry.name, reason))
             continue
         size = _tree_size(entry)
-        shutil.rmtree(entry)
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            # Keep going and keep the report of what was already deleted.
+            kept.append(KeptBackupRun(
+                entry.name,
+                f"could not be deleted ({type(exc).__name__}: {exc}); retried next run",
+            ))
+            continue
         pruned.append(PrunedBackupRun(entry.name, size))
     return BackupRetentionReport(tuple(pruned), tuple(kept), keep_days=keep_days)
 

@@ -149,8 +149,8 @@ def _upgrade_isolated_databases() -> None:
         if detail:
             print(f"  {detail[-1]}", file=sys.stderr)
         print(
-            "  some isolated databases could not be upgraded (each was restored from its "
-            "backup); the API starts anyway",
+            "  some isolated databases need attention (see the lines above; nothing was "
+            "changed unless a line says so); the API starts anyway",
             file=sys.stderr,
         )
 

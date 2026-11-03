@@ -359,3 +359,29 @@ def test_the_cli_prunes_after_upgrading(
     assert exited.value.code == 0
     assert not old.exists()
     assert "upgrade backups: 1 folder older than 15 days deleted" in capsys.readouterr().out
+
+
+def test_a_folder_that_cannot_be_deleted_keeps_the_report_of_what_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JD-B-003: a deletion error never hides the folders already deleted."""
+    from rtb.storage import isolated_upgrade
+
+    root = tmp_path / "repo"
+    first = _run_dir(root, "isolated-upgrade-20261001T000000Z")
+    second = _run_dir(root, "isolated-upgrade-20261002T000000Z")
+    real_rmtree = isolated_upgrade.shutil.rmtree
+
+    def locked(path, *args, **kwargs):
+        if Path(path).name == second.name:
+            raise PermissionError("a file in this backup is open elsewhere")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(isolated_upgrade.shutil, "rmtree", locked)
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+
+    assert not first.exists() and second.exists()
+    assert [item.name for item in report.pruned] == [first.name]
+    assert [item.name for item in report.kept] == [second.name]
+    assert "could not be deleted" in report.kept[0].reason
+    assert report.freed_bytes == 1000

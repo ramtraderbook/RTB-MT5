@@ -313,3 +313,21 @@ def test_the_upgrade_command_is_never_mistaken_for_the_serving_api(monkeypatch) 
     command = " ".join(module._upgrade_command())
 
     assert not module._is_serving_api_command(command)
+
+
+def test_a_failed_upgrade_never_claims_databases_were_restored(monkeypatch, capsys) -> None:
+    """JD-A-003/JD-B-002: attention means the original is NOT back in place."""
+    module = _module()
+    monkeypatch.setattr(
+        module.subprocess, "run",
+        lambda argv, **kwargs: SimpleNamespace(
+            returncode=1,
+            stdout="isolated databases: 1 checked, 0 upgraded\n  attention: m1 needs a person\n",
+            stderr="",
+        ),
+    )
+    module._upgrade_isolated_databases()
+
+    err = capsys.readouterr().err
+    assert "restored" not in err
+    assert "need attention" in err and "the API starts anyway" in err

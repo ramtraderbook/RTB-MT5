@@ -211,7 +211,10 @@ la original queda guardada junto a la copia. Si algo falla, la original queda
 sin cambios. Nunca toca una corrida en ejecución ni cambia resultados guardados,
 y nunca impide que la API arranque. Después borra solo las carpetas
 `isolated-upgrade-<fecha>` con más de 15 días (nunca otras copias, y nunca una
-que guarde la única copia de una base). Para hacerlo a mano:
+que guarde la única copia de una base: solo borra cuando comprueba que la base
+actual contiene todos los datos de la original). Si una actualización se cortó
+a mitad del reemplazo, cada reinicio lo avisa como **attention** e indica dónde
+está la original intacta para devolverla a su lugar. Para hacerlo a mano:
 `python -m rtb.api --db research.db --upgrade-isolated-databases`.
 
 La tarea se ejecuta **al iniciar sesión**, cuando existe un escritorio capaz de

@@ -455,7 +455,12 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    After upgrading, the same command deletes `isolated-upgrade-<stamp>`
 #    run folders whose NAME stamp is more than 15 days old (never any other
 #    backup, never through an alias, and never a run that still holds the
-#    only copy of an original), and prints what it freed.
+#    only copy of an original), and prints what it freed. A run is deleted only
+#    when every `.original` is provably preserved: the live database (and each
+#    existing -wal/-shm/-journal) is an independent regular file -- no alias,
+#    no hard link, not inside the run -- holding every row of the original.
+#    An upgrade interrupted after moving the original aside is reported as
+#    `attention` (exit 1) on every later run, naming the intact `.original`.
 #
 #    IT NEVER KILLS BY PORT, and that is not caution in the abstract: on
 #    the first run it found port 5173 held by RTB-Flow-v1.0's dev server,

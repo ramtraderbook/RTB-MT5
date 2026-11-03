@@ -15,7 +15,7 @@ Branch: fix/jd-retention-only-copy. Origin: odd/tasks/isolated-db-upgrade.md, od
 - T0 [done] (JD) Two-round fix for JD-A-001 committed and merged (L2).
 - T1 [done] (S2) _proof_file_problem: live file and every existing -wal/-shm/-journal must be regular, single-link, alias-free, not the original and outside the run (route: inline; commit: see L3).
 - T2 [done] (S3) _interrupted_swaps scans confined, non-aliased runs for an `.original` whose live path is missing and reports `attention` naming it (exit 1), never moving or deleting it (route: inline; commit: see L4).
-- T3 [pending] (S4,S5) dev.py message and partial-prune report, tests first.
+- T3 [done] (S4,S5) dev.py nonzero message makes no restoration claim; a folder rmtree cannot delete is kept with its reason while earlier deletions stay reported (route: inline; commit: see L5).
 - T4 [pending] Independent verification, merge, push.
 
 ## Log
@@ -23,3 +23,4 @@ Branch: fix/jd-retention-only-copy. Origin: odd/tasks/isolated-db-upgrade.md, od
 - L2 Two-round JD fix merged to main as 4c8b652a.
 - L3 T1 RED: 7 new sidecar/hard-link tests failed (regular sidecars passed). GREEN: 164 upgrade/retention tests; the round-2 hard-link test now reports "hard link" (still kept; assertion widened).
 - L4 T2 RED: 2 detection tests failed (2 negative tests passed). GREEN: 168 tests incl. a simulated kill right after the original moved aside, detected on the next run.
+- L5 T3 RED: the dev.py restoration-claim test and the partial-prune test failed. GREEN: 302 tests (dev, permissions, upgrade, retention, interrupted swap, probes); ruff clean. Docs: CLAUDE.md and GUIA_DE_USO.md.
