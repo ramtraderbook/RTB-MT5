@@ -95,7 +95,11 @@ direction the declaration excludes is `incompatible` (the declaration is the
   profile's symbol volume minimum/maximum/step, AND a requested lot against that
   same grid: a volume that is not on the broker's step is refused rather than
   rounded, because rounding silently changes the position size and a round UP
-  can land above the ceiling the version was approved under.
+  can land above the ceiling the version was approved under. When no lot input
+  is exposed, an original fixed-cash-risk design instead needs a broker-grid
+  volume inside its immutable sizing clamps and the broker limits. Its unused
+  zero fixed-lot input is not a requested volume. This checks prerequisites,
+  not that a particular future stop can be sized or a realized-loss guarantee.
 
 The plan's rule for the last two is that a USD 50 risk ceiling must never be
 silently read as "50 units of whatever this account holds": the numeric ceiling
@@ -143,6 +147,7 @@ import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
 from rtb.causal_manifest import CAUSAL_TIMEFRAME_SECONDS
@@ -2079,6 +2084,7 @@ class StrategyLibraryPreviewService:
         # here. Never the target's; `unknown` when no original design or no
         # positive pinned lot can be established.
         pinned: dict[str, float] = {}
+        original: StrategyDesign | None = None
         if not declared:
             original = self._original_design_of(source)
             if original is not None:
@@ -2107,6 +2113,49 @@ class StrategyLibraryPreviewService:
         if pinned:
             evidence["pinned_lot_inputs"] = dict(pinned)
         if not declared and not pinned:
+            if (original is not None
+                    and original.risk.mode is PositionSizingMode.FIXED_CASH_RISK
+                    and (original.risk.min_lot is not None or original.risk.max_lot is not None)):
+                risk = original.risk
+                evidence["cash_risk_bounds"] = {
+                    "minimum": risk.min_lot, "maximum": risk.max_lot,
+                }
+                volume = None if values is None else _volume_bounds(values)
+                if volume is None:
+                    return PreviewCriterion(
+                        name="volume_prerequisites", status="unknown",
+                        reason="the selected profile has no usable volume contract for the "
+                        "original cash-risk sizing envelope",
+                        evidence=evidence,
+                    )
+                volume_min, volume_max, volume_step = map(lambda x: Decimal(str(x)), volume)
+                lower = volume_min if risk.min_lot is None else max(
+                    volume_min, Decimal(str(risk.min_lot)))
+                upper = volume_max if risk.max_lot is None else min(
+                    volume_max, Decimal(str(risk.max_lot)))
+                first = None
+                if lower <= upper:
+                    steps = ((lower - volume_min) / volume_step).to_integral_value(
+                        rounding=ROUND_CEILING)
+                    first = volume_min + steps * volume_step
+                fits = first is not None and first <= upper
+                evidence["cash_risk_grid"] = {
+                    "minimum": float(lower), "maximum": float(upper),
+                    "first_admissible_volume": float(first) if fits else None,
+                }
+                return PreviewCriterion(
+                    name="volume_prerequisites",
+                    status="compatible" if fits else "incompatible",
+                    reason=(
+                        "the original cash-risk sizing envelope contains a broker-grid volume; "
+                        "runtime cash-risk sizing still determines the volume and may refuse "
+                        "a particular stop"
+                        if fits else
+                        "the original cash-risk sizing clamps and selected profile contain no "
+                        "common broker-grid volume; no lot is rounded or invented"
+                    ),
+                    evidence=evidence,
+                )
             return PreviewCriterion(
                 name="volume_prerequisites",
                 status="unknown",
