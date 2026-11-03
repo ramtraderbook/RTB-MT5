@@ -51,6 +51,17 @@ _ACTIVE_JOB_STATES = ("queued", "running")
 _LEDGER_TABLES = frozenset({"schema_migrations", "sqlite_sequence"})
 _SIDECARS = ("-wal", "-shm")
 
+_SANCTIONED_REWRITES: tuple[tuple[str, str, int, str, str], ...] = (
+    # Migration 068 rebuilt operator_job_watchdog_policies and relabelled every
+    # legacy row's configuration source ('environment', the only value schema
+    # 67 allowed) to 'legacy_environment'. Operational metadata, not a result.
+    ("operator_job_watchdog_policies", "source", 68, "environment", "legacy_environment"),
+)
+"""(table, column, migration, prior value, new value): the ONLY row rewrites a
+migration may make. Each applies only to a database that crosses that
+migration, only to that exact prior value, and only to that column; every
+other stored value must stay identical."""
+
 
 @dataclass(frozen=True, slots=True)
 class IsolatedUpgradeEntry:
@@ -176,7 +187,7 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
     backup_shown = _display(backup, root)
     work = directory / f"{path.name}.upgraded"
     try:
-        reached = _migrate_work_copy(backup, work)
+        reached = _migrate_work_copy(backup, work, version)
     except Exception as exc:
         _discard(work)
         return IsolatedUpgradeEntry(
@@ -328,12 +339,12 @@ def _backup(path: Path, backup: Path) -> None:
         check.close()
 
 
-def _migrate_work_copy(backup: Path, work: Path) -> int:
+def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> int:
     with backup.open("rb") as source, work.open("xb") as target:
         shutil.copyfileobj(source, target)
     conn = db_connect(work)
     try:
-        _verify(conn, backup)
+        _verify(conn, backup, from_version)
         reached = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if reached != latest_version():
             raise RuntimeError(f"work copy reached schema {reached}, not {latest_version()}")
@@ -432,7 +443,7 @@ def _put_back(moved: list[tuple[Path, Path]]) -> str | None:
     return None
 
 
-def _verify(conn: sqlite3.Connection, backup: Path) -> None:
+def _verify(conn: sqlite3.Connection, backup: Path, from_version: int) -> None:
     if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise RuntimeError("integrity check failed after migration")
     report = verify_migration_attestation(conn)
@@ -454,10 +465,37 @@ def _verify(conn: sqlite3.Connection, backup: Path) -> None:
                 f'SELECT {selected} FROM "{table}" ORDER BY {order}'
             ).fetchall()
             after = conn.execute(f'SELECT {selected} FROM "{table}" ORDER BY {order}').fetchall()
-            if before != after:
+            expected = _sanctioned(table, columns, before, after, from_version)
+            if sorted(map(repr, expected)) != sorted(map(repr, after)):
                 raise RuntimeError(f"stored rows in table {table} changed during migration")
     finally:
         reference.close()
+
+
+def _sanctioned(
+    table: str, columns: list[str], before: list[tuple], after: list[tuple], from_version: int
+) -> list[tuple]:
+    """`before` with only the declared migration rewrites applied.
+
+    The result is what the migrated table MUST hold; `after` is accepted only
+    if it equals it, so a sanctioned relabel can never hide any other change.
+    """
+    del after  # the caller compares; this only states the expectation
+    rules = [
+        (columns.index(column), prior, new)
+        for rule_table, column, migration, prior, new in _SANCTIONED_REWRITES
+        if rule_table == table and column in columns and from_version < migration
+    ]
+    if not rules:
+        return before
+    expected = []
+    for row in before:
+        values = list(row)
+        for index, prior, new in rules:
+            if values[index] == prior:
+                values[index] = new
+        expected.append(tuple(values))
+    return expected
 
 
 def _tables(conn: sqlite3.Connection) -> list[str]:

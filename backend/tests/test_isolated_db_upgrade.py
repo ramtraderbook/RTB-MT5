@@ -302,3 +302,78 @@ def test_the_cli_upgrades_and_prints_the_summary(
     assert "isolated databases: 1 checked, 1 upgraded" in out
     assert _version(db) == latest_version()
     assert not (root / "research.db").exists()
+
+
+def _schema_67_with_watchdog_policy(path: Path) -> None:
+    _old_database(path, version=67, job_state="succeeded")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO operator_job_watchdog_policies(job_id,mt5_stall_seconds,"
+        "tick_stall_seconds,sample_seconds,source,configured_at_utc) "
+        "VALUES ('job-1',120.0,60.0,5.0,'environment',?)",
+        (_NOW,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_migration_068_watchdog_relabel_is_the_one_sanctioned_rewrite(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/pilots/20260915-watchdog-001/pilot.db"
+    _schema_67_with_watchdog_policy(db)
+
+    entry = _entry(_run(root), "20260915-watchdog-001")
+
+    assert entry.outcome == "upgraded", entry.detail
+    conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT job_id,mt5_stall_seconds,tick_stall_seconds,sample_seconds,source,"
+            "configured_at_utc FROM operator_job_watchdog_policies"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row == ("job-1", 120.0, 60.0, 5.0, "legacy_environment", _NOW)
+
+
+@pytest.mark.parametrize(
+    ("from_version", "before"),
+    [(68, "environment"), (67, "admission")],
+    ids=["not-crossing-068", "other-prior-value"],
+)
+def test_no_other_watchdog_relabel_is_accepted(from_version, before) -> None:
+    rows = [("job-1", before)]
+    expected = isolated_upgrade._sanctioned(
+        "operator_job_watchdog_policies", ["job_id", "source"], rows,
+        [("job-1", "legacy_environment")], from_version,
+    )
+    assert expected == rows
+
+
+def test_the_relabel_only_accepts_legacy_environment_as_the_new_value() -> None:
+    rows = [("job-1", "environment")]
+    expected = isolated_upgrade._sanctioned(
+        "operator_job_watchdog_policies", ["job_id", "source"], rows,
+        [("job-1", "admission")], 67,
+    )
+    assert expected == [("job-1", "legacy_environment")]
+    assert expected != [("job-1", "admission")]
+
+
+def test_no_other_table_or_column_gets_the_relabel() -> None:
+    rows = [("job-1", "environment")]
+    assert isolated_upgrade._sanctioned("operator_jobs", ["id", "source"], rows, rows, 67) == rows
+    assert isolated_upgrade._sanctioned(
+        "operator_job_watchdog_policies", ["job_id", "origin"], rows, rows, 67
+    ) == rows
+
+
+def test_the_sanctioned_relabel_never_hides_another_column_change() -> None:
+    columns = ["job_id", "mt5_stall_seconds", "source"]
+    before = [("job-1", 120.0, "environment")]
+    after = [("job-1", 999.0, "legacy_environment")]
+    normalized = isolated_upgrade._sanctioned(
+        "operator_job_watchdog_policies", columns, before, after, 67
+    )
+    assert normalized == [("job-1", 120.0, "legacy_environment")]
+    assert normalized != after
