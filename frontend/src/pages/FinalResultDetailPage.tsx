@@ -14,9 +14,9 @@ import type { FinalResultDemoPackage } from "../api/types";
 function DemoPackage({ demoPackage }: { demoPackage: FinalResultDemoPackage }) {
   return <section aria-labelledby="demo-package-heading" className="demo-package"><h3 id="demo-package-heading">Demo package</h3>
     {demoPackage.exported
-      ? <><p>Ready to copy into a demo MT5 terminal. Folder:</p><p><code>{demoPackage.absolute_directory}</code></p>
+      ? <><p>Ready to copy into a demo MT5 terminal. Folder in the repository:</p><p><code>{demoPackage.directory}</code></p><p>Full path on this computer:</p><p><code>{demoPackage.absolute_directory}</code></p>
         <p>Copy its <code>Experts</code>, <code>Include</code> and <code>Presets</code> folders into the terminal's <code>MQL5</code> folder{demoPackage.preset_file ? <>, then press Load in the Expert's Inputs tab and pick <code>{demoPackage.preset_file}</code></> : null}. The README.md inside the folder has the full steps.</p></>
-      : <><p>Not exported yet. It will be created at:</p><p><code>{demoPackage.absolute_directory}</code></p>
+      : <><p>Not exported yet. It will be created in the repository at:</p><p><code>{demoPackage.directory}</code></p><p>Full path on this computer:</p><p><code>{demoPackage.absolute_directory}</code></p>
         <p>Run this from the repository root:</p><pre><code>{demoPackage.export_command}</code></pre></>}
   </section>;
 }

@@ -113,7 +113,8 @@ def _preset_bytes(values: dict[str, object]) -> bytes:
         text = ("true" if value else "false") if isinstance(value, bool) else str(value)
         if (
             not isinstance(key, str) or not key or "=" in key
-            or any(char in key + text for char in "\r\n\x00")
+            # The tester writer's own rule: any control character (0-31, 127).
+            or any(ord(char) < 32 or ord(char) == 127 for char in key + text)
         ):
             raise ApprovedExportError(
                 f"approved input {key!r} cannot be written to an MT5 preset safely"

@@ -57,13 +57,24 @@ def demo_package(
 def _export_command(root: Path, candidate_id: str, source_db: Path) -> str:
     database = source_db.resolve()
     command = (
-        f"python -m rtb.approved --candidate-id {candidate_id} "
-        f"--db {_relative(database, root)}"
+        f"python -m rtb.approved --candidate-id {_quote(candidate_id)} "
+        f"--db {_quote(_relative(database, root))}"
     )
     generation = database.parent / "generation"
     if database.parent != root and generation.is_dir():
-        command += f" --generation-root {_relative(generation, root)}"
+        command += f" --generation-root {_quote(_relative(generation, root))}"
     return command
+
+
+def _quote(argument: str) -> str:
+    """Double-quote an argument that a shell would split or interpret.
+
+    Double quotes keep a path with spaces as ONE argument in PowerShell, cmd
+    and POSIX shells alike; a plain path is left as typed.
+    """
+    if argument and all(char.isalnum() or char in "-_./:\\" for char in argument):
+        return argument
+    return '"' + argument.replace('"', '\\"') + '"'
 
 
 def _safe_segment(value: object) -> bool:

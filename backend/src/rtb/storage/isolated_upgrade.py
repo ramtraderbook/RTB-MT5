@@ -640,9 +640,24 @@ def _parse_stamp(value: str) -> datetime:
     raise ValueError(f"not a UTC timestamp: {value!r}")
 
 
+def _own_files(top: Path):
+    """Regular files physically inside `top`, never through a symlink or junction."""
+    pending = [top]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_symlink() or entry.is_junction():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    yield Path(entry.path), entry.stat(follow_symlinks=False).st_size
+
+
 def _only_copy_reason(run: Path, root: Path) -> str | None:
-    for aside in run.rglob("*.original"):
-        if aside.is_symlink() or not aside.is_file():
+    for aside, _size in _own_files(run):
+        if not aside.name.endswith(".original"):
             continue
         live = root / aside.relative_to(run).with_name(aside.name.removesuffix(".original"))
         if not live.exists():
@@ -651,8 +666,4 @@ def _only_copy_reason(run: Path, root: Path) -> str | None:
 
 
 def _tree_size(path: Path) -> int:
-    total = 0
-    for item in path.rglob("*"):
-        if item.is_file() and not item.is_symlink():
-            total += item.stat().st_size
-    return total
+    return sum(size for _path, size in _own_files(path))

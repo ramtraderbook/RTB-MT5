@@ -130,6 +130,8 @@ describe("FinalResultDetailPage demo package", () => {
     renderAt("/final-results/operational/cand");
     const section = (await screen.findByRole("heading", { name: "Demo package" })).parentElement as HTMLElement;
     expect(section).toHaveTextContent("Ready to copy into a demo MT5 terminal");
+    expect(screen.getByText("backend/var/approved/cand", { exact: true }))
+      .toBeInTheDocument();
     expect(section).toHaveTextContent("C:/RTB/backend/var/approved/cand");
     expect(section).toHaveTextContent("Presets/design.set");
     expect(section).not.toHaveTextContent("python -m rtb.approved");
@@ -141,6 +143,8 @@ describe("FinalResultDetailPage demo package", () => {
     renderAt("/final-results/operational/cand");
     const section = (await screen.findByRole("heading", { name: "Demo package" })).parentElement as HTMLElement;
     expect(section).toHaveTextContent("Not exported yet");
+    expect(screen.getByText("backend/var/approved/cand", { exact: true }))
+      .toBeInTheDocument();
     expect(section).toHaveTextContent("C:/RTB/backend/var/approved/cand");
     expect(section).toHaveTextContent("python -m rtb.approved --candidate-id cand --db backend/var/missions/m/research.db --generation-root backend/var/missions/m/generation");
   });
