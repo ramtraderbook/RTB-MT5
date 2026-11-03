@@ -346,8 +346,9 @@ def _upgrade_isolated_databases(db_path: str) -> None:
 
     The source set is the page's own (`load_final_results_sources()`), so the
     two can never disagree about which databases exist. The `--db` database is
-    excluded and never opened or created. Exits 0 unless an upgrade failed and
-    was restored from its backup.
+    excluded and never opened or created. Exits 0 unless a database `failed`
+    (its original left unchanged) or needs `attention` (for example an upgrade
+    interrupted after moving the original aside).
     """
     from datetime import UTC, datetime
 

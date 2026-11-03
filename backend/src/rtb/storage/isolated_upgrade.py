@@ -155,10 +155,15 @@ def upgrade_isolated_databases(
                 source.label, _display(path, root), "unavailable",
                 detail=f"not changed: {type(exc).__name__}: {exc}",
             ))
-    reported = {entry.path for entry in entries}
-    entries.extend(
-        entry for entry in _interrupted_swaps(root) if entry.path not in reported
-    )
+    # An interrupted swap explains a missing database: it REPLACES a plain
+    # "unavailable" line for the same path (a manually registered source keeps
+    # being enumerated after its file disappears) and is added otherwise.
+    for interrupted in _interrupted_swaps(root):
+        same = [i for i, entry in enumerate(entries) if entry.path == interrupted.path]
+        if not same:
+            entries.append(interrupted)
+        elif entries[same[0]].outcome == "unavailable":
+            entries[same[0]] = interrupted
     return IsolatedUpgradeReport(tuple(entries))
 
 
@@ -682,7 +687,7 @@ def prune_isolated_upgrade_backups(
         if stamp >= cutoff:
             continue
         try:
-            reason = _only_copy_reason(entry, root)
+            reason = _alias_reason(entry) or _only_copy_reason(entry, root)
         except Exception as exc:
             return BackupRetentionReport(
                 tuple(pruned), tuple(kept),
@@ -730,6 +735,25 @@ def _own_files(top: Path):
 
 
 _PROOF_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _alias_reason(run: Path) -> str | None:
+    """A run containing ANY symlink or junction is never pruned automatically.
+
+    The upgrade never creates one, so an alias means someone altered the run;
+    deleting it could remove data the alias stands for (e.g. a `.original` that
+    is itself a link to the real copy inside the run).
+    """
+    pending = [run]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for item in entries:
+                if item.is_symlink() or item.is_junction():
+                    return f"contains an alias ({Path(item.path).name}); never pruned automatically"
+                if item.is_dir(follow_symlinks=False):
+                    pending.append(Path(item.path))
+    return None
 
 
 def _proof_file_problem(path: Path, aside: Path, run: Path, root: Path) -> str | None:

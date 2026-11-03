@@ -33,7 +33,10 @@ def test_only_original_beyond_nested_alias_survives(tmp_path, kind):
         (run / "alias").symlink_to(target, target_is_directory=True)
     report = storage.prune_isolated_upgrade_backups(root, now_utc="2026-11-20T12:00:00Z")
     assert [hashlib.sha256(p.read_bytes()).digest() for p in (original, wal)] == before
-    assert not run.exists() and report.freed_bytes == 0
+    # Parent adaptation (follow-up S2 tightening): a run containing any alias is
+    # now kept and reported instead of pruned; the alias target is still untouched.
+    assert run.exists() and report.pruned == () and report.freed_bytes == 0
+    assert report.kept and "alias" in report.kept[0].reason
 
 
 @pytest.mark.parametrize("failed", [False, True])

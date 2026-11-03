@@ -121,8 +121,9 @@ def _upgrade_isolated_databases() -> None:
     """Back up and upgrade old isolated databases before the API starts.
 
     Keeps the final-results page complete after every program update. It
-    reports and never blocks: a failure (already restored from its backup by
-    the command itself) or a command that cannot run still lets the API start.
+    reports and never blocks: a database that failed or needs attention (the
+    command's own lines say which and where its original is) or a command that
+    cannot run still lets the API start.
     """
     print("upgrading isolated databases ...")
     try:
