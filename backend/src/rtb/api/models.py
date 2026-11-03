@@ -358,7 +358,9 @@ class FinalResultDemoPackageResponse(BaseModel):
     directory: str
     absolute_directory: str
     preset_file: str | None
-    export_command: str
+    # None when the source path holds a character no shell-portable command
+    # can keep literal ($, %, backtick, ...): never a command that misleads.
+    export_command: str | None
 
 
 class FinalResultDetailResponse(FinalResultResponse):

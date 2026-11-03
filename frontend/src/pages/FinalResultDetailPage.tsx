@@ -17,7 +17,9 @@ function DemoPackage({ demoPackage }: { demoPackage: FinalResultDemoPackage }) {
       ? <><p>Ready to copy into a demo MT5 terminal. Folder in the repository:</p><p><code>{demoPackage.directory}</code></p><p>Full path on this computer:</p><p><code>{demoPackage.absolute_directory}</code></p>
         <p>Copy its <code>Experts</code>, <code>Include</code> and <code>Presets</code> folders into the terminal's <code>MQL5</code> folder{demoPackage.preset_file ? <>, then press Load in the Expert's Inputs tab and pick <code>{demoPackage.preset_file}</code></> : null}. The README.md inside the folder has the full steps.</p></>
       : <><p>Not exported yet. It will be created in the repository at:</p><p><code>{demoPackage.directory}</code></p><p>Full path on this computer:</p><p><code>{demoPackage.absolute_directory}</code></p>
-        <p>Run this from the repository root:</p><pre><code>{demoPackage.export_command}</code></pre></>}
+        {demoPackage.export_command !== null
+          ? <><p>Run this from the repository root:</p><pre><code>{demoPackage.export_command}</code></pre></>
+          : <p>Its source folder name contains characters a command line would interpret, so no ready-made command is shown. Run <code>python -m rtb.approved</code> with <code>--candidate-id</code>, <code>--db</code> and <code>--generation-root</code> typed by hand.</p>}</>}
   </section>;
 }
 

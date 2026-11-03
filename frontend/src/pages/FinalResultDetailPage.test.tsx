@@ -149,6 +149,15 @@ describe("FinalResultDetailPage demo package", () => {
     expect(section).toHaveTextContent("python -m rtb.approved --candidate-id cand --db backend/var/missions/m/research.db --generation-root backend/var/missions/m/generation");
   });
 
+  it("never shows a command when the source path cannot be written portably", async () => {
+    const detail = { ...approved, demo_package: { exported: false, directory: "backend/var/approved/cand", absolute_directory: "C:/RTB/backend/var/approved/cand", preset_file: null, export_command: null } };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("dossier") ? dossier : detail), { status: 200 }));
+    renderAt("/final-results/operational/cand");
+    const section = (await screen.findByRole("heading", { name: "Demo package" })).parentElement as HTMLElement;
+    expect(section).toHaveTextContent("no ready-made command is shown");
+    expect(section.querySelector("pre")).toBeNull();
+  });
+
   it("shows no demo package for a rejected result or an older API", async () => {
     vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("dossier") ? dossier : { ...result, demo_package: null }), { status: 200 }));
     renderAt("/final-results/operational/cand");

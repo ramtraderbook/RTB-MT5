@@ -31,7 +31,8 @@ def demo_package(
 
     Returns where it is (or will be), whether it was exported (its
     ``MANIFEST.json`` exists), the preset file, and the exact export command
-    for the database the result came from. ``None`` for an identifier that
+    for the database the result came from (``None`` when its path holds a
+    character no shell-portable command can keep literal). ``None`` for an identifier that
     could not be a single safe folder name. Reads the filesystem only.
     """
     if not _safe_segment(candidate_id):
@@ -54,27 +55,36 @@ def demo_package(
     }
 
 
-def _export_command(root: Path, candidate_id: str, source_db: Path) -> str:
+def _export_command(root: Path, candidate_id: str, source_db: Path) -> str | None:
+    """A command that runs unchanged in PowerShell, cmd and POSIX shells, or None.
+
+    No single quoting keeps ``$``, ``%``, backticks or ``!`` literal in all
+    three shells, so an argument holding any character other than ASCII
+    letters, digits, space and ``-_./:\\`` yields no command at all rather
+    than one that would silently export from a different folder.
+    """
     database = source_db.resolve()
-    command = (
-        f"python -m rtb.approved --candidate-id {_quote(candidate_id)} "
-        f"--db {_quote(_relative(database, root))}"
-    )
+    arguments = ["--candidate-id", candidate_id, "--db", _relative(database, root)]
     generation = database.parent / "generation"
     if database.parent != root and generation.is_dir():
-        command += f" --generation-root {_quote(_relative(generation, root))}"
-    return command
+        arguments += ["--generation-root", _relative(generation, root)]
+    if not all(_portable(argument) for argument in arguments):
+        return None
+    return "python -m rtb.approved " + " ".join(_quote(argument) for argument in arguments)
+
+
+_PORTABLE = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:\\"
+)
+
+
+def _portable(argument: str) -> bool:
+    return bool(argument) and all(char in _PORTABLE for char in argument)
 
 
 def _quote(argument: str) -> str:
-    """Double-quote an argument that a shell would split or interpret.
-
-    Double quotes keep a path with spaces as ONE argument in PowerShell, cmd
-    and POSIX shells alike; a plain path is left as typed.
-    """
-    if argument and all(char.isalnum() or char in "-_./:\\" for char in argument):
-        return argument
-    return '"' + argument.replace('"', '\\"') + '"'
+    """Double-quote a portable argument that contains a space."""
+    return f'"{argument}"' if " " in argument else argument
 
 
 def _safe_segment(value: object) -> bool:

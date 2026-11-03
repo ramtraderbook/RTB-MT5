@@ -562,7 +562,7 @@ export function isFinalResultDetailResponse(value: unknown): value is FinalResul
       directory: str,
       absolute_directory: str,
       preset_file: nullable(str),
-      export_command: str,
+      export_command: nullable(str),
     }),
   });
 }

@@ -99,7 +99,8 @@ export interface FinalResultDemoPackage {
   directory: string;
   absolute_directory: string;
   preset_file: string | null;
-  export_command: string;
+  /** Null when the source path cannot be written as a shell-portable command. */
+  export_command: string | null;
 }
 
 export interface FinalResultDetailResponse extends FinalResultResponse {
