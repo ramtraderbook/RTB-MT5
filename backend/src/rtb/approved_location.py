@@ -60,22 +60,34 @@ def _export_command(root: Path, candidate_id: str, source_db: Path) -> str | Non
 
     No single quoting keeps ``$``, ``%``, backticks or ``!`` literal in all
     three shells, so an argument holding any character other than ASCII
-    letters, digits, space and ``-_./:\\`` yields no command at all rather
+    letters, digits, space and ``-_./:`` yields no command at all rather
     than one that would silently export from a different folder.
     """
     database = source_db.resolve()
-    arguments = ["--candidate-id", candidate_id, "--db", _relative(database, root)]
+    arguments = ["--candidate-id", candidate_id, "--db", _command_path(database, root)]
     generation = database.parent / "generation"
     if database.parent != root and generation.is_dir():
-        arguments += ["--generation-root", _relative(generation, root)]
+        arguments += ["--generation-root", _command_path(generation, root)]
     if not all(_portable(argument) for argument in arguments):
         return None
     return "python -m rtb.approved " + " ".join(_quote(argument) for argument in arguments)
 
 
 _PORTABLE = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:\\"
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:"
 )
+"""No backslash: POSIX shells strip it, so command paths always use `/`."""
+
+
+def _command_path(path: Path, root: Path) -> str:
+    """Repository-relative when possible, else absolute; always with `/`.
+
+    Windows and Python accept `C:/Users/...`, and no shell treats `/` specially.
+    """
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 
 def _portable(argument: str) -> bool:
