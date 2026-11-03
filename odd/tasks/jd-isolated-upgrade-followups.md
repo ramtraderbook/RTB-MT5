@@ -1,0 +1,22 @@
+# Judgment Day follow-ups for the automatic isolated upgrade and retention
+
+Close the escalated retention path and the informational findings from the Judgment Day on b528cac7.
+Branch: fix/jd-retention-only-copy. Origin: odd/tasks/isolated-db-upgrade.md, odd/tasks/retention-demo-package.md.
+
+## Specs
+- S1 User: "si aprobado" to: merge the two-round fix now; close the remaining WAL-sidecar alias path as ordinary work with tests first and independent verification; resolve the three informational findings in the same batch.
+- S2 Retention keeps a run unless every `.original` is preserved by an independent live database: the live main file and each existing `-wal`/`-shm` sidecar must be regular files, not symlinks/junctions/hard links of anything in the run, with no aliased parent, and must not resolve inside the run.
+- S3 A run interrupted between moving the original aside and installing the upgrade (live path missing, `.original` present) is reported on every later run as `attention` naming the `.original` location, with a non-zero exit, never silently `unavailable` or omitted.
+- S4 `scripts/dev.py` never claims databases were restored: its non-zero message reflects the command output (failed/attention/registry error) without a restoration promise.
+- S5 A deletion error during pruning keeps the report of folders already deleted and names the folder that failed.
+- S6 No historical data, pins or migrations change.
+
+## Tasks
+- T0 [done] (JD) Two-round fix for JD-A-001 committed and merged (see L2).
+- T1 [pending] (S2) Sidecar alias guard, tests first.
+- T2 [pending] (S3) Interrupted-swap detection, tests first.
+- T3 [pending] (S4,S5) dev.py message and partial-prune report, tests first.
+- T4 [pending] Independent verification, merge, push.
+
+## Log
+- L1 Judgment Day (judges A mw0odg0o-1f-rquy, B mw0odg2p-1g-fakw) on b528cac7: JD-A-001 CRITICAL = JD-B-001 HIGH (retention trusted live.exists()); informational JD-A-002/JD-B-004 (interrupted swap leaves the database missing with a silent next run), JD-A-003/JD-B-002 (dev.py falsely says restored), JD-B-003 (rmtree error loses the pruned report), JD-B-005 (missing sequence test). Round 1 (row-preservation proof): A corroborated (live symlinked to the .original), B verified. Round 2 (alias/non-regular/samefile/inside-run refusals): A corroborated (live -wal symlinked into the run supplies the rows), B verified. JUDGMENT: ESCALATED. User: "si aprobado".

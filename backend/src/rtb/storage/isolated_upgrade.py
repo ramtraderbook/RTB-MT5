@@ -39,6 +39,8 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -453,25 +455,33 @@ def _verify(conn: sqlite3.Connection, backup: Path, from_version: int) -> None:
         raise RuntimeError(f"migration attestation is {getattr(report, 'verdict', None)!r}")
     reference = _open(backup, readonly=True)
     try:
-        for table in _tables(reference):
-            if table in _LEDGER_TABLES:
-                continue
-            columns = [row[1] for row in reference.execute(f'PRAGMA table_info("{table}")')]
-            present = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
-            missing = [name for name in columns if name not in present]
-            if missing:
-                raise RuntimeError(f"table {table} lost column(s) {missing} during migration")
-            selected = ",".join(f'"{name}"' for name in columns)
-            order = ",".join(str(index + 1) for index in range(len(columns)))
-            before = reference.execute(
-                f'SELECT {selected} FROM "{table}" ORDER BY {order}'
-            ).fetchall()
-            after = conn.execute(f'SELECT {selected} FROM "{table}" ORDER BY {order}').fetchall()
-            expected = _sanctioned(table, columns, before, after, from_version)
-            if sorted(map(repr, expected)) != sorted(map(repr, after)):
-                raise RuntimeError(f"stored rows in table {table} changed during migration")
+        _compare_rows(reference, conn, from_version, subset=False)
     finally:
         reference.close()
+
+
+def _compare_rows(
+    reference: sqlite3.Connection, conn: sqlite3.Connection, from_version: int, *, subset: bool
+) -> None:
+    for table in _tables(reference):
+        if not subset and table in _LEDGER_TABLES:
+            continue
+        columns = [row[1] for row in reference.execute(f'PRAGMA table_info("{table}")')]
+        present = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+        missing = [name for name in columns if name not in present]
+        if missing:
+            raise RuntimeError(f"table {table} lost column(s) {missing} during migration")
+        selected = ",".join(f'"{name}"' for name in columns)
+        order = ",".join(str(index + 1) for index in range(len(columns)))
+        before = reference.execute(
+            f'SELECT {selected} FROM "{table}" ORDER BY {order}'
+        ).fetchall()
+        after = conn.execute(f'SELECT {selected} FROM "{table}" ORDER BY {order}').fetchall()
+        expected = _sanctioned(table, columns, before, after, from_version)
+        expected_counts = Counter(map(repr, expected))
+        actual_counts = Counter(map(repr, after))
+        if (expected_counts - actual_counts) if subset else (expected_counts != actual_counts):
+            raise RuntimeError(f"stored rows in table {table} changed during migration")
 
 
 def _sanctioned(
@@ -589,8 +599,7 @@ def prune_isolated_upgrade_backups(
     ``backend/var/db-backups`` are candidates, and their age is read from the
     NAME, never from file times (copying a folder must not reset or fake its
     age). Nothing is followed through a symlink or junction. A run that holds
-    the only surviving copy of an original -- a ``<name>.original`` whose live
-    database path is missing -- is kept and reported.
+    an original without a proven row-preserving live database is kept and reported.
     """
     if isinstance(keep_days, bool) or not isinstance(keep_days, int) or keep_days <= 0:
         raise ValueError("keep_days must be a positive integer")
@@ -621,7 +630,13 @@ def prune_isolated_upgrade_backups(
             continue
         if stamp >= cutoff:
             continue
-        reason = _only_copy_reason(entry, root)
+        try:
+            reason = _only_copy_reason(entry, root)
+        except Exception as exc:
+            return BackupRetentionReport(
+                tuple(pruned), tuple(kept),
+                f"cannot inspect {entry.name}: {type(exc).__name__}: {exc}", keep_days,
+            )
         if reason is not None:
             kept.append(KeptBackupRun(entry.name, reason))
             continue
@@ -660,8 +675,38 @@ def _only_copy_reason(run: Path, root: Path) -> str | None:
         if not aside.name.endswith(".original"):
             continue
         live = root / aside.relative_to(run).with_name(aside.name.removesuffix(".original"))
-        if not live.exists():
-            return f"holds the only copy of {live.relative_to(root).as_posix()}"
+        shown = live.relative_to(root).as_posix()
+        try:
+            component = root
+            for part in live.relative_to(root).parts:
+                component = component / part
+                if component.is_symlink() or _is_junction(component):
+                    return f"cannot prove live database {shown}: path is an alias"
+            if not stat.S_ISREG(live.lstat().st_mode):
+                return f"cannot prove live database {shown}: not a regular file"
+            if os.path.samefile(live, aside):
+                return f"cannot prove live database {shown}: same file as original"
+            if live.resolve(strict=True).is_relative_to(run.resolve(strict=True)):
+                return f"cannot prove live database {shown}: inside backup run"
+            reference = _open(aside, readonly=True)
+            try:
+                current = _open(live, readonly=True)
+                try:
+                    for conn in (reference, current):
+                        conn.execute("PRAGMA query_only=ON")
+                        if not {"campaigns", "schema_migrations"}.issubset(_tables(conn)):
+                            raise RuntimeError("not an RTB research database")
+                    version = int(reference.execute("PRAGMA user_version").fetchone()[0])
+                    _compare_rows(reference, current, version, subset=True)
+                finally:
+                    current.close()
+            finally:
+                reference.close()
+        except FileNotFoundError:
+            return f"holds the only copy of {shown}: live database is missing"
+        except Exception as exc:
+            return (f"cannot prove live database {shown} preserves original: "
+                    f"{type(exc).__name__}: {exc}")
     return None
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -80,16 +81,146 @@ def test_a_run_holding_the_only_copy_of_an_original_is_kept(tmp_path: Path) -> N
 def test_a_run_whose_originals_are_back_in_place_is_pruned(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     run = _run_dir(root, "isolated-upgrade-20261001T000000Z")
-    (run / "backend/var/missions/m1/research.db.original").write_bytes(b"old original")
+    from tests.test_isolated_db_upgrade import _old_database
+
+    aside = run / "backend/var/missions/m1/research.db.original"
+    _old_database(aside)
     live = root / "backend/var/missions/m1/research.db"
     live.parent.mkdir(parents=True)
-    live.write_bytes(b"upgraded database in place")
+    live.write_bytes(aside.read_bytes())
 
     report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
 
     assert not run.exists()
-    assert live.read_bytes() == b"upgraded database in place"
+    assert live.is_file()
     assert [item.name for item in report.pruned] == ["isolated-upgrade-20261001T000000Z"]
+
+
+@pytest.mark.parametrize("alias_kind", ["symlink", "hardlink", "parent_symlink"])
+def test_live_alias_of_original_keeps_run(tmp_path: Path, alias_kind: str) -> None:
+    from tests.test_isolated_db_upgrade import _old_database
+
+    root = tmp_path / "repo"
+    run = _run_dir(root, "isolated-upgrade-20261001T000000Z")
+    aside = run / "backend/var/missions/m1/research.db.original"
+    _old_database(aside)
+    live = root / "backend/var/missions/m1/research.db"
+    live.parent.parent.mkdir(parents=True)
+    try:
+        if alias_kind == "parent_symlink":
+            # A matching live name within the run makes the alias resolve there.
+            (aside.parent / "research.db").write_bytes(aside.read_bytes())
+            live.parent.symlink_to(aside.parent, target_is_directory=True)
+        else:
+            live.parent.mkdir()
+            if alias_kind == "symlink":
+                live.symlink_to(aside)
+            else:
+                os.link(aside, live)
+    except OSError as exc:
+        pytest.skip(f"cannot create {alias_kind}: {exc}")
+
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+
+    assert aside.is_file()
+    assert report.pruned == ()
+    assert report.kept and ("alias" in report.kept[0].reason
+                            or "same file" in report.kept[0].reason)
+
+
+def test_attention_original_survives_phantom_and_next_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rtb.storage import isolated_upgrade
+    from rtb.storage.db import connect
+    from tests.test_isolated_db_upgrade import _entry, _old_database, _repo, _run
+
+    root = _repo(tmp_path)
+    live = root / "backend/var/missions/m1/research.db"
+    _old_database(live)
+    real_backup = isolated_upgrade._backup
+    real_rename = os.rename
+
+    def backup_then_commit(path: Path, backup: Path) -> None:
+        real_backup(path, backup)
+        conn = isolated_upgrade._open(path, readonly=False)
+        try:
+            conn.execute(
+                "INSERT INTO strategies(strategy_id,version,magic_number,symbol,timeframe,"
+                "created_at_utc) VALUES ('extra',1,8,'XAUUSD','H1','2026-01-01T00:00:00Z')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def block_restore(source, destination):
+        if str(source).endswith('.original'):
+            Path(destination).write_bytes(b'recreated')
+            raise OSError('simulated occupied live path')
+        return real_rename(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(isolated_upgrade, '_backup', backup_then_commit)
+        patch.setattr(isolated_upgrade.os, 'rename', block_restore)
+        entry = _entry(_run(root), 'm1')
+    assert entry.outcome == 'attention'
+    aside = (root / entry.backup).with_name('research.db.original')
+    assert aside.is_file() and live.read_bytes() == b'recreated'
+    live.unlink()
+    conn = connect(live)
+    conn.close()
+    assert _entry(_run(root), 'm1').outcome == 'current'
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+    assert aside.is_file()
+    assert any('m1/research.db' in item.reason for item in report.kept)
+
+
+def test_missing_original_row_keeps_run(tmp_path: Path) -> None:
+    from rtb.storage.db import connect
+    from tests.test_isolated_db_upgrade import _old_database
+
+    root = tmp_path / 'repo'
+    run = _run_dir(root, 'isolated-upgrade-20261001T000000Z')
+    aside = run / 'backend/var/missions/m1/research.db.original'
+    _old_database(aside)
+    live = root / 'backend/var/missions/m1/research.db'
+    live.parent.mkdir(parents=True)
+    conn = connect(live)
+    conn.close()
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+    assert aside.exists()
+    assert report.kept and 'm1/research.db' in report.kept[0].reason
+
+
+def test_successful_upgrade_original_is_pruned(tmp_path: Path) -> None:
+    from tests.test_isolated_db_upgrade import _entry, _old_database, _repo, _run
+
+    root = _repo(tmp_path)
+    live = root / 'backend/var/missions/m1/research.db'
+    _old_database(live)
+    entry = _entry(_run(root), 'm1')
+    assert entry.outcome == 'upgraded'
+    aside = (root / entry.backup).with_name('research.db.original')
+    assert aside.exists()
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+    assert not aside.exists()
+    assert report.pruned
+
+
+def test_unreadable_original_keeps_run(tmp_path: Path) -> None:
+    from rtb.storage.db import connect
+
+    root = tmp_path / 'repo'
+    run = _run_dir(root, 'isolated-upgrade-20261001T000000Z')
+    aside = run / 'backend/var/missions/m1/research.db.original'
+    aside.write_bytes(b'not sqlite')
+    live = root / 'backend/var/missions/m1/research.db'
+    live.parent.mkdir(parents=True)
+    conn = connect(live)
+    conn.close()
+    report = prune_isolated_upgrade_backups(root, now_utc=_NOW)
+    assert aside.exists()
+    assert report.kept and 'm1/research.db' in report.kept[0].reason
 
 
 def test_an_aliased_backups_tree_is_never_followed(tmp_path: Path) -> None:
