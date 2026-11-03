@@ -12,6 +12,7 @@ from rtb.api.deps import _REPO_ROOT, get_conn, get_settings
 from rtb.api.models import (
     FinalResultArtifactResponse,
     FinalResultAssetCountResponse,
+    FinalResultDemoPackageResponse,
     FinalResultDetailResponse,
     FinalResultListResponse,
     FinalResultResponse,
@@ -75,10 +76,25 @@ def _summary(item: FinalEvaluation) -> FinalResultResponse:
     )
 
 
-def _detail_response(item: FinalEvaluation) -> FinalResultDetailResponse:
+def _demo_package(
+    item: FinalEvaluation, source_db: Path
+) -> FinalResultDemoPackageResponse | None:
+    """Where an APPROVED result's demo package lives; None for any other verdict."""
+    if item.verdict != "approved":
+        return None
+    from rtb.approved_location import demo_package
+
+    package = demo_package(_REPO_ROOT, item.candidate_id, source_db=source_db)
+    return None if package is None else FinalResultDemoPackageResponse(**package)
+
+
+def _detail_response(
+    item: FinalEvaluation, source_db: Path | None = None
+) -> FinalResultDetailResponse:
     """One typed detail projection, shared by the operational and source routes."""
     return FinalResultDetailResponse(
         **_summary(item).model_dump(),
+        demo_package=None if source_db is None else _demo_package(item, source_db),
         final_oos_metrics=item.final_oos_metrics,
         artifacts={
             "approved_package": FinalResultArtifactResponse(
@@ -200,18 +216,21 @@ def get_source_result(
     outside the source's declared campaign scope, and an absent candidate all
     fail closed with the same refusal.
     """
-    item = get_source_final_evaluation(_report_sources(settings), source_id, candidate_id)
+    sources = _report_sources(settings)
+    item = get_source_final_evaluation(sources, source_id, candidate_id)
     if item is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    return _detail_response(item)
+    source = next(entry for entry in sources if entry.source_id == source_id)
+    return _detail_response(item, Path(source.path))
 
 
 @router.get("/final-results/{candidate_id}", response_model=FinalResultDetailResponse)
 def get_result(
     candidate_id: str,
     conn: Annotated[sqlite3.Connection, Depends(get_conn)],
+    settings: Annotated[object, Depends(get_settings)],
 ) -> FinalResultDetailResponse:
     item = get_final_evaluation(conn, candidate_id)
     if item is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    return _detail_response(item)
+    return _detail_response(item, Path(settings.db_path))

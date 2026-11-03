@@ -557,6 +557,13 @@ export function isFinalResultDetailResponse(value: unknown): value is FinalResul
     artifacts: (item) => isJsonObject(item) &&
       isFinalResultArtifactResponse(item.approved_package) &&
       isFinalResultArtifactResponse(item.final_oos_metrics),
+    demo_package: (item) => item === undefined || item === null || matchesSpec(item, {
+      exported: bool,
+      directory: str,
+      absolute_directory: str,
+      preset_file: nullable(str),
+      export_command: str,
+    }),
   });
 }
 

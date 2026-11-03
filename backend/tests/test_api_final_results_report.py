@@ -1327,7 +1327,7 @@ def test_source_scoped_typed_detail_is_confined_and_keeps_operational_endpoints(
             "final_oos_recorded_at_utc", "strategy_id", "strategy_version", "symbol",
             "timeframe", "total_net_profit", "profit_factor", "return_to_max_drawdown",
             "max_drawdown", "max_drawdown_percent", "total_trades", "final_oos_metrics",
-            "artifacts", "oos_outcome", "oos_sample_advisory",
+            "artifacts", "oos_outcome", "oos_sample_advisory", "demo_package",
         }
         # Collision: one candidate id in two sources stays two distinct results.
         assert operational.json()["candidate_id"] == "cand_approved"

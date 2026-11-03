@@ -120,3 +120,35 @@ describe("FinalResultDetailPage", () => {
     expect(screen.getByText(/second-source/)).toBeInTheDocument();
   });
 });
+
+describe("FinalResultDetailPage demo package", () => {
+  const approved = { ...result, verdict: "approved", evidence_integrity: "verified" };
+
+  it("shows the exported folder and preset of an approved result", async () => {
+    const detail = { ...approved, demo_package: { exported: true, directory: "backend/var/approved/cand", absolute_directory: "C:/RTB/backend/var/approved/cand", preset_file: "Presets/design.set", export_command: "python -m rtb.approved --candidate-id cand --db research.db" } };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("dossier") ? dossier : detail), { status: 200 }));
+    renderAt("/final-results/operational/cand");
+    const section = (await screen.findByRole("heading", { name: "Demo package" })).parentElement as HTMLElement;
+    expect(section).toHaveTextContent("Ready to copy into a demo MT5 terminal");
+    expect(section).toHaveTextContent("C:/RTB/backend/var/approved/cand");
+    expect(section).toHaveTextContent("Presets/design.set");
+    expect(section).not.toHaveTextContent("python -m rtb.approved");
+  });
+
+  it("shows where an approved result will be exported and the exact command", async () => {
+    const detail = { ...approved, demo_package: { exported: false, directory: "backend/var/approved/cand", absolute_directory: "C:/RTB/backend/var/approved/cand", preset_file: null, export_command: "python -m rtb.approved --candidate-id cand --db backend/var/missions/m/research.db --generation-root backend/var/missions/m/generation" } };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("dossier") ? dossier : detail), { status: 200 }));
+    renderAt("/final-results/operational/cand");
+    const section = (await screen.findByRole("heading", { name: "Demo package" })).parentElement as HTMLElement;
+    expect(section).toHaveTextContent("Not exported yet");
+    expect(section).toHaveTextContent("C:/RTB/backend/var/approved/cand");
+    expect(section).toHaveTextContent("python -m rtb.approved --candidate-id cand --db backend/var/missions/m/research.db --generation-root backend/var/missions/m/generation");
+  });
+
+  it("shows no demo package for a rejected result or an older API", async () => {
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("dossier") ? dossier : { ...result, demo_package: null }), { status: 200 }));
+    renderAt("/final-results/operational/cand");
+    expect(await screen.findByText("Recorded final evaluation")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Demo package" })).not.toBeInTheDocument();
+  });
+});

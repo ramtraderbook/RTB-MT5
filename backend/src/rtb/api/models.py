@@ -351,9 +351,21 @@ class FinalResultListResponse(BaseModel):
     offset: int
 
 
+class FinalResultDemoPackageResponse(BaseModel):
+    """Where an APPROVED result's demo package lives (`rtb.approved_location`)."""
+
+    exported: bool
+    directory: str
+    absolute_directory: str
+    preset_file: str | None
+    export_command: str
+
+
 class FinalResultDetailResponse(FinalResultResponse):
     final_oos_metrics: dict[str, Any] | None
     artifacts: dict[str, FinalResultArtifactResponse]
+    # Only for an approved verdict; null for rejected or inconclusive results.
+    demo_package: FinalResultDemoPackageResponse | None = None
 
 
 class OperatorJobEvaluationIdentityResponse(BaseModel):

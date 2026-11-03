@@ -8,6 +8,18 @@ import { Loading } from "../components/Loading";
 import { MetricValue } from "../components/MetricValue";
 import { OosEvidence, outcomeLabel } from "../components/OosEvidence";
 import { ResultsStageTimeline } from "../components/ResultsStageTimeline";
+import type { FinalResultDemoPackage } from "../api/types";
+
+/** Where an approved strategy's demo package is, or how to create it. */
+function DemoPackage({ demoPackage }: { demoPackage: FinalResultDemoPackage }) {
+  return <section aria-labelledby="demo-package-heading" className="demo-package"><h3 id="demo-package-heading">Demo package</h3>
+    {demoPackage.exported
+      ? <><p>Ready to copy into a demo MT5 terminal. Folder:</p><p><code>{demoPackage.absolute_directory}</code></p>
+        <p>Copy its <code>Experts</code>, <code>Include</code> and <code>Presets</code> folders into the terminal's <code>MQL5</code> folder{demoPackage.preset_file ? <>, then press Load in the Expert's Inputs tab and pick <code>{demoPackage.preset_file}</code></> : null}. The README.md inside the folder has the full steps.</p></>
+      : <><p>Not exported yet. It will be created at:</p><p><code>{demoPackage.absolute_directory}</code></p>
+        <p>Run this from the repository root:</p><pre><code>{demoPackage.export_command}</code></pre></>}
+  </section>;
+}
 
 /** The source whose results live in the operational database, and the only
  * one the operational-only dossier and Monte-Carlo endpoints can answer for.
@@ -36,6 +48,7 @@ export function FinalResultDetailPage() {
     <OosEvidence positive={item.verdict === "positive_inconclusive"} outcome={item.oos_outcome} advisory={item.oos_sample_advisory} />
     <p>Strategy: {operational ? <Link to={`/designs/${encodeURIComponent(item.strategy_id)}`}>{item.strategy_id}</Link> : item.strategy_id} version {item.strategy_version} · {item.symbol} {item.timeframe}</p>
     {!operational && <p><a href={apiHref(finalResultsReportHref(sourceId, candidateId))} target="_blank" rel="noreferrer">Open the authoritative final-results narrative for this source</a></p>}
+    {item.demo_package && <DemoPackage demoPackage={item.demo_package} />}
   </section><section><h3>Final-OOS metrics</h3><dl className="decision-summary"><div><dt>Net profit</dt><dd><MetricValue value={item.total_net_profit} /></dd></div><div><dt>Return / max drawdown</dt><dd><MetricValue value={item.return_to_max_drawdown} /></dd></div><div><dt>Maximum drawdown (money)</dt><dd><MetricValue value={item.max_drawdown} /></dd></div><div><dt>Maximum drawdown (percent)</dt><dd><MetricValue value={item.max_drawdown_percent} unit="%" /></dd></div><div><dt>Profit factor</dt><dd><MetricValue value={item.profit_factor} /></dd></div><div><dt>Trade count</dt><dd><MetricValue value={item.total_trades} /></dd></div></dl></section>
   {evaluation !== null && <><section><h3>Recorded stage evidence</h3><ResultsStageTimeline stages={evaluation.timeline} /></section><section><h3>Evaluation dossier</h3><EvaluationDossier dossier={evaluation} /></section></>}</div>;
 }

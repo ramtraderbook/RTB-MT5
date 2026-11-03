@@ -93,10 +93,21 @@ export interface FinalResultListResponse {
   offset: number;
 }
 
+/** Where an APPROVED result's demo package lives (`rtb.approved_location`). */
+export interface FinalResultDemoPackage {
+  exported: boolean;
+  directory: string;
+  absolute_directory: string;
+  preset_file: string | null;
+  export_command: string;
+}
+
 export interface FinalResultDetailResponse extends FinalResultResponse {
   /** Backend-owned final-OOS payload; no browser-side financial derivation. */
   final_oos_metrics: Record<string, unknown> | null;
   artifacts: Record<"approved_package" | "final_oos_metrics", FinalResultArtifactResponse>;
+  /** Only for an approved verdict; absent from older APIs, null otherwise. */
+  demo_package?: FinalResultDemoPackage | null;
 }
 
 /** Which declared source a catalogue row came from. `campaign_id` is the
