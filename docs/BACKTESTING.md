@@ -1435,11 +1435,17 @@ unchanged.
   version is fixed metadata from the backend, never typed. The advanced raw JSON editor
   still accepts a hand-written policy; any guided edit replaces it, as the page states.
 - Native cost facts (T3a, local): profile capture records the symbol's `trade_calc_mode`,
-  `currency_profit`, `swap_mode` and `swap_rollover3days` (a weekday, not an hour) as
+  `currency_profit`, `currency_margin`, `swap_mode` and `swap_rollover3days`
+  (a weekday, not an hour) as
   observed terminal evidence when the SDK exposes a supported value; absent ones stay
   missing and old profiles keep their identity. They are current observations, not
   historical conversions or cost ranges. Decisive receipts accept exactly these facts,
-  validated by the same rule, and refuse any malformed one.
+  validated by the same rule, and refuse any malformed one. Optional `currency_margin`
+  comes only from native symbol information, never a declaration, correction or account/
+  profit-currency fallback. Missing or empty native values stay omitted; malformed values
+  refuse capture. This supplies current margin-currency context for monetary swap modes,
+  not historical swap-currency evidence or an automatic currency conversion. Its absence
+  does not add a new gate or change old profiles, receipts or results.
 - Declared cost stress (T3b, verified offline; design Log L47): an optional
   versioned `monte_carlo.cost_stress` declares the account currency, additional spread
   points per trade (min–max), an additional account-currency swap charge per lot and

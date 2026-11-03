@@ -1000,7 +1000,8 @@ def test_profile_child_refuses_unattributable_same_path_observations(
 # ---------------------------------------------------------------------------
 
 _NATIVE_FACTS = {
-    "trade_calc_mode": 0, "currency_profit": "USD", "swap_mode": 4, "swap_rollover3days": 3,
+    "trade_calc_mode": 0, "currency_profit": "USD", "currency_margin": "USD",
+    "swap_mode": 4, "swap_rollover3days": 3,
 }
 
 
@@ -1036,6 +1037,7 @@ class TestNativeCostFactObservation:
 
     @pytest.mark.parametrize("facts", [
         {"trade_calc_mode": 99}, {"swap_mode": 42}, {"currency_profit": ""},
+        {"currency_margin": ""}, {"currency_margin": None},
     ], ids=repr)
     def test_unsupported_or_empty_native_values_stay_missing(self, monkeypatch, facts) -> None:
         observed = _native_session(monkeypatch, **facts)
@@ -1044,6 +1046,8 @@ class TestNativeCostFactObservation:
     @pytest.mark.parametrize("facts", [
         {"trade_calc_mode": True}, {"swap_mode": 4.0}, {"swap_rollover3days": "3"},
         {"currency_profit": " USD"}, {"currency_profit": 840},
+        {"currency_margin": " USD"}, {"currency_margin": "USD "},
+        {"currency_margin": "usd"}, {"currency_margin": 840},
     ], ids=repr)
     def test_malformed_native_values_block_the_capture(self, monkeypatch, facts) -> None:
         with pytest.raises(CaptureBlocked, match="native"):
@@ -1065,6 +1069,7 @@ class TestNativeCostFactObservation:
             assert rows[name] == (json.dumps(value), "observed", "research_01", "verified")
         runtime = ExecutionProfileRepository(conn).runtime_projection(profile_id).runtime_profile
         assert runtime.swap_rollover3days == 3 and runtime.currency_profit == "USD"
+        assert runtime.currency_margin == "USD"
 
     def test_absent_facts_capture_exactly_as_before(self) -> None:
         conn = db.connect(":memory:")
@@ -1074,13 +1079,14 @@ class TestNativeCostFactObservation:
         assert not set(_NATIVE_FACTS) & names
 
     @pytest.mark.parametrize("route", ("declaration", "correction"))
-    def test_facts_can_never_be_declared_or_corrected(self, route) -> None:
+    @pytest.mark.parametrize("name,value", _NATIVE_FACTS.items())
+    def test_facts_can_never_be_declared_or_corrected(self, route, name, value) -> None:
         conn = db.connect(":memory:")
         _, declarations = _payload()
         if route == "declaration":
-            declarations = {**declarations, "swap_mode": 4}
+            declarations = {**declarations, name: value}
         else:
-            declarations = {**declarations, "observed_corrections": {"swap_mode": 4}}
+            declarations = {**declarations, "observed_corrections": {name: value}}
         with pytest.raises(CaptureBlocked):
             capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
                             inventory=lambda: (), observer=_observer, supersedes=1,
@@ -1129,3 +1135,4 @@ def test_owned_worker_transport_carries_native_facts_as_observed_evidence(
     assert {name: rows[name] for name in _NATIVE_FACTS} == dict.fromkeys(_NATIVE_FACTS, "observed")
     runtime = ExecutionProfileRepository(conn).runtime_projection(profile_id).runtime_profile
     assert runtime.trade_calc_mode == 0 and runtime.swap_mode == 4
+    assert runtime.currency_margin == "USD"

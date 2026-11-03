@@ -46,7 +46,7 @@ CORRECTABLE_OBSERVED_FIELDS = frozenset(
 # instruments) observed from the broker's symbol catalog when the profit and
 # account currencies differ: route metadata, never proof of historical ticks.
 NATIVE_COST_FACT_FIELDS = (
-    "trade_calc_mode", "currency_profit", "swap_mode", "swap_rollover3days",
+    "trade_calc_mode", "currency_profit", "currency_margin", "swap_mode", "swap_rollover3days",
     "currency_conversion_route",
 )
 CONVERSION_ROUTE_FIELD = "currency_conversion_route"
@@ -77,7 +77,7 @@ def validate_native_cost_fact(name: str, value: object) -> None:
         except ConversionEvidenceError as exc:
             raise ValueError(f"{name} is malformed: {exc}") from exc
         return
-    if name == "currency_profit":
+    if name in {"currency_profit", "currency_margin"}:
         _text(name, value)
         if value != str(value).upper():
             raise ValueError("currency_profit must be uppercase")

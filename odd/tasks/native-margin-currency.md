@@ -1,0 +1,61 @@
+# Native margin currency — bounded maintenance
+Capture and retain optional native `currency_margin` through existing profile provenance and receipt readers; preserve absent-field identities and historical records.
+No EA, gates, risk settings, cost conversion, database migration, trading, publishing or unrelated work.
+
+## Specs
+
+- S1: Operator approval "si" to "¿Autorizás un mantenimiento separado y acotado para capturar esa moneda, con pruebas, sin tocar la EA, sus parámetros, los gates ni resultados anteriores?"
+- S2: The approved outcome is observed-only optional `currency_margin` capture and retention, compatibility tests, then continuation of the authorized XTIUSD H1 preparation. Absent SDK data stays absent; no inference from account/profit currency and no caller declaration/correction. Existing profile canonical bytes/hashes, receipt effective settings, gates and old records remain unchanged when absent.
+
+## Tasks
+
+- T1 [S1-S2] inline test-first native/profile/receipt change and documentation; done; commit c4b37c4ec71aafd34d0cb46e781c2d6cc3c3f5e6. Establish RED using existing public capture/receipt seams, implement optional native field, prove compatibility/malformed/caller-refusal behavior.
+- T2 [S1-S2] inline focused/regression/differential and native assess; done; commit c4b37c4ec71aafd34d0cb46e781c2d6cc3c3f5e6. Risk: item3(shared profile serialization/provenance/receipt readers used by existing consumers); independent verifier required; no RDD lifecycle.
+- T3 [S1-S2] inline commit bounded unit/apply only verified bytes and resume oil preparation; done; commit c4b37c4ec71aafd34d0cb46e781c2d6cc3c3f5e6. Preserve unrelated root preview/frontend SHA; recapture through canonical Doctor only after checks. Oil risk scenario/calendar are not invented by maintenance approval.
+
+## Log
+
+### L1 — Approval context (verbatim)
+
+¿Autorizás un mantenimiento separado y acotado para capturar esa moneda, con pruebas, sin tocar la EA, sus parámetros, los gates ni resultados anteriores?
+
+si
+
+### L2 — Isolation and source map
+
+Registered same-clone worktree .rtb-maintenance/native-margin-currency,branchfix/native-margin-currency,baseebb18a097c6eb6218a0dc9d3166d8fc12cc2ec17. Rootdirtypreview.py/itsuntrackedcash-riskregressionandfourfrontendfilesareunrelated;do not reset/merge/rewrite. Singleunitsoinlineimplementation,no writerbyfilecount. Boundedreadonlyexplorer mvvnj25y-9-lg0b/mvvnkoze-a-fdnh mapped native/profile/sharedauthority/receipts andexistingcapture/receiptfixtures. Correctedmap: modeldataclassneedsoptionalfield; NATIVE_COST_FACT_FIELDS optionaltuplealreadydrivesNoneomission/v2validation/receiptallowlist. Currency textsharedvalidation andnativeprobetextbranchshouldacceptcurrency_marginusingcurrency_profitpattern. No costengine/policy_admissionchange: missingnewfielddoesnotalteradmission. Requiredchecksincludeoldabsentidentities/invalidnativeandreceiptvalues/callerdeclaration-correctionrefusal/publicownedtransport-provenance-roundtrip. No realmarketresultsreadforexploration; no native dispatch during codeimplementation.
+
+### L3 — RED then focused GREEN
+
+Testfixture/nativeobservation/ownedtransport/receipt/absentidentity extensions ranbeforeimplementation:13expectedfailures,194deselected (KeyErrorcurrency_margin in realnativeobserver;unknownoptionalconstructorfield in capture/receipts). Addedonlyoptionalmodelattribute/sharednativefacttuple/textvalidationbranch/nativeprobestringbranch; existingreceiptoptionalallowlist/v2provenance/Noneomission reusedwithoutcodechanges. Extended tests for empty/missingSDK/malformedtypes/whitespace/lowercase/callerdeclaration+correctionrefusal,ownedworkerstoreprojection,receipt roundtrip/invalidvalues/absentcanonicalidentity. FocusedGREEN40passed167deselected9.78s;ruffcheckandgitdiffcheckpassed. Sixcode/test/docsfiles39insertions10deletions beforetracking;noengine/gates/EA/receipt-effectivefield/migrationchanges. T1doneafterobservedGREEN;T2inprogressforfullscopedregression/differential/assessment/independentreview. Rootnotmodified/nativecapturenotrestarted.
+
+### L4 — Plan reviewed against live check evidence
+
+User reminder: "The todo plan has not been reviewed during several tool-use turns. Check whether it still matches the work performed and update tasks where needed. Do not mark work done without verification."
+T1remainsdoneonlyforobservedRED13/focusedGREEN40+lint/docsimplementation. T2remainsinprogress:regressionsjob22pendingcompletion. Differentialjob23failedbeforebehavioralcomparisonbecauseoperationalverificationprogramimportedEffectiveTesterConfigurationfromwrongmodule;bothbase/changeexit1,nobehaviorproofandno regressionverdictclaimed. Diagnosedactualreceiptfixtureclassandstartedcorrectedjob24againstSAMEmktempgitarchivebase/isolatedLOCALAPPDATA;notanativeexecutionretry. Exactstdout/stderr/exitcodecomparison andsixroothelp remainunverifieduntilactualjob24output. No testsmarkedpassfrompresence/backgroundlaunch;noassess/verifier/commityet. T3apply/nativeobservationpending. MainRUNstillunstarted;oilpolicy/calendarauthoritycannotbeinferredfrommaintenanceapproval.
+
+### L5 — Actual checks and positional compatibility correction
+
+job22completedexit0:535passed148.89s on initialrevision. Parentcaughtowninitialfieldinsertioncouldshiftpublicpositionalconstructorarguments;oneboundedregressionranRED1(ValueErrorcurrency_marginfromshiftedlegacyargs),thennewfieldmovedAFTERalloldfields. FinalfocusedGREEN41passed167deselected9.74s;ruff/diffcheckclean. This correction is mandatory compatibility preservation,notnewscope;old535resultisnotclaimedasfinalrevisionproof. Noapply/nativework occurredbeforecorrection.
+job24publicprofile/capture/receiptcomparisonsforlegacy+oldnativefactsPASSEDexactstdout/stderr/exitcode. ItsadditionalorchestratorhelpcheckfailedbecausecopiedbaseandworktreehaveDIFFERENTabsoluteproject-defaultpaths(andlinewraps),notchangedproducthelp. NeedfinalrevisionpublicdifferentialwithsamewideCOLUMNS/explicitONLYtarget-rootnormalizationforCLIcontext;rawoutputsretained. No claimallCLIchecksorfinaldifferentialpassedbeforeobservingthem. T1doneonlyforactualGREENimplementation;T2stillinprogress/finalregression/differential/assess/independentverify;T3pending/noactive-rootEAorprofilewrites. Todo reconciled perlatestuserreviewrequest,nomarkingfuturecheckscomplete.
+
+### L6 — Frozen commit / assessment plan / independent verification
+
+Commitc4b37c4ec71aafd34d0cb46e781c2d6cc3c3f5e6 feat(profile): retain optional native margin currency holdsT1+tests/docs andtracking (7files92insertions10deletions). Risk3ownwork-unitcandidate.NativeassessreadonlywithcommittedOnly/baseRef/workspaceRootreturnedhighrisk3/RDDoff/nativeunassessable(untrackedverificationfiles),notnativeapproval; no retry/lifecycle/consentenvelope. ReturnedplanwriterSelfVerificationtrue/independentVerifiertruewasfollowed.
+Independentgentle-ai-verify mvvnxuim-b-u15i readwholeSpec/Logandfrozensevenfilecommit;PASS T2/S1/S2,no severe findings/blockers. Observed41focused+23isolatedscratchprobespassed,ruffclean;independentcanonicaldifferential39663stdoutbytesexactlyequal/bothstderrempty/exit0 witholdpositionalconstructors/fieldorder/profile+receiptbytes+hashes/effectiveconfig/fixed-timev2capture-provenance-runtime,oldnative/clock/commonrootvariants. JPYobservedretaineddespiteUSDaccount/profit,missing/null/emptySDKno fallback,malformednative/readersrefuse,forgedprovenanceandcallerfieldsrefuseprelaunchandcheckpointedDBbytesunchanged. Pyright0errors0warningsonlyconfiguredtelemetryscope,notbroadtypeapproval. NativeMT5/productiondatawerenotused. Minoradvisorynewmarginmalformednative/uppercaseerrorsstillnamecurrency_profit;behaviorrefusescorrectly,noadditionalcorrectionroundfornonblockingadvisory. T3nativecapture/continuationexplicitlyNOTcompletedbyverifier.
+Parentfinalregressionjob25stillawaitscompletionevent. Parentjob26againpassedfourpublicprofile/capture/receiptcasesexactstdout/stderr/exit0includingpositionalcompatibility;doctor/orchestrator/apihelpcontextnormalizedpassed. SupplementalMCPhelpfailedONLYbecauseINFOstderrprintscopiedsourceprojectpath(notnormalized),notchangedproductbehavior;approved/reportinghelpwerenotrun. No moreCLIretryormisleadingall6passclaim;requiredfunctionalcanonicaldifferentialcompletedindependentlyabove. Rawearliercommandfailuresretained/unhidden. T2remainsinprogressuntilfinalsuiteobserved;noactive-rootapply/MT5recapture/RUNyet. Rootpreservationbaselineinodd/tasks/native-margin-root-preservation.json:6intendedfilesstillmatchbase,6unrelateddirtyfileshashed,noneapplied.
+
+### L7 — Final regression observed, safe activation starts
+
+job25completedexit0:536passed148.27s on EXACTc4b37c4e finalrevision(includesconstructorcompatibility). T2nowdonewithwriterfocused41/regression536/independent41+23/exact39663-bytedifferential,cleanruff/diffcheck;auxiliaryCLIcontextcomparisonfailures/nativeunassessableareexplicitlimitations,nofabricatedapproval. T3inprogress:applyONLYsixverifiedsource/tests/docsbytes after rootexpected-base/protectedSHAchecks,quickactivefocusedcheckonce,thencanonicalDoctornewownprofileobservationwithoutrewritingprofile1/evidenceorcreatingcampaign. Nativecurrencyvalue/RUNeconomicsnotknownyet.
+
+### L8 — Verified activation; canonical native observation pending
+
+AppliedONLYsixverifiedcode/test/docsfilesfromc4b37c4etoactiveROOTafterexpected-baseandprotected6dirtyfileSHAchecks. All6unrelateddirtypreview/cashrisktest/frontendfilesremainedbyteidentical;nomerge/reset/push/APIrestart/EA/gate/old-recordwrites. Activefocused41passed167deselected10.16s. Bugfixactivationmem14002savedimmediately. Existingprofile1/originalnative-cost-observation.jsonarenotrewritten.
+CanonicalDoctorprofile-onlyjob27launchedagainsttheexistingOWNXTIUSDDBandsameexact7windows/declaration,writingNEW evidence/profile-margin-capture.json andprofile-margin-capture.stderr.log. Expectednewprofileidentitywillincludeactualnativecurrency_marginifSDKprovidesit;valueNOTYETobserved/validated. Noalias/noaccountUSDguess/nooldprofile1repinning. Awaitautomaticcompletion/nopoll/parallelterminalwork. T3remaininprogressuntilactualnewprofile/units/oldrecordpreservationverified. NoOilscenario,EA,campaignorIS/OOSexecutionauthorizedbythesemetadatafactsalone;resumeoriginalpreparationafterthisboundedmaintenanceproof.
+
+### L9 — Native completion and maintenance closure
+
+job27exit0after3m2s/emptystderr. Exactnewprofile_id2,SHAbd1e68ef372fb7c849d74642be6b36a65ba7f02c7067d4e35c53fa4e55d85273/runtime874689d68c5124d90319ece7d8b80918e4b8c64434d20b22f072a451d3d61314 selectableviaPUBLICrepository. Nativecurrency_marginUSD at2026-10-31T00:39:00.436719Z/sourceobserved/research_01/verified,notguessedfromaccount/profitUSD. All7windowscovered/no gaps;oldprofile1SHAunchanged;0campaigns/queryonlychanges0. SavedNEWcurrent-profile-cost-facts.json/selected-profile-with-margin.json;originalprofile1/native-cost-observation.json/selected-profile.jsonretained. Nativepoint.01contract1000calc2=>USD10/point/lot;swap_mode3MONEYalreadyUSD/lot(long73.3/short-129.7),NOTpoints/notmultipliedby10. Technicalblockresolvedwithactualnativeproof. T3done/S1-S2fulfilled;originalRUNpreparationresumed,notautomaticallyfinanciallyauthorized.
+Codeunitc4b37c4e/nativeproofclosesmaintenance;closuretrackingcommitfollows. Prior536finalregressions/41active/independent41+23/canonicaldifferentialpassed;knownauxiliaryCLIcomparisonfailures/nativeassessunassessable/RDDoff/nonblockingerrorlabeladvisoryremainexplicit,no fabricatedapproval orwholeprojectclaim. NoEA/gates/params/results/foreignprocesscontrol/publishing.
+OriginalRUNcosttasknowhasstructurallyvalidPROPOSED ONLYoilscenarioevidence/oil-cost-scenario-proposed.json:extra spread0..2points/trade andswap0..USD64.85/lot/weightedcutoff(50%currentOilnative4points/maxabs129.7),notGoldtransfer/historycalibration. ProposedNY17/broker00/calendarMon..Sun[1,1,1,3,1,0,0]isexplicitassumptionwithWednesdaytripleatThursdaycutoff/FridaysettlementSunday,notobservedcalendarorholidayproof. SamehistoricalwindowsoverlappriorXTIwork,nopristineholdoutclaim. Load_pipeline_configsinmemorypassed;NOexecutablepipelinecostpin/bundle/missionauthority/campaign/RUNcreated. Onefocusednewfinancialscenario/scopeapprovalrequiredbeforeoriginalRUNadmission;maintenanceapprovalwasnotthatdecision.

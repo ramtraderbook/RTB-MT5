@@ -577,7 +577,7 @@ def _native_cost_facts(contract: object) -> dict[str, object]:
         value = getattr(contract, name, None)
         if value is None:
             continue
-        if name == "currency_profit":
+        if name in {"currency_profit", "currency_margin"}:
             if not isinstance(value, str):
                 raise CaptureBlocked("native currency_profit must be text")
             if not value:

@@ -83,6 +83,8 @@ class TesterExecutionProfile:
     # Held as immutable (key, value) pairs per leg so the profile stays hashable and
     # its validated identity cannot change in place; canonical JSON has the dicts.
     currency_conversion_route: tuple[tuple[tuple[str, object], ...], ...] | None = None
+    # Append optional observations to preserve the existing positional constructor.
+    currency_margin: str | None = None
 
     def _identity_values(self) -> dict[str, object]:
         values = dataclasses.asdict(self)
