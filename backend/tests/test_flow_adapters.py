@@ -517,6 +517,46 @@ def test_custom_capture_limits_reach_both_real_closures(
         assert Path(metadata["artifact_path"]).is_file()
 
 
+@pytest.mark.parametrize("fault", ["shrink", "identity", "prefix", "tail", "oversize"])
+def test_diagnostic_capture_reports_safe_specific_cause(tmp_path, fault):
+    path = tmp_path / "20261103.log"
+    original = b"a" * 5000 + b"\n"
+    path.write_bytes(original)
+    before = _snapshot_log(path)
+    if fault == "identity":
+        path.rename(tmp_path / "old.log")
+        path.write_bytes(original + b"new\n")
+        cause = "log identity changed"
+    elif fault == "shrink":
+        path.write_bytes(b"short\n")
+        cause = f"log shrank: {len(original)} -> 6 bytes"
+    elif fault in ("prefix", "tail"):
+        with path.open("r+b") as stream:
+            stream.seek(0 if fault == "prefix" else len(original) - 2)
+            stream.write(b"z")
+        cause = "log anchor changed"
+    else:
+        with path.open("ab") as stream:
+            stream.write(b"12345")
+        cause = "append exceeds capture limit"
+    with pytest.raises(GenerationConfigError) as caught:
+        diagnostic_log_text_for_this_run(path, before, capture_limit_bytes=4)
+    message = str(caught.value)
+    assert message.startswith("diagnostic capture refused: incomplete or changed log")
+    assert cause in message
+    assert str(path) not in message
+    assert caught.value.__cause__ is not None
+
+
+def test_diagnostic_capture_preserves_normal_append(tmp_path):
+    path = tmp_path / "20261103.log"
+    path.write_bytes(b"old\n")
+    before = _snapshot_log(path)
+    with path.open("ab") as stream:
+        stream.write(b"new\n")
+    assert diagnostic_log_text_for_this_run(path, before) == "new\n"
+
+
 @pytest.mark.parametrize("fault", ["missing", "odd", "partial", "prefix", "identity"])
 def test_semantic_capture_refuses_incomplete_or_changed_evidence(tmp_path, fault):
     path = tmp_path / "log"

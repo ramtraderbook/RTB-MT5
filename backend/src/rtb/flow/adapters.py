@@ -396,7 +396,7 @@ def _bounded_smoke_log(path: Path, before=None, *, capture_limit_bytes=_SMOKE_LO
             if old_identity is not None and identity != old_identity:
                 raise ValueError("changed-log-identity")
             if stat.st_size < size or stat.st_size - size > capture_limit_bytes:
-                raise ValueError("invalid-delta-size")
+                raise ValueError("invalid-delta-size", size, stat.st_size)
             if stream.read(len(head)) != head:
                 raise ValueError("changed-prefix-anchor")
             stream.seek(size - len(tail))
@@ -851,8 +851,23 @@ def diagnostic_log_text_for_this_run(
             raise ValueError("partial-delta-line")
         return text
     except (OSError, ValueError, UnicodeError) as exc:
+        cause = "log unreadable" if isinstance(exc, (OSError, UnicodeError)) else {
+            "changed-log-identity": "log identity changed",
+            "changed-prefix-anchor": "log anchor changed",
+            "changed-tail-anchor": "log anchor changed",
+            "invalid-delta-size": "append exceeds capture limit",
+            "oversized-delta": "append exceeds capture limit",
+            "missing-old-log": "previous log missing",
+            "aliased-log": "log path is an alias",
+            "partial-utf16-boundary": "partial character boundary",
+            "partial-preimage-line": "partial previous line",
+            "partial-delta-line": "partial appended line",
+        }.get(exc.args[0] if exc.args else None, "log capture failed")
+        if (not isinstance(exc, (OSError, UnicodeError)) and len(exc.args) == 3
+                and exc.args[0] == "invalid-delta-size" and exc.args[2] < exc.args[1]):
+            cause = f"log shrank: {exc.args[1]} -> {exc.args[2]} bytes"
         raise GenerationConfigError(
-            "diagnostic capture refused: incomplete or changed log"
+            f"diagnostic capture refused: incomplete or changed log ({cause})"
         ) from exc
 
 
