@@ -14,9 +14,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from rtb.analytics.performance import PerformanceSummary
+from rtb.backtest_snapshot_contract import RunRole
 from rtb.oos_outcome_explanation import explain_oos_decision
 from rtb.oos_sample_advisory import OOSSampleAdvisory
 from rtb.reporting.approval import _window
+from rtb.storage.backtest_snapshots import SnapshotAssociation, snapshot_projection
 from rtb.storage.campaigns import (
     CandidateBacktestRepository,
     CandidateRepository,
@@ -95,6 +97,15 @@ def _reason(value: object) -> str:
                 )
         except ValueError:
             pass
+    match = re.fullmatch(
+        r"optimization:rejected:all_points_unprofitable:points=(\d+):min_trades=(\d+)", code
+    )
+    if match:
+        return (f"all_points_unprofitable: {match.group(1)} grid point(s), none profitable "
+                f"with >= {match.group(2)} trades ({code})")
+    match = re.fullmatch(r"smoke:rejected:trades=(\d+):min=(\d+)", code)
+    if match:
+        return f"smoke: observed {match.group(1)} trades; required >= {match.group(2)} ({code})"
     return (
         code + " (detail unavailable)"
         if code != "unavailable" else "Rejection detail unavailable"
@@ -137,7 +148,8 @@ def _report_url(value: object) -> str | None:
 
 
 def _measurement(conn: sqlite3.Connection, candidate: int, stage: str,
-                 *, backtest_id: int | None = None) -> Measurement:
+                 *, backtest_id: int | None = None,
+                 candidate_public_id: str | None = None) -> Measurement:
     evidence = (CandidateBacktestRepository(conn).get_evidence(candidate, stage)
                 if backtest_id is None else None)
     start = evidence.evaluation_from_utc if evidence else None
@@ -170,7 +182,21 @@ def _measurement(conn: sqlite3.Connection, candidate: int, stage: str,
         return Measurement("unavailable", start=start, end=end)
     if recorded_at != first_at or window.points[0][1] != opening.opening_balance:
         return Measurement("unavailable", start=start, end=end)
-    return Measurement("measured", window.summary, start, end, opening.opening_balance)
+    currency = None
+    if stage == "in-sample" and candidate_public_id is not None:
+        try:
+            projection = snapshot_projection(conn, backtest_id, association=SnapshotAssociation(
+                role=RunRole.INITIAL_IS, stage="in-sample", attempt_identity=None,
+                candidate_id=candidate_public_id, run_identity=row.run_hash,
+            ))
+            fact = projection["context"]["currency"] if projection["available"] is True else {}
+            value = fact.get("value")
+            if (fact.get("status") == "available" and isinstance(value, str)
+                    and re.fullmatch(r"[A-Z]{3}", value)):
+                currency = value
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+            pass  # Snapshot evidence is optional; preserve the measured result.
+    return Measurement("measured", window.summary, start, end, opening.opening_balance, currency)
 
 
 def project(db: Path | None, candidate_id: str | None, evidence: dict[str, object],
@@ -294,7 +320,8 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                                             "rejected", code))
                         reason = _reason(transition.reason)
                 try:
-                    ins = _measurement(conn, candidate.id, "in-sample")
+                    ins = _measurement(conn, candidate.id, "in-sample",
+                                       candidate_public_id=candidate_id)
                 except (sqlite3.Error, ValueError, TypeError, OverflowError, KeyError):
                     ins = Measurement("unavailable")
                 try:

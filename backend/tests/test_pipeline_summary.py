@@ -51,7 +51,7 @@ def test_candidate_transition_and_measurements_are_projected_without_writes(tmp_
             reason="optimization:rejected:profit:value=-1:threshold=0",
         )]
     ))
-    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage:
+    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage, **kwargs:
                         Measurement("not recorded"))
     before = path.read_bytes()
     result = project(path, "candidate", {"status": "success"})
@@ -70,7 +70,7 @@ def test_pre_oos_robustness_and_unreached_oos_are_visible(tmp_path, monkeypatch)
     monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
         list_for_candidate=lambda candidate: []
     ))
-    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage:
+    monkeypatch.setattr(summary_module, "_measurement", lambda conn, candidate, stage, **kwargs:
                         Measurement("not recorded"))
     result = project(path, "candidate", {"status": "success"})
     text = render(result)
@@ -122,6 +122,32 @@ def test_real_persisted_measurements_and_oos_authority(tmp_path):
             first = project(path, "cand-recall", {"status": "success"})
             assert first.in_sample.summary.net_profit == 10.0
             assert first.out_of_sample.status == "not recorded"
+            assert "IS opening capital: 10000.0; currency: unavailable" in render(first)
+            from datetime import UTC, datetime
+
+            from rtb.backtest_snapshot_contract import RunRole, SnapshotIdentity
+            from rtb.native_report import parse_report_bytes
+            from rtb.reporting.models import RunIdentity
+            from rtb.storage.backtest_snapshot_service import build_snapshot_write
+            from rtb.storage.backtest_snapshots import record_snapshot
+            from tests.test_backtest_snapshot import deal, raw_report
+
+            raw = raw_report((deal(2, "in"), deal(3, "out")))
+            write = build_snapshot_write(
+                raw, parse_report_bytes(raw),
+                identity=SnapshotIdentity(candidate_id="cand-recall", run_identity="summary-is",
+                    stage="in-sample", role=RunRole.INITIAL_IS, attempt_identity=None),
+                run_identity=RunIdentity(symbol="EURUSD", period="D1",
+                    candidate_id="cand-recall", stage="in-sample",
+                    window_from="2024-01-01", window_to="2024-03-01"),
+                created_at=datetime(2026, 9, 30, tzinfo=UTC), evidence_locator="fixture:report",
+            )
+            record_snapshot(conn, backtest_id=backtest, candidate_db_id=candidate.id,
+                recorded_at_utc="2026-09-30T00:00:00Z", write=write,
+                expected_stage="in-sample")
+            conn.commit()
+            assert "IS opening capital: 10000.0; currency: USD" in render(
+                project(path, "cand-recall", {"status": "success"}))
         else:
             _seed_out_of_sample(conn, backtest_id=backtest)
     conn.close()
@@ -130,6 +156,28 @@ def test_real_persisted_measurements_and_oos_authority(tmp_path):
     assert result.out_of_sample.summary.net_profit == 10.0
     assert result.out_of_sample.capital == 10000.0
     assert result.out_of_sample.currency is None
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("optimization:rejected:all_points_unprofitable:points=1:min_trades=30",
+     "all_points_unprofitable: 1 grid point(s), none profitable with >= 30 trades "
+     "(optimization:rejected:all_points_unprofitable:points=1:min_trades=30)"),
+    ("smoke:rejected:trades=1:min=30",
+     "smoke: observed 1 trades; required >= 30 (smoke:rejected:trades=1:min=30)"),
+    ("optimization:rejected:profit:value=-1:threshold=0",
+     "profit: observed -1; required 0 (optimization:rejected:profit:value=-1:threshold=0)"),
+    ("optimization:rejected:other", "optimization:rejected:other (detail unavailable)"),
+    ("", "Rejection detail unavailable"),
+])
+def test_rejection_reasons_through_closure(tmp_path, monkeypatch, reason, expected):
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(
+            to_state="CANDIDATE_REJECTED", reason=reason)]))
+    assert f"Reason: {expected}" in render(project(path, "candidate", {"status": "success"}))
 
 
 def test_retained_report_index_and_gate_reason_are_rendered():
