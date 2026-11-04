@@ -2196,7 +2196,11 @@ def proof_for_session(tmp_path_factory: pytest.TempPathFactory) -> dict:
     """
     proof_path = _reopen_proof_path(tmp_path_factory)
     if not proof_path.is_file():
-        payload = _build_reopen_proof(tmp_path_factory.mktemp("reopen-proof"))
+        # Module-scoped callers run before conftest's function-scoped signer
+        # fixture, so the driven pipeline needs the same test-only key here.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+            payload = _build_reopen_proof(tmp_path_factory.mktemp("reopen-proof"))
         proof_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with proof_path.open("x", encoding="utf-8") as handle:
