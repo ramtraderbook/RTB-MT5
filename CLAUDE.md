@@ -2231,7 +2231,10 @@ DRAFTED, fresh-budget, verification, replay and expiry guards remain unchanged.
 
 Pi should translate the operator's intent into the normalized declaration files,
 write one compact `prepare` config, and invoke the shared command above. Complete
-legacy configs retain the same path and meaning.
+legacy configs retain the same path and meaning. Native cost observation, Doctor
+profile capture and the runner launch run in the parent session: they write under
+`C:\MT5` and the MetaQuotes Common folder, so they cannot be delegated to a writer
+subagent confined to repository edit surfaces.
 
 **Intent confirmation sits at that boundary, before source preparation.** This
 runner receives an already-written design and MQL5 source and has no confirmation
