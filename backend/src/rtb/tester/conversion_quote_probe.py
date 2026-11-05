@@ -11,7 +11,9 @@ checks, cleanup) this worker:
 2. rechecks every route instrument's native base/profit currency and
    calculation mode (`metadata_mismatch`);
 3. for each leg and each close reads the inclusive window
-   `[close - 60 s, close]` of historical ticks and keeps the latest valid
+   `[close - 60 s, close]` of historical ticks (MT5 reads bounds and stamps
+   ticks in broker-server wall time, so both are converted with the bound
+   profile's clock and every selection happens in true UTC) and keeps the latest valid
    bid/ask at or before the close; overlapping windows of one symbol are read
    once. A close with no valid tick in that window is a quote-pause close only
    when the quote stream resumes in `(close, close + 60 s]` (proof only, never a
@@ -35,6 +37,8 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from rtb.broker_clock import BrokerClock, broker_local_to_utc
 
 SCHEMA = "rtb.conversion-quote-probe/v1"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
@@ -61,6 +65,7 @@ _INSTRUMENT_KEYS = frozenset({"symbol", "currency_base", "currency_profit", "tra
 _EXPECTED_KEYS = frozenset({"account_currency", "broker", "data_server", "terminal_build"})
 _REQUEST_KEYS = frozenset({
     "schema", "terminal_path", "timeout_seconds", "expected", "instruments", "closes_utc",
+    "server_clock",
 })
 
 
@@ -144,7 +149,52 @@ def validate_request(request: object) -> dict[str, object]:
     instants = [parse_utc(value) for value in closes]
     if any(later <= earlier for earlier, later in zip(instants, instants[1:], strict=False)):
         raise ValueError("request closes must be strictly increasing")
+    _server_clock(request["server_clock"])
     return request
+
+
+def _server_clock(value: object) -> BrokerClock:
+    """The bound profile's broker clock; MT5 tick history is in its wall time."""
+    if not isinstance(value, str):
+        raise ValueError("request server clock is malformed")
+    clock = BrokerClock.from_reference(value)
+    if clock.reference() != value:
+        raise ValueError("request server clock is not canonical")
+    return clock
+
+
+def _to_server_wall(instant: datetime, clock: BrokerClock) -> datetime:
+    """A true-UTC instant as the broker-server wall time MT5 tick history uses."""
+    return instant + clock.utc_offset_at(instant)
+
+
+def _server_rows_to_utc(rows: object, clock: BrokerClock, start: datetime,
+                        end: datetime) -> list[dict[str, object]]:
+    """Re-stamp native rows from broker-server wall time to true UTC.
+
+    The offset is constant when both requested bounds share it; otherwise every
+    row is converted on its own and an ambiguous or nonexistent server time (a DST
+    fold or gap) refuses the window, never guessed.
+    """
+    converted: list[dict[str, object]] = []
+    constant = clock.utc_offset_at(start) == clock.utc_offset_at(end)
+    shift_ms = int(clock.utc_offset_at(start).total_seconds() * 1000)
+    for row in rows:  # type: ignore[attr-defined]
+        try:
+            server_ms = int(row["time_msc"])
+            bid, ask = row["bid"], row["ask"]
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            continue
+        if constant:
+            utc_ms = server_ms - shift_ms
+        else:
+            wall = _EPOCH.replace(tzinfo=None) + timedelta(milliseconds=server_ms)
+            try:
+                utc_ms = _microseconds(broker_local_to_utc(wall, clock)) // 1000
+            except ValueError:
+                raise ProbeRefusal("quote_missing") from None
+        converted.append({"time_msc": utc_ms, "bid": bid, "ask": ask})
+    return converted
 
 
 def request_sha256(request: Mapping[str, object]) -> str:
@@ -253,7 +303,10 @@ def read_conversion_quotes(
     if copy_ticks is None:
         from rtb.tester.profile_probe import CaptureBlocked, copy_ticks_range_with_retry
 
+        clock = _server_clock(request["server_clock"])
+
         def copy_ticks(symbol: str, start: datetime, end: datetime) -> object:
+            # MT5 reads its bounds and stamps its ticks in broker-server wall time.
             empty = False
 
             def fetch(*args):
@@ -262,16 +315,24 @@ def read_conversion_quotes(
                 empty = rows is not None and len(rows) == 0
                 return rows
 
+            server_start, server_end = _to_server_wall(start, clock), _to_server_wall(end, clock)
+            if server_start >= server_end:
+                # A window folded by a DST change has no single server-time range.
+                raise ProbeRefusal("quote_missing")
             try:
-                return copy_ticks_range_with_retry(
+                rows = copy_ticks_range_with_retry(
                     fetch, mt5.last_error,  # type: ignore[attr-defined]
-                    symbol, start, end, COPY_TICKS_INFO,
+                    symbol, server_start, server_end,
+                    COPY_TICKS_INFO,
                     symbol_select=mt5.symbol_select,  # type: ignore[attr-defined]
                 )
             except CaptureBlocked as exc:
                 if empty:
                     return _ProviderEmptyWindow()
                 raise ProbeRefusal("quote_unavailable") from exc
+            if rows is None:
+                return None
+            return _server_rows_to_utc(rows, clock, start, end)
 
     closes = [parse_utc(value) for value in request["closes_utc"]]  # type: ignore[union-attr]
     quotes: dict[str, list[dict[str, object]]] = {}

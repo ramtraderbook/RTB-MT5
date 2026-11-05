@@ -2582,9 +2582,13 @@ def read_owned_conversion_quotes(
     expected: dict[str, object],
     instruments: Sequence[dict[str, object]],
     closes_utc: Sequence[str],
+    server_clock: str,
     timeout: float,
 ) -> dict[str, object]:
     """Supervise one isolated, Job-owned exact-close quote worker (T2 / FX4b).
+
+    `server_clock` is the bound profile's `BrokerClock.reference()`: MT5 tick
+    history is read and stamped in that broker-server wall time.
 
     One owned terminal session reads only the selected quotes of the bound
     route at the given closes. The request travels in a private temporary file
@@ -2608,6 +2612,7 @@ def read_owned_conversion_quotes(
         "schema": probe.SCHEMA, "terminal_path": str(terminal_path),
         "timeout_seconds": float(timeout), "expected": dict(expected),
         "instruments": [dict(item) for item in instruments], "closes_utc": list(closes_utc),
+        "server_clock": server_clock,
     }
     try:
         probe.validate_request(request)

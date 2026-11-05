@@ -1549,7 +1549,13 @@ unchanged.
     which refuses a terminal another process already runs and never touches it. Inside
     it the worker freshly observes the account currency, company, server and terminal
     build (never the login) and rechecks each route instrument's native metadata;
-    any difference is an invariant refusal. For each leg and close it reads only the
+    any difference is an invariant refusal. MetaTrader 5 reads `copy_ticks_range` bounds
+    and stamps tick `time_msc` in broker-server wall time (measured on the owned terminal
+    2026-11-05: live tick = system UTC + 2.000 h), so the request carries the bound
+    profile's clock (`server_clock`, the `BrokerClock.reference()`), every requested bound
+    is converted to server wall time and every returned tick back to true UTC before any
+    selection; a window folded by a DST change or an ambiguous server tick time refuses
+    (`quote_missing`), never guessed. For each leg and close it reads only the
     inclusive window `[close - 60 s, close]` (overlapping windows once) and keeps the
     latest valid bid/ask at or before the close. If missing, it checks for resumption
     in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours

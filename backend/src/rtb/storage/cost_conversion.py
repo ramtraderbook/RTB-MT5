@@ -140,6 +140,8 @@ class ConversionCaptureTarget:
     route: tuple[RouteInstrument, ...] | None
     closes: tuple[str, ...]
     expected_identity: dict[str, object]
+    server_clock: str
+    """The bound profile's `BrokerClock.reference()`: MT5 tick history's wall time."""
 
 
 def _compact(value: object) -> str:
@@ -320,6 +322,7 @@ def conversion_capture_target(
             "data_server": getattr(profile, "data_server", None),
             "terminal_build": getattr(profile, "terminal_build", None),
         },
+        server_clock=identity.clock.reference(),
     )
 
 

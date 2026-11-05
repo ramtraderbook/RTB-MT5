@@ -752,14 +752,14 @@ class OwnedMt5ProfessionalBoundary:
             )
         return self.progress.remaining_deadline_seconds()
 
-    def read_conversion_quotes(self, *, expected, instruments, closes_utc):
+    def read_conversion_quotes(self, *, expected, instruments, closes_utc, server_clock):
         """Exact-close FX quotes in one owned session, under the operator-job deadline."""
         from rtb.tester import read_owned_conversion_quotes
 
         return read_owned_conversion_quotes(
             self.terminal_data_dir / "terminal64.exe",
             expected=expected, instruments=instruments, closes_utc=closes_utc,
-            timeout=self._independent_tick_timeout_seconds(),
+            server_clock=server_clock, timeout=self._independent_tick_timeout_seconds(),
         )
 
     def execute_exploratory(
@@ -2300,7 +2300,7 @@ def build_cost_conversion_capture_producer(boundary, *, authority_fn=None):
         try:
             observed = boundary.read_conversion_quotes(
                 expected=dict(target.expected_identity), instruments=instruments,
-                closes_utc=list(target.closes),
+                closes_utc=list(target.closes), server_clock=target.server_clock,
             )
         except ConversionQuoteProbeError as exc:
             if exc.reason_code in _CAPTURE_REFUSAL_REASONS:

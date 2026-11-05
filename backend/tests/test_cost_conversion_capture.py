@@ -322,7 +322,7 @@ class TestQuoteSelection:
 def _request(**changes):
     request = {"schema": probe.SCHEMA, "terminal_path": "C:/MT5/Research-01/terminal64.exe",
                "timeout_seconds": 30.0, "expected": dict(IDENTITY), "instruments": [USDJPY],
-               "closes_utc": [_CLOSE]}
+               "closes_utc": [_CLOSE], "server_clock": "Etc/UTC"}
     request.update(changes)
     return request
 
@@ -343,11 +343,21 @@ class TestRequestContract:
         {"closes_utc": ["2020-04-03T09:00:01Z", "2020-04-03T09:00:00Z"]},
         {"closes_utc": ["2020-04-03 09:00:00"]},
         {"closes_utc": []},
+        {"server_clock": None},
+        {"server_clock": "Mars/Olympus"},
+        {"server_clock": " Etc/UTC"},
     ], ids=["schema", "extra-key", "bool-timeout", "inf-timeout", "three-legs", "duplicate-leg",
-            "bool-mode", "text-build", "unordered-closes", "non-utc-close", "no-close"])
+            "bool-mode", "text-build", "unordered-closes", "non-utc-close", "no-close",
+            "no-clock", "unknown-clock", "non-canonical-clock"])
     def test_a_malformed_request_is_refused(self, changes) -> None:
         with pytest.raises(ValueError):
             probe.validate_request(_request(**changes))
+
+    def test_a_request_without_a_server_clock_is_refused(self) -> None:
+        request = _request()
+        del request["server_clock"]
+        with pytest.raises(ValueError):
+            probe.validate_request(request)
 
     def test_a_request_file_must_match_its_digest(self, tmp_path: Path) -> None:
         payload = probe.canonical(_request()).encode()
@@ -433,6 +443,78 @@ class TestSessionGapCapture:
         assert "session_gap_closes" not in result
 
 
+
+class _ServerClockMt5(FakeMt5):
+    """A native provider that stores, reads and stamps ticks in broker-server wall time."""
+
+    def __init__(self, real_ticks: dict[str, list[dict]], clock: str) -> None:
+        from rtb.broker_clock import BrokerClock
+
+        self.clock = BrokerClock.from_reference(clock)
+        stored = {symbol: [self._to_server(row) for row in rows]
+                  for symbol, rows in real_ticks.items()}
+        super().__init__(stored)
+
+    def _to_server(self, row: dict) -> dict:
+        instant = datetime.fromtimestamp(row["time_msc"] / 1000, UTC)
+        shift = int(self.clock.utc_offset_at(instant).total_seconds() * 1000)
+        return {**row, "time_msc": row["time_msc"] + shift}
+
+
+_DARWINEX_CLOCK = ('{"daylight_schedule_timezone":"America/New_York",'
+                   '"daylight_utc_offset_minutes":180,"kind":"dst_schedule",'
+                   '"standard_utc_offset_minutes":120}')
+
+
+class TestServerClockCapture:
+    def test_the_real_tick_at_the_true_close_is_selected_and_stamped_in_utc(self) -> None:
+        real = _tick(_CLOSE, offset_ms=-5_000, bid=125.0)
+        # Stored two hours earlier in server time, i.e. what a true-UTC read would hit.
+        decoy = _tick(_CLOSE, offset_ms=-2 * 3600 * 1000 - 5_000, bid=999.0)
+        mt5 = _ServerClockMt5({"USDJPY": [real]}, "Etc/GMT-2")
+        mt5.ticks["USDJPY"].append(decoy)
+        mt5.ticks["USDJPY"].sort(key=lambda row: row["time_msc"])
+        result = probe.read_conversion_quotes(mt5, _request(server_clock="Etc/GMT-2"))
+        assert result["quotes"]["USDJPY"] == [
+            {"time_utc": "2020-04-03T08:59:55Z", "bid": 125.0, "ask": 125.1}]
+        assert "session_gap_closes" not in result
+
+    def test_a_session_open_close_is_captured_from_the_post_open_tick(self) -> None:
+        close = "2022-02-20T22:57:40Z"
+        friday = _tick("2022-02-18T21:54:59Z", offset_ms=0, bid=115.0)
+        opened = _tick(close, offset_ms=-5_000, bid=115.2)
+        mt5 = _ServerClockMt5({"USDJPY": [friday, opened]}, _DARWINEX_CLOCK)
+        result = probe.read_conversion_quotes(
+            mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
+        assert result["quotes"]["USDJPY"] == [
+            {"time_utc": "2022-02-20T22:57:35Z", "bid": 115.2, "ask": 115.3}]
+        assert "session_gap_closes" not in result
+
+    @pytest.mark.parametrize("close,quote", [
+        ("2024-01-10T12:00:00Z", "2024-01-10T11:59:50Z"),
+        ("2024-07-10T12:00:00Z", "2024-07-10T11:59:50Z"),
+    ], ids=["standard-time", "daylight-time"])
+    def test_both_sides_of_a_dst_schedule_convert(self, close, quote) -> None:
+        mt5 = _ServerClockMt5({"USDJPY": [_tick(close, offset_ms=-10_000)]}, _DARWINEX_CLOCK)
+        result = probe.read_conversion_quotes(
+            mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
+        assert result["quotes"]["USDJPY"][0]["time_utc"] == quote
+
+    def test_a_window_folded_by_the_dst_change_refuses(self) -> None:
+        close = "2024-11-03T06:00:30Z"  # New York leaves daylight time at 06:00Z
+        mt5 = _ServerClockMt5({"USDJPY": [_tick(close, offset_ms=-10_000)]}, _DARWINEX_CLOCK)
+        with pytest.raises(probe.ProbeRefusal) as caught:
+            probe.read_conversion_quotes(
+                mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
+        assert caught.value.reason_code == "quote_missing"
+
+    def test_a_utc_clock_reads_exactly_the_requested_window(self) -> None:
+        mt5 = FakeMt5({"USDJPY": ticks_for([_CLOSE])})
+        probe.read_conversion_quotes(mt5, _request())
+        assert [(start, end) for _symbol, start, end, _flags in mt5.calls] == [
+            (probe.parse_utc("2020-04-03T08:59:00Z"),
+             probe.parse_utc(_CLOSE) + timedelta(milliseconds=1))]
+
 class TestWorkerSession:
     def test_identity_is_observed_freshly_and_the_login_is_never_read(self) -> None:
         mt5 = FakeMt5({"USDJPY": ticks_for([_CLOSE])})
@@ -512,7 +594,7 @@ def _supervise(launcher, mt5, **changes):
     return process.read_owned_conversion_quotes(
         request["terminal_path"], expected=request["expected"],
         instruments=request["instruments"], closes_utc=request["closes_utc"],
-        timeout=changes.get("timeout_seconds", 5.0))
+        server_clock=request["server_clock"], timeout=changes.get("timeout_seconds", 5.0))
 
 
 class TestSupervisor:
@@ -765,14 +847,16 @@ class TestCaptureProducer:
 
         monkeypatch.setattr(tester_facade, "read_owned_conversion_quotes", read)
         owned_boundary(tmp_path, remaining=42.5).read_conversion_quotes(
-            expected=IDENTITY, instruments=[USDJPY], closes_utc=[_CLOSE])
+            expected=IDENTITY, instruments=[USDJPY], closes_utc=[_CLOSE],
+            server_clock="Etc/GMT-2")
         assert seen["timeout"] == 42.5
+        assert seen["server_clock"] == "Etc/GMT-2"
         assert seen["path"] == tmp_path / "terminal" / "terminal64.exe"
         unbounded = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path,
                                                  copy_ticks_range=object())
         with pytest.raises(RuntimeError, match="deadline"):
             unbounded.read_conversion_quotes(expected=IDENTITY, instruments=[USDJPY],
-                                             closes_utc=[_CLOSE])
+                                             closes_utc=[_CLOSE], server_clock="Etc/UTC")
 
     @pytest.mark.parametrize("mt5", [
         FakeMt5(),                                                   # no ticks at all
