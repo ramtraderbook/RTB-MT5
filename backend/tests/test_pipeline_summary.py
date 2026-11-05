@@ -390,3 +390,69 @@ def test_unrelated_success_is_not_an_approval(tmp_path):
     result = project(path, "candidate", {"status": "success", "outcome": {"ok": True}})
     assert result.outcome == "unknown"
     assert "| pipeline | unknown |" in render(result)
+
+
+def test_multi_term_rejection_reason_lists_every_failed_term():
+    code = ("sensitivity:rejected:profitable_neighbor_fraction:value=0.6875:threshold=0.8;"
+            "p25_neighbor_net_profit:value=-60.535:threshold=0")
+
+    assert summary_module._reason(code) == (
+        "profitable_neighbor_fraction: observed 0.6875; required 0.8 and "
+        f"p25_neighbor_net_profit: observed -60.535; required 0 ({code})"
+    )
+
+
+def test_monte_carlo_policy_reason_names_the_failed_checks():
+    assert summary_module._reason("montecarlo:policy-v1:rejected:profit_p10,drawdown") == (
+        "Monte Carlo risk policy v1 failed: profit_p10, drawdown "
+        "(montecarlo:policy-v1:rejected:profit_p10,drawdown)"
+    )
+
+
+_MC_POLICY = {"version": 1, "max_drawdown_pct": 25.0, "drawdown_percentile": 95,
+              "min_profit_p10_pct": 1.0, "ruin_enabled": True,
+              "ruin_critical_loss_pct": 75.0, "ruin_max_frequency_pct": 5.0}
+_MC_RESULT = {"starting_balance": 10000.0, "dd_p95": 2600.0, "profit_p10": 65.93192683464645,
+              "risk_of_ruin": 0.07}
+
+
+def _monte_carlo_closure(tmp_path, monkeypatch, reason, *, policy=_MC_POLICY, result=_MC_RESULT):
+    import json
+
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(
+            to_state="CANDIDATE_REJECTED", reason=reason)]))
+    monkeypatch.setattr(summary_module, "MonteCarloResultRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(passed=False, result_json=json.dumps(result))))
+    monkeypatch.setattr(summary_module, "CampaignRobustnessConfigRepository",
+                        lambda conn: SimpleNamespace(get=lambda campaign: SimpleNamespace(
+                            monte_carlo_json=json.dumps({"risk_policy": policy}))))
+    return render(project(path, "candidate", {"status": "success"}))
+
+
+def test_monte_carlo_policy_closure_reports_measured_values_and_frozen_limits(
+        tmp_path, monkeypatch):
+    code = "montecarlo:policy-v1:rejected:drawdown,profit_p10,ruin"
+
+    closure = _monte_carlo_closure(tmp_path, monkeypatch, code)
+
+    assert (
+        "Reason: Monte Carlo risk policy v1 failed: "
+        "drawdown: dd_p95 observed 2600.00 (26.00% of starting capital 10000.00); "
+        "limit <= 25.0% and "
+        "profit_p10: observed 65.93 (0.66% of starting capital 10000.00); required >= 1.0% and "
+        f"ruin: observed 7.00% of simulations; limit <= 5.0% ({code})"
+    ) in closure
+
+
+def test_monte_carlo_policy_closure_without_readable_evidence_keeps_the_check_names(
+        tmp_path, monkeypatch):
+    code = "montecarlo:policy-v1:rejected:profit_p10"
+
+    closure = _monte_carlo_closure(tmp_path, monkeypatch, code, policy=None)
+
+    assert f"Reason: Monte Carlo risk policy v1 failed: profit_p10 ({code})" in closure

@@ -711,6 +711,14 @@ El driver termina con código 3 ante un rechazo de gate y el registro de jobs lo
 guarda como `failed`; el resumen lo muestra como `job | finished` con la aclaración
 de que es un rechazo y no un fallo técnico. El dato almacenado no cambia.
 
+Un rechazo de Monte Carlo bajo la política de riesgo congelada (`montecarlo:policy-v1`)
+muestra cada control fallido con su valor medido y su límite, leídos del resultado
+persistido y de la política fijada en la campaña (por ejemplo, P10 como % del
+capital inicial frente al mínimo exigido). Es solo presentación: el veredicto sigue
+siendo el del gate y no se recalcula nada; si esa evidencia falta o es ilegible, el
+cierre muestra solo los nombres de los controles. Un motivo con varios términos
+`valor/umbral` separados por `;` se muestra término por término.
+
 Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
 `source_mode: "library"` y todos los campos siguientes. Este fragmento es solo
 ilustrativo y **no es ejecutable**: cada marcador debe sustituirse por datos

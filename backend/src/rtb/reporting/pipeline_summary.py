@@ -20,6 +20,7 @@ from rtb.oos_sample_advisory import OOSSampleAdvisory
 from rtb.reporting.approval import _window
 from rtb.storage.backtest_snapshots import SnapshotAssociation, snapshot_projection
 from rtb.storage.campaigns import (
+    CampaignRobustnessConfigRepository,
     CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
@@ -66,7 +67,7 @@ class PipelineSummary:
     oos_sample_advisory: OOSSampleAdvisory | None = None
 
 
-_SAFE_CODE = re.compile(r"[A-Za-z0-9_.:+/=<>-]{1,240}\Z")
+_SAFE_CODE = re.compile(r"[A-Za-z0-9_.:;,+/=<>-]{1,480}\Z")
 _STATES = {
     "COMPILED": "compile", "SMOKE_TEST_PASSED": "smoke",
     "BACKTESTED": "in-sample", "OPTIMIZED": "optimization",
@@ -82,8 +83,82 @@ def _safe(value: object, default: str = "unknown") -> str:
     return value
 
 
+_TERM = re.compile(r"([A-Za-z0-9_.-]+):value=([-+0-9.eE]+):threshold=([-+0-9.eE]+)")
+_MC_POLICY_REASON = re.compile(r"montecarlo:policy-v(\d+):rejected:([a-z0-9_]+(?:,[a-z0-9_]+)*)")
+
+
+def _terms(code: str) -> str | None:
+    """Render `<stage>:rejected:<term>;<term>...` when every term is value/threshold."""
+    match = re.fullmatch(r"[A-Za-z0-9_.-]+:rejected:(.+)", code)
+    if not match:
+        return None
+    parts = []
+    for term in match.group(1).split(";"):
+        found = _TERM.fullmatch(term)
+        try:
+            if not found or not all(math.isfinite(float(v)) for v in found.group(2, 3)):
+                return None
+        except ValueError:
+            return None
+        parts.append(f"{found.group(1)}: observed {found.group(2)}; required {found.group(3)}")
+    return " and ".join(parts) + f" ({code})"
+
+
+def _monte_carlo_policy_detail(
+    checks: tuple[str, ...], result_json: object, monte_carlo_json: object
+) -> str | None:
+    """Measured value and frozen limit per failed check, from persisted rows only.
+
+    Display only: the verdict is the gate's; this never decides. Any missing or
+    malformed field returns None so the caller keeps the check names alone.
+    """
+    import json
+
+    try:
+        result = json.loads(result_json)
+        policy = json.loads(monte_carlo_json)["risk_policy"]
+        capital = float(result["starting_balance"])
+        if not (math.isfinite(capital) and capital > 0):
+            return None
+        parts = []
+        for check in checks:
+            if check == "drawdown":
+                level = int(policy["drawdown_percentile"])
+                value = float(result[f"dd_p{level}"])
+                limit = float(policy["max_drawdown_pct"])
+                parts.append(f"drawdown: dd_p{level} observed {value:.2f} "
+                             f"({value / capital * 100:.2f}% of starting capital {capital:.2f}); "
+                             f"limit <= {limit}%")
+            elif check == "profit_p10":
+                value = float(result["profit_p10"])
+                limit = float(policy["min_profit_p10_pct"])
+                parts.append(f"profit_p10: observed {value:.2f} "
+                             f"({value / capital * 100:.2f}% of starting capital {capital:.2f}); "
+                             f"required >= {limit}%")
+            elif check == "ruin":
+                value = float(result["risk_of_ruin"])
+                limit = float(policy["ruin_max_frequency_pct"])
+                parts.append(f"ruin: observed {value * 100:.2f}% of simulations; "
+                             f"limit <= {limit}%")
+            else:
+                return None
+            if not (math.isfinite(value) and math.isfinite(limit)):
+                return None
+        return " and ".join(parts)
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+        return None
+
+
 def _reason(value: object) -> str:
     code = _safe(value, "unavailable")
+    policy = _MC_POLICY_REASON.fullmatch(code)
+    if policy:
+        checks = policy.group(2).replace(",", ", ")
+        return f"Monte Carlo risk policy v{policy.group(1)} failed: {checks} ({code})"
+    if ";" in code:
+        rendered = _terms(code)
+        if rendered:
+            return rendered
     match = re.fullmatch(
         r"([A-Za-z0-9_.-]+):rejected:([A-Za-z0-9_.-]+):value=([-+0-9.eE]+):threshold=([-+0-9.eE]+)",
         code,
@@ -303,6 +378,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                         KeyError, AttributeError):
                     pass
                 transitions = TransitionLogRepository(conn).list_for_candidate(candidate.id)
+                rejection_code = ""
                 for transition in transitions:
                     name = _STATES.get(transition.to_state)
                     if name and (name != "approval" or outcome == "APPROVED"):
@@ -319,6 +395,7 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                         stages.append(Stage(_safe(transition.reason.split(":", 1)[0]),
                                             "rejected", code))
                         reason = _reason(transition.reason)
+                        rejection_code = code
                 try:
                     ins = _measurement(conn, candidate.id, "in-sample",
                                        candidate_public_id=candidate_id)
@@ -409,6 +486,18 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                         if recorded is not None:
                             stages.append(Stage(name, "passed" if recorded.passed else "rejected",
                                                 "persisted result"))
+                            policy_reason = _MC_POLICY_REASON.fullmatch(rejection_code)
+                            if name == "monte-carlo" and not recorded.passed and policy_reason:
+                                pinned = CampaignRobustnessConfigRepository(conn).get(
+                                    candidate.campaign_id)
+                                detail = _monte_carlo_policy_detail(
+                                    tuple(policy_reason.group(2).split(",")),
+                                    recorded.result_json,
+                                    None if pinned is None else pinned.monte_carlo_json,
+                                )
+                                if detail:
+                                    reason = (f"Monte Carlo risk policy v{policy_reason.group(1)} "
+                                              f"failed: {detail} ({rejection_code})")
                     except (sqlite3.Error, ValueError, TypeError):
                         pass
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError, OverflowError):
@@ -544,8 +633,8 @@ def render_ea_reference(
     return f"EA reference: {result}\nEA catalogue: /strategies"
 
 
-def _cell(value: object) -> str:
-    return str(value).replace("|", "/").replace("\n", " ").replace("\r", " ")[:240]
+def _cell(value: object, limit: int = 240) -> str:
+    return str(value).replace("|", "/").replace("\n", " ").replace("\r", " ")[:limit]
 
 
 def _metric(value: object) -> str:
@@ -585,7 +674,7 @@ def render(summary: PipelineSummary) -> str:
             f"{_metric(advisory.trades_needed)}; {advisory.caveat}"
         )
     reason = (summary.reason.replace("\n", " ").replace("\r", " ")
-              if summary.outcome == "POSITIVE_INCONCLUSIVE" else _cell(summary.reason))
+              if summary.outcome == "POSITIVE_INCONCLUSIVE" else _cell(summary.reason, 720))
     lines.append(f"Reason: {reason}")
     lines.append(f"Reports: {_cell(summary.reports_url) if summary.reports_url else 'unavailable'}")
     if summary.next_action:
