@@ -168,16 +168,28 @@ def _to_server_wall(instant: datetime, clock: BrokerClock) -> datetime:
     return instant + clock.utc_offset_at(instant)
 
 
+def _round_trips(instant: datetime, clock: BrokerClock) -> bool:
+    """Whether `instant`'s server wall time names that instant and no other."""
+    wall = _to_server_wall(instant, clock).replace(tzinfo=None)
+    try:
+        return broker_local_to_utc(wall, clock) == instant
+    except ValueError:
+        return False
+
+
 def _server_rows_to_utc(rows: object, clock: BrokerClock, start: datetime,
                         end: datetime) -> list[dict[str, object]]:
     """Re-stamp native rows from broker-server wall time to true UTC.
 
-    The offset is constant when both requested bounds share it; otherwise every
-    row is converted on its own and an ambiguous or nonexistent server time (a DST
-    fold or gap) refuses the window, never guessed.
+    One shift serves the whole window only when both requested bounds share their
+    offset AND each bound's server wall time maps back to exactly that bound (it is
+    neither inside a DST fold's repeated hour nor in a gap). Otherwise every row is
+    converted on its own and an ambiguous or nonexistent server time refuses the
+    window (`quote_missing`), never guessed.
     """
     converted: list[dict[str, object]] = []
-    constant = clock.utc_offset_at(start) == clock.utc_offset_at(end)
+    constant = clock.utc_offset_at(start) == clock.utc_offset_at(end) and all(
+        _round_trips(bound, clock) for bound in (start, end))
     shift_ms = int(clock.utc_offset_at(start).total_seconds() * 1000)
     for row in rows:  # type: ignore[attr-defined]
         try:

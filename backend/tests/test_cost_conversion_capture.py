@@ -469,8 +469,8 @@ _DARWINEX_CLOCK = ('{"daylight_schedule_timezone":"America/New_York",'
 class TestServerClockCapture:
     def test_the_real_tick_at_the_true_close_is_selected_and_stamped_in_utc(self) -> None:
         real = _tick(_CLOSE, offset_ms=-5_000, bid=125.0)
-        # Stored two hours earlier in server time, i.e. what a true-UTC read would hit.
-        decoy = _tick(_CLOSE, offset_ms=-2 * 3600 * 1000 - 5_000, bid=999.0)
+        # Stored raw at server stamp close - 5 s: a read left in true UTC selects it.
+        decoy = _tick(_CLOSE, offset_ms=-5_000, bid=999.0)
         mt5 = _ServerClockMt5({"USDJPY": [real]}, "Etc/GMT-2")
         mt5.ticks["USDJPY"].append(decoy)
         mt5.ticks["USDJPY"].sort(key=lambda row: row["time_msc"])
@@ -507,6 +507,29 @@ class TestServerClockCapture:
             probe.read_conversion_quotes(
                 mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
         assert caught.value.reason_code == "quote_missing"
+
+    @pytest.mark.parametrize("close,real_tick", [
+        ("2024-11-03T05:30:00Z", "2024-11-03T06:29:50Z"),  # first pass of the repeated hour
+        ("2024-11-03T06:30:00Z", "2024-11-03T05:29:50Z"),  # second pass of the repeated hour
+    ], ids=["future-tick", "stale-tick"])
+    def test_a_window_inside_the_repeated_hour_refuses(self, close, real_tick) -> None:
+        mt5 = _ServerClockMt5({"USDJPY": [_tick(real_tick, offset_ms=0, bid=777.0)]},
+                              _DARWINEX_CLOCK)
+        with pytest.raises(probe.ProbeRefusal) as caught:
+            probe.read_conversion_quotes(
+                mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
+        assert caught.value.reason_code == "quote_missing"
+
+    def test_a_window_across_the_spring_gap_converts_each_row(self) -> None:
+        # New York enters daylight time at 2024-03-10T07:00Z: server wall jumps 09:00 -> 10:00.
+        close = "2024-03-10T07:00:20Z"
+        before = _tick("2024-03-10T06:59:50Z", offset_ms=0, bid=147.0)
+        after = _tick("2024-03-10T07:00:10Z", offset_ms=0, bid=147.1)
+        mt5 = _ServerClockMt5({"USDJPY": [before, after]}, _DARWINEX_CLOCK)
+        result = probe.read_conversion_quotes(
+            mt5, _request(closes_utc=[close], server_clock=_DARWINEX_CLOCK))
+        assert result["quotes"]["USDJPY"] == [
+            {"time_utc": "2024-03-10T07:00:10Z", "bid": 147.1, "ask": 147.2}]
 
     def test_a_utc_clock_reads_exactly_the_requested_window(self) -> None:
         mt5 = FakeMt5({"USDJPY": ticks_for([_CLOSE])})

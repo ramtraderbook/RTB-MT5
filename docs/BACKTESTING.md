@@ -1554,8 +1554,11 @@ unchanged.
     2026-11-05: live tick = system UTC + 2.000 h), so the request carries the bound
     profile's clock (`server_clock`, the `BrokerClock.reference()`), every requested bound
     is converted to server wall time and every returned tick back to true UTC before any
-    selection; a window folded by a DST change or an ambiguous server tick time refuses
-    (`quote_missing`), never guessed. For each leg and close it reads only the
+    selection. One shift serves a window only when both bounds share their offset and
+    each bound's server wall time names exactly that instant; otherwise each tick is
+    converted on its own. A window straddling or lying inside a DST fall-back's repeated
+    hour, and any ambiguous or nonexistent server tick time, refuses (`quote_missing`),
+    never guessed. For each leg and close it reads only the
     inclusive window `[close - 60 s, close]` (overlapping windows once) and keeps the
     latest valid bid/ask at or before the close. If missing, it checks for resumption
     in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours
