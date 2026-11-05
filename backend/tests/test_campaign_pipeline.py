@@ -34,7 +34,8 @@ from rtb.campaign.pipeline import (
 from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
-from rtb.sensitivity.models import SensitivityResult
+from rtb.sensitivity.models import GridPointResult, SensitivityResult
+from rtb.sensitivity.profile_config import DistributionCriterion, DistributionOatConfig
 from rtb.storage import db
 from rtb.storage.campaigns import (
     Campaign,
@@ -94,6 +95,118 @@ def test_sensitivity_rejection_reason_names_only_baseline_failure() -> None:
 
     assert "baseline_net_profit:value=0.0:threshold=0" in reason
     assert "robust_point_fraction" not in reason
+
+
+def _distribution_result(
+    baseline: float, neighbours: tuple[float, ...], robust_point_fraction: float
+) -> SensitivityResult:
+    nets = (baseline, *neighbours)
+    return SensitivityResult(
+        n_points=len(nets),
+        base_params={},
+        grid_points=(),
+        point_results=tuple(
+            GridPointResult(index=i, param_name=None if i == 0 else "period", offset=i,
+                            net_profit=net, profit_factor=1.0, expected_payoff=0.0,
+                            total_trades=100, max_drawdown=1.0, max_drawdown_percent=1.0)
+            for i, net in enumerate(nets)
+        ),
+        baseline_net_profit=baseline,
+        robust_point_fraction=robust_point_fraction,
+        neighbor_degradation_threshold=0.5,
+        worst_point_net_profit=min(nets),
+    )
+
+
+def _distribution_config(min_robust_point_fraction: float = 1.0) -> DistributionOatConfig:
+    return DistributionOatConfig(
+        perturbations=(ParameterPerturbation(name="period", step=1, n_steps=1),),
+        min_robust_point_fraction=min_robust_point_fraction,
+        criterion=DistributionCriterion("distribution-v1"),
+    )
+
+
+# The XAUUSD H1 psar-macd neighbourhood (2026-11-05): 11 of 16 neighbours profitable.
+_XAUUSD_NEIGHBOURS = (-133.78, 922.78, -68.53, -466.18, 343.41, 896.34, 327.44, 465.43,
+                      1362.45, 1060.59, -248.14, 240.18, 150.97, 104.12, 13.79, -57.87)
+
+
+def test_distribution_rejection_reason_names_the_distribution_terms_that_failed() -> None:
+    reason = _sensitivity_rejection_reason(
+        _distribution_result(77.96, _XAUUSD_NEIGHBOURS, 0.625), _distribution_config()
+    )
+
+    assert reason == (
+        "sensitivity:rejected:"
+        "profitable_neighbor_fraction:value=0.6875:threshold=0.8;"
+        "p25_neighbor_net_profit:value=-60.535:threshold=0"
+    )
+
+
+def test_distribution_rejection_reason_never_cites_the_unapplied_legacy_fraction() -> None:
+    reason = _sensitivity_rejection_reason(
+        _distribution_result(77.96, _XAUUSD_NEIGHBOURS, 0.625), _distribution_config()
+    )
+
+    assert "robust_point_fraction" not in reason
+
+
+def test_distribution_failure_is_named_when_the_legacy_terms_would_pass() -> None:
+    # Legacy terms pass (baseline > 0, 0.6 >= 0.5); distribution fails on fraction and P25.
+    result = _distribution_result(100.0, (80.0, 70.0, 60.0, 90.0, 55.0, 65.0,
+                                          -10.0, -20.0, -30.0, -40.0), 0.6)
+
+    reason = _sensitivity_rejection_reason(result, _distribution_config(0.5))
+
+    assert reason == (
+        "sensitivity:rejected:"
+        "profitable_neighbor_fraction:value=0.6:threshold=0.8;"
+        "p25_neighbor_net_profit:value=-17.5:threshold=0"
+    )
+
+
+def test_distribution_rejection_reason_names_baseline_and_median_failures() -> None:
+    result = _distribution_result(-50.0, (-60.0, -70.0, -80.0, -90.0), 0.0)
+
+    reason = _sensitivity_rejection_reason(result, _distribution_config())
+
+    assert reason == (
+        "sensitivity:rejected:"
+        "baseline_net_profit:value=-50.0:threshold=0;"
+        "profitable_neighbor_fraction:value=0.0:threshold=0.8;"
+        "median_neighbor_net_profit:value=-75.0:threshold=-25.0;"
+        "p25_neighbor_net_profit:value=-82.5:threshold=0"
+    )
+
+
+def test_distribution_rejection_reason_reports_unavailable_statistics() -> None:
+    result = _distribution_result(100.0, (), 0.0)
+
+    reason = _sensitivity_rejection_reason(result, _distribution_config())
+
+    assert reason == "sensitivity:rejected:neighbor_distribution:unavailable"
+
+
+def test_distribution_rejection_reason_refuses_a_passing_distribution() -> None:
+    result = _distribution_result(100.0, (90.0, 80.0, 70.0, 60.0, 95.0), 1.0)
+
+    with pytest.raises(ValueError, match="did not identify a failed configured criterion"):
+        _sensitivity_rejection_reason(result, _distribution_config())
+
+
+def test_legacy_rejection_reason_still_names_the_robust_point_fraction() -> None:
+    result = SensitivityResult(
+        n_points=0, base_params={}, grid_points=(), point_results=(),
+        baseline_net_profit=10.0, robust_point_fraction=0.5,
+        neighbor_degradation_threshold=0.5, worst_point_net_profit=0.0,
+    )
+
+    reason = _sensitivity_rejection_reason(
+        result,
+        SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1, n_steps=1),)),
+    )
+
+    assert reason == "sensitivity:rejected:robust_point_fraction:value=0.5:threshold=0.7"
 
 
 @pytest.fixture

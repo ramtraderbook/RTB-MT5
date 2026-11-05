@@ -614,11 +614,37 @@ def record_sensitivity_rejection(
 
 
 def _sensitivity_rejection_reason(result: SensitivityResult, config: SensitivityConfig) -> str:
-    """Describe exactly the failed configured sensitivity terms."""
+    """Describe exactly the failed configured sensitivity terms.
+
+    A declared distribution criterion names its own terms, the ones the gate
+    applied (`sensitivity_criterion_from_config`); the legacy robust-point
+    fraction is never cited for it.
+    """
     failures: list[str] = []
     if result.baseline_net_profit <= 0:
         failures.append(f"baseline_net_profit:value={result.baseline_net_profit}:threshold=0")
-    if result.robust_point_fraction < config.min_robust_point_fraction:
+    policy = getattr(config, "criterion", None)
+    if policy is not None:
+        from rtb.sensitivity.profile_config import distribution_statistics
+
+        stats = distribution_statistics(result)
+        if stats is None:
+            failures.append("neighbor_distribution:unavailable")
+        else:
+            fraction, median, p25 = stats
+            if fraction < policy.min_profitable_neighbor_fraction:
+                failures.append(
+                    f"profitable_neighbor_fraction:value={fraction}:"
+                    f"threshold={policy.min_profitable_neighbor_fraction}"
+                )
+            median_floor = policy.min_median_retention * result.baseline_net_profit
+            if median < median_floor:
+                failures.append(
+                    f"median_neighbor_net_profit:value={median}:threshold={median_floor}"
+                )
+            if p25 <= 0:
+                failures.append(f"p25_neighbor_net_profit:value={p25}:threshold=0")
+    elif result.robust_point_fraction < config.min_robust_point_fraction:
         failures.append(
             "robust_point_fraction:"
             f"value={result.robust_point_fraction}:"

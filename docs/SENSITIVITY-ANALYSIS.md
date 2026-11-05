@@ -102,6 +102,16 @@ the neighbours are profitable, the median neighbour keeps at least
 neighbour (empirical type 7) is profitable. The worst neighbour is disclosed but is
 never a veto on its own. Axis `percent` 10 is recommended for new campaigns.
 
+A rejection records only the failed distribution terms, in the order
+`baseline_net_profit`, `profitable_neighbor_fraction`, `median_neighbor_net_profit`
+(threshold = `min_median_retention` x baseline) and `p25_neighbor_net_profit`, as
+`sensitivity:rejected:<term>:value=<v>:threshold=<t>` joined by `;`; non-finite
+neighbour statistics record `neighbor_distribution:unavailable`. The legacy
+`robust_point_fraction` term is cited only for campaigns without a criterion.
+Rejection reasons recorded before 2026-11-05 under a distribution criterion cite
+that legacy term even though the verdict came from the distribution criterion;
+those write-once rows are not rewritten.
+
 These thresholds follow the neighbourhood-distribution practice of StrategyQuant's
 optimization profile and Build Alpha's parameter permutation test. They are
 conventions, not calibrated statistics. With the default fraction, a non-positive
