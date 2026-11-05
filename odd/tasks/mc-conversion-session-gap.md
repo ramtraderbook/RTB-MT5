@@ -16,8 +16,8 @@ Found by RUN `20261105-usdjpy-h1-over80-ema-rsi-001` (odd/tasks/run-eurusd-h1-ov
 
 - T1 [S2-S6] delegated writer + inline correction, done (L3-L5): RED tests, capture/consumer/IPC fix; commit: pending.
 - T2 [S7] same writer, done (L3): docs and report labels; commit: with T1.
-- T3 [S3-S6] independent verify, done (L4-L5); full suites in progress; Judgment Day requested (L6).
-- T4 [S1] inline, pending: rerun a fresh USDJPY H1 drive after merge decision.
+- T3 [S3-S6] independent verify, done (L4-L5); full suites (L7); Judgment Day APPROVED (L8-L9); commits 0ec2b0d4, a59d6166.
+- T4 [S1] inline, in progress: fresh mission 20261105-usdjpy-h1-over80-ema-rsi-002 (L9).
 
 ## Log
 
@@ -29,3 +29,4 @@ Found by RUN `20261105-usdjpy-h1-over80-ema-rsi-001` (odd/tasks/run-eurusd-h1-ov
 - L6 User: "luego.cusndon terminew, si aplica el caso corre skill dia del juicio" -> Judgment Day applies (high risk, evidence format) after the full suites.
 - L7 Full suites (job-12, 1h24m): backend 13913 passed, 9 skipped, 15 deselected, 1 failed; frontend 77 files / 1782 tests passed; ruff clean. The single failure `test_mcp_server.py::TestNoGenericDispatchEntryPoint::test_server_module_source_has_no_generic_attribute_passthrough` is pre-existing on main HEAD bb10d0c5 (reproduced in a clean worktree): `rtb/mcp/authoring.py:373 getattr(ctx, "after_source_write", None)` from 1accf454 (2026-10-30). Untouched by this branch; out of scope, reported separately.
 - L8 Judgment Day round 1 (judges mw3cj123-8-zw2u / mw3cj126-9-udp5, tree 0ec2b0d4, ledger sha a3f69671...597d): severe JD-A-001 (HIGH, per-close re-normalization of the merged window) and JD-B-001 (MAJOR, the rule is a quote-pause rule, not a session-gap proof; S4 overclaimed). Informational: JD-B-002..007 (96 h single read, IPC v2/costs guard test gaps, stale docstrings, duplicated constant/label bound, policy version). Parent fix batch 1 of 2: one normalization per merged window (`_fresh_quote`, RED 5 -> GREEN 1), truthful module/function docstrings, BACKTESTING.md, report labels (backend + frontend) and S4 amended with the residual. 134 passed; frontend presentation 101 passed; ruff clean; 3000-scenario differential identical to 0ec2b0d4 on all 9000 results.
+- L9 Scoped re-judgment: JD-A-001 verified (mw3da1ie-a-wqlq), JD-B-001 verified (mw3da1ih-b-3du1). Final verification: 16 related backend files + production-path integration 968 passed, 3 deselected; ruff clean; frontend 77 files / 1782 passed. JUDGMENT: APPROVED, 1 fix round used. Informational rows JD-B-002..007 not fixed (no scheduled fixes in Judgment Day). Branch fast-forwarded into local main (not pushed). USDJPY H1 rerun prepared as mission -002 (001 used its single drive admission).
