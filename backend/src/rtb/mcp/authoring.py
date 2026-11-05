@@ -370,7 +370,7 @@ def _make_write_handler(current_session: Callable[[], AuthoringContext]) -> _Aut
                 relpath=arguments["relpath"],
                 content=arguments["content"],
             )
-            after_source_write = getattr(ctx, "after_source_write", None)
+            after_source_write = ctx.after_source_write
             if (after_source_write is not None
                     and type(result.get("bytes_written")) is int and result["bytes_written"] > 0):
                 try:
