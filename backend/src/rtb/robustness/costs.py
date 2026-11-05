@@ -37,6 +37,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.robustness.conversion import (
     CONVERSION_POLICY,
+    MAX_SESSION_GAP_QUOTE_AGE_SECONDS,
     ConversionEvidence,
     ConversionEvidenceError,
     leg_rate,
@@ -328,11 +329,15 @@ class CostConversion:
     evidence_sha256: str
     route: tuple[dict[str, object], ...]
     trades: tuple[dict[str, object], ...]
+    session_gap: bool = False
 
     def document(self) -> dict[str, object]:
         return {
             "evidence_sha256": self.evidence_sha256,
-            "policy": dict(CONVERSION_POLICY),
+            "policy": ({**CONVERSION_POLICY,
+                        "quote": "latest_at_or_before_close_or_session_gap",
+                        "max_session_gap_quote_age_seconds": MAX_SESSION_GAP_QUOTE_AGE_SECONDS}
+                       if self.session_gap else dict(CONVERSION_POLICY)),
             "route": [dict(leg) for leg in self.route],
             "trades": [dict(trade) for trade in self.trades],
         }
@@ -523,6 +528,12 @@ def bind_cost_exposure(
             route = resolve_conversion_route(conversion, preferred_suffix=facts.symbol_suffix)
         except ConversionEvidenceError as exc:
             raise CostCoverageError(str(exc)) from exc
+    if conversion is not None and conversion.session_gap_closes:
+        exact_closes = {broker_local_to_utc(trade.exit_time, clock) for trade in trades}
+        route_symbols = {leg.symbol for leg in route.legs}
+        if any(symbol not in route_symbols or not set(entries) <= exact_closes
+               for symbol, entries in conversion.session_gap_closes.items()):
+            raise CostCoverageError("session-gap close is not an evaluated route close")
     converted: list[dict[str, object]] = []
     first = date.fromisoformat(stress.valid_from)
     last = date.fromisoformat(stress.valid_to)
@@ -568,5 +579,6 @@ def bind_cost_exposure(
             evidence_sha256=conversion.sha256,  # type: ignore[union-attr]
             route=tuple(route.document()),
             trades=tuple(converted),
+            session_gap=bool(conversion.session_gap_closes),  # type: ignore[union-attr]
         ),
     )

@@ -363,6 +363,59 @@ class TestRequestContract:
 # --------------------------------------------------------------------------
 
 
+class TestSessionGapCapture:
+    def test_prior_quote_selected_only_with_resumption_proof(self) -> None:
+        prior = _tick(_CLOSE, offset_ms=-47 * 3600 * 1000, bid=125.0)
+        later = _tick(_CLOSE, offset_ms=5000, bid=999.0)
+        result = probe.read_conversion_quotes(FakeMt5({"USDJPY": [prior, later]}), _request())
+        assert result["quotes"]["USDJPY"] == [
+            {"time_utc": "2020-04-01T10:00:00Z", "bid": 125.0, "ask": 125.1}]
+        assert result["session_gap_closes"] == {"USDJPY": [_CLOSE]}
+
+    @pytest.mark.parametrize("offsets", [(-47 * 3600 * 1000,),
+                                           (-97 * 3600 * 1000, 5000)])
+    def test_missing_proof_or_expired_prior_refuses(self, offsets) -> None:
+        mt5 = FakeMt5({"USDJPY": [_tick(_CLOSE, offset_ms=n) for n in offsets]})
+        with pytest.raises(probe.ProbeRefusal):
+            probe.read_conversion_quotes(mt5, _request())
+
+    @pytest.mark.parametrize("case,reason", [
+        ("invalid", "quote_missing"),
+        ("merged", "quote_missing"),
+        ("expired", "quote_unavailable"),
+    ])
+    def test_a_close_that_is_not_a_session_gap_keeps_its_strict_refusal(self, case, reason) -> None:
+        request = _request()
+        if case == "invalid":
+            rows = [_tick(_CLOSE, offset_ms=0, bid=-1)]
+        elif case == "merged":
+            request["closes_utc"].append("2020-04-03T09:00:30Z")
+            rows = [_tick(_CLOSE, offset_ms=-60_000)]
+        else:
+            rows = [_tick(_CLOSE, offset_ms=-96 * 3600 * 1000 - 1),
+                    _tick(_CLOSE, offset_ms=5000)]
+        with pytest.raises(probe.ProbeRefusal) as caught:
+            probe.read_conversion_quotes(FakeMt5({"USDJPY": rows}), request)
+        assert caught.value.reason_code == reason
+
+    def test_a_resumption_one_millisecond_after_the_close_is_proof_not_price(self) -> None:
+        rows = [_tick(_CLOSE, offset_ms=-3_600_000, bid=125.0),
+                _tick(_CLOSE, offset_ms=1, bid=999.0)]
+
+        def inclusive(_symbol, start, end):
+            low, high = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+            return [row for row in rows if low <= row["time_msc"] <= high]
+
+        result = probe.read_conversion_quotes(FakeMt5(), _request(), copy_ticks=inclusive)
+        assert result["quotes"]["USDJPY"] == [
+            {"time_utc": "2020-04-03T08:00:00Z", "bid": 125.0, "ask": 125.1}]
+        assert result["session_gap_closes"] == {"USDJPY": [_CLOSE]}
+
+    def test_fresh_quote_does_not_change_worker_shape(self) -> None:
+        result = probe.read_conversion_quotes(FakeMt5({"USDJPY": ticks_for([_CLOSE])}), _request())
+        assert "session_gap_closes" not in result
+
+
 class TestWorkerSession:
     def test_identity_is_observed_freshly_and_the_login_is_never_read(self) -> None:
         mt5 = FakeMt5({"USDJPY": ticks_for([_CLOSE])})
@@ -446,6 +499,26 @@ def _supervise(launcher, mt5, **changes):
 
 
 class TestSupervisor:
+    def test_main_module_handles_canonical_probe_refusal(self, monkeypatch, tmp_path, capsys):
+        import runpy
+        import sys
+
+        payload = probe.canonical(_request()).encode()
+        path = tmp_path / "request.json"
+        path.write_bytes(payload)
+        monkeypatch.setattr(sys, "argv", ["conversion_quote_probe", str(path),
+                                        hashlib.sha256(payload).hexdigest()])
+
+        def refuse(_request):
+            raise probe.ProbeRefusal("quote_unavailable")
+
+        monkeypatch.setattr(process, "_read_conversion_quotes_in_process", refuse)
+        with pytest.raises(SystemExit) as caught:
+            runpy.run_module("rtb.tester.conversion_quote_probe", run_name="__main__")
+        assert caught.value.code == 2
+        assert json.loads(capsys.readouterr().out) == {
+            "kind": "error", "phase": "reader", "reason_code": "quote_unavailable"}
+
     def test_one_worker_returns_the_selected_quotes_and_removes_its_request(
         self, launcher
     ) -> None:
@@ -551,6 +624,56 @@ def _record(conn, campaign, candidate, backtest_id, document):
         provenance={"capture_kind": "synthetic"},
         authority=load_professional_evidence_authority(required=True),
         recorded_at_utc="2020-07-01T00:00:00Z")
+
+
+class TestSessionGapStorage:
+    def test_capture_record_reload_and_compact_rejection(self, conn, tmp_path, launcher):
+        _, campaign = bind_campaign(conn, "camp_gap")
+        candidate, backtest_id = make_candidate(conn, campaign, "cand_gap")
+        closes = baseline_closes(conn, backtest_id)
+        first = closes[0]
+        ticks = ticks_for(closes[1:]) + [
+            _tick(first, offset_ms=-47 * 3600 * 1000), _tick(first, offset_ms=5000)]
+        launcher.mt5 = FakeMt5({"USDJPY": ticks})
+        stored = build_cost_conversion_capture_producer(owned_boundary(tmp_path))(
+            conn, campaign=campaign, candidate=candidate, backtest_id=backtest_id,
+            now_fn=lambda: "2020-08-01T00:00:00Z")
+        evidence = load_bound_evidence(conn, candidate_id=candidate.id, backtest_id=backtest_id,
+                                       authority=load_professional_evidence_authority())
+        assert evidence.sha256 == stored.evidence_sha256
+        assert evidence.quote_at_or_before("USDJPY", probe.parse_utc(first)).time == (
+            probe.parse_utc(first) - timedelta(hours=47))
+        assert evidence.session_gap_closes == {"USDJPY": frozenset({probe.parse_utc(first)})}
+
+    @pytest.mark.parametrize("change", ["unlisted", "fresh", "too_old", "foreign", "unsorted"])
+    def test_invalid_v2_refuses_without_writes(self, conn, change):
+        _, campaign = bind_campaign(conn, "camp_badgap")
+        candidate, backtest_id = make_candidate(conn, campaign, "cand_badgap")
+        closes = baseline_closes(conn, backtest_id)
+        document = _document(conn, campaign, backtest_id)
+        first = probe.parse_utc(closes[0])
+        document["window_from_utc"] = probe.utc_text(first - timedelta(hours=97))
+        document["version"] = 2
+        document["session_gap_closes"] = {"USDJPY": [closes[0]]}
+        document["quotes"]["USDJPY"][0]["time_utc"] = probe.utc_text(first - timedelta(hours=47))
+        if change == "unlisted":
+            document["session_gap_closes"] = {"USDJPY": [closes[-1]]}
+        elif change == "fresh":
+            document["quotes"]["USDJPY"][0]["time_utc"] = closes[0]
+        elif change == "too_old":
+            document["quotes"]["USDJPY"][0]["time_utc"] = probe.utc_text(
+                first - timedelta(hours=97))
+        elif change == "foreign":
+            document["session_gap_closes"] = {
+                "USDJPY": [probe.utc_text(first - timedelta(seconds=1))]}
+        else:
+            document["session_gap_closes"] = {"USDJPY": [closes[-1], closes[0]]}
+        before = table_counts(conn)
+        from rtb.robustness.conversion import ConversionEvidenceError
+
+        with pytest.raises((CostCoverageError, ConversionEvidenceError)):
+            _record(conn, campaign, candidate, backtest_id, document)
+        assert table_counts(conn) == before
 
 
 class TestStorageTarget:

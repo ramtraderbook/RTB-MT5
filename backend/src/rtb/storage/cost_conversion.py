@@ -274,6 +274,12 @@ def _require_compact_coverage(evidence: ConversionEvidence, identity: _Evaluated
                 "the conversion evidence route differs from the execution profile's "
                 "observed conversion route"
             )
+        valid_closes = {datetime.fromisoformat(value[:-1]).replace(tzinfo=UTC) for value in closes}
+        route_symbols = {leg.symbol for leg in route.legs}
+        for symbol, entries in (evidence.session_gap_closes or {}).items():
+            if symbol not in route_symbols or not set(entries) <= valid_closes:
+                raise CostConversionEvidenceError(
+                    "session-gap close is not an evaluated route close")
         selected: set[tuple[str, datetime]] = set()
         for close in closes:
             instant = datetime.fromisoformat(close[:-1]).replace(tzinfo=UTC)

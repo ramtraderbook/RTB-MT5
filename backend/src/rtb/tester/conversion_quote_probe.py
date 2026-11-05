@@ -37,6 +37,7 @@ MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 MAX_CLOSES = 50_000
 QUOTE_WINDOW_SECONDS = 60
+MAX_SESSION_GAP_QUOTE_AGE_SECONDS = 96 * 3600
 MAX_GROUP_SECONDS = 6 * 3600
 COPY_TICKS_INFO = 1
 """`COPY_TICKS_INFO`: ticks carrying bid/ask changes."""
@@ -239,35 +240,105 @@ def read_conversion_quotes(
         from rtb.tester.profile_probe import CaptureBlocked, copy_ticks_range_with_retry
 
         def copy_ticks(symbol: str, start: datetime, end: datetime) -> object:
+            empty = False
+
+            def fetch(*args):
+                nonlocal empty
+                rows = mt5.copy_ticks_range(*args)  # type: ignore[attr-defined]
+                empty = rows is not None and len(rows) == 0
+                return rows
+
             try:
                 return copy_ticks_range_with_retry(
-                    mt5.copy_ticks_range, mt5.last_error,  # type: ignore[attr-defined]
+                    fetch, mt5.last_error,  # type: ignore[attr-defined]
                     symbol, start, end, COPY_TICKS_INFO,
                     symbol_select=mt5.symbol_select,  # type: ignore[attr-defined]
                 )
             except CaptureBlocked as exc:
+                if empty:
+                    return _ProviderEmptyWindow()
                 raise ProbeRefusal("quote_unavailable") from exc
 
     closes = [parse_utc(value) for value in request["closes_utc"]]  # type: ignore[union-attr]
     quotes: dict[str, list[dict[str, object]]] = {}
+    gaps: dict[str, list[str]] = {}
     for item in instruments:
         symbol = str(item["symbol"])
         chosen: dict[int, tuple[float, float]] = {}
         for start, end, members in _windows(closes):
             # The provider end bound is exclusive-safe: one millisecond past the
             # last close, and `select_quotes` never selects anything after a close.
-            rows = copy_ticks(symbol, start, end + timedelta(milliseconds=1))
+            requested_end = end + timedelta(milliseconds=1)
+            rows = copy_ticks(symbol, start, requested_end)
             if rows is None:
                 raise ProbeRefusal("quote_unavailable")
-            for time_us, bid, ask in select_quotes(rows, members).values():
+            # The refusal the strict rule alone gives: an empty window is unavailable,
+            # a window holding no fresh valid tick is missing. A close that does not
+            # qualify as a session gap keeps exactly that refusal.
+            strict_reason = (
+                "quote_unavailable" if isinstance(rows, _ProviderEmptyWindow) else "quote_missing")
+            low_us, high_us = _microseconds(start), _microseconds(requested_end)
+            for close in members:
+                try:
+                    selected = select_quotes(rows, [close])[close]
+                except ProbeRefusal:
+                    # A provider returning ticks outside the requested window is not
+                    # trusted to prove anything about a gap.
+                    if any(not low_us <= row[0] <= high_us for row in _valid_rows(rows)):
+                        raise ProbeRefusal(strict_reason) from None
+                    selected = _session_gap_quote(copy_ticks, symbol, close)
+                    if selected is None:
+                        raise ProbeRefusal(strict_reason) from None
+                    gaps.setdefault(symbol, []).append(utc_text(close))
+                time_us, bid, ask = selected
                 chosen[time_us] = (bid, ask)
         quotes[symbol] = [
             {"time_utc": utc_text(_EPOCH + timedelta(microseconds=time_us)), "bid": bid,
              "ask": ask}
             for time_us, (bid, ask) in sorted(chosen.items())
         ]
-    return {"observed": observed, "observed_at_utc": utc_text(now()),
-            "instruments": instruments, "quotes": quotes}
+    result = {"observed": observed, "observed_at_utc": utc_text(now()),
+              "instruments": instruments, "quotes": quotes}
+    if gaps:
+        result["session_gap_closes"] = gaps
+    return result
+
+
+class _ProviderEmptyWindow(list):
+    """The native provider answered an empty window (the strict rule's `quote_unavailable`)."""
+
+
+def _session_gap_quote(
+    copy_ticks: Callable[..., object], symbol: str, close: datetime
+) -> tuple[int, float, float] | None:
+    """The prior real quote for a close that sits at a session gap, or None.
+
+    Qualifies only when a valid tick exists in `(close, close + 60 s]` (the market
+    resumed right after the close; proof only, never a price) and the latest valid
+    tick at or before the close is older than 60 s and at most 96 h old.
+    """
+    close_us = _microseconds(close)
+    window_us = QUOTE_WINDOW_SECONDS * 1_000_000
+    try:
+        proof = copy_ticks(symbol, close, close + timedelta(seconds=QUOTE_WINDOW_SECONDS,
+                                                            milliseconds=1))
+        if proof is None or not any(close_us < row[0] <= close_us + window_us
+                                    for row in _valid_rows(proof)):
+            return None
+        oldest_us = close_us - MAX_SESSION_GAP_QUOTE_AGE_SECONDS * 1_000_000
+        prior = copy_ticks(symbol, close - timedelta(seconds=MAX_SESSION_GAP_QUOTE_AGE_SECONDS),
+                           close + timedelta(milliseconds=1))
+    except ProbeRefusal:
+        return None
+    if prior is None:
+        return None
+    eligible = [row for row in _valid_rows(prior) if oldest_us <= row[0] <= close_us]
+    if not eligible:
+        return None
+    time_us, _order, bid, ask = eligible[-1]
+    if close_us - time_us <= window_us:
+        return None
+    return time_us, bid, ask
 
 
 def error_line(phase: str, reason_code: str) -> str:
@@ -298,10 +369,11 @@ def main(argv: list[str] | None = None) -> int:
         print(error_line("request", "request_invalid"), flush=True)
         return 2
     try:
+        from rtb.tester.conversion_quote_probe import ProbeRefusal as CanonicalProbeRefusal
         from rtb.tester.process import _read_conversion_quotes_in_process
 
         result = _read_conversion_quotes_in_process(request)
-    except ProbeRefusal as exc:
+    except (ProbeRefusal, CanonicalProbeRefusal) as exc:
         print(error_line("reader", exc.reason_code), flush=True)
         return 2
     except Exception:

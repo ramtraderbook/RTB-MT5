@@ -1639,6 +1639,10 @@ MONTE_CARLO_COST_COPY: dict[str, str] = {
     "mc_cost_conv_quote_latest_at_or_before_close": (
         "última registrada al cierre o antes, como máximo {seconds} s antes"
     ),
+    "mc_cost_conv_quote_latest_at_or_before_close_or_session_gap": (
+        "última registrada al cierre o antes, como máximo {seconds} s antes; "
+        "en cierres de brecha de sesión registrados, hasta 96 h antes"
+    ),
     "mc_cost_conv_fill_none_outside_evidence_window": (
         "sin relleno fuera de la ventana de evidencia"
     ),

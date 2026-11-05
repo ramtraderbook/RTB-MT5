@@ -2324,6 +2324,16 @@ def build_cost_conversion_capture_producer(boundary, *, authority_fn=None):
             "instruments": instruments,
             "quotes": observed["quotes"],
         }
+        gaps = observed.get("session_gap_closes")
+        if gaps:
+            document["version"] = 2
+            document["session_gap_closes"] = gaps
+            earliest = min(
+                datetime.fromisoformat(quote["time_utc"][:-1]).replace(tzinfo=UTC)
+                for series in observed["quotes"].values() for quote in series
+            )
+            document["window_from_utc"] = utc_text(min(
+                first - timedelta(seconds=MAX_QUOTE_AGE_SECONDS), earliest))
         identity = observed["observed"]
         provenance = {
             "capture_kind": "owned_exact_close_v1",

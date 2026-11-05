@@ -2479,6 +2479,8 @@ def _parse_conversion_quote_output(
     output: str, *, code: int, request: dict[str, object], request_id: str,
     started: float, timeout: float,
 ) -> dict[str, object]:
+    import bisect
+
     from rtb.tester import conversion_quote_probe as probe
 
     def failure(phase: str, reason_code: str) -> ConversionQuoteProbeError:
@@ -2507,7 +2509,8 @@ def _parse_conversion_quote_output(
         raise failure("output", "result_invalid")
     try:
         keys = {"kind", "request_sha256", "observed", "observed_at_utc", "instruments", "quotes"}
-        if set(item) != keys or item["kind"] != "result" or item["request_sha256"] != request_id:
+        if (set(item) not in (keys, keys | {"session_gap_closes"})
+                or item["kind"] != "result" or item["request_sha256"] != request_id):
             raise ValueError("result identity")
     except (KeyError, TypeError, ValueError) as exc:
         raise failure("output", "result_invalid") from exc
@@ -2525,7 +2528,19 @@ def _parse_conversion_quote_output(
         symbols = [str(entry["symbol"]) for entry in request["instruments"]]
         if not isinstance(quotes, dict) or sorted(quotes) != sorted(symbols):
             raise ValueError("quote symbols")
-        for series in quotes.values():
+        gaps = item.get("session_gap_closes", {})
+        if not isinstance(gaps, dict) or ("session_gap_closes" in item and not gaps):
+            raise ValueError("session-gap shape")
+        if not set(gaps) <= set(symbols):
+            raise ValueError("session-gap symbols")
+        for entries in gaps.values():
+            if (not isinstance(entries, list) or not entries
+                    or any(entry not in request["closes_utc"] for entry in entries)
+                    or entries != sorted(set(entries))):
+                raise ValueError("session-gap closes")
+        if gaps:
+            low = closes[0] - timedelta(seconds=probe.MAX_SESSION_GAP_QUOTE_AGE_SECONDS)
+        for symbol, series in quotes.items():
             if not isinstance(series, list) or not series:
                 raise ValueError("quote series")
             previous = None
@@ -2540,6 +2555,22 @@ def _parse_conversion_quote_output(
                         or (previous is not None and instant <= previous)):
                     raise ValueError("quote value")
                 previous = instant
+            times = [probe.parse_utc(quote["time_utc"]) for quote in series]
+            selected = set()
+            listed_closes = set(gaps.get(symbol, ()))
+            for close in closes:
+                index = bisect.bisect_right(times, close) - 1
+                if index < 0:
+                    raise ValueError("missing quote")
+                time = times[index]
+                listed = probe.utc_text(close) in listed_closes
+                age = (close - time).total_seconds()
+                if ((listed and not 60 < age <= probe.MAX_SESSION_GAP_QUOTE_AGE_SECONDS)
+                        or (not listed and age > 60)):
+                    raise ValueError("quote age")
+                selected.add(time)
+            if selected != set(times):
+                raise ValueError("unused quote")
     except (KeyError, TypeError, ValueError) as exc:
         raise failure("output", "result_invalid") from exc
     return item

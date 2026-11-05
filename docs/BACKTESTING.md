@@ -1465,7 +1465,12 @@ unchanged.
     currency differs from the account currency, the extra spread cash can be converted
     by `rtb.robustness.conversion` with the quote in effect at each trade's close: the
     latest quote at or before the close, at most 60 seconds old (one limit for every
-    asset and leg; a freshness limit, not proof that every tick was seen), never a later,
+    asset and leg; a freshness limit, not proof that every tick was seen). Exception: a
+    session-gap close with no valid quote in that window may use the latest prior valid
+    quote up to 96 hours old only if a valid tick exists in `(close, close + 60 s]`.
+    That later tick proves resumption and is never used as the price. Evidence version 2
+    explicitly lists such closes per leg; version 1 retains the strict 60-second rule.
+    The real selected quote time remains in the per-trade conversion record. Never a later,
     nearest, daily-extreme or current quote, and nothing carried across time outside the
     evidence window. A cost owed in profit currency P is paid by buying P: `ask` for a
     P/A instrument, `1 / bid` for an A/P instrument, both legs multiplied for a one-pivot
@@ -1539,8 +1544,10 @@ unchanged.
     build (never the login) and rechecks each route instrument's native metadata;
     any difference is an invariant refusal. For each leg and close it reads only the
     inclusive window `[close - 60 s, close]` (overlapping windows once) and keeps the
-    latest valid bid/ask at or before the close: later, current or older ticks are never
-    used. Only those quotes, deduplicated, become one batch recorded by FX2 with the
+    latest valid bid/ask at or before the close. If missing, it checks for resumption
+    in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours;
+    the later tick is proof only, never the price. Only those quotes, deduplicated,
+    become one batch recorded by FX2 with the
     observed identity and capture time as provenance; an identical document already
     recorded for that profile (equal closes and quotes) is bound with the provenance it
     was first recorded with. A worker reporting another identity or route metadata than

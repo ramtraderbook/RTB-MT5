@@ -66,6 +66,7 @@ __all__ = [
 CONVERSION_EVIDENCE_VERSION = 1
 """The only conversion-evidence format this codebase evaluates."""
 
+MAX_SESSION_GAP_QUOTE_AGE_SECONDS = 96 * 3600
 MAX_QUOTE_AGE_SECONDS = 60
 """Oldest accepted quote, in seconds before the close (60 accepted, 61 refused)."""
 
@@ -193,6 +194,7 @@ class ConversionEvidence:
     window_to: datetime
     instruments: tuple[RouteInstrument, ...]
     quotes: Mapping[str, tuple[FxQuote, ...]]
+    session_gap_closes: Mapping[str, frozenset[datetime]] | None = None
 
     def quote_at_or_before(self, symbol: str, close: datetime) -> FxQuote:
         """The quote in effect at `close`, using logarithmic timestamp lookups.
@@ -213,10 +215,15 @@ class ConversionEvidence:
                 "never used"
             )
         quote = series[index]
-        if close - quote.time > timedelta(seconds=MAX_QUOTE_AGE_SECONDS):
+        age = close - quote.time
+        listed = close in (self.session_gap_closes or {}).get(symbol, ())
+        if listed and age <= timedelta(seconds=MAX_QUOTE_AGE_SECONDS):
+            raise ConversionEvidenceError("listed session-gap quote is fresh")
+        limit = MAX_SESSION_GAP_QUOTE_AGE_SECONDS if listed else MAX_QUOTE_AGE_SECONDS
+        if age > timedelta(seconds=limit):
             raise ConversionEvidenceError(
                 f"the latest {symbol} quote ({utc_text(quote.time)}) is older than "
-                f"{MAX_QUOTE_AGE_SECONDS} seconds at close {utc_text(close)}"
+                f"{limit} seconds at close {utc_text(close)}"
             )
         return quote
 
@@ -286,7 +293,9 @@ def parse_conversion_evidence(
     """Strictly validate `raw` and require its digest to equal `expected_sha256`."""
     if not isinstance(expected_sha256, str) or not _SHA256.match(expected_sha256):
         raise ConversionEvidenceError("expected conversion evidence sha256 is malformed")
-    if not isinstance(raw, Mapping) or set(raw) != _FIELDS:
+    version = raw.get("version") if isinstance(raw, Mapping) else None
+    fields = _FIELDS | {"session_gap_closes"} if version == 2 else _FIELDS
+    if not isinstance(raw, Mapping) or set(raw) != fields:
         keys = sorted(map(str, raw)) if isinstance(raw, Mapping) else raw
         raise ConversionEvidenceError(f"conversion evidence keys {keys!r} are not the contract")
     actual = conversion_evidence_sha256(raw)
@@ -294,7 +303,8 @@ def parse_conversion_evidence(
         raise ConversionEvidenceError(
             f"conversion evidence sha256 {actual} differs from the expected {expected_sha256}"
         )
-    if raw["version"] != CONVERSION_EVIDENCE_VERSION or isinstance(raw["version"], bool):
+    if (isinstance(raw["version"], bool) or (raw["version"] != 1
+            and (type(raw["version"]) is not int or raw["version"] != 2))):
         raise ConversionEvidenceError(f"conversion evidence version {raw['version']!r} is unknown")
     profile_sha256 = _text("profile_sha256", raw["profile_sha256"])
     if not _SHA256.match(profile_sha256):
@@ -324,6 +334,20 @@ def parse_conversion_evidence(
         raise ConversionEvidenceError(f"quotes for undeclared instruments {unknown!r}")
     quotes = {symbol: _quotes(symbol, series, low, high)
               for symbol, series in raw["quotes"].items()}
+    gaps = None
+    if version == 2:
+        raw_gaps = raw["session_gap_closes"]
+        if not isinstance(raw_gaps, Mapping) or not raw_gaps or not set(raw_gaps) <= set(symbols):
+            raise ConversionEvidenceError("session-gap instruments are malformed")
+        gaps = {}
+        for symbol, entries in raw_gaps.items():
+            if not isinstance(entries, list) or not entries:
+                raise ConversionEvidenceError("session-gap closes must be nonempty lists")
+            instants = tuple(_instant("session-gap close", value) for value in entries)
+            if (any(utc_text(item) != text for item, text in zip(instants, entries, strict=True))
+                    or any(a >= b for a, b in zip(instants, instants[1:], strict=False))):
+                raise ConversionEvidenceError("session-gap closes must be canonical and sorted")
+            gaps[symbol] = frozenset(instants)
     return ConversionEvidence(
         sha256=actual,
         profile_sha256=profile_sha256,
@@ -334,6 +358,7 @@ def parse_conversion_evidence(
         window_to=high,
         instruments=instruments,
         quotes=quotes,
+        session_gap_closes=gaps,
     )
 
 

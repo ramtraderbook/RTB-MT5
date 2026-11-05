@@ -643,6 +643,15 @@ describe("FX5 the retained conversion in the journey is a compact summary", () =
     expect(items).toContain("El resultado neto y el swap en moneda de la cuenta no se convierten.");
   });
 
+  it("labels the session-gap policy and retains the bound", () => {
+    const cost = record([leg("USDJPY", "USD", "JPY", "bid_inverse")]);
+    cost.conversion.policy.quote = "latest_at_or_before_close_or_session_gap";
+    cost.conversion.policy.max_session_gap_quote_age_seconds = 345600;
+    const { pairs } = facts(cost);
+    expect(pairs["Cotización aplicada en cada cierre"]).toContain("hasta 96 h antes");
+    expect(pairs["Dato registrado sin etiqueta · conversion.policy.max_session_gap_quote_age_seconds"]).toBe("345600");
+  });
+
   it("reads a suffixed cross from metadata, escapes it and keeps unknown fields", () => {
     const cross = facts(record([leg("USDCAD.x", "USD", "CAD", "bid_inverse"), leg("GBPUSD.x", "GBP", "USD", "ask")])).pairs;
     expect(cross[ROUTE]).toBe("USDCAD.x (USD/CAD, 1/bid) × GBPUSD.x (GBP/USD, ask)");

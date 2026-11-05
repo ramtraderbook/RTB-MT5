@@ -234,6 +234,21 @@ def _usdjpy(quotes):
                                       {"USDJPY": quotes}))
 
 
+class TestSessionGapEvidence:
+    def test_listed_prior_quote_is_used_and_retained(self) -> None:
+        profile = _profile_for("USDJPY", "JPY", point=0.001)
+        document = _evidence(
+            profile, [_instrument("USDJPY", "USD", "JPY")],
+            {"USDJPY": [_quote("2020-03-01T00:00:00Z", 125.0, 125.1)]},
+            version=2, session_gap_closes={"USDJPY": [_EXIT_UTC]})
+        exposure = _one_trade(profile, _parsed(document))
+        assert exposure.spread_cash_per_point == pytest.approx((0.8,))
+        conversion = exposure.conversion.document()
+        assert conversion["trades"][0]["legs"][0]["quote_time_utc"] == "2020-03-01T00:00:00Z"
+        assert conversion["policy"]["quote"] == "latest_at_or_before_close_or_session_gap"
+        assert conversion["policy"]["max_session_gap_quote_age_seconds"] == 96 * 3600
+
+
 class TestQuoteAtClose:
     def test_repeated_lookups_read_only_logarithmically_many_quote_times(
         self, monkeypatch: pytest.MonkeyPatch
@@ -539,6 +554,17 @@ def _leg(symbol, base, profit, side):
 
 
 class TestConversionReport:
+    def test_session_gap_policy_is_labelled(self) -> None:
+        result, config = _converted_result()
+        record = json.loads(json.dumps(result.cost_stress))
+        record["conversion"]["policy"].update(
+            quote="latest_at_or_before_close_or_session_gap",
+            max_session_gap_quote_age_seconds=96 * 3600)
+        _, visible, _ = _page(dataclasses.replace(result, cost_stress=record), config)
+        assert "como máximo 60 s antes" in visible
+        assert "hasta 96 h antes" in visible
+        assert "345600" in visible
+
     def test_an_inverse_conversion_is_summarized_without_its_quotes(self) -> None:
         result, config = _converted_result()
         page, visible, payload = _page(result, config)
