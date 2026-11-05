@@ -396,7 +396,7 @@ const MC_CONVERSION_LABELS = {
 const MC_CONVERSION_SIDES = { ask: "ask", bid_inverse: "1/bid" };
 const MC_CONVERSION_QUOTES = {
   latest_at_or_before_close: "última registrada al cierre o antes, como máximo {seconds} s antes",
-  latest_at_or_before_close_or_session_gap: "última registrada al cierre o antes, como máximo {seconds} s antes; en cierres de brecha de sesión registrados, hasta 96 h antes",
+  latest_at_or_before_close_or_session_gap: "última registrada al cierre o antes, como máximo {seconds} s antes; en cierres registrados sin cotización reciente (mercado cerrado o pausa de cotizaciones que se reanuda dentro de 60 s), la vigente hasta 96 h antes",
 };
 const MC_CONVERSION_FILLS = { none_outside_evidence_window: "sin relleno fuera de la ventana de evidencia" };
 const MC_CONVERSION_KNOWN = ["evidence_sha256", "policy", "route", "trades", "converted_trades"];

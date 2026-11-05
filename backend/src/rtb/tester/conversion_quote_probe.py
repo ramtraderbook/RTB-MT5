@@ -10,10 +10,14 @@ checks, cleanup) this worker:
    and refuses when they differ from the bound profile's (`identity_mismatch`);
 2. rechecks every route instrument's native base/profit currency and
    calculation mode (`metadata_mismatch`);
-3. for each leg and each close reads only the inclusive window
+3. for each leg and each close reads the inclusive window
    `[close - 60 s, close]` of historical ticks and keeps the latest valid
-   bid/ask at or before the close. Later, current or older ticks are never
-   selected; overlapping windows of one symbol are read once.
+   bid/ask at or before the close; overlapping windows of one symbol are read
+   once. A close with no valid tick in that window is a quote-pause close only
+   when the quote stream resumes in `(close, close + 60 s]` (proof only, never a
+   price); it then keeps the latest valid prior tick at most 96 h old, i.e. the
+   price in effect across a market closure or quote pause. A tick after the
+   close is never selected as a price; otherwise the strict refusal stands.
 
 Only the selected quotes leave the worker, deduplicated per symbol. Provider
 text, paths, account numbers and raw ticks never become IPC diagnostics: an
@@ -192,13 +196,23 @@ def select_quotes(
     times = [item[0] for item in usable]
     selected: dict[datetime, tuple[int, float, float]] = {}
     for close in closes:
-        close_us = _microseconds(close)
-        index = bisect.bisect_right(times, close_us) - 1
-        if index < 0 or close_us - times[index] > QUOTE_WINDOW_SECONDS * 1_000_000:
+        quote = _fresh_quote(usable, times, close)
+        if quote is None:
             raise ProbeRefusal("quote_missing")
-        time_us, _order, bid, ask = usable[index]
-        selected[close] = (time_us, bid, ask)
+        selected[close] = quote
     return selected
+
+
+def _fresh_quote(
+    usable: Sequence[tuple[int, int, float, float]], times: Sequence[int], close: datetime
+) -> tuple[int, float, float] | None:
+    """The latest valid tick at or before `close`, at most 60 s old, or None."""
+    close_us = _microseconds(close)
+    index = bisect.bisect_right(times, close_us) - 1
+    if index < 0 or close_us - times[index] > QUOTE_WINDOW_SECONDS * 1_000_000:
+        return None
+    time_us, _order, bid, ask = usable[index]
+    return time_us, bid, ask
 
 
 def read_conversion_quotes(
@@ -278,13 +292,15 @@ def read_conversion_quotes(
             strict_reason = (
                 "quote_unavailable" if isinstance(rows, _ProviderEmptyWindow) else "quote_missing")
             low_us, high_us = _microseconds(start), _microseconds(requested_end)
+            # One normalization per merged window, exactly what `select_quotes` does.
+            usable = _valid_rows(rows)
+            times = [entry[0] for entry in usable]
             for close in members:
-                try:
-                    selected = select_quotes(rows, [close])[close]
-                except ProbeRefusal:
+                selected = _fresh_quote(usable, times, close)
+                if selected is None:
                     # A provider returning ticks outside the requested window is not
-                    # trusted to prove anything about a gap.
-                    if any(not low_us <= row[0] <= high_us for row in _valid_rows(rows)):
+                    # trusted to prove anything about a quote pause.
+                    if times and not (low_us <= times[0] and times[-1] <= high_us):
                         raise ProbeRefusal(strict_reason) from None
                     selected = _session_gap_quote(copy_ticks, symbol, close)
                     if selected is None:
@@ -311,11 +327,15 @@ class _ProviderEmptyWindow(list):
 def _session_gap_quote(
     copy_ticks: Callable[..., object], symbol: str, close: datetime
 ) -> tuple[int, float, float] | None:
-    """The prior real quote for a close that sits at a session gap, or None.
+    """The price in effect for a quote-pause close, or None.
 
-    Qualifies only when a valid tick exists in `(close, close + 60 s]` (the market
-    resumed right after the close; proof only, never a price) and the latest valid
-    tick at or before the close is older than 60 s and at most 96 h old.
+    Qualifies only when a valid tick exists in `(close, close + 60 s]` (the quote
+    stream resumed right after the close; proof only, never a price) and the latest
+    valid tick at or before the close is older than 60 s and at most 96 h old. That
+    covers a market closure (weekend, session break) and a quiet-market pause alike.
+    A tick-history hole that still holds the close + 60 s is refused; a close inside
+    the last 60 s of such a hole cannot be told apart from a pause and is filled with
+    the hole-start price, listed and with its real age retained.
     """
     close_us = _microseconds(close)
     window_us = QUOTE_WINDOW_SECONDS * 1_000_000

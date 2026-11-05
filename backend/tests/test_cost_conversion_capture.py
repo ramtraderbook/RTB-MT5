@@ -411,6 +411,23 @@ class TestSessionGapCapture:
             {"time_utc": "2020-04-03T08:00:00Z", "bid": 125.0, "ask": 125.1}]
         assert result["session_gap_closes"] == {"USDJPY": [_CLOSE]}
 
+    def test_a_merged_window_is_normalized_once_for_fresh_closes(self, monkeypatch) -> None:
+        closes = ["2020-04-03T09:00:00Z", "2020-04-03T09:00:20Z", "2020-04-03T09:00:40Z",
+                  "2020-04-03T09:01:00Z", "2020-04-03T09:01:20Z"]
+        calls = []
+        original = probe._valid_rows
+
+        def counting(rows):
+            calls.append(1)
+            return original(rows)
+
+        monkeypatch.setattr(probe, "_valid_rows", counting)
+        result = probe.read_conversion_quotes(
+            FakeMt5({"USDJPY": ticks_for(closes)}), _request(closes_utc=closes))
+        assert "session_gap_closes" not in result
+        assert len(probe._windows([probe.parse_utc(c) for c in closes])) == 1
+        assert len(calls) == 1
+
     def test_fresh_quote_does_not_change_worker_shape(self) -> None:
         result = probe.read_conversion_quotes(FakeMt5({"USDJPY": ticks_for([_CLOSE])}), _request())
         assert "session_gap_closes" not in result

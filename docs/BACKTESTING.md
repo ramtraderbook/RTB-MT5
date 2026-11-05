@@ -1466,10 +1466,17 @@ unchanged.
     by `rtb.robustness.conversion` with the quote in effect at each trade's close: the
     latest quote at or before the close, at most 60 seconds old (one limit for every
     asset and leg; a freshness limit, not proof that every tick was seen). Exception: a
-    session-gap close with no valid quote in that window may use the latest prior valid
+    quote-pause close with no valid quote in that window may use the latest prior valid
     quote up to 96 hours old only if a valid tick exists in `(close, close + 60 s]`.
-    That later tick proves resumption and is never used as the price. Evidence version 2
-    explicitly lists such closes per leg; version 1 retains the strict 60-second rule.
+    That later tick proves the quote stream resumed and is never used as the price; the
+    prior quote is the price in effect across a market closure (weekend, session break)
+    or a quiet-market pause, which the rule does not tell apart. A tick-history hole that
+    still covers `close + 60 s` is refused; a close inside the last 60 s of such a hole is
+    indistinguishable from a pause and is filled with the hole-start price (listed, real
+    age retained). Model1 closes carry synthetic intra-minute times, which is why a close
+    can fall just before the first real tick of a session. Evidence version 2 explicitly
+    lists such closes per leg (field `session_gap_closes`); version 1 retains the strict
+    60-second rule.
     The real selected quote time remains in the per-trade conversion record. Never a later,
     nearest, daily-extreme or current quote, and nothing carried across time outside the
     evidence window. A cost owed in profit currency P is paid by buying P: `ask` for a
@@ -1545,8 +1552,9 @@ unchanged.
     any difference is an invariant refusal. For each leg and close it reads only the
     inclusive window `[close - 60 s, close]` (overlapping windows once) and keeps the
     latest valid bid/ask at or before the close. If missing, it checks for resumption
-    in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours;
-    the later tick is proof only, never the price. Only those quotes, deduplicated,
+    in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours
+    (the quote-pause rule above); the later tick is proof only, never the price, and a
+    close that does not qualify keeps exactly the strict refusal code. Only those quotes, deduplicated,
     become one batch recorded by FX2 with the
     observed identity and capture time as provenance; an identical document already
     recorded for that profile (equal closes and quotes) is bound with the provenance it
