@@ -918,6 +918,10 @@ class IndependentRunObserver:
             }
         if not isinstance(run_inputs, dict):
             raise TickAttestationError("START lacks independently observed run inputs")
+        # Despite the `_utc` names, these are the tester's server dates (e.g.
+        # `2022-01-01T00:00:00Z` from `from_date`), and MT5's Python API reads its
+        # bounds in that same broker-server wall time; the domains agree, so no
+        # clock conversion belongs here (measured 2026-11-05, live tick = UTC + 2 h).
         try:
             start_utc = datetime.fromisoformat(str(run_inputs["window_from_utc"]))
             end_utc = datetime.fromisoformat(str(run_inputs["window_to_utc"]))
@@ -1563,20 +1567,31 @@ def copy_ticks_server_window_evidence(
     server_timezone: str,
     selection_flags: int,
 ) -> TickStreamEvidence:
-    """Convert a pinned server-local window without guessing clock gaps or folds."""
+    """Read a pinned server-local window without guessing clock gaps or folds.
+
+    MT5's Python API reads `copy_ticks_range` bounds and stamps ticks in
+    broker-server wall time (the same domain as the Strategy Tester's server
+    dates), so the validated local window reaches the provider unshifted, as
+    the epoch of its wall time. The clock only refuses a local bound that is
+    ambiguous or nonexistent across a DST change.
+    """
 
     try:
         clock = BrokerClock.from_reference(server_timezone)
-        start_utc = broker_local_to_utc(start_local, clock)
-        end_utc = broker_local_to_utc(end_local, clock)
+        start_wall = datetime.fromisoformat(start_local)
+        end_wall = datetime.fromisoformat(end_local)
+        if start_wall.tzinfo is not None or end_wall.tzinfo is not None:
+            raise ValueError("server-local bounds must be naive wall times")
+        broker_local_to_utc(start_wall, clock)
+        broker_local_to_utc(end_wall, clock)
     except ValueError as exc:
         raise TickAttestationError("invalid IANA or typed broker server window") from exc
 
     return copy_ticks_range_evidence(
         copy_ticks_range,
         symbol=symbol,
-        start_utc=start_utc,
-        end_utc=end_utc,
+        start_utc=start_wall.replace(tzinfo=UTC),
+        end_utc=end_wall.replace(tzinfo=UTC),
         selection_flags=selection_flags,
     )
 

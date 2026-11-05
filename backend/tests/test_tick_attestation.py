@@ -1432,6 +1432,28 @@ def test_server_window_refuses_ambiguous_iana_time_before_copy() -> None:
     assert calls == []
 
 
+def test_server_window_reads_mt5_in_broker_server_wall_time() -> None:
+    # MT5's Python API reads its bounds as broker-server wall time (measured
+    # 2026-11-05: live tick = system UTC + 2 h), the same domain as the tester's
+    # server dates, so the pinned local window is passed unshifted.
+    calls: list[tuple[object, ...]] = []
+
+    def reader(*args):
+        calls.append(args)
+        return []
+
+    copy_ticks_server_window_evidence(
+        reader,
+        symbol="EURUSD",
+        start_local="2025-01-01T00:00:00",
+        end_local="2025-01-02T00:00:00",
+        server_timezone="Etc/GMT-2",
+        selection_flags=-1,
+    )
+    assert calls == [("EURUSD", datetime(2025, 1, 1, tzinfo=UTC),
+                      datetime(2025, 1, 1, 23, 59, 59, 999000, tzinfo=UTC), -1)]
+
+
 @pytest.mark.parametrize("seconds", [1_735_689_599, 1_735_776_001])
 def test_copy_ticks_range_refuses_rows_outside_requested_scope(seconds: int) -> None:
     with pytest.raises(TickAttestationError, match="outside requested range"):
