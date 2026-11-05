@@ -1075,7 +1075,7 @@ def _live_session(
     return SimpleNamespace(
         binding=binding,
         values=values,
-        authoring_context=SimpleNamespace(workspace=workspace, now_fn=lambda: "now", campaign=binding),  # noqa: E501
+        authoring_context=SimpleNamespace(workspace=workspace, now_fn=lambda: "now", campaign=binding, after_source_write=None),  # noqa: E501
         request_context=SimpleNamespace(conn=conn, now_fn=lambda: "now", campaign=binding),
         verification_context=SimpleNamespace(workspace=workspace, deps=deps, now_fn=lambda: "now", usage_fn=lambda *_args: None, campaign=binding),  # noqa: E501
     )
