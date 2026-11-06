@@ -49,9 +49,9 @@ Native evidence and EAs remain local under `backend/var/missions/`; final compar
 - T16 [S1,S3-S6,S13-S14] inline, done (L38: insufficient sensitivity evidence, no retry): reuse XAUUSD V2 M15 evidence; prepare and execute exact-library XAUUSD V2 H1 and deliver cumulative closure; commit: n/a (operations).
 - T17 [S1,S3-S6,S10,S13-S14] inline, done (L41: walk-forward concentration rejection): prepare and execute exact-library XAUUSD V3 M15 and deliver cumulative closure; commit: n/a.
 - T18 [S1,S3-S6,S10,S13-S14,S16] inline, dropped (L42: user accepted omission; preparation preserved): prepare and execute exact-library XAUUSD V3 H1 and deliver cumulative closure; commit: n/a.
-- T19 [S6,S13,S16] inline, done (L43): compare canonical retained results across assets/timeframes/versions and recommend logic research or closure without changing the EA; commit: n/a.
+- T19 [S6,S13,S16] inline, done (L43): compare canonical retained results across assets/timeframes/versions and recommend logic research or closure without changing the EA; commit: 5919e805 (comparison record; native artifacts stay local).
 
-- T20 [S15-S16] inline, in_progress: commit/push/integrate the owned research record and clean only the owned delivery branch, preserving unrelated files and all native evidence; commit: pending.
+- T20 [S15-S16] inline, done (L45): commit/push/integrate the owned research record and clean only the owned delivery branch, preserving unrelated files and all native evidence; commit: 5919e805 (delivered research record).
 
 ## Log
 
@@ -327,3 +327,8 @@ The first local aggregation script had a shell/Python path-quoting SyntaxError b
 
 ### L44 — Documentation checks before delivery
 S1-S16/T1-T20 structure and canonical table equality passed. Two staged checks refused trailing blank lines at EOF; after inspecting the ending, explicit EOF normalization removed the remaining blank lines without weakening the check. No application code changed, so no pytest/Vitest or native re-evaluation is required for this passive record. Only this file is staged; unrelated paths and native evidence stay outside the commit. Publication and cleanup remain pending until observed.
+
+### L45 — Observed Git delivery and bounded cleanup
+job-23 exit0/12s published docs/donchian-research-closure, fast-forwarded main and pushed it to origin. Exact local/remote main was verified at5919e805efcf2295917be9dfc50a601572174eb5 (`docs(odd): close Donchian research after 23 runs`). Only this329-line document entered that commit. The same job verified the owned remote branch still named that commit, deleted that remote branch and its fully merged local counterpart, and confirmed remote absence. No force push, reset, blanket clean, foreign-process control or artifact deletion.
+The committed-range native ASSESS was unavailable because unrelated untracked files required a declaration; no STATUS/review lifecycle or further assessment retry was attempted. Its RDD-off plan required writer self-verification and no independent verifier. Committed scope, S1-S16/T1-T20 structure, canonical23-row equality, explicit H1 omission and whitespace passed. RDD remains disabled/unmanaged, not approved. Native EAs and research evidence were never staged; preservation checks covered23 databases plus3 original EA sources. The unrelated .agents/, .claude/skills/, .playwright-mcp/, .rtb-oos-visual-check/ and skills-lock.json stayed untracked and untouched by these operations.
+This final documentation receipt records that already-observed delivery. It changes no application behavior or research outcome; its own commit will be identifiable in this file's Git history. Research is closed: T18 is intentionally dropped, all other requested outcomes are complete, and no new RUN or strategy revision is queued.
