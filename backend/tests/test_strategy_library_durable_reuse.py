@@ -678,8 +678,9 @@ def test_a_concurrent_workspace_writer_is_never_overwritten(tmp_path, monkeypatc
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("source_fault", [None, "pending", "unavailable", "identity"])
 def test_the_target_validates_mints_and_dispatches_from_its_own_context(
-    tmp_path, monkeypatch, fake_mt5
+    tmp_path, monkeypatch, fake_mt5, source_fault
 ):
     from rtb.mcp.campaign_binding import BoundCampaign
     from rtb.mcp.server import RtbMcpServer
@@ -744,14 +745,72 @@ def test_the_target_validates_mints_and_dispatches_from_its_own_context(
     assert mcp._dispatch(server, {"design_id": _TARGET_DESIGN}, tool="run_smoke")["passed"]
     assert mcp._dispatch(server, {"design_id": _TARGET_DESIGN},
                          tool="run_semantic")["outcome"] == "VERIFIED"
+    durable = service._durable
+    before_source = durable.load(result.version_id)
+    def source_files():
+        roots = tuple(sr._root(tmp_path) / name for name in
+                      ("authority-objects", "authority-commits", "sources"))
+        return {name: digest for name, digest in _files(tmp_path).items()
+                if any(Path(name).is_relative_to(root) for root in roots)}
+
+    before_files = source_files()
+    target_retentions = []
+    retain = durable.retain
+    load = durable.load
+
+    def recording_retain(conn, **kwargs):
+        target_retentions.append(conn is target.conn)
+        return retain(conn, **kwargs)
+
+    def publication_sink(*args, **kwargs):
+        from rtb.strategy_library.authority import (
+            DurableAuthorityError,
+            DurableVersionPendingError,
+        )
+
+        def source_load(*args, **kwargs):
+            if source_fault == "pending":
+                raise DurableVersionPendingError("synthetic pending source update")
+            if source_fault == "unavailable":
+                raise DurableAuthorityError("synthetic unverifiable source")
+            view = load(*args, **kwargs)
+            if source_fault == "identity":
+                return dataclasses.replace(view, version=dataclasses.replace(
+                    view.version, manifest_sha256="f" * 64))
+            return view
+
+        monkeypatch.setattr(durable, "load", source_load)
+        monkeypatch.setattr(durable, "retain", recording_retain)
+        return service.mint_publication_sink(metadata=pub._METADATA)(*args, **kwargs)
+
     minted = pub.freeze_and_mint(
         pub.VerificationWorkspace(conn=target.conn, workspace_root=pub._workspace_root(tmp_path),
                                   kernel_root=DEFAULT_KERNEL_ROOT),
         pub._deps(), design_id=_TARGET_DESIGN, campaign_id=_TARGET_CAMPAIGN,
         candidate_id=_CANDIDATE, generation=1, complexity_score=1.0, now_utc=_NOW,
         usage_fn=pub._usage_fn,
-        publication_sink=service.mint_publication_sink(metadata=pub._METADATA))
+        publication_sink=publication_sink)
     assert minted["status"] == "minted", minted
+    publication = minted["publication"]
+    assert publication["status"] == "linked", publication
+    expected = ("pending" if source_fault == "pending" else
+                "unavailable" if source_fault else "retained")
+    assert publication["durable_authority"] == expected, publication
+    if source_fault:
+        assert publication["durable_authority_code"] == (
+            "durable_update_pending" if source_fault == "pending"
+            else "durable_authority_unavailable")
+    else:
+        assert "durable_authority_code" not in publication
+    assert target_retentions == [], "a target RUN must not export the source version"
+    assert load(result.version_id) == before_source
+    assert source_files() == before_files
+    assert target.conn.execute(
+        "SELECT COUNT(*) FROM strategy_library_versions").fetchone()[0] == 1
+    assert target.conn.execute(
+        "SELECT COUNT(*) FROM strategy_library_technical_evidence").fetchone()[0] == 0
+    assert target.conn.execute(
+        "SELECT COUNT(*) FROM strategy_library_native_semantic_attestations").fetchone()[0] == 1
 
     candidate = CandidateRepository(target.conn).get(_CANDIDATE)
     link = target.conn.execute(
