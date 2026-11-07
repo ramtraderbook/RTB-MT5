@@ -2604,7 +2604,10 @@ belongs to the existing concrete causal-pipeline set. Missing or altered bytes,
 a token substring, unsupported periods and unqualified/pending proof never grant
 compatibility. Indicator-free sources can also qualify through a bounded lexical
 contract: complete lifecycle, checked chart-relative context, chart-relative
-`CopyRates`, approved kernel includes and a restricted set of calls. Fixed or
+`CopyRates`, approved kernel includes and a restricted set of calls, including only the
+exact read-only metadata query `SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE)`
+for trade tick size. Other symbols, properties, overloads and indirect calls are not
+admitted by this query. Fixed or
 unproven bindings, unknown includes or calls, macros and indicator handles refuse;
 this is not a general MQL semantic proof. Same-timeframe and no-timeframe criteria
 keep their old meaning.

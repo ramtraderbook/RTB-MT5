@@ -68,13 +68,22 @@ def _indicator_free_source():
     return text.replace("ma_buffer[0] < ma_buffer[1]", "ma_buffer[0].close < ma_buffer[1].close")
 
 
+@pytest.mark.parametrize("tick_size_query", [False, True])
 def test_indicator_free_qualified_version_previews_and_materializes_m30(
-    tmp_path, monkeypatch, fake_mt5,
+    tmp_path, monkeypatch, fake_mt5, tick_size_query,
 ):
     from tests import test_mcp_strategy_library as mcp
 
+    authored = _indicator_free_source()
+    if tick_size_query:
+        authored = authored.replace(
+            "   MqlRates ma_buffer[];",
+            "   double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);\n"
+            "   MqlRates ma_buffer[];",
+        )
+        assert "SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE)" in authored
     result, design, source = _origin(
-        tmp_path, monkeypatch, source=_indicator_free_source(), period="M15"
+        tmp_path, monkeypatch, source=authored, period="M15"
     )
     conn, campaign, profile, workspace, design_id, target = _target(
         tmp_path, monkeypatch, "M30", design
