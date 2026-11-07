@@ -2602,7 +2602,12 @@ unchanged. Since U2, the preview's different-timeframe criterion can be
 the shared `timeframe_portable` classifier accepts it, and the requested timeframe
 belongs to the existing concrete causal-pipeline set. Missing or altered bytes,
 a token substring, unsupported periods and unqualified/pending proof never grant
-compatibility. Same-timeframe and no-timeframe criteria keep their old meaning.
+compatibility. Indicator-free sources can also qualify through a bounded lexical
+contract: complete lifecycle, checked chart-relative context, chart-relative
+`CopyRates`, approved kernel includes and a restricted set of calls. Fixed or
+unproven bindings, unknown includes or calls, macros and indicator handles refuse;
+this is not a general MQL semantic proof. Same-timeframe and no-timeframe criteria
+keep their old meaning.
 
 The criterion discloses source portability and the need for target-owned native
 validation, not transferred qualification. Materialization copies the SAME

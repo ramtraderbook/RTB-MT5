@@ -50,6 +50,83 @@ def _source(*, mixed=False, literal=False):
     return relative._source()
 
 
+def _indicator_free_source():
+    text = relative._FIXTURE.read_text(encoding="utf-8")
+    text = text.replace("_Symbol, PERIOD_M15, InpMaxPositions", "_Symbol, _Period, InpMaxPositions")
+    text = text.replace("int g_ma_handle = INVALID_HANDLE;", "")
+    text = text.replace(
+        "   g_ma_handle = iMA(_Symbol, PERIOD_M15, FastPeriod, 0, MODE_SMA, PRICE_CLOSE);\n"
+        "   if(g_ma_handle == INVALID_HANDLE)\n      return INIT_FAILED;\n", "",
+    )
+    text = text.replace(
+        "   if(g_ma_handle != INVALID_HANDLE)\n      IndicatorRelease(g_ma_handle);", ""
+    )
+    text = text.replace("double ma_buffer[];", "MqlRates ma_buffer[];")
+    text = text.replace("CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer)",
+                        "CopyRates(_Symbol, _Period, 0, FastPeriod, ma_buffer)")
+    text = text.replace("ma_buffer[0] > ma_buffer[1]", "ma_buffer[0].close > ma_buffer[1].close")
+    return text.replace("ma_buffer[0] < ma_buffer[1]", "ma_buffer[0].close < ma_buffer[1].close")
+
+
+def test_indicator_free_qualified_version_previews_and_materializes_m30(
+    tmp_path, monkeypatch, fake_mt5,
+):
+    from tests import test_mcp_strategy_library as mcp
+
+    result, design, source = _origin(
+        tmp_path, monkeypatch, source=_indicator_free_source(), period="M15"
+    )
+    conn, campaign, profile, workspace, design_id, target = _target(
+        tmp_path, monkeypatch, "M30", design
+    )
+    server = _server(conn, tmp_path, workspace, campaign, fake_mt5)
+    args = _arguments(_request(result, profile, period="M30"))
+    preview = mcp._dispatch(server, args, tool="preview_strategy_reuse")
+    assert preview["executable"] is True, preview
+    materialized = mcp._dispatch(server, {**args, "design_id": design_id,
+                                "campaign_id": campaign.campaign_id},
+                                tool="materialize_strategy_version")
+    assert materialized["outcome"] == "materialized", materialized
+    destination = pub._workspace_root(workspace) / design_id / "Experts" / (
+        target.strategy_id + ".mq5"
+    )
+    assert destination.read_bytes() == source.encode()
+    from rtb.flow.errors import FlowError
+    with pytest.raises(FlowError):
+        freeze_and_mint(
+            VerificationWorkspace(conn=conn, workspace_root=pub._workspace_root(workspace),
+                                  kernel_root=DEFAULT_KERNEL_ROOT),
+            pub._deps(), design_id=design_id, campaign_id=campaign.campaign_id,
+            candidate_id="unvalidated-target", generation=1, complexity_score=1.0,
+            now_utc=_NOW, usage_fn=pub._usage_fn,
+        )
+    for tool, field, expected in (
+        ("run_static_checks", "passed", True), ("compile_project", "status", "ok"),
+        ("run_smoke", "passed", True), ("run_semantic", "outcome", "VERIFIED"),
+    ):
+        observed = mcp._dispatch(server, {"design_id": design_id}, tool=tool)
+        assert observed[field] == expected, observed
+    minted = freeze_and_mint(
+        VerificationWorkspace(conn=conn, workspace_root=pub._workspace_root(workspace),
+                              kernel_root=DEFAULT_KERNEL_ROOT),
+        pub._deps(), design_id=design_id, campaign_id=campaign.campaign_id,
+        candidate_id="validated-target", generation=1, complexity_score=1.0,
+        now_utc=_NOW, usage_fn=pub._usage_fn,
+        publication_sink=_publication(conn, tmp_path, workspace).mint_publication_sink(
+            metadata=pub._METADATA,
+        ),
+    )
+    assert minted["status"] == "minted", minted
+    assert minted["publication"]["status"] == "linked", minted
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    selected = GenerationAttemptRepository(conn).selected("validated-target")
+    plan = json.loads(selected.seed.plan_json)
+    assert plan["authored_source"] == source
+    assert plan["authored_source_sha256"] == hashlib.sha256(source.encode()).hexdigest()
+    assert plan["dependencies"] == []
+    conn.close()
+
+
 def _library_root(root):
     return root / "library-artifacts"
 
@@ -66,19 +143,19 @@ def _publication(conn, root, workspace):
     )
 
 
-def _origin(root, monkeypatch, *, source=None):
+def _origin(root, monkeypatch, *, source=None, period="H1"):
     """Publish a NEW profile-bound H1 version through actual native-authority flow."""
     workspace = root / "origin"
     workspace.mkdir(parents=True)
     conn = db.connect(workspace / "origin.db")
     campaign = pub._campaign(conn, campaign_id="relative-origin-campaign")
-    _profile_id, profile = _profile(conn, monkeypatch, "H1")
+    _profile_id, profile = _profile(conn, monkeypatch, period)
     ExecutionProfileRepository(conn).bind_once(
         campaign.id, profile=profile, recorded_at_utc="2020-01-01T00:00:00Z",
     )
     design = pub._design(strategy_id="relative-origin-strategy")
     design = design.model_copy(update={
-        "market": design.market.model_copy(update={"timeframe": "H1"}),
+        "market": design.market.model_copy(update={"timeframe": period}),
     })
     authored = _source() if source is None else source
     pub._register(conn, workspace, design=design, design_id=_ORIGIN_DESIGN,

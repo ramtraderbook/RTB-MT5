@@ -17,6 +17,48 @@ from rtb.tester.attestation import (
 from tests.test_flow_staticcheck import _ONE_PARAM_DESIGN
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "mql5" / "good.mq5"
+_INDICATOR_FREE = Path(__file__).parent / "fixtures" / "mql5" / "indicator_free_chart_relative.mq5"
+
+
+def test_indicator_free_chart_relative_source_is_portable():
+    from rtb.dependency_timeframes import timeframe_portable
+
+    assert timeframe_portable(_INDICATOR_FREE.read_text(encoding="utf-8")) is True
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda s: s.replace("CopyRates(_Symbol, _Period", "CopyRates(\"EURUSD\", _Period"),
+    lambda s: s.replace("CopyRates(_Symbol, _Period", "CopyRates(_Symbol, PERIOD_H1"),
+    lambda s: s.replace("InpMagicNumber, _Symbol, _Period", "InpMagicNumber, _Symbol, PERIOD_H1"),
+    lambda s: s.replace("SymbolInfoTick(_Symbol", "SymbolInfoTick(\"EURUSD\""),
+    lambda s: s.replace("PeriodSeconds(_Period)", "PeriodSeconds(PERIOD_H1)"),
+    lambda s: s.replace("int OnInit()", "int OtherInit()"),
+    lambda s: s.replace("void OnDeinit", "void OtherDeinit"),
+    lambda s: s.replace("void OnTick", "void OtherTick"),
+    lambda s: s.replace("CopyRates(_Symbol", "// CopyRates(_Symbol"),
+    lambda s: s + "\n#define _Symbol \"EURUSD\"\n",
+    lambda s: s + "\nstring _Symbol = \"EURUSD\";\n",
+    lambda s: s + "\nint _Period = PERIOD_H1;\n",
+    lambda s: s + "\n#include \"foreign.mqh\"\n",
+    lambda s: s + "\nvoid wrapper() { CopyClose(_Symbol, PERIOD_H1, 0, 1, x); }\n",
+    lambda s: s + "\nvoid wrapper() { Evil(); }\n",
+    lambda s: s + "\nint h = iMA(_Symbol, _Period, 5, 0, 0, 0);\n",
+    lambda s: s + "\nint h = INVALID_HANDLE;\n",
+    lambda s: s.replace("if(!Context_Init", "if(false) if(!Context_Init"),
+    lambda s: s.replace("CopyRates(_Symbol", "obj.CopyRates(_Symbol"),
+    lambda s: s + "\nvoid OnTimer() {}\n",
+    lambda s: s.replace("MqlTick quote;", '(*CopyRates)("EURUSD", 0, 0, 1, bars);\n'
+                        '   MqlTick quote;'),
+    lambda s: s + "\nvoid mutate() { g_ctx.symbol = \"EURUSD\"; }\n",
+    lambda s: s.replace("int OnInit()", "bool SymbolInfoTick(string s, MqlTick &q) "
+                        "{ return true; }\nint OnInit()"),
+    lambda s: s.replace("InpMagicNumber, _Symbol", "_Symbol, _Symbol"),
+    lambda s: s + "\n// \\\nCopyClose(_Symbol,PERIOD_H1,0,1,x);\n",
+])
+def test_indicator_free_portability_rejects_unproven_syntax(mutation):
+    from rtb.dependency_timeframes import timeframe_portable
+
+    assert timeframe_portable(mutation(_INDICATOR_FREE.read_text(encoding="utf-8"))) is False
 
 
 def _source(period="PERIOD_CURRENT", handle="_Period", context="_Period"):

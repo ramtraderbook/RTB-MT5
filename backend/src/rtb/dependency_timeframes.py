@@ -243,7 +243,161 @@ def timeframe_portable(source: str) -> bool:
         parsed = parse_dependency_declarations(source)
     except ValueError:
         return False
-    return any(d[1] == "PERIOD_CURRENT" for d in parsed)
+    if parsed:
+        return any(d[1] == "PERIOD_CURRENT" for d in parsed)
+    return _indicator_free_portable(source)
+
+
+def _indicator_free_portable(source: str) -> bool:
+    """Conservative lexical proof for a small, indicator-free chart-bound EA dialect."""
+    code, uncommented, state = mql_code_views(source)
+    if state not in {"code", "line_comment"} or "\\" in code:
+        return False
+    includes = {
+        f'../Include/RTB/{name}.mqh' for name in (
+            'StrategyContext', 'PositionOwnership', 'RiskSizing', 'TradeManagement', 'SignalLogger'
+        )
+    }
+    for line in uncommented.splitlines():
+        if line.lstrip().startswith('#'):
+            match = re.fullmatch(r'\s*#include\s+"([^"\r\n]+)"\s*', line)
+            if not (match and match[1] in includes) and not re.fullmatch(
+                r'\s*#property\s+strict\s*', line
+            ):
+                return False
+    if re.search(r'\b(?:INVALID_HANDLE|PERIOD_[A-Z0-9_]+)\b', code):
+        return False
+    # Only these kernel helpers and pure platform operations are understood.
+    safe = {
+        'Context_Init', 'Context_IsNewBar', 'Trade_ReadOwnBook',
+        'Trade_ReadOwnCloseBetween', 'Trade_CloseAllOwn', 'Trade_OpenLong',
+        'Trade_OpenShort', 'Risk_LotForCashRisk', 'Signal_Log', 'CopyRates',
+        'SymbolInfoTick', 'PeriodSeconds', 'ArraySetAsSeries', 'TimeCurrent',
+        'TimeToStruct', 'StructToTime', 'TimeToString', 'StringFormat',
+        'MathIsValidNumber', 'MathMax', 'MathMin', 'NormalizeDouble',
+    }
+    controls = {'if', 'for', 'while', 'switch', 'int', 'double', 'bool', 'long', 'datetime'}
+    lifecycle = {'OnInit', 'OnDeinit', 'OnTick'}
+    calls = list(re.finditer(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', code))
+    if any(m[1] not in safe | controls | lifecycle for m in calls):
+        return False
+    if re.search(r'\(\s*\*', code):
+        return False
+    for name in safe | lifecycle:
+        if len(re.findall(rf'\b{re.escape(name)}\b', code)) != sum(
+            m[1] == name for m in calls
+        ):
+            return False
+    for name in lifecycle:
+        if sum(m[1] == name for m in calls) != 1:
+            return False
+    # No member/indirect calls or definitions masquerading as approved helpers.
+    for m in calls:
+        before = code[:m.start()].rstrip()
+        if before.endswith(('.', '::', '->')):
+            return False
+        if m[1] in safe and re.search(
+            r'\b(?:void|bool|int|long|double|string|datetime|\w+\s*\*)\s+$',
+            code[max(0, m.start()-80):m.start()],
+        ):
+            return False
+    definitions = {}
+    for name, signature in (
+        ('OnInit', r'int\s+OnInit\s*\(\s*\)'),
+        ('OnDeinit', r'void\s+OnDeinit\s*\(\s*const\s+int\s+\w+\s*\)'),
+        ('OnTick', r'void\s+OnTick\s*\(\s*\)'),
+    ):
+        found = list(re.finditer(r'\b' + signature + r'\s*\{', code))
+        if len(found) != 1:
+            return False
+        start = found[0].end()
+        depth = 1
+        for pos in range(start, len(code)):
+            depth += (code[pos] == '{') - (code[pos] == '}')
+            if depth == 0:
+                definitions[name] = (start, pos)
+                break
+        else:
+            return False
+    contexts = [m for m in calls if m[1] == 'Context_Init']
+    copies = [m for m in calls if m[1] == 'CopyRates']
+    if len(contexts) != 1 or not copies:
+        return False
+    init = definitions['OnInit']
+    ctx = contexts[0]
+    if not init[0] <= ctx.start() < init[1]:
+        return False
+    prefix = code[init[0]:ctx.start()]
+    if prefix.count('{') != prefix.count('}') or not re.search(
+        r'(?:^|[;{}])\s*if\s*\(\s*!\s*$', prefix
+    ):
+        return False
+    try:
+        args = _arguments(code, ctx.end() - 1)
+        if len(args) != 6 or args[0] != 'g_ctx' or args[2:4] != ('_Symbol', '_Period'):
+            return False
+        ctx_end = ctx.end()
+        depth = 1
+        while depth:
+            depth += (code[ctx_end] == '(') - (code[ctx_end] == ')')
+            ctx_end += 1
+        if not re.match(r'\s*\)\s*return\s+INIT_FAILED\s*;', code[ctx_end:]):
+            return False
+        if len(re.findall(r'\bSStrategyContext\s+g_ctx\s*;', code)) != 1:
+            return False
+        kernel_calls = 0
+        for m in calls:
+            name = m[1]
+            if name not in safe:
+                continue
+            arguments = _arguments(code, m.end() - 1)
+            if name == 'CopyRates' and (
+                len(arguments) != 5 or arguments[:2] != ('_Symbol', '_Period')
+                or not definitions['OnTick'][0] <= m.start() < definitions['OnTick'][1]
+            ):
+                return False
+            if name == 'SymbolInfoTick' and (len(arguments) != 2 or arguments[0] != '_Symbol'):
+                return False
+            if name == 'PeriodSeconds' and arguments != ('_Period',):
+                return False
+            if name.startswith(('Trade_', 'Risk_', 'Signal_', 'Context_')):
+                kernel_calls += 1
+                if not arguments or arguments[0] != 'g_ctx':
+                    return False
+            # Approved calls may not be defined by the source itself.
+            end = m.end()
+            depth = 1
+            while depth:
+                depth += (code[end] == '(') - (code[end] == ')')
+                end += 1
+            if re.match(r'\s*\{', code[end:]):
+                return False
+        if len(re.findall(r'\bg_ctx\b', code)) != kernel_calls + 1:
+            return False
+        if len(re.findall(r'\b_Symbol\b', code)) != (
+            1 + len(copies) + sum(m[1] == 'SymbolInfoTick' for m in calls)
+        ) or len(re.findall(r'\b_Period\b', code)) != (
+            1 + len(copies) + sum(m[1] == 'PeriodSeconds' for m in calls)
+        ):
+            return False
+        # Binding tokens may occur only in the exact approved call arguments.
+        scrub = code
+        for m in reversed(calls):
+            if m[1] in {'Context_Init', 'CopyRates', 'SymbolInfoTick', 'PeriodSeconds'}:
+                opening = m.end() - 1
+                end = opening + 1
+                depth = 1
+                while depth:
+                    depth += (code[end] == '(') - (code[end] == ')')
+                    end += 1
+                chunk = scrub[m.start():end]
+                chunk = re.sub(r'\b(?:_Symbol|_Period)\b', lambda x: ' ' * len(x[0]), chunk)
+                scrub = scrub[:m.start()] + chunk + scrub[end:]
+        if re.search(r'\b(?:_Symbol|_Period)\b', scrub):
+            return False
+    except (ValueError, IndexError):
+        return False
+    return True
 
 
 def _arguments(code: str, opening: int) -> tuple[str, ...]:
