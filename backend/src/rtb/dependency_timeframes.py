@@ -272,7 +272,7 @@ def _indicator_free_portable(source: str) -> bool:
         'Context_Init', 'Context_IsNewBar', 'Trade_ReadOwnBook',
         'Trade_ReadOwnCloseBetween', 'Trade_CloseAllOwn', 'Trade_OpenLong',
         'Trade_OpenShort', 'Risk_LotForCashRisk', 'Signal_Log', 'CopyRates',
-        'SymbolInfoTick', 'PeriodSeconds', 'ArraySetAsSeries', 'TimeCurrent',
+        'SymbolInfoTick', 'SymbolInfoDouble', 'PeriodSeconds', 'ArraySetAsSeries', 'TimeCurrent',
         'TimeToStruct', 'StructToTime', 'TimeToString', 'StringFormat',
         'MathIsValidNumber', 'MathMax', 'MathMin', 'NormalizeDouble',
     }
@@ -358,6 +358,10 @@ def _indicator_free_portable(source: str) -> bool:
                 return False
             if name == 'SymbolInfoTick' and (len(arguments) != 2 or arguments[0] != '_Symbol'):
                 return False
+            if name == 'SymbolInfoDouble' and arguments != (
+                '_Symbol', 'SYMBOL_TRADE_TICK_SIZE'
+            ):
+                return False
             if name == 'PeriodSeconds' and arguments != ('_Period',):
                 return False
             if name.startswith(('Trade_', 'Risk_', 'Signal_', 'Context_')):
@@ -375,7 +379,9 @@ def _indicator_free_portable(source: str) -> bool:
         if len(re.findall(r'\bg_ctx\b', code)) != kernel_calls + 1:
             return False
         if len(re.findall(r'\b_Symbol\b', code)) != (
-            1 + len(copies) + sum(m[1] == 'SymbolInfoTick' for m in calls)
+            1 + len(copies) + sum(
+                m[1] in {'SymbolInfoTick', 'SymbolInfoDouble'} for m in calls
+            )
         ) or len(re.findall(r'\b_Period\b', code)) != (
             1 + len(copies) + sum(m[1] == 'PeriodSeconds' for m in calls)
         ):
@@ -383,7 +389,9 @@ def _indicator_free_portable(source: str) -> bool:
         # Binding tokens may occur only in the exact approved call arguments.
         scrub = code
         for m in reversed(calls):
-            if m[1] in {'Context_Init', 'CopyRates', 'SymbolInfoTick', 'PeriodSeconds'}:
+            if m[1] in {
+                'Context_Init', 'CopyRates', 'SymbolInfoTick', 'SymbolInfoDouble', 'PeriodSeconds'
+            }:
                 opening = m.end() - 1
                 end = opening + 1
                 depth = 1

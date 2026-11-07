@@ -26,6 +26,59 @@ def test_indicator_free_chart_relative_source_is_portable():
     assert timeframe_portable(_INDICATOR_FREE.read_text(encoding="utf-8")) is True
 
 
+def _tick_size_source():
+    return _INDICATOR_FREE.read_text(encoding="utf-8").replace(
+        "MqlTick quote;",
+        "double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);\n"
+        "   MqlTick quote;"
+    )
+
+
+def test_indicator_free_tick_size_query_is_portable():
+    from rtb.dependency_timeframes import timeframe_portable
+
+    assert timeframe_portable(_tick_size_source()) is True
+
+
+@pytest.mark.parametrize("query", [
+    'SymbolInfoDouble("EURUSD", SYMBOL_TRADE_TICK_SIZE)',
+    'SymbolInfoDouble(other_symbol, SYMBOL_TRADE_TICK_SIZE)',
+    'SymbolInfoDouble(_Symbol, SYMBOL_POINT)',
+    'SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE, value)',
+    'SymbolInfoDouble(_Symbol)',
+    'SymbolInfoDouble((_Symbol), SYMBOL_TRADE_TICK_SIZE)',
+    'SymbolInfoDouble(_Symbol, (SYMBOL_TRADE_TICK_SIZE))',
+    'SymbolInfoDouble(_Symbol, Other(SYMBOL_TRADE_TICK_SIZE))',
+    'obj.SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE)',
+])
+def test_indicator_free_tick_size_query_refuses_other_forms(query):
+    from rtb.dependency_timeframes import timeframe_portable
+
+    source = _tick_size_source().replace(
+        'SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE)', query
+    )
+    assert timeframe_portable(source) is False
+
+
+@pytest.mark.parametrize("extra", [
+    'double (*alias)() = SymbolInfoDouble;',
+    'double SymbolInfoDouble(string s, int p) { return 0; }',
+    'string extra = _Symbol;',
+    '#define TickSize SymbolInfoDouble',
+])
+def test_indicator_free_tick_size_query_refuses_indirection_and_extra_bindings(extra):
+    from rtb.dependency_timeframes import timeframe_portable
+
+    assert timeframe_portable(_tick_size_source() + '\n' + extra + '\n') is False
+
+
+def test_portability_keeps_literal_and_relative_declaration_branches():
+    from rtb.dependency_timeframes import timeframe_portable
+
+    assert timeframe_portable(_source()) is True
+    assert timeframe_portable(_source('PERIOD_H1', 'PERIOD_H1', 'PERIOD_H1')) is False
+
+
 @pytest.mark.parametrize("mutation", [
     lambda s: s.replace("CopyRates(_Symbol, _Period", "CopyRates(\"EURUSD\", _Period"),
     lambda s: s.replace("CopyRates(_Symbol, _Period", "CopyRates(_Symbol, PERIOD_H1"),
