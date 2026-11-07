@@ -693,7 +693,11 @@ class StrategyLibraryPublicationService:
         result = self._attach_catalogue_visibility(result)
         if self._durable is None or result.version_id is None:
             return result
-        status, code = self._retain_versions((result.version_id,))
+        status, code = (
+            self._linked_version_durability(result.version_id)
+            if result.status == "linked"
+            else self._retain_versions((result.version_id,))
+        )
         return replace(result, durable_authority=status, durable_authority_code=code)
 
     def _attach_catalogue_visibility(self, result: PublicationResult) -> PublicationResult:
@@ -1157,6 +1161,40 @@ class StrategyLibraryPublicationService:
         if code is not None:
             payload["durable_authority_code"] = code
         return payload
+
+    def _linked_version_durability(self, version_id: str) -> tuple[str, str | None]:
+        """Verify source retention without exporting a target RUN as the author.
+
+        Reuse links and target semantic attestations belong to this RUN. They
+        cannot refresh the original version's signed identity or qualification.
+        Use the same verified source selection as preview, including its refusal
+        of imported identity conflicts, unavailable proof and pending updates.
+        Same-origin reuse still retains this database's OWN native version history.
+        """
+        from rtb.strategy_library.authority import DurableVersionPendingError
+        from rtb.strategy_library.source_resolution import (
+            SourceResolutionRefusedError,
+            resolve_version_source,
+        )
+
+        if self._conn.in_transaction:
+            status = "pending" if self._pending(version_id) else "deferred"
+            return status, DURABLE_RETENTION_DEFERRED
+        try:
+            source = resolve_version_source(
+                self._conn, version_id, repository=self._library.repository,
+                publication=self._publication, durable=self._durable)
+        except SourceResolutionRefusedError as exc:
+            if isinstance(exc.__cause__, DurableVersionPendingError):
+                return "pending", DURABLE_UPDATE_PENDING
+            return "unavailable", DURABLE_AUTHORITY_UNAVAILABLE
+        except OSError:
+            return "unavailable", DURABLE_AUTHORITY_UNAVAILABLE
+        if source is not None and source.origin == "durable":
+            return "retained", None
+        if source is not None and source.evidence:
+            return self._retain_versions((version_id,))
+        return "unavailable", DURABLE_AUTHORITY_UNAVAILABLE
 
     def _retain_versions(self, versions) -> tuple[str, str | None]:
         """Retain each version's committed rows; report the least favourable outcome.

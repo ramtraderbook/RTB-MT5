@@ -2687,6 +2687,17 @@ publication service a research session composes now carries
 evidence-authority policy); a service built without `durable_authority` behaves
 exactly as before. After a publication commits, its version is retained; after
 each native smoke phase, every version of that design and campaign is retained.
+A reused-version mint is different: it records the target candidate link and its own
+semantic attestation, then verifies the original version through the same signed
+source resolver as preview. It never exports an imported identity from the target
+RUN as though the target authored the original version. `durable_authority=retained`
+then means the original source proof is verified and retained, not that target
+validation refreshed the source qualification. Pending, unverifiable or conflicting
+source proof is still reported as pending/unavailable; a caller transaction is
+still deferred. Same-origin reuse retains its own local native history normally.
+An origin-specific target catalogue row can remain unqualified: it describes that
+origin's local evidence, whereas the primary durable version describes the source.
+Neither reading transfers qualification to the target RUN or changes its result.
 For an existing version, a smoke CLAIM or a publication refresh first
 exports the version if no durable commit exists yet (its current rows, so a
 concurrent session can never export the older PASS around an unheld write;
