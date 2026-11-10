@@ -456,3 +456,58 @@ def test_monte_carlo_policy_closure_without_readable_evidence_keeps_the_check_na
     closure = _monte_carlo_closure(tmp_path, monkeypatch, code, policy=None)
 
     assert f"Reason: Monte Carlo risk policy v1 failed: profit_p10 ({code})" in closure
+
+
+_WF_CONFIG = {"n_folds": 3, "min_fold_days": 365, "min_trades_per_fold": 10,
+              "min_profitable_fold_fraction": 0.6, "max_fold_profit_share": 0.65}
+
+
+def _walk_forward_closure(tmp_path, monkeypatch, reason, *, folds, fraction, share,
+                          config=_WF_CONFIG):
+    import json
+
+    path = tmp_path / "state.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(summary_module, "CandidateRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(id=1, campaign_id=1, state="CANDIDATE_REJECTED")))
+    monkeypatch.setattr(summary_module, "TransitionLogRepository", lambda conn: SimpleNamespace(
+        list_for_candidate=lambda candidate: [SimpleNamespace(
+            to_state="CANDIDATE_REJECTED", reason=reason)]))
+    monkeypatch.setattr(summary_module, "WalkForwardResultRepository", lambda conn: SimpleNamespace(
+        get=lambda candidate: SimpleNamespace(
+            passed=False, fold_metrics_json=json.dumps([{"net_profit": n} for n in folds]),
+            profitable_fold_fraction=fraction, max_fold_profit_share=share)))
+    monkeypatch.setattr(summary_module, "CampaignRobustnessConfigRepository",
+                        lambda conn: SimpleNamespace(get=lambda campaign: SimpleNamespace(
+                            walk_forward_json=None if config is None else json.dumps(config),
+                            monte_carlo_json=None)))
+    return render(project(path, "candidate", {"status": "success"}))
+
+
+def test_walk_forward_closure_reports_the_failed_profit_share_and_its_frozen_limit(
+        tmp_path, monkeypatch):
+    closure = _walk_forward_closure(tmp_path, monkeypatch, "walkforward:rejected",
+                                    folds=[2303.02, 813.76, 331.06], fraction=1.0,
+                                    share=0.6679602301730938)
+
+    assert ("Reason: walk-forward failed: max_fold_profit_share: observed 0.6680; "
+            "limit <= 0.65 (walkforward:rejected)") in closure
+    assert "detail unavailable" not in closure
+
+
+def test_walk_forward_closure_lists_every_failed_condition(tmp_path, monkeypatch):
+    closure = _walk_forward_closure(tmp_path, monkeypatch, "walkforward:rejected",
+                                    folds=[-300.0, -20.0, 100.0], fraction=1 / 3, share=1.0)
+
+    assert ("Reason: walk-forward failed: profitable_fold_fraction: observed 0.3333; "
+            "required >= 0.6 and total_net_profit: observed -220.00; required > 0 and "
+            "max_fold_profit_share: observed 1.0000; limit <= 0.65 "
+            "(walkforward:rejected)") in closure
+
+
+def test_walk_forward_closure_without_readable_config_keeps_the_fallback(tmp_path, monkeypatch):
+    closure = _walk_forward_closure(tmp_path, monkeypatch, "walkforward:rejected",
+                                    folds=[2303.02, 813.76, 331.06], fraction=1.0,
+                                    share=0.67, config=None)
+
+    assert "Reason: walkforward:rejected (detail unavailable)" in closure

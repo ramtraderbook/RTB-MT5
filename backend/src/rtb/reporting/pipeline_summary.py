@@ -149,6 +149,36 @@ def _monte_carlo_policy_detail(
         return None
 
 
+def _walk_forward_detail(recorded: object, walk_forward_json: object) -> str | None:
+    """Each failed walk-forward condition with its frozen limit, from persisted rows only.
+
+    Display only: the verdict is the gate's; this never decides. Mirrors the
+    criterion's three AND-ed terms. Missing or malformed evidence returns None.
+    """
+    import json
+
+    try:
+        config = json.loads(walk_forward_json)
+        minimum = float(config["min_profitable_fold_fraction"])
+        limit = float(config["max_fold_profit_share"])
+        fraction = float(recorded.profitable_fold_fraction)
+        share = float(recorded.max_fold_profit_share)
+        total = sum(float(fold["net_profit"]) for fold in json.loads(recorded.fold_metrics_json))
+        if not all(math.isfinite(v) for v in (minimum, limit, fraction, share, total)):
+            return None
+        parts = []
+        if fraction < minimum:
+            parts.append(f"profitable_fold_fraction: observed {fraction:.4f}; "
+                         f"required >= {minimum}")
+        if total <= 0:
+            parts.append(f"total_net_profit: observed {total:.2f}; required > 0")
+        if share > limit:
+            parts.append(f"max_fold_profit_share: observed {share:.4f}; limit <= {limit}")
+        return " and ".join(parts) or None
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
 def _reason(value: object) -> str:
     code = _safe(value, "unavailable")
     policy = _MC_POLICY_REASON.fullmatch(code)
@@ -498,6 +528,14 @@ def project(db: Path | None, candidate_id: str | None, evidence: dict[str, objec
                                 if detail:
                                     reason = (f"Monte Carlo risk policy v{policy_reason.group(1)} "
                                               f"failed: {detail} ({rejection_code})")
+                            if (name == "walk-forward" and not recorded.passed
+                                    and rejection_code == "walkforward:rejected"):
+                                pinned = CampaignRobustnessConfigRepository(conn).get(
+                                    candidate.campaign_id)
+                                detail = _walk_forward_detail(
+                                    recorded, None if pinned is None else pinned.walk_forward_json)
+                                if detail:
+                                    reason = f"walk-forward failed: {detail} ({rejection_code})"
                     except (sqlite3.Error, ValueError, TypeError):
                         pass
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError, OverflowError):
