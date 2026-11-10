@@ -4448,3 +4448,47 @@ def test_owned_runner_after_same_name_agent_log_recreation(
     assert runner.artifact_evidence.journal_append_sha256 == digest
     assert runner.artifact_evidence.journal_after_sha256 == digest
     assert runner.artifact_evidence.report_sha256 == hashlib.sha256(b"report").hexdigest()
+
+
+@pytest.mark.parametrize("after", [b"x", b"XXXXXXXX", b"XXXXXXXXXXXX"])
+@pytest.mark.parametrize("mode", ["append", "replace"])
+def test_journal_rewrite_preserves_default_append_integrity(
+    tmp_path: Path, after: bytes, mode: str,
+) -> None:
+    from rtb.owned_process import (
+        OwnedProcessMetadata,
+        seal_post_run_artifacts,
+        snapshot_spawn_origin,
+    )
+
+    journal = tmp_path / "agent.log"
+    report = tmp_path / "report.htm"
+    journal.write_bytes(b"original")
+    report.write_bytes(b"report")
+    kwargs = {} if mode == "append" else {"journal_mode": mode}
+    origin = snapshot_spawn_origin(
+        owner_name="owner",
+        metadata=OwnedProcessMetadata(1, "2026-11-09T00:00:00Z", "terminal64.exe", ""),
+        terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journal, report_path=report, **kwargs,
+    )
+    assert ("journal_mode" in json.loads(origin.canonical_json())) == (mode == "replace")
+
+    journal.unlink()
+    journal.write_bytes(after)
+    before = (journal.read_bytes(), report.read_bytes())
+
+    if mode == "append":
+        expected = ("owned journal was truncated" if len(after) < len(b"original")
+                    else "owned journal prefix was rewritten")
+        with pytest.raises(ValueError) as exc:
+            seal_post_run_artifacts(origin, owner_name="owner",
+                                    journal_path=journal, report_path=report)
+        assert str(exc.value) == expected
+    else:
+        evidence = seal_post_run_artifacts(origin, owner_name="owner",
+                                           journal_path=journal, report_path=report)
+        digest = hashlib.sha256(after).hexdigest()
+        assert evidence.journal_append_sha256 == digest
+        assert evidence.journal_after_sha256 == digest
+    assert (journal.read_bytes(), report.read_bytes()) == before

@@ -511,3 +511,18 @@ def test_walk_forward_closure_without_readable_config_keeps_the_fallback(tmp_pat
                                     share=0.67, config=None)
 
     assert "Reason: walkforward:rejected (detail unavailable)" in closure
+
+
+def test_walk_forward_empty_fold_evidence_keeps_fallback(tmp_path, monkeypatch):
+    closure = _walk_forward_closure(tmp_path, monkeypatch, "walkforward:rejected",
+                                    folds=[], fraction=1.0, share=0.5)
+
+    assert "Reason: walkforward:rejected (detail unavailable)" in closure
+
+
+def test_walk_forward_zero_total_fails_but_equal_limits_do_not(tmp_path, monkeypatch):
+    closure = _walk_forward_closure(tmp_path, monkeypatch, "walkforward:rejected",
+                                    folds=[100.0, -100.0, 0.0], fraction=0.6, share=0.65)
+
+    assert ("Reason: walk-forward failed: total_net_profit: observed 0.00; "
+            "required > 0 (walkforward:rejected)") in closure

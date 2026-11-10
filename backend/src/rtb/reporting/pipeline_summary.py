@@ -163,7 +163,10 @@ def _walk_forward_detail(recorded: object, walk_forward_json: object) -> str | N
         limit = float(config["max_fold_profit_share"])
         fraction = float(recorded.profitable_fold_fraction)
         share = float(recorded.max_fold_profit_share)
-        total = sum(float(fold["net_profit"]) for fold in json.loads(recorded.fold_metrics_json))
+        folds = json.loads(recorded.fold_metrics_json)
+        if not isinstance(folds, list) or not folds:
+            return None
+        total = sum(float(fold["net_profit"]) for fold in folds)
         if not all(math.isfinite(v) for v in (minimum, limit, fraction, share, total)):
             return None
         parts = []
