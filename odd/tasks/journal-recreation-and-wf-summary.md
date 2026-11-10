@@ -10,8 +10,8 @@ S3. User constraint (verbatim): "soluciona los 2 puntos".
 
 ## Tasks
 
-T1 | S2 | inline | pending | walk-forward detail in rtb/reporting/pipeline_summary.py + tests.
-T2 | S1 | inline | pending | exploratory runner replace journal mode + tests; append refusal pinned.
+T1 | S2 | inline | done | 11533f4e. _walk_forward_detail() + hook; 3 tests (RED observed 2 failing, fallback kept); test_pipeline_summary 30 passed; --summary-only on real missions now prints e.g. "walk-forward failed: max_fold_profit_share: observed 0.6680; limit <= 0.65 (walkforward:rejected)"; MC detail unchanged.
+T2 | S1 | inline | done | producers.py exploratory runner journal_mode="replace"; wiring test RED (KeyError) then GREEN; runner-level recreation test (append still raises truncated, replace seals) passes. exploratory runner replace journal mode + tests; append refusal pinned. Focused suites 770 passed, 3 deselected.
 T3 | S1,S2 | verify | pending | independent verification (guard change), full relevant suites, ruff.
 
 ## Log

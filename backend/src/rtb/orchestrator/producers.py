@@ -821,6 +821,12 @@ class OwnedMt5ProfessionalBoundary:
             terminal_data_dir=self.terminal_data_dir,
             lease_sha256=reservation.dispatch_id,
             journal_path=journal,
+            # MetaTester can delete and recreate the same-name Agent log mid-run
+            # (size-driven, not the daily rotation). This journal is only hashed
+            # into the selection-only receipt, never parsed, so it uses the same
+            # replace semantics as the professional runner instead of refusing
+            # the recreation as a truncation.
+            journal_mode="replace",
         )
 
         def run_model1(**_forced):

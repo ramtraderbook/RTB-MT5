@@ -2327,3 +2327,40 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     assert refused.kind is OutcomeKind.INCONCLUSIVE
     assert "binding" in (refused.failure or "")
     assert calls == calls_before_tamper
+
+
+def test_exploratory_boundary_seals_its_agent_journal_in_replace_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MetaTester can recreate the same-name Agent log mid-run; the hashed-only
+    exploratory journal uses the professional runner's replace semantics."""
+    captured: dict[str, object] = {}
+
+    def runner(**kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("stop after runner construction")
+
+    pinned = SimpleNamespace(
+        window_from_utc="2022-01-01T00:00:00Z", window_to_utc="2022-02-01T00:00:00Z",
+        canonical_sha256=lambda: "d" * 64,
+    )
+    monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
+    profile = SimpleNamespace(symbol="EURUSD", canonical_sha256=lambda: "c" * 64)
+
+    with pytest.raises(RuntimeError, match="stop after runner construction"):
+        OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path).execute_exploratory(
+            approved=object(),
+            artifacts=SimpleNamespace(code_sha256="b" * 64, jobs_cwd=str(tmp_path),
+                                      ex5_path=tmp_path / "x.ex5", period="M30"),
+            candidate=SimpleNamespace(candidate_id="candidate-1"),
+            parameters={"InpSwingBars": 5},
+            dispatch=SimpleNamespace(dispatch_id="e" * 64, plan_sha256="f" * 64),
+            generation=SimpleNamespace(attempt_id="a" * 64),
+            professional_profile=profile,
+            from_date=date(2022, 1, 1), to_date=date(2022, 1, 31),
+            recorded_at_utc="2026-11-10T00:00:00Z",
+        )
+
+    assert captured["journal_mode"] == "replace"
+    assert captured["owner_name"] == "Global\\rtb-exploratory-" + "e" * 16

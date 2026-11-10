@@ -4385,3 +4385,66 @@ def test_job_membership_cleanup_preserves_foreign_same_path(monkeypatch, foreign
     assert closed == [terminal.pid]
     assert inventory() == (foreign,)
     assert owned.calls[-2:] == ["terminate", "communicate"]
+
+
+@pytest.mark.parametrize("journal_mode", ("append", "replace"))
+def test_owned_runner_after_same_name_agent_log_recreation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_mode: str,
+) -> None:
+    """MetaTester can delete and recreate the same-name Agent log mid-run.
+
+    Replace mode (hashed-only exploratory journals) seals the recreated file;
+    append mode keeps refusing it as a truncation and seals nothing.
+    """
+    from rtb.owned_process import (
+        OwnedProcessMetadata,
+        seal_post_run_artifacts,
+        snapshot_spawn_origin,
+    )
+
+    journal = tmp_path / "20261109.log"
+    journal.write_bytes(b"earlier runs of the day\n" * 8)
+    report = tmp_path / "report.htm"
+    report.write_bytes(b"report")
+
+    class Owned:
+        def resume(self): pass
+
+        def communicate_tree(self, **_kwargs):
+            journal.unlink()
+            journal.write_bytes(b"recreated\n")
+            return 0, "", ""
+
+        def close(self): pass
+
+        def seal_artifacts(self, origin, **kwargs):
+            return seal_post_run_artifacts(origin, owner_name="owner", **kwargs)
+
+    class Launcher:
+        def start_attested(self, *_args, **kwargs):
+            return Owned(), snapshot_spawn_origin(
+                owner_name="owner",
+                metadata=OwnedProcessMetadata(1, "2026-11-09T00:00:00Z", "terminal64.exe", ""),
+                terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+                journal_path=journal, report_path=report, journal_mode=kwargs["journal_mode"],
+            )
+
+    monkeypatch.setattr(
+        "rtb.owned_process.owned_artifact_composite_sha256", lambda *_args: "a" * 64
+    )
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journal, report_path=report, launcher=Launcher(),
+        journal_mode=journal_mode,
+    )
+
+    if journal_mode == "append":
+        with pytest.raises(ValueError, match="owned journal was truncated"):
+            runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+        assert runner.artifact_evidence is None and runner.origin is None
+        return
+    runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+    digest = hashlib.sha256(b"recreated\n").hexdigest()
+    assert runner.artifact_evidence.journal_append_sha256 == digest
+    assert runner.artifact_evidence.journal_after_sha256 == digest
+    assert runner.artifact_evidence.report_sha256 == hashlib.sha256(b"report").hexdigest()
