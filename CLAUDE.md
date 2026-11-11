@@ -2898,6 +2898,30 @@ first, then backtest, show me the results, then continue"), honour that
 ordering exactly: run to the named checkpoint, present the metrics table
 below, and only then resume the remaining stages.
 
+### Old MT5 tester journals are pruned by the program
+
+MT5 writes one tester journal per host-local day and never removes them; with
+diagnostic EAs one day reaches gigabytes. Every `python -m rtb.orchestrator`
+drive therefore calls `rtb.tester_log_retention.prune_tester_logs()` on the
+approved research terminal (`_prune_tester_journals()`, right after the launch
+guard approves it), so no machine needs a scheduled task or manual setup.
+
+The rule is fixed and has no configuration: only regular files (never links or
+reparse points) directly inside `Tester/logs`, `Tester/Agent-*/logs` or
+`Tester/Agent-*/logs/archive`, named `YYYYMMDD.log` or `YYYYMMDD-<label>.log`
+with a real date strictly earlier than today minus `KEEP_DAYS` (2). Today, the
+two previous days and future-dated names are kept; the program only reads today
+and its neighbours (`flow/adapters.py`, `orchestrator/producers.py`,
+`operator_jobs/watchdog.py`). `Bases`, `MQL5`, reports and databases are never
+touched. It is best-effort: errors are recorded, never raised; the drive's single
+JSON stdout document, exit code and evidence are unchanged, and one stderr line
+appears only when something was deleted or failed. Do not widen the patterns or
+make the window configurable without moving the readers' window with it.
+
+Not covered, by design: `%TEMP%` scratch directories left by AI/agent sessions
+(for example isolated repository copies made by verifiers). They are not program
+output; review them by hand and delete only directories no running process uses.
+
 ### Every pipeline closure reports its state
 
 On every completion, stoppage or gate decision, report the pipeline state,

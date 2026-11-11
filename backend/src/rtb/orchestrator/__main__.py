@@ -307,6 +307,7 @@ from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
+from rtb.tester_log_retention import prune_tester_logs
 
 __all__ = ["main"]
 
@@ -684,6 +685,28 @@ def _approve(registry: TerminalRegistry, terminal_id: str) -> ApprovedTarget:
             f"launch guard refused terminal {terminal_id!r} ({exc}) -- refusing to drive; "
             "no database connection or dispatch was attempted."
         ) from exc
+
+
+def _prune_tester_journals(approved: ApprovedTarget) -> None:
+    """Best-effort `rtb.tester_log_retention` pass over the APPROVED research
+    terminal's journals. Never raises and never writes stdout: the drive's
+    single JSON document, exit code and evidence are unchanged whatever
+    happens here. One stderr line only when something was deleted or failed."""
+    path = getattr(approved, "path", None)
+    if not isinstance(path, (str, Path)):
+        return
+    try:
+        result = prune_tester_logs(
+            Path(path).parent, local_today=datetime.now().astimezone().date()
+        )
+    except Exception as exc:  # noqa: BLE001 -- retention must never affect a drive
+        logger.warning("tester journal retention skipped (%s)", type(exc).__name__)
+        return
+    if result.deleted or result.failures:
+        logger.info(
+            "tester journal retention: deleted %d file(s), freed %d bytes, %d failure(s)",
+            len(result.deleted), result.bytes_freed, len(result.failures),
+        )
 
 
 def _connect_db(path: Path) -> sqlite3.Connection:
@@ -1709,6 +1732,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         _preflight_db_path(db_path)
         registry = _load_registry(args.registry)
         approved = _approve(registry, args.terminal_id)
+        _prune_tester_journals(approved)
         _preflight_professional_evidence_authority(db_path, candidate_id)
         conn = _connect_db(db_path)
         try:

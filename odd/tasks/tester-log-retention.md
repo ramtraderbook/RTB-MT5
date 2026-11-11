@@ -1,0 +1,44 @@
+# Tester log retention
+
+Branch `feat/tester-log-retention` (worktree `../RTB-MT5-log-retention`). The program prunes
+its research terminal's old MT5 tester journals by itself at the start of every drive, on any
+machine, deterministically. Merge into main only while no RUN is active.
+
+## Specs
+
+- S1. General, not machine-specific: the terminal directory comes from the existing registry
+  entry the drive already resolves (`--registry`/`--terminal-id`), never a hard-coded path.
+  Nothing has to be installed or scheduled on a new machine.
+- S2. Fixed, deterministic rule (no configuration, no heuristics): a file is a candidate only if
+  it is a regular file (not a symlink/junction/reparse point) whose NAME matches
+  `^(\d{8})(-[A-Za-z0-9._-]+)?\.log$`, whose 8 digits parse as a real calendar date, and that
+  lives DIRECTLY in one of: `<terminal_dir>/Tester/logs/`,
+  `<terminal_dir>/Tester/Agent-*/logs/`, `<terminal_dir>/Tester/Agent-*/logs/archive/`.
+  It is deleted iff its name date is strictly earlier than `local_today - 2 days` (host-local
+  date, matching MT5's rotation). Today, the two previous days and any future-dated name are
+  always kept. Everything else (other names, subdirectories, `Bases`, `MQL5`, reports,
+  databases) is never touched. The program only ever reads today and +/-1 day
+  (`flow/adapters.py:_smoke_log_snapshot`, `orchestrator/producers.py:_professional_journal_path`,
+  `operator_jobs/watchdog.py:_log_tails`), so this deletes nothing it uses.
+- S3. Never harms or slows a RUN: best-effort, every OSError per file is caught and recorded,
+  the drive continues identically; it never raises into the drive, never changes the
+  orchestrator's single-JSON stdout document, exit code, evidence or verdicts. Output only via
+  logging (stderr), one summary line when something was deleted or failed, nothing otherwise.
+  Only research-mode terminals under the existing research prefix are pruned.
+- S4. Deterministic and auditable: candidates processed in sorted path order; the result
+  reports deleted paths, bytes freed and failures.
+- S5. Documented in CLAUDE.md as program behavior, plus a short note that `%TEMP%` scratch
+  directories left by AI/agent sessions are outside the program and must be reviewed by hand.
+
+## Tasks
+
+- T1 (S1-S4) leaf module + hook at drive start + tests — route: inline (worker refused deletion tests) — commit: this branch
+- T2 (S5) CLAUDE.md docs — route: inline — commit: this branch
+- T3 verify (high risk: file deletion) — route: independent verifier — commit: n/a
+
+## Log
+
+- L1 (user, 2026-11-11): "La solución uno me gusta, pero va a ser algo específico para esta computadora. Y si instala el proyecto en otra computadora, ¿qué va a pasar?... La solución debería ser general para el programa."
+- L2 (user): "Sí, acepto. Trabaja en un work thread rama separado... no dañar el programa, no corromper, no hacer algo que ... haga que el run sea más lento, más complicado, que genere confusión, que sea ambiguo, que sea subjetivo. Todo debe estar determinista, ... de la misma manera. Siempre."
+- L3: archive files observed named like `20261105-pre-donchian-mid-h1-091523.log`; orchestrator `main()` contract: EXACTLY one JSON document on stdout.
+- L4: 197 tests passed (retention, orchestrator launcher/dry-compose/cli, permissions layering); ruff clean.
