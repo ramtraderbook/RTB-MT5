@@ -195,8 +195,18 @@ def _running(*executables: str):
     return lambda: tuple(SimpleNamespace(executable_path=path) for path in executables)
 
 
+def _proc(pid: int, parent: int, command: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(pid=pid, parent_pid=parent, command_line=command)
+
+
+def _only_this_drive():
+    return [_proc(os.getpid(), 0, "python -m pytest")]
+
+
 def _drive_until_db_refusal(
-    monkeypatch: pytest.MonkeyPatch, terminal: Path, inventory=None
+    monkeypatch: pytest.MonkeyPatch, terminal: Path, inventory=None, python_processes=None
 ):
     from types import SimpleNamespace
 
@@ -213,6 +223,9 @@ def _drive_until_db_refusal(
         orchestrator_main, "_preflight_professional_evidence_authority", lambda *_args: None
     )
     monkeypatch.setattr(orchestrator_main, "list_terminal_processes", inventory or _running())
+    monkeypatch.setattr(
+        orchestrator_main, "list_processes", python_processes or _only_this_drive
+    )
 
     def refuse(_path):
         raise orchestrator_main._Refusal("db refused for the test")
@@ -250,7 +263,7 @@ def test_the_drive_prunes_a_quiet_terminal_and_keeps_its_outcome(
 @pytest.mark.parametrize(
     "busy",
     ["terminal-running", "inventory-fails", "path-unreadable", "recent-journal",
-     "journal-unreadable"],
+     "journal-unreadable", "other-orchestrator", "python-inventory-fails"],
 )
 def test_the_drive_never_prunes_a_terminal_that_is_not_quiet(
     terminal: Path, monkeypatch: pytest.MonkeyPatch, busy: str
@@ -267,7 +280,18 @@ def test_the_drive_never_prunes_a_terminal_that_is_not_quiet(
         inventory = _running(None)
     elif busy == "recent-journal":
         os.utime(newest)
-    orchestrator_main = _drive_until_db_refusal(monkeypatch, terminal, inventory)
+    python_processes = None
+    if busy == "other-orchestrator":
+        def python_processes():
+            return _only_this_drive() + [
+                _proc(999_999_001, 1, "python.exe -m rtb.orchestrator --candidate-id other"),
+            ]
+    elif busy == "python-inventory-fails":
+        def python_processes():
+            raise RuntimeError("inventory failed")
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, inventory, python_processes
+    )
     if busy == "journal-unreadable":
         def unreadable(_terminal):
             raise PermissionError("denied")
@@ -561,3 +585,63 @@ def test_handle_refuses_ancestor_swapped_immediately_before_open(
     assert result.deleted == ()
     assert result.failures
     assert victim.read_bytes() == before
+
+
+# --- Judgment Day round 2 (JD-A-002): post-exit reader of another drive -------------
+
+
+def test_another_live_drive_keeps_its_multi_day_journal_after_its_terminal_exits(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rtb.tester.journal import RotatingJournal
+
+    logs = _dirs(terminal)[0]
+    first = _touch(logs / "20261108.log")
+    first.write_bytes(b"START-EVIDENCE")
+    current = [date(2026, 11, 8)]
+    reader = RotatingJournal(lambda day: logs / f"{day:%Y%m%d}.log",
+                             local_date=lambda: current[0], journal_mode="replace")
+    reader.begin()
+    _touch(logs / "20261111.log").write_bytes(b"END-EVIDENCE")
+    os.utime(logs / "20261111.log", ns=(10**9, 10**9))
+    current[0] = date.today()
+    before = reader.read_bytes()
+
+    def other_drive_alive():
+        return _only_this_drive() + [
+            _proc(999_999_002, 1, "C:/venv/python.exe -m rtb.orchestrator --candidate-id live"),
+        ]
+
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, _running(), other_drive_alive
+    )
+    orchestrator_main._drive(_DRIVE_ARGS)
+
+    assert first.read_bytes() == b"START-EVIDENCE"
+    assert reader.read_bytes() == before
+
+
+def test_the_drive_and_its_venv_launcher_are_not_another_drive() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    me = os.getpid()
+    rows = [
+        _proc(me, 41, "python -m rtb.orchestrator"),
+        _proc(41, 40, ".venv/python -m rtb.orchestrator"),
+        _proc(40, 1, "python run_unattended_mission.py"),
+        _proc(50, 1, "python -m rtb.api"),
+    ]
+    assert orchestrator_main._other_orchestrator_running(rows) is False
+    rows.append(
+        _proc(60, 40, "python -m rtb.orchestrator")
+    )
+    assert orchestrator_main._other_orchestrator_running(rows) is True
+
+
+def test_a_drive_missing_from_the_inventory_is_not_quiet() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    with pytest.raises(ValueError):
+        orchestrator_main._other_orchestrator_running(
+            [_proc(7, 1, "python")]
+        )

@@ -27,7 +27,7 @@ machine, deterministically. Merge into main only while no RUN is active.
   orchestrator's single-JSON stdout document, exit code, evidence or verdicts. Output only via
   logging (stderr), one summary line when something was deleted or failed, nothing otherwise.
   Only research-mode terminals under the existing research prefix are pruned, and only
-  when QUIET: no terminal64.exe inside the terminal directory is running and no journal
+  when QUIET: no other rtb.orchestrator process is alive, no terminal64.exe inside the terminal directory is running and no journal
   was written in the last 120 s; failed inventory or unreadable journals skip pruning
   (RotatingJournal rereads every day since its attempt began). On Windows deletion goes
   through a non-reparse handle whose final path must match the scanned directory.
@@ -54,3 +54,8 @@ machine, deterministically. Merge into main only while no RUN is active.
   JD-A-002 (concurrent drive can delete a live multi-day RotatingJournal day) CRITICAL; B-001..B-004
   informational. Fix: handle-based Windows deletion (jd-fix-agent) + quiet-terminal gate (parent;
   fix agent's blanket suspension rejected as defeating S1). 211 tests pass.
+- L8: re-judge round 1: JD-A-001 verified by A and B; JD-A-002 verified by B, corroborated by A
+  (post-exit dataset probes can exceed 120 s while the attempt's RotatingJournal is still live).
+  Round 2 fix: skip when any other rtb.orchestrator process is alive. Live probe on this machine
+  during an active RUN returned 'another rtb.orchestrator drive is running'.
+- L9: structural guard test_rtb_orchestrator_never_imports_subprocess caught a subprocess import; inventory moved to existing rtb.process_inventory.list_processes(). 240 tests pass.

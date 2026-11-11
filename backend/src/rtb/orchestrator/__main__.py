@@ -235,7 +235,7 @@ import sqlite3
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -282,7 +282,7 @@ from rtb.orchestrator.models import (
 from rtb.orchestrator.screening import screening_review_document
 from rtb.orchestrator.service import drive_candidate
 from rtb.pipeline_config import LoadedPipelineProfile, load_profile_document
-from rtb.process_inventory import list_terminal_processes
+from rtb.process_inventory import ProcessInfo, list_processes, list_terminal_processes
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 from rtb.serialization import canonical_json_matches
@@ -691,12 +691,33 @@ def _approve(registry: TerminalRegistry, terminal_id: str) -> ApprovedTarget:
 
 
 # A professional attempt's `RotatingJournal` rereads every local day since the
-# attempt began, and no terminal-wide lock spans mission databases. Such an
-# attempt is one owned terminal64.exe run plus its immediate post-exit read, so
-# retention runs only when the terminal is QUIET: no terminal64.exe inside it is
-# running and no journal was written within this many seconds. An attempt that
-# starts after this check begins today, which retention always keeps.
+# attempt began, and no terminal-wide lock spans mission databases. Every attempt
+# (its terminal64.exe run AND its post-exit probes and journal read) lives inside
+# an `rtb.orchestrator` process, so retention runs only when the terminal is
+# QUIET: no other rtb.orchestrator process is alive, no terminal64.exe inside it
+# is running and no journal was written within this many seconds. An attempt
+# that starts after this check begins today, which retention always keeps.
 _JOURNAL_QUIET_SECONDS = 120
+
+
+def _other_orchestrator_running(processes: Sequence[ProcessInfo]) -> bool:
+    """True when a process other than this drive (and the venv launcher chain
+    that started it) runs `rtb.orchestrator`. Every professional attempt,
+    including its post-exit journal read, lives inside such a process."""
+    by_pid = {process.pid: process for process in processes}
+    own: set[int] = set()
+    pid = os.getpid()
+    while pid in by_pid and pid not in own:
+        if pid != os.getpid() and "rtb.orchestrator" not in by_pid[pid].command_line:
+            break
+        own.add(pid)
+        pid = by_pid[pid].parent_pid
+    if os.getpid() not in own:
+        raise ValueError("this drive is missing from the process inventory")
+    return any(
+        process.pid not in own and "rtb.orchestrator" in process.command_line
+        for process in processes
+    )
 
 
 def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:
@@ -708,6 +729,11 @@ def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:
         return "journal directories unreadable"
     if newest is not None and time.time_ns() - newest < _JOURNAL_QUIET_SECONDS * 10**9:
         return f"a journal was written in the last {_JOURNAL_QUIET_SECONDS} seconds"
+    try:
+        if _other_orchestrator_running(list_processes()):
+            return "another rtb.orchestrator drive is running"
+    except Exception:  # noqa: BLE001 -- unknown inventory means not quiet
+        return "orchestrator process inventory unavailable"
     try:
         processes = list_terminal_processes()
     except Exception:  # noqa: BLE001 -- unknown inventory means not quiet

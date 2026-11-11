@@ -2905,12 +2905,16 @@ diagnostic EAs one day reaches gigabytes. Every `python -m rtb.orchestrator`
 drive therefore calls `rtb.tester_log_retention.prune_tester_logs()` on the
 approved research terminal (`_prune_tester_journals()`, right after the launch
 guard approves it), so no machine needs a scheduled task or manual setup.
-It runs only when the terminal is QUIET: no `terminal64.exe` inside that terminal
-directory is running (`rtb.process_inventory`) and no journal was written in the
-last 120 seconds. A professional attempt's `RotatingJournal` rereads every day
-since it began and no terminal-wide lock spans mission databases, so a busy,
-recently written or uninspectable terminal (failed inventory, unreadable journal
-directory, process without a readable path) is skipped, never pruned.
+It runs only when the terminal is QUIET: no OTHER `rtb.orchestrator` process is
+alive (this drive and its venv launcher excluded), no `terminal64.exe` inside that
+terminal directory is running, and no journal was written in the last 120 seconds.
+A professional attempt's `RotatingJournal` rereads every day since it began, its
+post-exit probes have no time bound, and no terminal-wide lock spans mission
+databases; every attempt lives inside an `rtb.orchestrator` process, so any busy,
+recently written or uninspectable state (failed inventory, unreadable journal
+directory, process without a readable path) is skipped, never pruned. With
+back-to-back or concurrent drives, pruning therefore waits for a drive that starts
+alone; that is intentional.
 
 The rule is fixed and has no configuration: only regular files (never links or
 reparse points) directly inside `Tester/logs`, `Tester/Agent-*/logs` or
