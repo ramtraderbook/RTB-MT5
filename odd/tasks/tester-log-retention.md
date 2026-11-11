@@ -63,3 +63,7 @@ machine, deterministically. Merge into main only while no RUN is active.
   with undisclosed CommandLine). User: "si, dale soluciona lo que queda abierto..." Closure: any other
   python process with an empty command line counts as busy. RED 3 failed -> GREEN 39 passed; live
   machine: 34 python processes, 0 without command line.
+- L11: closure verifier PASS with residual: process with empty path AND command line undetectable
+  (16 live rows). Added read-only rtb.process_inventory.list_process_names() (ProcessInfo untouched);
+  a python image name with unknown command line, or absent from the command snapshot, is busy.
+  Live: the 16 hidden rows are all system processes (Defender, csrss, svchost, System...).

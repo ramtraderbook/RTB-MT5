@@ -2913,7 +2913,9 @@ post-exit probes have no time bound, and no terminal-wide lock spans mission
 databases; every attempt lives inside an `rtb.orchestrator` process, so any busy,
 recently written or uninspectable state (failed inventory, unreadable journal
 directory, process without a readable path, python process whose command line
-Windows did not disclose) is skipped, never pruned. With
+Windows did not disclose, identified by its image name from
+`rtb.process_inventory.list_process_names()` even when its path is hidden) is
+skipped, never pruned. With
 back-to-back or concurrent drives, pruning therefore waits for a drive that starts
 alone; that is intentional.
 

@@ -228,6 +228,7 @@ def _drive_until_db_refusal(
     monkeypatch.setattr(
         orchestrator_main, "list_processes", python_processes or _only_this_drive
     )
+    monkeypatch.setattr(orchestrator_main, "list_process_names", lambda: {})
 
     def refuse(_path):
         raise orchestrator_main._Refusal("db refused for the test")
@@ -670,3 +671,46 @@ def test_non_python_processes_without_a_command_line_do_not_block_retention() ->
         _proc(80, 1, "", "C:/Windows/System32/svchost.exe"),
     ]
     assert orchestrator_main._other_orchestrator_running(rows) is False
+
+
+def test_whitespace_python_command_is_busy() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    rows = _only_this_drive() + [_proc(700, 1, " \t", r"C:\Python314\PYTHONW.EXE")]
+    assert orchestrator_main._other_orchestrator_running(rows)
+
+
+def test_a_protected_python_process_identified_only_by_name_is_busy() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    rows = _only_this_drive() + [_proc(710, 1, "", ""), _proc(4, 0, "", "")]
+    names = {710: "python.exe", 4: "System"}
+    assert orchestrator_main._other_orchestrator_running(rows, names) is True
+    assert orchestrator_main._other_orchestrator_running(rows, {4: "System"}) is False
+
+
+def test_a_python_process_missing_from_the_command_snapshot_is_busy() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    assert orchestrator_main._other_orchestrator_running(
+        _only_this_drive(), {720: "python.exe"}
+    ) is True
+
+
+def test_list_process_names_parses_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from rtb import process_inventory
+
+    def run(stdout: str, code: int = 0):
+        return lambda *a, **k: SimpleNamespace(returncode=code, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(process_inventory.subprocess, "run",
+                        run('[{"ProcessId":4,"Name":"System"},{"ProcessId":9,"Name":"python.exe"}]'))
+    assert process_inventory.list_process_names() == {4: "System", 9: "python.exe"}
+    monkeypatch.setattr(process_inventory.subprocess, "run", run('{"ProcessId":9,"Name":"x"}'))
+    assert process_inventory.list_process_names() == {9: "x"}
+    for stdout, code in (("", 0), ("not json", 0), ("[]", 1), ('[{"ProcessId":true}]', 0)):
+        monkeypatch.setattr(process_inventory.subprocess, "run", run(stdout, code))
+        with pytest.raises(process_inventory.ProcessInventoryError):
+            process_inventory.list_process_names()

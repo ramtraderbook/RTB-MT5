@@ -137,6 +137,42 @@ def list_processes() -> tuple[ProcessInfo, ...]:
         raise ProcessInventoryError("complete process inventory returned malformed JSON") from error
 
 
+def list_process_names() -> dict[int, str]:
+    """Return ``{pid: image name}`` for every process, read-only.
+
+    Windows discloses the image name even where it withholds the executable path
+    and command line (protected or inaccessible processes), so callers can still
+    tell what a process is. Any failure raises rather than returning a partial map.
+    """
+    script = (
+        "@(Get-CimInstance Win32_Process | Select-Object ProcessId, Name) | "
+        "ConvertTo-Json -Compress"
+    )
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, check=False, timeout=15, shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ProcessInventoryError(f"process name inventory failed: {error}") from error
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise ProcessInventoryError("process name inventory could not be verified")
+    try:
+        raw = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise ProcessInventoryError("process name inventory returned malformed JSON") from error
+    rows = (raw,) if isinstance(raw, Mapping) else raw
+    if not isinstance(rows, list | tuple):
+        raise ProcessInventoryError("process name inventory must be an object or array")
+    names: dict[int, str] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ProcessInventoryError("process name inventory rows must be objects")
+        pid = _inventory_pid(row.get("ProcessId"), field="ProcessId")
+        names[pid] = str(row.get("Name") or "")
+    return names
+
+
 def _parse_process_rows(
     raw: object, *, require_positive_pid: bool
 ) -> tuple[ProcessInfo, ...]:

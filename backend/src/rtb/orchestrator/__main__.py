@@ -235,7 +235,7 @@ import sqlite3
 import stat
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -282,7 +282,12 @@ from rtb.orchestrator.models import (
 from rtb.orchestrator.screening import screening_review_document
 from rtb.orchestrator.service import drive_candidate
 from rtb.pipeline_config import LoadedPipelineProfile, load_profile_document
-from rtb.process_inventory import ProcessInfo, list_processes, list_terminal_processes
+from rtb.process_inventory import (
+    ProcessInfo,
+    list_process_names,
+    list_processes,
+    list_terminal_processes,
+)
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 from rtb.serialization import canonical_json_matches
@@ -700,10 +705,15 @@ def _approve(registry: TerminalRegistry, terminal_id: str) -> ApprovedTarget:
 _JOURNAL_QUIET_SECONDS = 120
 
 
-def _other_orchestrator_running(processes: Sequence[ProcessInfo]) -> bool:
+def _other_orchestrator_running(
+    processes: Sequence[ProcessInfo], names: Mapping[int, str] | None = None
+) -> bool:
     """True when a process other than this drive (and the venv launcher chain
-    that started it) runs `rtb.orchestrator`. Every professional attempt,
-    including its post-exit journal read, lives inside such a process."""
+    that started it) runs `rtb.orchestrator`, or is a python process whose
+    command line is unknown. Every professional attempt, including its
+    post-exit journal read, lives inside such a process. `names` maps pid to
+    image name, which Windows discloses even for protected processes."""
+    names = names or {}
     by_pid = {process.pid: process for process in processes}
     own: set[int] = set()
     pid = os.getpid()
@@ -721,10 +731,20 @@ def _other_orchestrator_running(processes: Sequence[ProcessInfo]) -> bool:
             return True
         # A python process whose command line Windows did not disclose could be a
         # live drive: unknown is not quiet.
-        name = os.path.basename(process.executable_path.replace("\\", "/")).casefold()
-        if not process.command_line.strip() and name.startswith("python"):
+        if not process.command_line.strip() and _is_python(process, names):
             return True
-    return False
+    # A python process that started after the command-line snapshot is unknown too.
+    return any(
+        pid not in by_pid and name.casefold().startswith("python")
+        for pid, name in names.items()
+    )
+
+
+def _is_python(process: ProcessInfo, names: Mapping[int, str]) -> bool:
+    image = names.get(process.pid) or os.path.basename(
+        process.executable_path.replace("\\", "/")
+    )
+    return image.casefold().startswith("python")
 
 
 def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:
@@ -737,7 +757,7 @@ def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:
     if newest is not None and time.time_ns() - newest < _JOURNAL_QUIET_SECONDS * 10**9:
         return f"a journal was written in the last {_JOURNAL_QUIET_SECONDS} seconds"
     try:
-        if _other_orchestrator_running(list_processes()):
+        if _other_orchestrator_running(list_processes(), list_process_names()):
             return "another rtb.orchestrator drive is running"
     except Exception:  # noqa: BLE001 -- unknown inventory means not quiet
         return "orchestrator process inventory unavailable"
