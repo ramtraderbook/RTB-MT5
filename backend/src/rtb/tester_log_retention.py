@@ -15,7 +15,8 @@ three directories, its name is ``YYYYMMDD.log`` or ``YYYYMMDD-<label>.log``
 with a real calendar date, and that date is strictly earlier than
 ``local_today - KEEP_DAYS``. In each directory the most recently modified
 ``*.log`` is always kept, because the watchdog selects its diagnostic tail by
-modification time, not by name. Every directory on the way from the terminal
+modification time (following links), not by name; when any mtime in a directory
+is unreadable, nothing in that directory is deleted. Every directory on the way from the terminal
 directory down must be a plain directory whose resolved path is itself, so a
 junction or link anywhere redirects nothing. Everything else is left untouched.
 Filesystem errors are recorded, never raised.
@@ -108,15 +109,23 @@ def _journal_directories(terminal_dir: Path, failures: list[tuple[Path, str]]) -
     return [directory for directory in directories if _plain_directory(directory, failures)]
 
 
-def _newest_logs(entries: list[os.DirEntry]) -> set[str]:
-    """Names of the most recently modified ``*.log`` entries (ties all kept)."""
+def _newest_logs(
+    entries: list[os.DirEntry], failures: list[tuple[Path, str]]
+) -> set[str] | None:
+    """Names of the most recently modified ``*.log`` entries (ties all kept), with
+    the watchdog's own follow-links ``stat``. ``None`` when any mtime is unreadable:
+    the newest cannot be known, so nothing in that directory may be deleted."""
     stamps: dict[str, int] = {}
+    readable = True
     for entry in entries:
         if entry.name.endswith(".log"):
             try:
-                stamps[entry.name] = entry.stat(follow_symlinks=False).st_mtime_ns
-            except OSError:
-                continue
+                stamps[entry.name] = entry.stat().st_mtime_ns
+            except OSError as exc:
+                failures.append((Path(entry.path), f"{type(exc).__name__}: {exc}"))
+                readable = False
+    if not readable:
+        return None
     if not stamps:
         return set()
     newest = max(stamps.values())
@@ -134,7 +143,9 @@ def prune_tester_logs(terminal_dir: Path, *, local_today: date) -> RetentionResu
         except OSError as exc:
             failures.append((directory, f"{type(exc).__name__}: {exc}"))
             continue
-        keep = _newest_logs(entries)
+        keep = _newest_logs(entries, failures)
+        if keep is None:
+            continue
         for entry in entries:
             named = _name_date(entry.name)
             if named is not None and named < cutoff and entry.name not in keep:

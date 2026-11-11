@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 from datetime import date
 from pathlib import Path
@@ -14,9 +15,16 @@ from rtb.tester_log_retention import KEEP_DAYS, prune_tester_logs
 TODAY = date(2026, 11, 11)
 
 
+_MTIMES = itertools.count(1_000_000)
+
+
 def _touch(path: Path, size: int = 3) -> Path:
+    """Create a file whose mtime is strictly later than every earlier ``_touch``,
+    so "written later" means "newer" regardless of filesystem timestamp resolution."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"x" * size)
+    stamp = next(_MTIMES) * 1_000_000_000
+    os.utime(path, ns=(stamp, stamp))
     return path
 
 
@@ -330,3 +338,71 @@ def test_directory_inspection_failure_is_reported(
     assert result.deleted == ()
     assert any(path == victim.parent for path, _ in result.failures)
     assert hashlib.sha256(victim.read_bytes()).digest() == before
+
+
+# --- verifier round 2 regressions ---------------------------------------------
+
+
+def test_newest_protection_matches_watchdog_with_a_symlink(
+    terminal: Path, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from rtb.operator_jobs.watchdog import _log_tails
+
+    logs = terminal / "Tester/logs"
+    selected = _touch(logs / "20261101.log")
+    target = _touch(tmp_path / "older-diagnostic.txt")
+    selected.write_bytes(b"latest diagnostic")
+    target.write_bytes(b"older diagnostic")
+    os.utime(selected, ns=(200_000_000_000, 200_000_000_000))
+    os.utime(target, ns=(100_000_000_000, 100_000_000_000))
+    link = logs / "alias.log"
+    _symlink_or_skip(link, target, directory=False)
+    assert link.lstat().st_mtime_ns > selected.stat().st_mtime_ns
+
+    job = SimpleNamespace(arguments=("--tick-pin-terminal-dir", str(terminal)))
+    before = _log_tails(job)
+    assert before[0]["path"] == "Tester/logs/20261101.log"
+
+    prune_tester_logs(terminal, local_today=TODAY)
+
+    assert selected.exists()
+    assert _log_tails(job) == before
+
+
+def test_mtime_inspection_failure_is_reported_and_blocks_that_directory(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs = terminal / "Tester/logs"
+    victim = _touch(logs / "20261101.log")
+    other = _touch(logs / "20261102.log")
+    _touch(logs / "20261111.log")
+    real_scandir = retention.os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.name = entry.name
+            self.path = entry.path
+            self.entry = entry
+
+        def stat(self, *args, **kwargs):
+            if self.name == victim.name:
+                raise PermissionError("mtime denied")
+            return self.entry.stat(*args, **kwargs)
+
+    def scan(path):
+        if Path(path) != logs:
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return iter([Entry(entry) for entry in entries])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(retention.os, "scandir", scan)
+        result = prune_tester_logs(terminal, local_today=TODAY)
+
+    assert any(
+        path == victim and "PermissionError" in error for path, error in result.failures
+    )
+    assert result.deleted == ()
+    assert victim.exists() and other.exists()

@@ -45,3 +45,4 @@ machine, deterministically. Merge into main only while no RUN is active.
 - L3: archive files observed named like `20261105-pre-donchian-mid-h1-091523.log`; orchestrator `main()` contract: EXACTLY one JSON document on stdout.
 - L4: 197 tests passed (retention, orchestrator launcher/dry-compose/cli, permissions layering); ruff clean.
 - L5: verifier round 1 FAIL (ancestor junction escape; watchdog newest-by-mtime evidence; silent dir failures). Fixed with regressions; 17 retention tests pass.
+- L6: verifier round 2 FAIL (link-following mtime mismatch vs watchdog; silent mtime errors; timestamp-tie flaky tests). Fixed: follow-links stat, unreadable mtime blocks that directory and is recorded, explicit fixture mtimes; 19 tests pass x3.
