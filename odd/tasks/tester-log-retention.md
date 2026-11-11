@@ -59,3 +59,7 @@ machine, deterministically. Merge into main only while no RUN is active.
   Round 2 fix: skip when any other rtb.orchestrator process is alive. Live probe on this machine
   during an active RUN returned 'another rtb.orchestrator drive is running'.
 - L9: structural guard test_rtb_orchestrator_never_imports_subprocess caught a subprocess import; inventory moved to existing rtb.process_inventory.list_processes(). 240 tests pass.
+- L10: Judgment Day ESCALATED (JD-A-002: A corroborated twice; remaining synthetic case: live drive
+  with undisclosed CommandLine). User: "si, dale soluciona lo que queda abierto..." Closure: any other
+  python process with an empty command line counts as busy. RED 3 failed -> GREEN 39 passed; live
+  machine: 34 python processes, 0 without command line.

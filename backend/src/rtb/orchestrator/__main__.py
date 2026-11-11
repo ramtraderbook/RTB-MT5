@@ -714,10 +714,17 @@ def _other_orchestrator_running(processes: Sequence[ProcessInfo]) -> bool:
         pid = by_pid[pid].parent_pid
     if os.getpid() not in own:
         raise ValueError("this drive is missing from the process inventory")
-    return any(
-        process.pid not in own and "rtb.orchestrator" in process.command_line
-        for process in processes
-    )
+    for process in processes:
+        if process.pid in own:
+            continue
+        if "rtb.orchestrator" in process.command_line:
+            return True
+        # A python process whose command line Windows did not disclose could be a
+        # live drive: unknown is not quiet.
+        name = os.path.basename(process.executable_path.replace("\\", "/")).casefold()
+        if not process.command_line.strip() and name.startswith("python"):
+            return True
+    return False
 
 
 def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:

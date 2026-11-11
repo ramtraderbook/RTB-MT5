@@ -195,10 +195,12 @@ def _running(*executables: str):
     return lambda: tuple(SimpleNamespace(executable_path=path) for path in executables)
 
 
-def _proc(pid: int, parent: int, command: str):
+def _proc(pid: int, parent: int, command: str, executable: str = "C:/py/python.exe"):
     from types import SimpleNamespace
 
-    return SimpleNamespace(pid=pid, parent_pid=parent, command_line=command)
+    return SimpleNamespace(
+        pid=pid, parent_pid=parent, command_line=command, executable_path=executable
+    )
 
 
 def _only_this_drive():
@@ -645,3 +647,26 @@ def test_a_drive_missing_from_the_inventory_is_not_quiet() -> None:
         orchestrator_main._other_orchestrator_running(
             [_proc(7, 1, "python")]
         )
+
+
+# --- JD-A-002 escalation closure: an unreadable python command line is not quiet ----
+
+
+@pytest.mark.parametrize(
+    "executable", ["C:/venv/Scripts/python.exe", "C:/Python314/PYTHONW.EXE", "C:/py/python3.exe"]
+)
+def test_a_python_process_with_an_unreadable_command_line_is_not_quiet(executable: str) -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    rows = _only_this_drive() + [_proc(70, 1, "", executable)]
+    assert orchestrator_main._other_orchestrator_running(rows) is True
+
+
+def test_non_python_processes_without_a_command_line_do_not_block_retention() -> None:
+    from rtb.orchestrator import __main__ as orchestrator_main
+
+    rows = _only_this_drive() + [
+        _proc(4, 0, "", ""),
+        _proc(80, 1, "", "C:/Windows/System32/svchost.exe"),
+    ]
+    assert orchestrator_main._other_orchestrator_running(rows) is False
