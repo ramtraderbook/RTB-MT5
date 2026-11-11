@@ -3,11 +3,9 @@
 MT5 writes one journal per host-local day under ``Tester/logs`` and under each
 local agent's ``Tester/Agent-*/logs`` (plus that agent's ``archive``), and never
 removes them. With diagnostic EAs a single day reaches gigabytes, so an
-unattended factory fills the disk with journals nothing reads again: the
-program reads only today's journal and its immediate neighbours
-(``rtb.flow.adapters._smoke_log_snapshot``,
-``rtb.orchestrator.producers._professional_journal_path`` and
-``rtb.operator_jobs.watchdog._log_tails``).
+unattended factory fills the disk. An active rotating journal can reread every
+file since its attempt began, so the orchestrator does not invoke retention
+without terminal-wide exclusivity.
 
 The rule is fixed and has no configuration: a file is deleted only when it is
 a regular file (never a link or reparse point) directly inside one of those
@@ -18,8 +16,10 @@ with a real calendar date, and that date is strictly earlier than
 modification time (following links), not by name; when any mtime in a directory
 is unreadable, nothing in that directory is deleted. Every directory on the way from the terminal
 directory down must be a plain directory whose resolved path is itself, so a
-junction or link anywhere redirects nothing. Everything else is left untouched.
-Filesystem errors are recorded, never raised.
+junction or link anywhere redirects nothing. On Windows deletion is performed
+through a handle whose final path is checked against the scanned directory.
+On other platforms ancestor revalidation is best-effort and is not atomic with
+unlink. Filesystem errors are recorded, never raised.
 
 A leaf: stdlib only, imports nothing from ``rtb``.
 """
@@ -132,12 +132,104 @@ def _newest_logs(
     return {name for name, stamp in stamps.items() if stamp == newest}
 
 
+def _delete_candidate(path: Path, expected_directory: str) -> int:
+    """Delete the opened object only if its final path matches the scanned directory."""
+    if os.name != "nt":
+        st = os.lstat(path)
+        if not _is_plain(st, stat.S_IFREG):
+            raise OSError("candidate is not a plain file")
+        path.unlink()
+        return st.st_size
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
+                                                 wintypes.DWORD, wintypes.DWORD]
+    kernel.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    kernel.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                  ctypes.c_void_p, wintypes.DWORD]
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    class FileInfo(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("creation", wintypes.FILETIME),
+                    ("access", wintypes.FILETIME), ("write", wintypes.FILETIME),
+                    ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD),
+                    ("size_low", wintypes.DWORD), ("links", wintypes.DWORD),
+                    ("index_high", wintypes.DWORD), ("index_low", wintypes.DWORD)]
+
+    handle = kernel.CreateFileW(str(path), 0x10000 | 0x80, 7, None, 3,
+                                0x00200000 | 0x02000000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        info = FileInfo()
+        if not kernel.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if info.attributes & (_REPARSE_POINT | 0x10):
+            raise OSError("candidate is not a plain file")
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = kernel.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
+        if not length or length >= len(buffer):
+            raise OSError("cannot resolve candidate handle")
+        actual = buffer.value
+        if actual.startswith("\\\\?\\UNC\\"):
+            actual = "\\\\" + actual[8:]
+        elif actual.startswith("\\\\?\\"):
+            actual = actual[4:]
+        expected = os.path.join(expected_directory, path.name)
+        if os.path.normcase(os.path.normpath(actual)) != os.path.normcase(
+            os.path.normpath(expected)
+        ):
+            raise OSError("candidate escaped scanned directory")
+        disposition = wintypes.BOOL(True)
+        if not kernel.SetFileInformationByHandle(handle, 4, ctypes.byref(disposition),
+                                                 ctypes.sizeof(disposition)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return (info.size_high << 32) | info.size_low
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def newest_journal_mtime_ns(terminal_dir: Path) -> int | None:
+    """Latest modification time of any ``*.log`` in the journal directories, or
+    ``None`` when there is none. Raises ``OSError`` when anything is unreadable, so
+    a caller deciding whether the terminal is quiet fails closed."""
+    failures: list[tuple[Path, str]] = []
+    root = Path(os.path.abspath(terminal_dir))
+    newest: int | None = None
+    for directory in _journal_directories(root, failures):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.endswith(".log"):
+                    stamp = entry.stat().st_mtime_ns
+                    newest = stamp if newest is None else max(newest, stamp)
+    if failures:
+        path, error = failures[0]
+        raise OSError(f"{path}: {error}")
+    return newest
+
+
 def prune_tester_logs(terminal_dir: Path, *, local_today: date) -> RetentionResult:
     """Delete journals older than ``local_today - KEEP_DAYS``; see the module rule."""
     cutoff = local_today - timedelta(days=KEEP_DAYS)
-    candidates: list[Path] = []
+    candidates: list[tuple[Path, str]] = []
+    root = Path(os.path.abspath(terminal_dir))
+    expected_root = os.path.join(os.path.realpath(root.parent), root.name)
     failures: list[tuple[Path, str]] = []
-    for directory in _journal_directories(Path(os.path.abspath(terminal_dir)), failures):
+    for directory in _journal_directories(root, failures):
+        expected_directory = os.path.join(expected_root, *directory.relative_to(root).parts)
+        if os.path.normcase(os.path.realpath(directory)) != os.path.normcase(expected_directory):
+            failures.append((directory, "directory escaped before scan"))
+            continue
         try:
             entries = list(os.scandir(directory))
         except OSError as exc:
@@ -149,21 +241,27 @@ def prune_tester_logs(terminal_dir: Path, *, local_today: date) -> RetentionResu
         for entry in entries:
             named = _name_date(entry.name)
             if named is not None and named < cutoff and entry.name not in keep:
-                candidates.append(Path(entry.path))
+                candidates.append((Path(entry.path), expected_directory))
 
     deleted: list[Path] = []
     freed = 0
-    for path in sorted(candidates):
+    for path, expected_directory in sorted(candidates):
         try:
-            st = os.lstat(path)
-            if not _is_plain(st, stat.S_IFREG):
+            chain = [root]
+            for part in path.parent.relative_to(root).parts:
+                chain.append(chain[-1] / part)
+            if not all(_plain_directory(part, failures) for part in chain):
+                raise OSError("candidate directory changed after scan")
+            if os.path.normcase(os.path.realpath(path.parent)) != os.path.normcase(
+                expected_directory
+            ):
+                raise OSError("candidate directory escaped after scan")
+            if not _is_plain(os.lstat(path), stat.S_IFREG):
                 continue
-            if not _resolves_in_place(path):
-                continue
-            path.unlink()
+            freed_bytes = _delete_candidate(path, expected_directory)
         except OSError as exc:
             failures.append((path, f"{type(exc).__name__}: {exc}"))
             continue
         deleted.append(path)
-        freed += st.st_size
+        freed += freed_bytes
     return RetentionResult(tuple(deleted), freed, tuple(failures))

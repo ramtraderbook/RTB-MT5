@@ -26,7 +26,11 @@ machine, deterministically. Merge into main only while no RUN is active.
   the drive continues identically; it never raises into the drive, never changes the
   orchestrator's single-JSON stdout document, exit code, evidence or verdicts. Output only via
   logging (stderr), one summary line when something was deleted or failed, nothing otherwise.
-  Only research-mode terminals under the existing research prefix are pruned.
+  Only research-mode terminals under the existing research prefix are pruned, and only
+  when QUIET: no terminal64.exe inside the terminal directory is running and no journal
+  was written in the last 120 s; failed inventory or unreadable journals skip pruning
+  (RotatingJournal rereads every day since its attempt began). On Windows deletion goes
+  through a non-reparse handle whose final path must match the scanned directory.
 - S4. Deterministic and auditable: candidates processed in sorted path order; the result
   reports deleted paths, bytes freed and failures.
 - S5. Documented in CLAUDE.md as program behavior, plus a short note that `%TEMP%` scratch
@@ -46,3 +50,7 @@ machine, deterministically. Merge into main only while no RUN is active.
 - L4: 197 tests passed (retention, orchestrator launcher/dry-compose/cli, permissions layering); ruff clean.
 - L5: verifier round 1 FAIL (ancestor junction escape; watchdog newest-by-mtime evidence; silent dir failures). Fixed with regressions; 17 retention tests pass.
 - L6: verifier round 2 FAIL (link-following mtime mismatch vs watchdog; silent mtime errors; timestamp-tie flaky tests). Fixed: follow-links stat, unreadable mtime blocks that directory and is recorded, explicit fixture mtimes; 19 tests pass x3.
+- L7 (user): "lanzamos dia del juicio?" Judgment Day round 1: JD-A-001 (ancestor swap after scan) and
+  JD-A-002 (concurrent drive can delete a live multi-day RotatingJournal day) CRITICAL; B-001..B-004
+  informational. Fix: handle-based Windows deletion (jd-fix-agent) + quiet-terminal gate (parent;
+  fix agent's blanket suspension rejected as defeating S1). 211 tests pass.

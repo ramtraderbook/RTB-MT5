@@ -2905,6 +2905,12 @@ diagnostic EAs one day reaches gigabytes. Every `python -m rtb.orchestrator`
 drive therefore calls `rtb.tester_log_retention.prune_tester_logs()` on the
 approved research terminal (`_prune_tester_journals()`, right after the launch
 guard approves it), so no machine needs a scheduled task or manual setup.
+It runs only when the terminal is QUIET: no `terminal64.exe` inside that terminal
+directory is running (`rtb.process_inventory`) and no journal was written in the
+last 120 seconds. A professional attempt's `RotatingJournal` rereads every day
+since it began and no terminal-wide lock spans mission databases, so a busy,
+recently written or uninspectable terminal (failed inventory, unreadable journal
+directory, process without a readable path) is skipped, never pruned.
 
 The rule is fixed and has no configuration: only regular files (never links or
 reparse points) directly inside `Tester/logs`, `Tester/Agent-*/logs` or
@@ -2913,7 +2919,9 @@ with a real date strictly earlier than today minus `KEEP_DAYS` (2). Today, the
 two previous days and future-dated names are kept, and so is the most recently
 modified `*.log` in each directory (the watchdog picks its tail by mtime). Every
 directory from the terminal down must be a plain directory that resolves in place,
-so a junction or link anywhere redirects nothing. The program only reads today
+so a junction or link anywhere redirects nothing; on Windows each file is deleted
+through a non-reparse handle whose final path must equal the scanned directory
+plus its name, so a swap after the scan deletes nothing. The program only reads today
 and its neighbours (`flow/adapters.py`, `orchestrator/producers.py`,
 `operator_jobs/watchdog.py`). `Bases`, `MQL5`, reports and databases are never
 touched. It is best-effort: errors are recorded, never raised; the drive's single

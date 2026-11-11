@@ -112,14 +112,14 @@ def test_a_per_file_failure_is_recorded_and_the_rest_still_deleted(
     locked = _touch(logs / "20261101.log")
     other = _touch(logs / "20261102.log")
     _touch(logs / "20261111.log")
-    real_unlink = Path.unlink
+    real_delete = retention._delete_candidate
 
-    def unlink(self: Path, *args, **kwargs) -> None:
-        if self == locked:
+    def delete(path: Path, expected_directory: str) -> int:
+        if path == locked:
             raise PermissionError("in use")
-        real_unlink(self, *args, **kwargs)
+        return real_delete(path, expected_directory)
 
-    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(retention, "_delete_candidate", delete)
 
     result = prune_tester_logs(terminal, local_today=TODAY)
 
@@ -189,7 +189,15 @@ _DRIVE_ARGS = [
 ]
 
 
-def _drive_until_db_refusal(monkeypatch: pytest.MonkeyPatch, terminal: Path):
+def _running(*executables: str):
+    from types import SimpleNamespace
+
+    return lambda: tuple(SimpleNamespace(executable_path=path) for path in executables)
+
+
+def _drive_until_db_refusal(
+    monkeypatch: pytest.MonkeyPatch, terminal: Path, inventory=None
+):
     from types import SimpleNamespace
 
     from rtb.orchestrator import __main__ as orchestrator_main
@@ -204,6 +212,7 @@ def _drive_until_db_refusal(monkeypatch: pytest.MonkeyPatch, terminal: Path):
     monkeypatch.setattr(
         orchestrator_main, "_preflight_professional_evidence_authority", lambda *_args: None
     )
+    monkeypatch.setattr(orchestrator_main, "list_terminal_processes", inventory or _running())
 
     def refuse(_path):
         raise orchestrator_main._Refusal("db refused for the test")
@@ -212,12 +221,14 @@ def _drive_until_db_refusal(monkeypatch: pytest.MonkeyPatch, terminal: Path):
     return orchestrator_main
 
 
-def test_the_drive_prunes_the_approved_terminal_and_keeps_its_outcome(
+def test_the_drive_prunes_a_quiet_terminal_and_keeps_its_outcome(
     terminal: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     old = _touch(_dirs(terminal)[0] / "20000101.log")
     today = _touch(_dirs(terminal)[0] / f"{date.today():%Y%m%d}.log")
-    orchestrator_main = _drive_until_db_refusal(monkeypatch, terminal)
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, _running("C:/MT5/Darwinex-Demo/terminal64.exe")
+    )
 
     document, status = orchestrator_main._drive(_DRIVE_ARGS)
 
@@ -226,17 +237,50 @@ def test_the_drive_prunes_the_approved_terminal_and_keeps_its_outcome(
     assert document["kind"] == "REFUSED"
     assert "db refused for the test" in document["failure"]
     assert capsys.readouterr().out == ""
-    baseline_status = status
 
     monkeypatch.setattr(
         orchestrator_main,
         "prune_tester_logs",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    document_after_failure, status_after_failure = orchestrator_main._drive(_DRIVE_ARGS)
-
-    assert (document_after_failure, status_after_failure) == (document, baseline_status)
+    assert orchestrator_main._drive(_DRIVE_ARGS) == (document, status)
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "busy",
+    ["terminal-running", "inventory-fails", "path-unreadable", "recent-journal",
+     "journal-unreadable"],
+)
+def test_the_drive_never_prunes_a_terminal_that_is_not_quiet(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch, busy: str
+) -> None:
+    old = _touch(_dirs(terminal)[0] / "20000101.log")
+    newest = _touch(_dirs(terminal)[0] / f"{date.today():%Y%m%d}.log")
+    inventory = _running()
+    if busy == "terminal-running":
+        inventory = _running(str(terminal / "terminal64.exe"))
+    elif busy == "inventory-fails":
+        def inventory():
+            raise RuntimeError("inventory failed")
+    elif busy == "path-unreadable":
+        inventory = _running(None)
+    elif busy == "recent-journal":
+        os.utime(newest)
+    orchestrator_main = _drive_until_db_refusal(monkeypatch, terminal, inventory)
+    if busy == "journal-unreadable":
+        def unreadable(_terminal):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(orchestrator_main, "newest_journal_mtime_ns", unreadable)
+    calls: list[object] = []
+    monkeypatch.setattr(orchestrator_main, "prune_tester_logs", lambda *a, **k: calls.append(a))
+
+    document, _status = orchestrator_main._drive(_DRIVE_ARGS)
+
+    assert calls == []
+    assert old.exists()
+    assert document["kind"] == "REFUSED"
 
 
 def test_an_approval_without_a_path_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -438,3 +482,82 @@ def test_watchdog_symlink_target_mtime_orderings(
     assert link.is_symlink()
     assert hashlib.sha256(target.read_bytes()).digest() == target_hash
     assert result.failures == ()
+
+
+def test_swapped_ancestor_after_scan_preserves_outside_file(
+    terminal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    logs = _dirs(terminal)[0]
+    _touch(logs / "20261101.log")
+    _touch(logs / "20261111.log")
+    outside = tmp_path / "outside"
+    victim = _touch(outside / "20261101.log")
+    before = victim.read_bytes()
+    real_newest = retention._newest_logs
+
+    def swap(entries, failures):
+        result = real_newest(entries, failures)
+        logs.rename(logs.with_name("original-logs"))
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(logs), str(outside)],
+                           check=True, capture_output=True)
+        else:
+            os.symlink(outside, logs, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(retention, "_newest_logs", swap)
+    result = prune_tester_logs(terminal, local_today=TODAY)
+    assert result.deleted == ()
+    assert result.failures
+    assert victim.read_bytes() == before
+
+
+def test_overlapping_drive_keeps_rotating_journal_evidence(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rtb.tester.journal import RotatingJournal
+
+    logs = _dirs(terminal)[0]
+    first = _touch(logs / "20261108.log")
+    current = [date(2026, 11, 8)]
+    reader = RotatingJournal(lambda day: logs / f"{day:%Y%m%d}.log",
+                             local_date=lambda: current[0], journal_mode="replace")
+    reader.begin()
+    _touch(logs / "20261111.log")
+    current[0] = TODAY
+    before = reader.read_bytes()
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, _running(str(terminal / "terminal64.exe"))
+    )
+    orchestrator_main._drive(_DRIVE_ARGS)
+    assert first.exists()
+    assert reader.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handle regression")
+def test_handle_refuses_ancestor_swapped_immediately_before_open(
+    terminal: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    logs = _dirs(terminal)[0]
+    _touch(logs / "20261101.log")
+    _touch(logs / "20261111.log")
+    outside = tmp_path / "outside"
+    victim = _touch(outside / "20261101.log")
+    before = victim.read_bytes()
+    real_delete = retention._delete_candidate
+
+    def swap(path, expected):
+        logs.rename(logs.with_name("original-logs"))
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(logs), str(outside)],
+                       check=True, capture_output=True)
+        return real_delete(path, expected)
+
+    monkeypatch.setattr(retention, "_delete_candidate", swap)
+    result = prune_tester_logs(terminal, local_today=TODAY)
+    assert result.deleted == ()
+    assert result.failures
+    assert victim.read_bytes() == before

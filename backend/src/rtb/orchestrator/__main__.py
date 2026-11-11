@@ -230,9 +230,11 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import stat
 import sys
+import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
@@ -280,6 +282,7 @@ from rtb.orchestrator.models import (
 from rtb.orchestrator.screening import screening_review_document
 from rtb.orchestrator.service import drive_candidate
 from rtb.pipeline_config import LoadedPipelineProfile, load_profile_document
+from rtb.process_inventory import list_terminal_processes
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 from rtb.serialization import canonical_json_matches
@@ -307,7 +310,7 @@ from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
-from rtb.tester_log_retention import prune_tester_logs
+from rtb.tester_log_retention import newest_journal_mtime_ns, prune_tester_logs
 
 __all__ = ["main"]
 
@@ -687,6 +690,38 @@ def _approve(registry: TerminalRegistry, terminal_id: str) -> ApprovedTarget:
         ) from exc
 
 
+# A professional attempt's `RotatingJournal` rereads every local day since the
+# attempt began, and no terminal-wide lock spans mission databases. Such an
+# attempt is one owned terminal64.exe run plus its immediate post-exit read, so
+# retention runs only when the terminal is QUIET: no terminal64.exe inside it is
+# running and no journal was written within this many seconds. An attempt that
+# starts after this check begins today, which retention always keeps.
+_JOURNAL_QUIET_SECONDS = 120
+
+
+def _tester_journal_busy_reason(terminal_dir: Path) -> str | None:
+    """Why retention must not run now, or `None` when the terminal is quiet.
+    Every uncertainty (unreadable journal, failed inventory) is a reason."""
+    try:
+        newest = newest_journal_mtime_ns(terminal_dir)
+    except OSError:
+        return "journal directories unreadable"
+    if newest is not None and time.time_ns() - newest < _JOURNAL_QUIET_SECONDS * 10**9:
+        return f"a journal was written in the last {_JOURNAL_QUIET_SECONDS} seconds"
+    try:
+        processes = list_terminal_processes()
+    except Exception:  # noqa: BLE001 -- unknown inventory means not quiet
+        return "terminal process inventory unavailable"
+    root = os.path.normcase(os.path.realpath(terminal_dir)) + os.sep
+    for process in processes:
+        executable = process.executable_path
+        if not executable:
+            return "a terminal64.exe process has no readable executable path"
+        if os.path.normcase(os.path.realpath(executable)).startswith(root):
+            return "terminal64.exe is running in this terminal directory"
+    return None
+
+
 def _prune_tester_journals(approved: ApprovedTarget) -> None:
     """Best-effort `rtb.tester_log_retention` pass over the APPROVED research
     terminal's journals. Never raises and never writes stdout: the drive's
@@ -696,8 +731,13 @@ def _prune_tester_journals(approved: ApprovedTarget) -> None:
     if not isinstance(path, (str, Path)):
         return
     try:
+        terminal_dir = Path(path).parent
+        busy = _tester_journal_busy_reason(terminal_dir)
+        if busy is not None:
+            logger.info("tester journal retention skipped: %s", busy)
+            return
         result = prune_tester_logs(
-            Path(path).parent, local_today=datetime.now().astimezone().date()
+            terminal_dir, local_today=datetime.now().astimezone().date()
         )
     except Exception as exc:  # noqa: BLE001 -- retention must never affect a drive
         logger.warning("tester journal retention skipped (%s)", type(exc).__name__)
