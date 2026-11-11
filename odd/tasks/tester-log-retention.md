@@ -16,7 +16,9 @@ machine, deterministically. Merge into main only while no RUN is active.
   `<terminal_dir>/Tester/Agent-*/logs/`, `<terminal_dir>/Tester/Agent-*/logs/archive/`.
   It is deleted iff its name date is strictly earlier than `local_today - 2 days` (host-local
   date, matching MT5's rotation). Today, the two previous days and any future-dated name are
-  always kept. Everything else (other names, subdirectories, `Bases`, `MQL5`, reports,
+  always kept; so is the most recently modified `*.log` in each directory (watchdog
+  `_log_tails` selects by mtime). Every directory from the terminal down must be a plain
+  directory resolving in place (no junction/link anywhere). Everything else (other names, subdirectories, `Bases`, `MQL5`, reports,
   databases) is never touched. The program only ever reads today and +/-1 day
   (`flow/adapters.py:_smoke_log_snapshot`, `orchestrator/producers.py:_professional_journal_path`,
   `operator_jobs/watchdog.py:_log_tails`), so this deletes nothing it uses.
@@ -42,3 +44,4 @@ machine, deterministically. Merge into main only while no RUN is active.
 - L2 (user): "Sí, acepto. Trabaja en un work thread rama separado... no dañar el programa, no corromper, no hacer algo que ... haga que el run sea más lento, más complicado, que genere confusión, que sea ambiguo, que sea subjetivo. Todo debe estar determinista, ... de la misma manera. Siempre."
 - L3: archive files observed named like `20261105-pre-donchian-mid-h1-091523.log`; orchestrator `main()` contract: EXACTLY one JSON document on stdout.
 - L4: 197 tests passed (retention, orchestrator launcher/dry-compose/cli, permissions layering); ruff clean.
+- L5: verifier round 1 FAIL (ancestor junction escape; watchdog newest-by-mtime evidence; silent dir failures). Fixed with regressions; 17 retention tests pass.

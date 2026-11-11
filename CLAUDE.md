@@ -2910,7 +2910,10 @@ The rule is fixed and has no configuration: only regular files (never links or
 reparse points) directly inside `Tester/logs`, `Tester/Agent-*/logs` or
 `Tester/Agent-*/logs/archive`, named `YYYYMMDD.log` or `YYYYMMDD-<label>.log`
 with a real date strictly earlier than today minus `KEEP_DAYS` (2). Today, the
-two previous days and future-dated names are kept; the program only reads today
+two previous days and future-dated names are kept, and so is the most recently
+modified `*.log` in each directory (the watchdog picks its tail by mtime). Every
+directory from the terminal down must be a plain directory that resolves in place,
+so a junction or link anywhere redirects nothing. The program only reads today
 and its neighbours (`flow/adapters.py`, `orchestrator/producers.py`,
 `operator_jobs/watchdog.py`). `Bases`, `MQL5`, reports and databases are never
 touched. It is best-effort: errors are recorded, never raised; the drive's single

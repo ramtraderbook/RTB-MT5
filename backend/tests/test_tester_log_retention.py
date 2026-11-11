@@ -103,6 +103,7 @@ def test_a_per_file_failure_is_recorded_and_the_rest_still_deleted(
     logs = _dirs(terminal)[0]
     locked = _touch(logs / "20261101.log")
     other = _touch(logs / "20261102.log")
+    _touch(logs / "20261111.log")
     real_unlink = Path.unlink
 
     def unlink(self: Path, *args, **kwargs) -> None:
@@ -157,6 +158,7 @@ def test_a_directory_listing_failure_is_recorded_not_raised(
 ) -> None:
     logs = _dirs(terminal)[0]
     _touch(logs / "20261101.log")
+    _touch(logs / "20261111.log")
 
     def scandir(path):
         raise PermissionError("denied")
@@ -166,7 +168,8 @@ def test_a_directory_listing_failure_is_recorded_not_raised(
     result = prune_tester_logs(terminal, local_today=TODAY)
 
     assert result.deleted == ()
-    assert result.failures and result.failures[0][0] == logs
+    assert result.failures
+    assert (logs / "20261101.log").exists()
 
 
 # --- orchestrator hook (S3) -------------------------------------------------
@@ -235,3 +238,95 @@ def test_an_approval_without_a_path_is_ignored(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(orchestrator_main, "prune_tester_logs", lambda *a, **k: calls.append(a))
     orchestrator_main._prune_tester_journals(object())
     assert calls == []
+
+
+# --- verifier round 1 regressions ---------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junction regression")
+@pytest.mark.parametrize("location", ["root", "tester", "agent-logs"])
+def test_retention_never_traverses_ancestor_junctions(
+    terminal: Path, tmp_path: Path, location: str
+) -> None:
+    import hashlib
+    import subprocess
+
+    outside = tmp_path / "outside"
+    if location == "root":
+        link = terminal
+        victim = _touch(outside / "Tester/logs/20261101.log")
+        _touch(outside / "Tester/logs/20261111.log")
+    elif location == "tester":
+        link = terminal / "Tester"
+        victim = _touch(outside / "logs/20261101.log")
+        _touch(outside / "logs/20261111.log")
+    else:
+        link = terminal / "Tester/Agent-probe/logs"
+        victim = _touch(outside / "archive/20261101.log")
+        _touch(outside / "archive/20261111.log")
+
+    link.parent.mkdir(parents=True, exist_ok=True)
+    before = hashlib.sha256(victim.read_bytes()).digest()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+        check=True, capture_output=True, text=True,
+    )
+    assert link.is_junction()
+
+    result = prune_tester_logs(terminal, local_today=TODAY)
+
+    assert result.deleted == ()
+    assert victim.exists()
+    assert hashlib.sha256(victim.read_bytes()).digest() == before
+
+
+def test_the_most_recently_modified_log_is_always_kept(terminal: Path) -> None:
+    logs = _dirs(terminal)[0]
+    older = _touch(logs / "20261101.log")
+    newest = _touch(logs / "20261102.log")
+    os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+
+    result = prune_tester_logs(terminal, local_today=TODAY)
+
+    assert result.deleted == (older,)
+    assert newest.exists()
+
+
+def test_retention_preserves_watchdog_diagnostic_evidence(terminal: Path) -> None:
+    from types import SimpleNamespace
+
+    from rtb.operator_jobs.watchdog import _log_tails
+
+    _touch(terminal / "Tester/logs/20261101.log")
+    _touch(terminal / "Tester/Agent-127.0.0.1-3000/logs/20261101.log")
+    job = SimpleNamespace(arguments=("--tick-pin-terminal-dir", str(terminal)))
+    before = _log_tails(job)
+    assert before
+
+    prune_tester_logs(terminal, local_today=TODAY)
+
+    assert _log_tails(job) == before
+
+
+def test_directory_inspection_failure_is_reported(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    victim = _touch(terminal / "Tester/logs/20261101.log")
+    _touch(terminal / "Tester/logs/20261111.log")
+    before = hashlib.sha256(victim.read_bytes()).digest()
+    real_lstat = retention.os.lstat
+
+    def denied(path, *args, **kwargs):
+        if Path(path) == victim.parent:
+            raise PermissionError("inspection denied")
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(retention.os, "lstat", denied)
+        result = prune_tester_logs(terminal, local_today=TODAY)
+
+    assert result.deleted == ()
+    assert any(path == victim.parent for path, _ in result.failures)
+    assert hashlib.sha256(victim.read_bytes()).digest() == before
