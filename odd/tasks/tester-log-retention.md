@@ -36,7 +36,7 @@ machine, deterministically. Merge into main only while no RUN is active.
 
 - T1 (S1-S4) leaf module + hook at drive start + tests — route: inline (worker refused deletion tests) — commit: this branch
 - T2 (S5) CLAUDE.md docs — route: inline — commit: this branch
-- T3 verify (high risk: file deletion) — route: independent verifier — commit: n/a
+- T3 verify (high risk: file deletion) — route: independent verifier — rounds: FAIL, FAIL, PASS (a3984ed2)
 
 ## Log
 

@@ -406,3 +406,35 @@ def test_mtime_inspection_failure_is_reported_and_blocks_that_directory(
     )
     assert result.deleted == ()
     assert victim.exists() and other.exists()
+
+
+@pytest.mark.parametrize("target_stamp", [100, 200, 300])
+def test_watchdog_symlink_target_mtime_orderings(
+    terminal: Path, tmp_path: Path, target_stamp: int
+) -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    from rtb.operator_jobs.watchdog import _log_tails
+
+    logs = terminal / "Tester/logs"
+    regular = _touch(logs / "20261101.log")
+    expendable = _touch(logs / "20261031.log")
+    target = _touch(tmp_path / "external.txt")
+    target.write_bytes(b"external diagnostic")
+    for path, stamp in ((regular, 200), (expendable, 50), (target, target_stamp)):
+        os.utime(path, ns=(stamp * 10**9, stamp * 10**9))
+    link = logs / "alias.log"
+    _symlink_or_skip(link, target, directory=False)
+    target_hash = hashlib.sha256(target.read_bytes()).digest()
+    job = SimpleNamespace(arguments=("--tick-pin-terminal-dir", str(terminal)))
+    before = _log_tails(job)
+
+    result = prune_tester_logs(terminal, local_today=TODAY)
+
+    assert _log_tails(job) == before
+    assert regular.exists() == (target_stamp <= 200)
+    assert not expendable.exists()
+    assert link.is_symlink()
+    assert hashlib.sha256(target.read_bytes()).digest() == target_hash
+    assert result.failures == ()
