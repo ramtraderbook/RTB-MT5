@@ -415,7 +415,7 @@ class TestPostFillBracketSourceContract:
         # this function's own single-attempt discipline.
         function_body = text[
             text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :
-            text.index("bool Trade_OpenLong(")
+            text.index("// Checked snapshots keep a ticket")
         ]
         rejection_start = function_body.index("if(retcode == TRADE_RETCODE_INVALID_STOPS")
         fallback_start = function_body.index("retcode != TRADE_RETCODE_DONE", rejection_start)

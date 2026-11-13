@@ -768,6 +768,27 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
+**Checked ordinary market entries (1.16.0; verification in progress).**
+`Trade_OpenLongChecked(ctx, lot, sl, tp)` and `Trade_OpenShortChecked(...)`
+return `ENUM_TRADE_MARKET_RESULT` directly; never interpret it as a boolean.
+They require a checked flat owned book, no current symbol exposure/orders under
+any magic, positive SL, optional zero TP, and `max_positions == 1`. They attempt
+one synchronous SDK entry with unchanged volume/SL/TP and legacy filling mode.
+`TRADE_MARKET_REJECTED_NO_MONEY` requires the explicit 10019 refusal, zero result
+deal/order/executed volume and checked post-call symbol/owned flatness. It grants
+no fill and no immediate retry; a later fresh eligible signal may try its own entry.
+`TRADE_MARKET_FILLED` requires DONE, checked owned position/bracket/volume, matching
+result/deal/order/position identity and fresh native deal evidence. Other or missing
+post-dispatch evidence, including PLACED/partial/TIMEOUT, returns
+`TRADE_MARKET_UNCERTAIN` and latches new entries. No latch is cleared, no corrective
+close/modify is sent, and checked close APIs remain available. Input/admission
+refusals send nothing. Consume the result directly in `OnTick`; aliases, forwarding,
+discarded returns and `RtbMarket_*` internals are refused by static validation.
+Legacy bool entry, close and stop-tightening APIs and old workspace pins are unchanged.
+These are cooperative observations, not atomicity, restart durability, broker execution
+or a realized-loss guarantee. Native compile and controlled actual-MQL branch proof
+are separate from the later source-v2 native pipeline proof; no v2 qualification yet.
+
 **Checked own book (1.15.0).** Read-only `Trade_ReadOwnBook(ctx, own_positions,
 own_pending)` counts context-symbol/magic positions and all six resting order types,
 including limits and stop-limits, without journal activation, files or global cache.
@@ -1601,7 +1622,7 @@ are closed; the third is escalated, below.
 - **`TRADE_RESULT_UNCHECKED`** (`staticcheck.py`). The module already
   owned the rule "a call in statement position discards its return value,
   and that is a defect" — and applied it to `CopyBuffer` alone. It now
-  also covers the position-mutating wrappers `Trade_OpenLong`, `Trade_OpenShort`,
+  also covers the position-mutating wrappers `Trade_OpenLong`, `Trade_OpenShort`, `Trade_OpenLongChecked`, `Trade_OpenShortChecked`,
   `Trade_OpenLongPostFillBracket`, `Trade_TightenOwnStop`,
   `Trade_TightenOwnStopByTicket`, `Trade_CloseOwn`,
   `Trade_CloseAllOwn`, `Trade_PlaceOwnStop`, `Trade_CancelOwnStop`, and the

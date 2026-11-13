@@ -24,7 +24,8 @@ trip the very gate it lives under.
 Two mechanisms, both mandatory (design § "CRITICAL"):
 
 1. **Allowlist inversion first.** The kernel's audited trade-management
-   entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_OpenLongPostFillBracket`/
+   entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_OpenLongChecked`/
+   `Trade_OpenShortChecked`/`Trade_OpenLongPostFillBracket`/
    `Trade_TightenOwnStop`/`Trade_TightenOwnStopByTicket`/
    `Trade_PlaceOwnStop`/`Trade_CancelOwnStop`/
    `Trade_OwnStopStatus`/`Trade_CloseOwn`/`Trade_CloseAllOwn`/`Trade_ResultIsSuccess`,
@@ -1439,6 +1440,7 @@ _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 _DIRECT_TRADE_WRAPPERS = (
     "OpenLongPostFillBracket", "TightenOwnStop", "TightenOwnStopByTicket",
     "PlaceOwnStop", "CancelOwnStop", "OwnStopStatus",
+    "OpenLongChecked", "OpenShortChecked",
 )
 _CHECKED_TRADE_WRAPPERS = (
     "OpenLong", "OpenShort", "CloseOwn", "CloseAllOwn", *_DIRECT_TRADE_WRAPPERS,
@@ -2386,7 +2388,8 @@ def _check_trade_bypass(code_view: str) -> list[StaticFinding]:
                 severity=StaticSeverity.FAIL,
                 message=(
                     "trade-management call site does not resolve to a kernel "
-                    "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_OpenLongPostFillBracket/"
+                    "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_OpenLongChecked/"
+                    "Trade_OpenShortChecked/Trade_OpenLongPostFillBracket/"
                     "Trade_TightenOwnStop/Trade_TightenOwnStopByTicket/"
                     "Trade_PlaceOwnStop/Trade_CancelOwnStop/"
                     "Trade_OwnStopStatus/Trade_CloseOwn/Trade_CloseAllOwn/"
@@ -3267,6 +3270,13 @@ def run_static_checks(
             code=StaticCheckCode.TRADE_BYPASS,
             severity=StaticSeverity.FAIL,
             message="pending journal internals are kernel-only",
+            line=_line_of(code_view, match.start()),
+        ))
+    for match in re.finditer(r"\bRtbMarket_[A-Za-z0-9_]*\b", code_view):
+        findings.append(StaticFinding(
+            code=StaticCheckCode.TRADE_BYPASS,
+            severity=StaticSeverity.FAIL,
+            message="checked market-entry internals are kernel-only",
             line=_line_of(code_view, match.start()),
         ))
     findings.extend(_check_position_bypass(code_view))

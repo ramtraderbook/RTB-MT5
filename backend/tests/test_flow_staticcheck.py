@@ -2648,6 +2648,8 @@ class TestTradeResultUncheckedIsDetected:
         "Trade_OpenLong(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenShort(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0)",
+        "Trade_OpenLongChecked(g_ctx, lot, 95.0, 0.0)",
+        "Trade_OpenShortChecked(g_ctx, lot, 105.0, 0.0)",
         "Trade_TightenOwnStop(g_ctx, 96.0)",
         "Trade_TightenOwnStopByTicket(g_ctx, ticket, 96.0)",
         "Trade_CloseOwn(g_ctx, ticket)",

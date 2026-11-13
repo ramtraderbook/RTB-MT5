@@ -8,6 +8,7 @@
 //|  CTrade / place, modify, or close a position. Generated logic      |
 //|  (Slice 2) never calls CTrade directly -- it calls audited wrappers:|
 //|  Trade_OpenLong, Trade_OpenShort, Trade_OpenLongPostFillBracket,    |
+//|  Trade_OpenLongChecked, Trade_OpenShortChecked,                   |
 //|  Trade_TightenOwnStop, Trade_TightenOwnStopByTicket,               |
 //|  Trade_PlaceOwnStop, Trade_CancelOwnStop,     |
 //|  Trade_OwnStopStatus, Trade_CloseOwn, Trade_CloseAllOwn.           |
@@ -790,6 +791,161 @@ bool Trade_TightenOwnStopByTicket(const SStrategyContext &ctx, const ulong ticke
                                  ticket, retcode));
    return false;
   }
+
+//+------------------------------------------------------------------+
+// BEGIN CHECKED MARKET ENTRY
+// Optional single-position API. Each call returns its own outcome, not a stale
+// global result. Never cast this enum to bool: compare a named member directly.
+// A currently symbol-flat book (all magic numbers) is required before dispatch.
+// Legacy bool entry/close/tightening APIs below are deliberately unchanged.
+enum ENUM_TRADE_MARKET_RESULT
+  {
+   TRADE_MARKET_REFUSED_INPUT,
+   TRADE_MARKET_REFUSED_BLOCKED,
+   TRADE_MARKET_FILLED,
+   TRADE_MARKET_REJECTED_NO_MONEY,
+   TRADE_MARKET_UNCERTAIN
+  };
+
+// Kernel-only namespace. Checked observations are cooperative, not atomic
+// against other actors changing the broker book wholly between observations.
+bool RtbMarket_SymbolFlat(const SStrategyContext &ctx)
+  {
+   ResetLastError();
+   const int positions = PositionsTotal();
+   if(GetLastError() != 0 || positions < 0 || positions > 4096) return false;
+   ResetLastError();
+   const int orders = OrdersTotal();
+   if(GetLastError() != 0 || orders < 0 || orders > 4096) return false;
+   for(int i = 0; i < positions; i++)
+     {
+      string symbol;
+      ResetLastError();
+      const ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || GetLastError() != 0 || !PositionGetString(POSITION_SYMBOL, symbol)
+         || GetLastError() != 0 || symbol == "" || symbol == ctx.symbol) return false;
+     }
+   for(int i = 0; i < orders; i++)
+     {
+      string symbol;
+      ResetLastError();
+      const ulong ticket = OrderGetTicket(i);
+      if(ticket == 0 || GetLastError() != 0 || !OrderGetString(ORDER_SYMBOL, symbol)
+         || GetLastError() != 0 || symbol == "" || symbol == ctx.symbol) return false;
+     }
+   ResetLastError();
+   if(positions != PositionsTotal() || GetLastError() != 0) return false;
+   ResetLastError();
+   return orders == OrdersTotal() && GetLastError() == 0;
+  }
+
+bool RtbMarket_FillConfirmed(const SStrategyContext &ctx, CTrade &trade,
+                             const bool buy, const double lot, const double sl,
+                             const double tp, const double tick_size,
+                             const datetime dispatched_at)
+  {
+   const ulong deal = trade.ResultDeal(), order = trade.ResultOrder();
+   const double volume = trade.ResultVolume(), price = trade.ResultPrice();
+   if(deal == 0 || order == 0 || !MathIsValidNumber(volume) || volume <= 0.0
+      || !MathIsValidNumber(price) || price <= 0.0
+      || MathAbs(volume - lot) > 1e-10) return false;
+   STradeStopSnapshot position, after;
+   if(!Trade_ReadOwnStopAt(ctx, 0, position)
+      || position.side != (buy ? POSITION_TYPE_BUY : POSITION_TYPE_SELL)
+      || MathAbs(position.volume - lot) > 1e-10
+      || MathAbs(position.opened - price) > tick_size * 1e-7
+      || MathAbs(position.sl - sl) > tick_size * 1e-7
+      || MathAbs(position.tp - tp) > tick_size * 1e-7
+      || !HistoryDealSelect(deal)) return false;
+   long magic, side, entry, identifier, deal_order, stamp;
+   string symbol;
+   double executed, filled_at;
+   if(!HistoryDealGetInteger(deal, DEAL_MAGIC, magic) || magic != ctx.magic
+      || !HistoryDealGetString(deal, DEAL_SYMBOL, symbol) || symbol != ctx.symbol
+      || !HistoryDealGetInteger(deal, DEAL_TYPE, side)
+      || side != (buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL)
+      || !HistoryDealGetInteger(deal, DEAL_ENTRY, entry) || entry != DEAL_ENTRY_IN
+      || !HistoryDealGetInteger(deal, DEAL_POSITION_ID, identifier)
+      || identifier != position.identifier
+      || !HistoryDealGetInteger(deal, DEAL_ORDER, deal_order) || (ulong)deal_order != order
+      || !HistoryDealGetInteger(deal, DEAL_TIME_MSC, stamp)
+      || stamp < (long)dispatched_at * 1000 || stamp > (long)TimeCurrent() * 1000 + 999
+      || !HistoryDealGetDouble(deal, DEAL_VOLUME, executed)
+      || !MathIsValidNumber(executed) || executed <= 0.0 || MathAbs(executed - lot) > 1e-10
+      || !HistoryDealGetDouble(deal, DEAL_PRICE, filled_at)
+      || !MathIsValidNumber(filled_at) || filled_at <= 0.0 || MathAbs(filled_at - price) > tick_size * 1e-7
+      || !Trade_ReadOwnStopByTicket(ctx, position.ticket, after)
+      || !Trade_StopSnapshotMatches(position, after)) return false;
+   return true;
+  }
+
+ENUM_TRADE_MARKET_RESULT RtbMarket_Enter(const SStrategyContext &ctx,
+                                        const bool buy, const double lot,
+                                        const double sl, const double tp)
+  {
+   if(g_trade_blocked) return TRADE_MARKET_REFUSED_BLOCKED;
+   double tick_size = 0.0;
+   const datetime dispatched_at = TimeCurrent();
+   if(ctx.symbol == "" || ctx.magic <= 0 || ctx.max_positions != 1
+      || !MathIsValidNumber(lot) || lot <= 0.0
+      || !MathIsValidNumber(sl) || sl <= 0.0
+      || !MathIsValidNumber(tp) || tp < 0.0 || dispatched_at <= 0
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick_size)
+      || !MathIsValidNumber(tick_size) || tick_size <= 0.0)
+      return TRADE_MARKET_REFUSED_INPUT;
+   int positions = 0, pending = 0;
+   if(!Trade_ReadOwnBook(ctx, positions, pending) || positions != 0 || pending != 0
+      || !RtbMarket_SymbolFlat(ctx) || !RtbPending_Admission(ctx))
+      return g_trade_blocked ? TRADE_MARKET_REFUSED_BLOCKED : TRADE_MARKET_REFUSED_INPUT;
+
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   // Exactly one call, unchanged SL/TP/volume and the SDK's legacy filling mode.
+   const bool submitted = buy ? trade.Buy(lot, ctx.symbol, 0.0, sl, tp)
+                              : trade.Sell(lot, ctx.symbol, 0.0, sl, tp);
+   const uint retcode = trade.ResultRetcode();
+   const bool book_known = Trade_ReadOwnBook(ctx, positions, pending);
+   if(retcode == TRADE_RETCODE_NO_MONEY && trade.ResultDeal() == 0
+      && trade.ResultOrder() == 0 && MathIsValidNumber(trade.ResultVolume())
+      && trade.ResultVolume() == 0.0 && book_known && positions == 0 && pending == 0
+      && RtbMarket_SymbolFlat(ctx))
+     {
+      Signal_Log(ctx, "trade_market_rejected",
+                 StringFormat("operation=%s;retcode=%u", buy ? "buy" : "sell", retcode));
+      return TRADE_MARKET_REJECTED_NO_MONEY;
+     }
+   if(submitted && retcode == TRADE_RETCODE_DONE && book_known
+      && positions == 1 && pending == 0
+      && RtbMarket_FillConfirmed(ctx, trade, buy, lot, sl, tp, tick_size, dispatched_at)
+      && Trade_ReadOwnBook(ctx, positions, pending) && positions == 1 && pending == 0)
+     {
+      Signal_Log(ctx, "trade_market_filled",
+                 StringFormat("operation=%s;retcode=%u", buy ? "buy" : "sell", retcode));
+      return TRADE_MARKET_FILLED;
+     }
+   // TIMEOUT/ERROR/PLACED/partial/absent/contradictory facts never grant another
+   // entry. No retry, corrective close, stop change or clearing of an old latch.
+   Trade_Block(ctx, StringFormat("reason=market_entry_unconfirmed;operation=%s;retcode=%u",
+                                 buy ? "buy" : "sell", retcode));
+   return TRADE_MARKET_UNCERTAIN;
+  }
+
+// Consume directly in OnTick. A confirmed refusal is NOT a fill; unknown
+// execution blocks new entries, but existing checked close APIs remain available.
+ENUM_TRADE_MARKET_RESULT Trade_OpenLongChecked(const SStrategyContext &ctx,
+                                              const double lot, const double sl,
+                                              const double tp)
+  {
+   return RtbMarket_Enter(ctx, true, lot, sl, tp);
+  }
+ENUM_TRADE_MARKET_RESULT Trade_OpenShortChecked(const SStrategyContext &ctx,
+                                               const double lot, const double sl,
+                                               const double tp)
+  {
+   return RtbMarket_Enter(ctx, false, lot, sl, tp);
+  }
+// END CHECKED MARKET ENTRY
 
 //+------------------------------------------------------------------+
 //| Trade_OpenLong -- opens a long position of `lot` volume with the  |

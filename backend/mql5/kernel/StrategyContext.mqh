@@ -143,7 +143,10 @@
 // Snapshot indices are transient; ticket operations reauthenticate ownership.
 // 1.15.0 -- checked read-only own book, bounded two-pass broker inventory.
 // False clears counts but never proves flatness; existing workspace pins stay unchanged.
-#define RTB_KERNEL_VERSION "1.15.0"
+// 1.16.0 -- optional checked ordinary market entries distinguish proven NO_MONEY
+// rejection from authenticated fills and latched uncertainty. Legacy entry,
+// close and tightening contracts stay unchanged; old workspace pins stay intact.
+#define RTB_KERNEL_VERSION "1.16.0"
 
 // Program-owned tester scope, never generated during EA initialization.
 // Empty means no pending registry authority; lifecycle support is separate.

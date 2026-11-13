@@ -346,7 +346,7 @@ def test_valid_zero_tp_and_sell_stop_geometry():
 
 
 def test_checked_wrapper_enumeration_covers_all_public_mutations_and_status():
-    names = re.findall(r"^(?:bool|int|ENUM_TRADE_BRACKET_RESULT|ENUM_TRADE_PENDING_STATUS) "
+    names = re.findall(r"^[A-Za-z_][A-Za-z0-9_]* "
                        r"Trade_(Open\w+|Close\w+|Tighten\w+|PlaceOwnStop|CancelOwnStop|OwnStopStatus)\(",
                        KERNEL.read_text(), re.MULTILINE)
     # Exclude the pre-existing internal proven-bracket-close helper, not a public API.

@@ -25,10 +25,31 @@ def erase_tick_observer(source):
                   r"[ ]*// TICK METADATA OBSERVER END\r?\n", "", source, flags=re.S)
 
 
+def legacy_kernel_projection(source):
+    """Exclude only the independently tested additive checked-entry API.
+
+    Observer erasure/query comparisons still run against the COMPLETE kernel;
+    historical byte/hash assertions retain their original legacy authority.
+    """
+    source, count = re.subn(
+        r"// BEGIN CHECKED MARKET ENTRY\r?\n.*?// END CHECKED MARKET ENTRY"
+        r"\r?\n\r?\n//\+[-]+\+\r?\n", "", source, flags=re.S,
+    )
+    assert count == 1
+    source, count = re.subn(
+        r"^//\|  Trade_OpenLongChecked, Trade_OpenShortChecked,[ ]*\|\r?\n",
+        "", source, flags=re.M,
+    )
+    assert count == 1
+    return source
+
+
 def test_tick_observer_erasure_and_query_sequence():
     source = KERNEL.read_bytes().decode()
     restored = erase_tick_observer(source)
-    assert digest(restored) == "ee82f13a48b183ee38b3f518cd022e4fb8d718778bcacb7135357131af2dc849"
+    assert digest(legacy_kernel_projection(restored)) == (
+        "ee82f13a48b183ee38b3f518cd022e4fb8d718778bcacb7135357131af2dc849"
+    )
     assert '"pending_tick_metadata"' in source
     queries = (r"\b(?:SymbolInfo\w+|History\w+|Order\w+|TimeCurrent|GetLastError|"
                r"ResetLastError)\s*\([^;\n]*?\)")
@@ -94,7 +115,9 @@ def test_kernel_erasure_restores_every_original_byte_and_short_circuit():
     assert "RtbPending_Failed" in source
     source = erase_tick_observer(source)
     baseline = inverse_price_fix(source)
-    assert digest(baseline) == "9883a1c9c70616aab3580e9bc9d57eada13b69d2c582db1394676e586521dd21"
+    assert digest(legacy_kernel_projection(baseline)) == (
+        "9883a1c9c70616aab3580e9bc9d57eada13b69d2c582db1394676e586521dd21"
+    )
     restored = erase(baseline)
     correction = "remaining != 0.0 && remaining != request.volume"
     assert restored.count(correction) == 1
@@ -103,7 +126,7 @@ def test_kernel_erasure_restores_every_original_byte_and_short_circuit():
     assert restored.count(comment) == 1
     original = restored.replace(correction, "remaining != request.volume", 1)
     original = original.replace(comment, "", 1)
-    assert digest(original) == BASE_KERNEL
+    assert digest(legacy_kernel_projection(original)) == BASE_KERNEL
     calls = r"\b(?:History\w+|Order\w+|TimeCurrent|GetLastError|ResetLastError)\s*\([^;\n]*?\)"
     assert re.findall(calls, source) == re.findall(calls, restored)
     queries = r"\bSymbolInfoDouble\([^;\n]*?\)"
