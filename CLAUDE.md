@@ -768,7 +768,7 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
-**Checked ordinary market entries (1.16.0; verification in progress).**
+**Checked ordinary market entries (1.16.0; controlled-MQL verified).**
 `Trade_OpenLongChecked(ctx, lot, sl, tp)` and `Trade_OpenShortChecked(...)`
 return `ENUM_TRADE_MARKET_RESULT` directly; never interpret it as a boolean.
 They require a checked flat owned book, no current symbol exposure/orders under
@@ -786,8 +786,11 @@ refusals send nothing. Consume the result directly in `OnTick`; aliases, forward
 discarded returns and `RtbMarket_*` internals are refused by static validation.
 Legacy bool entry, close and stop-tightening APIs and old workspace pins are unchanged.
 These are cooperative observations, not atomicity, restart durability, broker execution
-or a realized-loss guarantee. Native compile and controlled actual-MQL branch proof
-are separate from the later source-v2 native pipeline proof; no v2 qualification yet.
+or a realized-loss guarantee. Native compilation and newline-normalized source-exact
+MQL execution under controlled SDK/read responses passed, including a TIMEOUT-as-rejection
+negative control. These bounded scenarios do not cover every native failure predicate
+or prove real SDK/broker behavior. Source-v2 native pipeline proof and qualification
+remain separate and pending.
 
 **Checked own book (1.15.0).** Read-only `Trade_ReadOwnBook(ctx, own_positions,
 own_pending)` counts context-symbol/magic positions and all six resting order types,

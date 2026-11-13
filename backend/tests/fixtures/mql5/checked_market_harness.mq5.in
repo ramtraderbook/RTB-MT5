@@ -1,0 +1,271 @@
+#property strict
+// Test-only: no Trade SDK include and no native order mutation. Dependency
+// fakes surround newline-normalized source-exact production definitions.
+input bool InpDiagnosticMode = false;
+@@TYPES@@
+bool g_trade_blocked = false;
+MqlTradeResult g_result;
+bool g_sent, g_submit, g_admission, g_pre_read, g_post_read, g_snapshot_read;
+bool g_history_read, g_reauth_read, g_reauth_match, g_tick_read, g_final_read;
+int g_owned, g_pending, g_pre_owned, g_pre_pending, g_foreign, g_foreign_orders;
+int g_sends, g_closes, g_books, g_side, g_actual, g_expected;
+long g_magic, g_deal_magic, g_identifier, g_order;
+long g_entry, g_stamp;
+double g_volume, g_sl, g_tp, g_opened, g_deal_volume, g_deal_price;
+datetime g_now;
+bool g_async;
+string g_symbol, g_event;
+
+class CTrade
+  {
+public:
+   void SetExpertMagicNumber(const ulong magic) { g_magic = (long)magic; }
+   void SetAsyncMode(const bool enabled) { g_async = enabled; }
+   bool Send(const bool buy, const double lot, const string symbol,
+             const double price, const double sl, const double tp)
+     {
+      g_sends++;
+      g_sent = true;
+      if(g_magic != 777 || g_async || symbol != "EURUSD" || price != 0.0
+         || lot != 0.1 || sl != 1.0 || tp != 0.0
+         || buy != (g_side == POSITION_TYPE_BUY))
+         Print("RTB|@@VERSION@@|kernel_fixture_failure|reason=dispatch_arguments;end=1");
+      return g_submit;
+     }
+   bool Buy(const double lot, const string symbol, const double price,
+            const double sl, const double tp) { return Send(true, lot, symbol, price, sl, tp); }
+   bool Sell(const double lot, const string symbol, const double price,
+             const double sl, const double tp) { return Send(false, lot, symbol, price, sl, tp); }
+   uint ResultRetcode() { return g_result.retcode; }
+   ulong ResultDeal() { return g_result.deal; }
+   ulong ResultOrder() { return g_result.order; }
+   double ResultVolume() { return g_result.volume; }
+   double ResultPrice() { return g_result.price; }
+   bool PositionClose(const ulong ticket)
+     {
+      if(ticket != 404 || g_owned != 1) return false;
+      g_closes++;
+      g_owned = 0;
+      g_result.retcode = TRADE_RETCODE_DONE;
+      return true;
+     }
+  };
+
+void Signal_Log(const SStrategyContext &ctx, const string event, const string payload)
+  { g_event = event; }
+bool Trade_ReadOwnBook(const SStrategyContext &ctx, int &positions, int &orders)
+  {
+   g_books++;
+   positions = g_sent ? g_owned : g_pre_owned;
+   orders = g_sent ? g_pending : g_pre_pending;
+   return (g_sent ? g_post_read : g_pre_read) && (g_books != 3 || g_final_read);
+  }
+bool RtbPending_Admission(const SStrategyContext &ctx) { return g_admission; }
+bool Trade_ReadOwnStopAt(const SStrategyContext &ctx, const int index,
+                         STradeStopSnapshot &value)
+  {
+   value.ticket = 404; value.identifier = 303; value.side = g_side;
+   value.volume = g_volume; value.sl = g_sl; value.tp = g_tp; value.opened = g_opened;
+   return g_snapshot_read && index == 0;
+  }
+bool Trade_ReadOwnStopByTicket(const SStrategyContext &ctx, const ulong ticket,
+                               STradeStopSnapshot &value)
+  {
+   bool read = Trade_ReadOwnStopAt(ctx, 0, value);
+   if(!g_reauth_match) value.identifier++;
+   return read && g_reauth_read && ticket == 404;
+  }
+bool Ownership_IsOwn(const SStrategyContext &ctx, const ulong ticket)
+  { return ticket == 404 && g_owned == 1; }
+int Ownership_CountOwn(const SStrategyContext &ctx) { return g_owned; }
+int FakePositionsTotal() { return g_foreign + (g_sent ? g_owned : g_pre_owned); }
+int FakeOrdersTotal() { return g_foreign_orders + (g_sent ? g_pending : g_pre_pending); }
+ulong FakePositionGetTicket(const int index) { return 404; }
+ulong FakeOrderGetTicket(const int index) { return 505; }
+bool FakePositionGetString(const int property, string &value) { value = "EURUSD"; return true; }
+bool FakeOrderGetString(const int property, string &value) { value = "EURUSD"; return true; }
+void FakeResetLastError() {}
+int FakeGetLastError() { return 0; }
+datetime FakeTimeCurrent() { return g_now; }
+bool FakeSymbolInfoDouble(const string symbol, const int property, double &value)
+  { value = 0.00001; return g_tick_read; }
+bool FakeHistoryDealSelect(const ulong ticket) { return g_history_read && ticket == 101; }
+bool FakeHistoryDealGetInteger(const ulong ticket, const int property, long &value)
+  {
+   if(property == DEAL_MAGIC) value = g_deal_magic;
+   else if(property == DEAL_TYPE) value = g_side == POSITION_TYPE_BUY ? DEAL_TYPE_BUY : DEAL_TYPE_SELL;
+   else if(property == DEAL_ENTRY) value = g_entry;
+   else if(property == DEAL_POSITION_ID) value = g_identifier;
+   else if(property == DEAL_ORDER) value = g_order;
+   else if(property == DEAL_TIME_MSC) value = g_stamp;
+   else return false;
+   return true;
+  }
+bool FakeHistoryDealGetString(const ulong ticket, const int property, string &value)
+  { value = g_symbol; return true; }
+bool FakeHistoryDealGetDouble(const ulong ticket, const int property, double &value)
+  {
+   if(property == DEAL_VOLUME) value = g_deal_volume;
+   else if(property == DEAL_PRICE) value = g_deal_price;
+   else return false;
+   return true;
+  }
+#define PositionsTotal FakePositionsTotal
+#define OrdersTotal FakeOrdersTotal
+#define PositionGetTicket FakePositionGetTicket
+#define OrderGetTicket FakeOrderGetTicket
+#define PositionGetString FakePositionGetString
+#define OrderGetString FakeOrderGetString
+#define ResetLastError FakeResetLastError
+#define GetLastError FakeGetLastError
+#define TimeCurrent FakeTimeCurrent
+#define SymbolInfoDouble FakeSymbolInfoDouble
+#define HistoryDealSelect FakeHistoryDealSelect
+#define HistoryDealGetInteger FakeHistoryDealGetInteger
+#define HistoryDealGetString FakeHistoryDealGetString
+#define HistoryDealGetDouble FakeHistoryDealGetDouble
+@@PRODUCTION@@
+
+enum FIXTURE_CASE
+  {
+   REJECTION, REJECTION_LOCAL_FALSE, CONTRADICTORY_DEAL, CONTRADICTORY_ORDER,
+   CONTRADICTORY_VOLUME, MISSING_POST_BOOK, POST_POSITION, POST_PENDING,
+   TIMEOUT_RESULT, PLACED_RESULT, PARTIAL_RESULT,
+   MATCHED_FILL, WRONG_MAGIC, WRONG_IDENTIFIER, WRONG_ORDER, WRONG_SYMBOL,
+   MISSING_HISTORY, MISSING_SNAPSHOT, MISSING_REAUTH, CHANGED_SNAPSHOT,
+   WRONG_SL, WRONG_TP, WRONG_VOLUME, WRONG_PRICE, OLD_DEAL, FUTURE_DEAL,
+   EXIT_DEAL, ZERO_RESULT_VOLUME, ZERO_DEAL_VOLUME, ZERO_DEAL_PRICE,
+   LOCAL_FALSE_DONE, FINAL_BOOK_FAILURE,
+   ZERO_LOT, ZERO_SL, NEGATIVE_TP, MULTIPLE_CAPACITY, MISSING_PRE_BOOK,
+   FOREIGN_POSITION, FOREIGN_ORDER, EXISTING_OWN_POSITION, EXISTING_OWN_ORDER,
+   ADMISSION_REFUSED, MISSING_TICK, ALREADY_BLOCKED, FIXTURE_CASE_COUNT
+  };
+
+void ResetCase(const bool buy)
+  {
+   ZeroMemory(g_result);
+   g_result.retcode = TRADE_RETCODE_NO_MONEY;
+   g_trade_blocked = false;
+   g_sent = false; g_submit = true; g_async = true;
+   g_admission = true; g_pre_read = true; g_post_read = true;
+   g_snapshot_read = true; g_history_read = true; g_reauth_read = true;
+   g_reauth_match = true; g_tick_read = true; g_final_read = true;
+   g_owned = 0; g_pending = 0; g_pre_owned = 0; g_pre_pending = 0;
+   g_foreign = 0; g_foreign_orders = 0; g_sends = 0; g_closes = 0; g_books = 0;
+   g_magic = 0; g_side = buy ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+   g_deal_magic = 777; g_identifier = 303; g_order = 202;
+   g_entry = DEAL_ENTRY_IN; g_now = 1000; g_stamp = 1000000;
+   g_volume = 0.1; g_sl = 1.0; g_tp = 0.0; g_opened = 1.2;
+   g_deal_volume = 0.1; g_deal_price = 1.2; g_symbol = "EURUSD"; g_event = "";
+  }
+void ConfigureFill()
+  {
+   g_submit = true;
+   g_result.retcode = TRADE_RETCODE_DONE;
+   g_result.deal = 101; g_result.order = 202;
+   g_result.volume = 0.1; g_result.price = 1.2; g_owned = 1;
+  }
+ENUM_TRADE_MARKET_RESULT CallEntry(const SStrategyContext &ctx, const bool buy,
+                                  const double lot, const double sl, const double tp)
+  {
+   return buy ? Trade_OpenLongChecked(ctx, lot, sl, tp)
+              : Trade_OpenShortChecked(ctx, lot, sl, tp);
+  }
+
+bool RunCase(const FIXTURE_CASE which, const bool buy)
+  {
+   ResetCase(buy);
+   SStrategyContext ctx;
+   ZeroMemory(ctx);
+   ctx.symbol = "EURUSD"; ctx.magic = 777; ctx.max_positions = 1;
+   double lot = 0.1, sl = 1.0, tp = 0.0;
+   if(which >= MATCHED_FILL && which < ZERO_LOT) ConfigureFill();
+   switch(which)
+     {
+      case REJECTION_LOCAL_FALSE: g_submit = false; break;
+      case CONTRADICTORY_DEAL: g_result.deal = 101; break;
+      case CONTRADICTORY_ORDER: g_result.order = 202; break;
+      case CONTRADICTORY_VOLUME: g_result.volume = 0.1; break;
+      case MISSING_POST_BOOK: g_post_read = false; break;
+      case POST_POSITION: g_owned = 1; break;
+      case POST_PENDING: g_pending = 1; break;
+      case TIMEOUT_RESULT: g_result.retcode = TRADE_RETCODE_TIMEOUT; break;
+      case PLACED_RESULT: g_result.retcode = TRADE_RETCODE_PLACED; break;
+      case PARTIAL_RESULT: g_result.retcode = TRADE_RETCODE_DONE_PARTIAL; break;
+      case WRONG_MAGIC: g_deal_magic++; break;
+      case WRONG_IDENTIFIER: g_identifier++; break;
+      case WRONG_ORDER: g_order++; break;
+      case WRONG_SYMBOL: g_symbol = "GBPUSD"; break;
+      case MISSING_HISTORY: g_history_read = false; break;
+      case MISSING_SNAPSHOT: g_snapshot_read = false; break;
+      case MISSING_REAUTH: g_reauth_read = false; break;
+      case CHANGED_SNAPSHOT: g_reauth_match = false; break;
+      case WRONG_SL: g_sl += 0.01; break;
+      case WRONG_TP: g_tp = 2.0; break;
+      case WRONG_VOLUME: g_volume = 0.2; break;
+      case WRONG_PRICE: g_opened = 1.3; break;
+      case OLD_DEAL: g_stamp--; break;
+      case FUTURE_DEAL: g_stamp += 1000; break;
+      case EXIT_DEAL: g_entry = DEAL_ENTRY_OUT; break;
+      case ZERO_RESULT_VOLUME: g_result.volume = 0.0; break;
+      case ZERO_DEAL_VOLUME: g_deal_volume = 0.0; break;
+      case ZERO_DEAL_PRICE: g_deal_price = 0.0; break;
+      case LOCAL_FALSE_DONE: g_submit = false; break;
+      case FINAL_BOOK_FAILURE: g_final_read = false; break;
+      case ZERO_LOT: lot = 0.0; break;
+      case ZERO_SL: sl = 0.0; break;
+      case NEGATIVE_TP: tp = -1.0; break;
+      case MULTIPLE_CAPACITY: ctx.max_positions = 2; break;
+      case MISSING_PRE_BOOK: g_pre_read = false; break;
+      case FOREIGN_POSITION: g_foreign = 1; break;
+      case FOREIGN_ORDER: g_foreign_orders = 1; break;
+      case EXISTING_OWN_POSITION: g_pre_owned = 1; break;
+      case EXISTING_OWN_ORDER: g_pre_pending = 1; break;
+      case ADMISSION_REFUSED: g_admission = false; break;
+      case MISSING_TICK: g_tick_read = false; break;
+      case ALREADY_BLOCKED: g_trade_blocked = true; break;
+     }
+   ENUM_TRADE_MARKET_RESULT expected = TRADE_MARKET_UNCERTAIN;
+   if(which == REJECTION || which == REJECTION_LOCAL_FALSE)
+      expected = TRADE_MARKET_REJECTED_NO_MONEY;
+   else if(which == MATCHED_FILL) expected = TRADE_MARKET_FILLED;
+   else if(which == ALREADY_BLOCKED) expected = TRADE_MARKET_REFUSED_BLOCKED;
+   else if(which >= ZERO_LOT) expected = TRADE_MARKET_REFUSED_INPUT;
+   const ENUM_TRADE_MARKET_RESULT actual = CallEntry(ctx, buy, lot, sl, tp);
+   g_actual = (int)actual;
+   g_expected = (int)expected;
+   if(actual != expected || g_sends != (which >= ZERO_LOT ? 0 : 1)) return false;
+   if(expected == TRADE_MARKET_REJECTED_NO_MONEY)
+     {
+      if(g_trade_blocked || g_event != "trade_market_rejected") return false;
+      g_sent = false; g_now++; g_stamp += 1000; ConfigureFill();
+      if(CallEntry(ctx, buy, lot, sl, tp) != TRADE_MARKET_FILLED || g_sends != 2)
+         return false;
+     }
+   if(expected == TRADE_MARKET_UNCERTAIN)
+     {
+      if(!g_trade_blocked || CallEntry(ctx, buy, lot, sl, tp) != TRADE_MARKET_REFUSED_BLOCKED
+         || g_sends != 1) return false;
+      // A positively owned position may become visible after an uncertain fill.
+      g_owned = 1;
+      g_post_read = true;
+      int own = 0, pending = 0;
+      if(!Trade_ReadOwnBook(ctx, own, pending) || own != 1) return false;
+      if(Trade_CloseAllOwn(ctx) != 1 || g_closes != 1 || !g_trade_blocked) return false;
+      if(!Trade_ReadOwnBook(ctx, own, pending) || own != 0) return false;
+     }
+   return true;
+  }
+int OnInit()
+  {
+   for(int side = 0; side < 2; side++)
+      for(int i = 0; i < FIXTURE_CASE_COUNT; i++)
+        {
+         const bool passed = RunCase((FIXTURE_CASE)i, side == 0);
+         PrintFormat("RTB|@@VERSION@@|kernel_fixture_case|case=%d;side=%d;passed=%d;actual=%d;expected=%d;sends=%d;closes=%d;blocked=%d;end=1",
+                     i, side, passed, g_actual, g_expected, g_sends, g_closes, g_trade_blocked);
+        }
+   return INIT_SUCCEEDED;
+  }
+void OnTick() {}
+void OnDeinit(const int reason) {}
