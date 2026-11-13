@@ -1,0 +1,35 @@
+{
+  "candidate_commit": "6fb51dafb0ff9e8860b39e2e42ec7ce648c6c8a0",
+  "authorization": "S17: authorize_bound_independent_verification_resume",
+  "verifier": "mwezohst-1e-9cjf",
+  "verdict": "PASS",
+  "scope": "Bracket-independent owned identity and existing controller source assembly; not complete v2 qualification",
+  "independent": {
+    "candidate_head_verified": true,
+    "annex_hashes_verified": 8,
+    "executions": 1,
+    "tests_passed": 1,
+    "tests_deselected": 1,
+    "duration_seconds": 0.04,
+    "preparation_corrections": 0,
+    "program_changes": 0,
+    "check": "Existing run_controller_tests.py --structural-only --source <commit-manifest-bound source>",
+    "native_execution": false
+  },
+  "parent_evidence": {
+    "regression_job": "job-20",
+    "tests_passed": 574,
+    "tests_deselected": 2,
+    "ruff": "passed",
+    "controlled_native_controller_pairs": 8,
+    "controlled_native_production_reader_pairs": 30,
+    "native_case_failures": 0
+  },
+  "historical_judgment": {
+    "target": "4c888941da2deded71ad947c23188d6b6442dfcd7078cf45943f9cc8a5290784",
+    "verdict": "ESCALATED",
+    "unchanged": true,
+    "disposition": "Separate human-authorized S16 correction and S17 verification accepted; no retrospective judgment rewrite or INFO fixes"
+  },
+  "limits": "No independent native execution or fresh whole-suite run; no broker, atomicity, restart, profitability, new metadata or post-mint authority claim. Git/native continuation follows human authorization, not review authority."
+}

@@ -1,0 +1,116 @@
+{
+  "target_identity": "4c888941da2deded71ad947c23188d6b6442dfcd7078cf45943f9cc8a5290784",
+  "snapshot": "backend/var/reviews/rachek-v2-20261113-001",
+  "base_commit": "cb4d172d4eb99a1ee3bc960d790c3649a91af0fa",
+  "head_commit": "ea75369ed6d11ae75cf835da0408eb407b138e65",
+  "mode": "initial-discovery",
+  "judges": [
+    "mweuhs3z-19-muel",
+    "mweuhs5a-1a-7g47"
+  ],
+  "confirmed": [],
+  "suspect": [
+    "JD-A-001"
+  ],
+  "contradictions": [],
+  "info": [
+    "JD-A-002",
+    "JD-B-001",
+    "JD-B-002",
+    "JD-B-003",
+    "JD-B-004",
+    "JD-B-005",
+    "JD-B-006"
+  ],
+  "fix_rounds_used": 0,
+  "fix_rounds_limit": 2,
+  "scoped_rejudgment": "not_run",
+  "final_verification": {
+    "status": "passed",
+    "job": "job-16",
+    "frozen_and_live_files_matched": 29,
+    "tests_passed": 451,
+    "tests_deselected": 2,
+    "warnings": 1,
+    "duration_seconds": 48.41,
+    "ruff": "passed",
+    "native_live_reexecuted": false
+  },
+  "terminal_state": "escalated",
+  "skill_resolution": "paths-injected: gentle-ai-judgment-day 1.8 and gentle-ai",
+  "rows": [
+    {
+      "id": "JD-A-001",
+      "lens": "judgment-day",
+      "location": "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/source/20261112-eurusd-h1-rachek-001.mq5:154",
+      "severity": "CRITICAL",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "An uncertain fill with an otherwise authenticated owned position but POSITION_SL=0 cannot reach exit management. Trade_ReadOwnBook accepts that position, but Trade_ReadOwnStopAt delegates to Trade_ReadOwnStopByTicket, which rejects zero SL. This unconditional return therefore repeats on every bar, leaving the unprotected position unmanaged even when the exit condition occurs. The retained-exit retry at line 110 has the same dependency. This contradicts v2's requirement that uncertainty block entries without disabling owned-position management; the controller fixture mocks away this snapshot restriction."
+    },
+    {
+      "id": "JD-A-002",
+      "lens": "judgment-day",
+      "location": "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/source/20261112-eurusd-h1-rachek-001.mq5:223",
+      "severity": "WARNING",
+      "status_at_freeze": "open",
+      "evidence_class": "deterministic",
+      "evidence_claim": "After an uncertainty exit completes, later fresh crossover/pullback signals still reach this logger with entries blocked. Readiness correctly forces signal=none, but every condition in the frozen long-entry or short-entry acceptance example can match exactly: neither the emitted conditions nor those examples include the entry-block state. Evaluating the frozen readiness predicate confirms this contradiction, which can falsely refute correct safety behavior during semantic verification. The controller harness reaches subsequent signals but makes Signal_Log a no-op, so its passing recovery cases do not detect it."
+    },
+    {
+      "id": "JD-B-001",
+      "lens": "judgment-day",
+      "location": "backend/src/rtb/flow/staticcheck.py:2658",
+      "severity": "WARNING",
+      "status_at_freeze": "open",
+      "evidence_class": "deterministic",
+      "evidence_claim": "Boolean consumption of the new five-valued ENUM_TRADE_MARKET_RESULT passes static validation: offline probe of run_static_checks against the frozen staticcheck.py with the frozen v2 design produced zero TRADE_RESULT_UNCHECKED/TRADE_BYPASS findings for if(Trade_OpenLongChecked(...)), bool assignment and negated checked calls inside OnTick. All nonzero outcomes evaluate true, permitting future generated EA state desynchronisation. The frozen v2 source compares named members and is unaffected."
+    },
+    {
+      "id": "JD-B-002",
+      "lens": "judgment-day",
+      "location": "backend/mql5/kernel/TradeManagement.mqh:872",
+      "severity": "WARNING",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "FILLED freshness upper bound compares a server deal millisecond stamp to TimeCurrent's last quote floor-second plus999ms. Outside the tester a genuine later-second DONE fill could be conservatively classified uncertain and latch entries. Tester-safe/fail-closed; not reproduced offline or covered by the controlled fixture."
+    },
+    {
+      "id": "JD-B-003",
+      "lens": "judgment-day",
+      "location": "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/preparation/controller_harness.mq5.in:171",
+      "severity": "WARNING",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "MARGIN_REJECTION always supplies a fresh crossover in phase3, so the native fixture proves fresh-signal continuation but cannot distinguish clearing g_arm from retaining it after rejection. Mock book reads always succeed, leaving read-failure entry-block branches unexercised."
+    },
+    {
+      "id": "JD-B-004",
+      "lens": "judgment-day",
+      "location": "backend/tests/fixtures/mql5/checked_market_harness.mq5.in:85",
+      "severity": "SUGGESTION",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "Fake position/order symbols always EURUSD; native cases prove refusal of same-symbol foreign exposure but not permissive handling of another-symbol exposure. An over-broad any-symbol refusal would pass all88pairs."
+    },
+    {
+      "id": "JD-B-005",
+      "lens": "judgment-day",
+      "location": "backend/mql5/kernel/TradeManagement.mqh:909",
+      "severity": "SUGGESTION",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "NO_MONEY does not require !submitted; the fixture pins a true-return plus10019/zeroresult/checkedflat shape as rejection. Post-call flatness mitigates; interpretation of local send acceptance versus contradictory execution evidence remains informational."
+    },
+    {
+      "id": "JD-B-006",
+      "lens": "judgment-day",
+      "location": "backend/mql5/kernel/TradeManagement.mqh:929",
+      "severity": "SUGGESTION",
+      "status_at_freeze": "open",
+      "evidence_class": "inspection",
+      "evidence_claim": "Market-entry uncertainty reuses Trade_Block's trade_bracket_blocked event, disambiguated only by payload. Pre-dispatch inventory failure returns REFUSED_INPUT without a distinct event; consumed signals can lack cause-specific telemetry."
+    }
+  ],
+  "terminal_reason": "One uncorroborated CRITICAL remains suspect; no confirmed severe batch exists. No fixes/rejudgment admitted. Human decision needed before Git delivery and v2 RUN continuation."
+}
