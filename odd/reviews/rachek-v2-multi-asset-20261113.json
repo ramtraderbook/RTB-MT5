@@ -1,0 +1,28 @@
+{
+  "base_commit": "1982c0305b5bc79d3789b51826732da592b103a2",
+  "scope": "Rachek v2 exact-version library RUNs on XAUUSD/USDJPY/XTIUSD/GBPUSD x M15/H1: per-asset authorized cost method helper and multi-asset factory; native work not dispatched",
+  "annex_root": "backend/var/reviews/rachek-v2-multi-asset-20261113-001/annex",
+  "annex_sha256": {
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prepare_multi_asset_runs.py": "529e98169c1c6f2268918f4a7466aa681fee7dc2809bfa5b02e6ae64cba4cbb5",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/test_multi_asset_runs.py": "41a906199505793f8321e37e35c066ce296ceb3f2a73bdbf7737cdd35b6c5033",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/freeze_costs_asset.py": "d9038fd0158a3b604180e6d2c6910c8a9fe97c42913586c5540af4743fcf144d",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/design.json": "5e256988729edbc921dcbb585ab4c499a077a94d92cf3e9933a1e335af75b884",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/config/pipeline.json": "678da2c330c5df4add4a2266390fc99a488cf971a9d13c55a08581e5481dd644",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-declaration.json": "14f39f2d134ad03a53e32a74f00a484ae5b59f41a2c851bec8f408cfc852b04a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-preparation.json": "01def87f2e9da5e429ba27b3df3ed5e66857891dcb5f9c737d20ff446853039a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/bundle.json": "e54ed14298db37b0a8a8d129f3e4e26259593b6f007c9070291be2b5b73b2301",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/runner-prepare.json": "80a7ad5e101f9af54a15c64796a210e37a94c641d086498585bc788ff8085db3",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prior_check.py": "634a36e53fb8ffc462a8abc208fcb694f1dfc2a518972a4a5858b583ed003b2a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prepare_native.sh": "5f27d6659fb7f9ded02e0377460bdc402cce53e031a4376a8d9277b3eabb9bbf",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/evidence/publication-result.json": "281a8f06a35710e74e49c6466a9a6f20a4fb4b43b295396763bff529b893a022",
+    "backend/var/missions/20261112-xauusd-h1-trend-breakout-ma-exit-001/profile-declaration.json": "44290a62c73fcb66b2314ea84bb0c826796ce4055cc096155f179bb106e765e8",
+    "backend/var/missions/20261112-usdjpy-h1-trend-breakout-ma-exit-001/profile-declaration.json": "d5f0c856be421359357a840c932766c5be20e617325c7e14e8d2c9e0edb50ede",
+    "backend/var/missions/20261112-xtiusd-h1-trend-breakout-ma-exit-001/profile-declaration.json": "e6c068833507861ce30ebb095bf08d8adaed1c69df1ffe662e5ba5cd5a508885",
+    "backend/var/missions/20261108-gbpusd-h1-sqx-psar-weekly-002/profile-declaration.json": "1a94cb14f75b4675043748e61cfef2144075f9b77e2654345ee6bcfebea93c07",
+    "backend/var/missions/20261112-xauusd-h1-trend-breakout-ma-exit-001/evidence/cost-policy-freeze.json": "0484f76a572d28828462f2d4a7d56f7b3d9847dbcf03c91120276cb63c79b46a",
+    "backend/var/missions/20261112-usdjpy-h1-trend-breakout-ma-exit-001/evidence/cost-policy-freeze.json": "713f0089379063bcf5f400298618ac19a8b18324d873e2d0311290b09da81501",
+    "backend/var/missions/20261112-xtiusd-h1-trend-breakout-ma-exit-001/evidence/cost-policy-freeze.json": "8056ed6f4c527eb9674cfededb7dfef77af294449f38685a70e251485d605805",
+    "backend/var/missions/20261108-gbpusd-h1-sqx-psar-weekly-002/evidence/cost-policy-freeze.json": "6c3b038b6f538760cd26ebf4036eb21f4fececb605a11298e0acbf9a47d94276"
+  },
+  "parent_checks": "8 offline tests passed 4.075s; create produced 8 roots; 8 shell syntax checks passed"
+}
