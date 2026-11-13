@@ -32,7 +32,7 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - T4 (S1) Publish/qualify H1 version once in library — route: parent — commit: this doc
 - T5 (S2-S5) M15 RUN via library mode exact version — route: parent — commit: this doc
 - T6 (S6) Final closure + cumulative table — route: parent — commit: this doc
-- T7 (S2-S6) H4 RUN via library mode exact version + closure — route: parent — commit: pending
+- T7 (S2-S6) H4 RUN via library mode exact version + closure (-001 technical stop, -002 rejected) — route: parent — commit: this doc
 
 ## Log
 
@@ -51,3 +51,5 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - L13. job-6 H4 prep exit0 (7m11s): profile sha be435226fa16d3ccb411a617a65459faa9d2853071f2992ce4d90fd13025afee, spread 2 pts, swaps -8.0/+0.8, coverage complete, cost stress frozen 2026-11-13T20:10:39Z, reuse previews LONG/SHORT compatible+executable, mission preview PREVIEWED. Launched job-7 H4 runner.
 - L14. job-7 H4 runner exit0 after 44s, Outcome error = TECHNICAL STOP at mint (not economic). Semantic VERIFIED 7/8 over 5969 records, but reverse-exit NOT_OBSERVED (0 matching bars; no-exit 398) -> freeze_and_mint refused: "every declared expected_exit claim must be observed before mint". DB: campaigns1, designs1, candidates0, oos0; no IS/optimization/Model4/OOS. On H4 no full opposite signal occurred while a position was held over the evidence window (SL/trailing close first). Cumulative table row: H4 PARADA TÉCNICA / mint.
 - L15. Needs user decision: proposed new isolated mission 20261113-eurusd-h4-cdma-ssma-macd-002 reusing the same library version whose H4 target design omits only the reverse-exit acceptance claim (source/logic unchanged, reversal still coded but not claimed verified on H4); alternative: stop H4. Current mission and evidence preserved, authority not renewed.
+- L16. User asked "porque no podemos correr la mismEa para 4h?"; parent explained the stop is an unobservable design claim, not the EA. User replied "si" to L15 -002. prepare_library_runs.py gained SEQ (argv 3) and OMIT {(H4,'002'): reverse-exit}; created backend/var/missions/20261113-eurusd-h4-cdma-ssma-macd-002 (design 20261113-eurusd-h4-cdma-run-002, 7 examples, same library version/source/pipeline). Launched job-8: prepare_native.sh then shared runner only if finalize succeeded. -001 preserved.
+- L17. job-8 exit0 (21m49s): H4 -002 prep (spread 3 pts, swaps -8.0/+0.8, freeze 2026-11-13T20:30:56Z) then runner. REJECTED at optimization all_points_unprofitable (9 points, none profitable with >=30 trades); gate rejection, no technical failure. Semantic VERIFIED 7/7 (5969 records), mint passed, linked to v-b5bb737b00a134727cfb477320a95a1e. IS defaults: net -1416.83, PF 0.61, 133 trades, DD 1425.64 (14.24%), win 45.11%, avg win 37.43 / loss -48.00, stagnation 1190.9 d, final 8583.17. No Model4/OOS. T7 done.
