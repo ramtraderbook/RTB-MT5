@@ -1,0 +1,20 @@
+{
+  "base_commit": "d6c4291e0a6aa5bd514d5732c78088445e14ba51",
+  "scope": "Fresh authored M15v2 preparation, stable logical EA; native execution not yet dispatched",
+  "annex_root": "backend/var/reviews/rachek-v2-preparation-20261113-001/annex",
+  "annex_sha256": {
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/design.json": "5e256988729edbc921dcbb585ab4c499a077a94d92cf3e9933a1e335af75b884",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/config/pipeline.json": "60adc002b2778d64c165606adbe88f56aa5844642ce774b5a27d38f042780bba",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-declaration.json": "14f39f2d134ad03a53e32a74f00a484ae5b59f41a2c851bec8f408cfc852b04a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-preparation.json": "01def87f2e9da5e429ba27b3df3ed5e66857891dcb5f9c737d20ff446853039a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/source/20261112-eurusd-h1-rachek-001.mq5": "aab6b1fe2c736c6e5eda9bba5339f16cc38ec0d21f29e688f55c4f406b469696",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/source/rachek-method.mq5": "aab6b1fe2c736c6e5eda9bba5339f16cc38ec0d21f29e688f55c4f406b469696",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/build_submission.py": "2d7106ff439f7b4436759912784b7c71c07d26671d6e5d02d43464d15da0661b",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/freeze_costs.py": "61861bdc93a764b1b91227d416a60376db901cf9459c01844e3b0d95363a79e8",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prior_check.py": "634a36e53fb8ffc462a8abc208fcb694f1dfc2a518972a4a5858b583ed003b2a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prepare_native.sh": "5f27d6659fb7f9ded02e0377460bdc402cce53e031a4376a8d9277b3eabb9bbf",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/test_preparation.py": "4a845a554fcfea3caf52622b28e7d9518fb0b54fe8b5114e973cf0955d2e5651"
+  },
+  "parent_checks": "5 synthetic canonical builder tests and bash -n passed; actual mission has no database/profile/freeze/authority",
+  "native_limits": "Existing terminal research_01; original risk/cost criteria and budgets; no old profile/DB/authority copying; capture/build stops before shared runner"
+}
