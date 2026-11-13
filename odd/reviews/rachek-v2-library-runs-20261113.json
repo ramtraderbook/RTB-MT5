@@ -1,0 +1,21 @@
+{
+  "base_commit": "5be73e085571f3fbb17a2b9f8e02192de7696892",
+  "scope": "v2 exact-version library-run factory for M30/H1/H4; native preparation not dispatched",
+  "annex_root": "backend/var/reviews/rachek-v2-library-runs-20261113-001/annex",
+  "annex_sha256": {
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prepare_library_runs.py": "d2996324f74dba8a122efbde83d90cb3cf5bdd7aa10bb1fe948fd4debbc6b680",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/test_library_runs.py": "709daa3300aa9f5b798b62aa37a8b090af1513d3d801bbd75f2c17c7be4f20bb",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/design.json": "5e256988729edbc921dcbb585ab4c499a077a94d92cf3e9933a1e335af75b884",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/config/pipeline.json": "678da2c330c5df4add4a2266390fc99a488cf971a9d13c55a08581e5481dd644",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-declaration.json": "14f39f2d134ad03a53e32a74f00a484ae5b59f41a2c851bec8f408cfc852b04a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/profile-preparation.json": "01def87f2e9da5e429ba27b3df3ed5e66857891dcb5f9c737d20ff446853039a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/bundle.json": "e54ed14298db37b0a8a8d129f3e4e26259593b6f007c9070291be2b5b73b2301",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/runner-prepare.json": "80a7ad5e101f9af54a15c64796a210e37a94c641d086498585bc788ff8085db3",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prior_check.py": "634a36e53fb8ffc462a8abc208fcb694f1dfc2a518972a4a5858b583ed003b2a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/freeze_costs.py": "61861bdc93a764b1b91227d416a60376db901cf9459c01844e3b0d95363a79e8",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/prepare_native.sh": "5f27d6659fb7f9ded02e0377460bdc402cce53e031a4376a8d9277b3eabb9bbf",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/evidence/publication-result.json": "281a8f06a35710e74e49c6466a9a6f20a4fb4b43b295396763bff529b893a022"
+  },
+  "adapted_from": "backend/var/missions/20261112-eurusd-h1-rachek-method-002/preparation/prepare_library_runs.py (independently verified for v1)",
+  "parent_checks": "6 offline factory tests passed 1.577s; create produced 3 roots; 3 shell syntax checks passed"
+}
