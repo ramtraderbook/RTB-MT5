@@ -1,0 +1,13 @@
+{
+  "base_commit": "25c9c1e7118a304ad129dd5ef92bdde2d0d1ce9f",
+  "scope": "S18 v2 publication helper: exact metadata, one post-mint Model1 grant and at most one smoke; native execution not yet dispatched",
+  "annex_root": "backend/var/reviews/rachek-v2-publication-20261113-001/annex",
+  "annex_sha256": {
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/publish_and_qualify.py": "d328414c327d8c439e620a48303bab945b691f8b23ebfdb8cff6317f4820162a",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/preparation/test_publication.py": "772e094d9d3d5b57ea0b654a34662a60c318759a7433af2f2af38d49eaea73a0",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/design.json": "5e256988729edbc921dcbb585ab4c499a077a94d92cf3e9933a1e335af75b884",
+    "backend/var/missions/20261113-eurusd-m15-rachek-v2-001/source/20261112-eurusd-h1-rachek-001.mq5": "aab6b1fe2c736c6e5eda9bba5339f16cc38ec0d21f29e688f55c4f406b469696"
+  },
+  "parent_checks": "9 offline helper tests passed (0.074s); real mission DB precondition: one campaign, one CANDIDATE_REJECTED candidate; no publication attempt files exist",
+  "adapted_from": "backend/var/missions/20261112-eurusd-h1-rachek-method-002/preparation/publish_and_qualify.py (independently verified L52) with identity, source SHA, version description and idempotency key changed only"
+}
