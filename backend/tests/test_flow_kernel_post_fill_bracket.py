@@ -376,7 +376,7 @@ class TestPostFillBracketSourceContract:
         # Assertions concern the bracket transaction, not later independent wrappers.
         body = text[
             text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :
-            text.index("struct STradeStopSnapshot")
+            text.index("// BEGIN CHECKED OWN IDENTITY")
         ]
         assert "Trade_SnapshotOwnTickets" not in body
         assert "Trade_FindExactNewOwnPosition" not in body

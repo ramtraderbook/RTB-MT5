@@ -520,6 +520,101 @@ ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &
                                            StringFormat("reason=modify_unconfirmed;ticket=%I64u", ticket));
   }
 
+// BEGIN CHECKED OWN IDENTITY
+// Read-only ownership/identity observation, independent of SL/TP protection.
+// A zero/missing stop cannot prevent an already authorized owned exit.
+struct STradePositionIdentity
+  {
+   ulong ticket;
+   long identifier;
+   long side;
+   double volume;
+   double opened;
+  };
+
+// Failure clears output and grants no authority. Two fresh selections must agree;
+// this is cooperative observation, not an atomic broker transaction.
+bool Trade_ReadOwnIdentityByTicket(const SStrategyContext &ctx, const ulong ticket,
+                                   STradePositionIdentity &value)
+  {
+   ZeroMemory(value);
+   if(ticket == 0 || ctx.symbol == "" || ctx.magic <= 0)
+      return false;
+   STradePositionIdentity first;
+   for(int pass = 0; pass < 2; pass++)
+     {
+      ResetLastError();
+      if(!PositionSelectByTicket(ticket) || GetLastError() != 0)
+         return false;
+      long magic = 0, observed_ticket = 0;
+      string symbol = "";
+      STradePositionIdentity observed;
+      observed.ticket = ticket;
+      if(!PositionGetInteger(POSITION_TICKET, observed_ticket)
+         || (ulong)observed_ticket != ticket
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol)
+         || magic != ctx.magic || symbol != ctx.symbol
+         || !PositionGetInteger(POSITION_IDENTIFIER, observed.identifier)
+         || !PositionGetInteger(POSITION_TYPE, observed.side)
+         || !PositionGetDouble(POSITION_VOLUME, observed.volume)
+         || !PositionGetDouble(POSITION_PRICE_OPEN, observed.opened)
+         || GetLastError() != 0 || observed.identifier <= 0
+         || (observed.side != POSITION_TYPE_BUY && observed.side != POSITION_TYPE_SELL)
+         || !MathIsValidNumber(observed.volume) || observed.volume <= 0.0
+         || !MathIsValidNumber(observed.opened) || observed.opened <= 0.0)
+         return false;
+      if(pass == 0)
+         first = observed;
+      else if(first.ticket != observed.ticket || first.identifier != observed.identifier
+              || first.side != observed.side || first.volume != observed.volume
+              || first.opened != observed.opened)
+         return false;
+     }
+   value = first;
+   return true;
+  }
+
+// The owned index is transient: retain the returned ticket, not the index.
+bool Trade_ReadOwnIdentityAt(const SStrategyContext &ctx, const int owned_index,
+                             STradePositionIdentity &value)
+  {
+   ZeroMemory(value);
+   if(owned_index < 0 || ctx.symbol == "" || ctx.magic <= 0)
+      return false;
+   ResetLastError();
+   const int total = PositionsTotal();
+   if(GetLastError() != 0 || total < 0 || total > 4096)
+      return false;
+   int found = 0;
+   for(int i = 0; i < total; i++)
+     {
+      ResetLastError();
+      const ulong ticket = PositionGetTicket(i);
+      long magic = 0;
+      string symbol = "";
+      if(ticket == 0 || GetLastError() != 0
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol) || GetLastError() != 0)
+         return false;
+      if(magic != ctx.magic || symbol != ctx.symbol)
+         continue;
+      if(found++ != owned_index)
+         continue;
+      if(!Trade_ReadOwnIdentityByTicket(ctx, ticket, value))
+         return false;
+      ResetLastError();
+      if(PositionsTotal() != total || GetLastError() != 0)
+        {
+         ZeroMemory(value);
+         return false;
+        }
+      return true;
+     }
+   return false;
+  }
+// END CHECKED OWN IDENTITY
+
 // Checked snapshots keep a ticket's ownership AND stable position identity
 // bound across dispatch/readback. Volume/open price also reject netting changes.
 struct STradeStopSnapshot

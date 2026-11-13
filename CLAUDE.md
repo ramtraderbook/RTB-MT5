@@ -768,6 +768,20 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
+**Checked owned identity (1.17.0).** Read-only
+`Trade_ReadOwnIdentityAt(ctx, owned_index, identity)` and
+`Trade_ReadOwnIdentityByTicket(ctx, ticket, identity)` return a checked
+`STradePositionIdentity` (ticket, position identifier, side, volume and open price).
+Ownership is authenticated against the context symbol/magic and two fresh
+selections must agree. Failure clears output and grants no authority. Enumeration
+is bounded to 4096 positions; its index is transient, so retain the ticket and
+reauthenticate on later use. These readers intentionally do not require SL/TP:
+an owned position without a protective stop must remain observable for an already
+authorized exit. This grants neither a confirmed fill nor protection, a new entry,
+an automatic corrective close, or a reset of uncertainty. Existing stop readers
+and tightening guards still require their original protective-bracket evidence.
+Observations are cooperative, not atomic or restart/broker-runtime proof.
+
 **Checked ordinary market entries (1.16.0; controlled-MQL verified).**
 `Trade_OpenLongChecked(ctx, lot, sl, tp)` and `Trade_OpenShortChecked(...)`
 return `ENUM_TRADE_MARKET_RESULT` directly; never interpret it as a boolean.

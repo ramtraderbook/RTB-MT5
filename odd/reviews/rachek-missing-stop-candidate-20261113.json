@@ -1,0 +1,21 @@
+{
+  "base_commit": "ea75369ed6d11ae75cf835da0408eb407b138e65",
+  "scope": "S16 separate missing-SL correction; parent tested, independent verification pending",
+  "annex_root": "backend/var/reviews/rachek-missing-stop-20261113-001/annex",
+  "annex_sha256": {
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/source/20261112-eurusd-h1-rachek-001.mq5": "aab6b1fe2c736c6e5eda9bba5339f16cc38ec0d21f29e688f55c4f406b469696",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/preparation/controller_harness.mq5.in": "9db5c7317ed9b56b1b0f19035c30bfa13d641dad536b40b8af778b08d2454ba8",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/preparation/test_controller_native.py": "4ca0761e6ca38f437812b65b689db527d01c366b703c61888e7a6d33fcf01fcf",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/preparation/run_controller_tests.py": "1957bde3e37b4e2acc9f46c8e708a23a9974eea7c38ca39d87afc07268ed753b",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/design.json": "5e256988729edbc921dcbb585ab4c499a077a94d92cf3e9933a1e335af75b884",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/config/pipeline.json": "60adc002b2778d64c165606adbe88f56aa5844642ce774b5a27d38f042780bba",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/profile-declaration.json": "14f39f2d134ad03a53e32a74f00a484ae5b59f41a2c851bec8f408cfc852b04a",
+    "backend/var/missions/20261112-eurusd-m15-rachek-v2-001/profile-preparation.json": "b24a02db5ca1400845a959cb78982711a1c60dbfc79c4969750f56d7c5bf8492"
+  },
+  "native_evidence": {
+    "red_job17": "8 controller pairs, 2 missing-stop failures",
+    "green_job18": "8 controller pairs plus30 actual production-reader pairs, zero failures",
+    "regression_job20": "574 passed,2 deselected,ruff passed"
+  },
+  "limits": "Not whole v2 qualification, live broker, restart or atomicity proof. Original JD remains ESCALATED. No new trade, stop guard relaxation, metadata or post-mint grant."
+}

@@ -26,11 +26,16 @@ def erase_tick_observer(source):
 
 
 def legacy_kernel_projection(source):
-    """Exclude only the independently tested additive checked-entry API.
+    """Exclude only independently tested additive entry/identity reader APIs.
 
     Observer erasure/query comparisons still run against the COMPLETE kernel;
     historical byte/hash assertions retain their original legacy authority.
     """
+    source, count = re.subn(
+        r"// BEGIN CHECKED OWN IDENTITY\r?\n.*?// END CHECKED OWN IDENTITY"
+        r"\r?\n\r?\n", "", source, flags=re.S,
+    )
+    assert count == 1
     source, count = re.subn(
         r"// BEGIN CHECKED MARKET ENTRY\r?\n.*?// END CHECKED MARKET ENTRY"
         r"\r?\n\r?\n//\+[-]+\+\r?\n", "", source, flags=re.S,
