@@ -32,6 +32,7 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - T4 (S1) Publish/qualify H1 version once in library — route: parent — commit: this doc
 - T5 (S2-S5) M15 RUN via library mode exact version — route: parent — commit: this doc
 - T6 (S6) Final closure + cumulative table — route: parent — commit: this doc
+- T7 (S2-S6) H4 RUN via library mode exact version + closure — route: parent — commit: pending
 
 ## Log
 
@@ -46,3 +47,7 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - L9. job-4 M15 prep exit0 (6m52s): profile sha e9565f8e0712b34c273ca403007d582f33f5a6e516f912eb720ce7e055f96db3, spread 3 pts, swaps -8.0/+0.8, coverage complete, cost stress frozen 2026-11-13T19:08:38Z (same approved scenario), reuse previews LONG/SHORT compatible+executable, canonical mission preview PREVIEWED. Launched job-5 M15 runner (library mode, exact v-b5bb737b...).
 - L10. job-5 M15 runner exit0 (24m43s): REJECTED at optimization all_points_unprofitable (9 points, none profitable with >=30 trades); gate rejection, no technical failure. Semantic VERIFIED 8/8 (95492 records); publication linked to v-b5bb737b00a134727cfb477320a95a1e (no second registration). IS defaults: net -3379.25, PF 0.87, 1553 trades, DD 4131.06 (40.31%), win 49.13%, avg win 31.06 / loss -32.22, stagnation 1133.2 d, final 6620.75. No Model4/OOS spent in either RUN.
 - L11. Cumulative table (preparation/cumulative_table.py glob '*-cdma-ssma-macd-*', DB-derived, mode=ro): M15 RECHAZADO optimization -3379.25/0.87/1553/40.31%/49.13%; H1 RECHAZADO sensitivity 40.92/1.00/420/8.51%/56.19%. All tasks T1-T6 done.
+- L12. User (verbatim): "Run 4h". New task T7: EURUSD H4 RUN via library mode, exact v-b5bb737b00a134727cfb477320a95a1e, same S2-S5. prepare_library_runs.py extended (TIMEFRAMES M15/H4, `create <TF>` for one target). Target backend/var/missions/20261113-eurusd-h4-cdma-ssma-macd-001 created; launched its prepare_native.sh.
+- L13. job-6 H4 prep exit0 (7m11s): profile sha be435226fa16d3ccb411a617a65459faa9d2853071f2992ce4d90fd13025afee, spread 2 pts, swaps -8.0/+0.8, coverage complete, cost stress frozen 2026-11-13T20:10:39Z, reuse previews LONG/SHORT compatible+executable, mission preview PREVIEWED. Launched job-7 H4 runner.
+- L14. job-7 H4 runner exit0 after 44s, Outcome error = TECHNICAL STOP at mint (not economic). Semantic VERIFIED 7/8 over 5969 records, but reverse-exit NOT_OBSERVED (0 matching bars; no-exit 398) -> freeze_and_mint refused: "every declared expected_exit claim must be observed before mint". DB: campaigns1, designs1, candidates0, oos0; no IS/optimization/Model4/OOS. On H4 no full opposite signal occurred while a position was held over the evidence window (SL/trailing close first). Cumulative table row: H4 PARADA TÉCNICA / mint.
+- L15. Needs user decision: proposed new isolated mission 20261113-eurusd-h4-cdma-ssma-macd-002 reusing the same library version whose H4 target design omits only the reverse-exit acceptance claim (source/logic unchanged, reversal still coded but not claimed verified on H4); alternative: stop H4. Current mission and evidence preserved, authority not renewed.
