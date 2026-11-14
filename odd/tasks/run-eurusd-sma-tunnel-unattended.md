@@ -35,7 +35,8 @@ Procedure template: backend/var/missions/20261113-eurusd-h1-cdma-ssma-macd-001/p
 - T3 (S1-S5) Launch M15 shared runner, closure — route: parent — commit: this doc
 - T4 (S1) Publish/qualify M15 version once in library — route: parent — commit: this doc
 - T5 (S2-S5) H1 RUN via library mode exact version — route: parent — commit: this doc
-- T6 (S6) Final closure + cumulative table — route: parent — commit: this doc
+- T6 (S6) Final closure + cumulative table — route: parent — commit: dc1f21a9
+- T7 (S2-S6) H4 RUN via library mode exact version + closure — route: parent — commit: this doc
 
 ## Log
 
@@ -48,3 +49,5 @@ Procedure template: backend/var/missions/20261113-eurusd-h1-cdma-ssma-macd-001/p
 - L7. job-3 publish_and_qualify exit0: qualified, version v-c9d13f744b0dd1ef72c0854b172b2b45, manifest 8229de31535ff046d674bd2e9e3c2e245079356dffed9417ee0c0d9927772cb8, eligible_for_compatibility_execution True (technical only, not demo approval). prepare_library_runs.py create H1 -> target backend/var/missions/20261114-eurusd-h1-sma-tunnel-001 (design 20261114-eurusd-h1-smat-run-001, library mode). Launched job-4: target prepare_native.sh (incl. finalize) chained with runner.
 - L8. job-4 exit0 (20m42s): H1 prep (profile sha f869e8694c6c2d18..., captured 2026-11-14T17:10:18Z, spread 2 pts, swaps -8.0/+0.8, freeze same approved scenario) then runner. H1 REJECTED at optimization all_points_unprofitable (9 points); gate rejection, not technical. Semantic VERIFIED 6/6 (23875 records), linked to v-c9d13f744b0dd1ef72c0854b172b2b45 (no second registration). IS defaults: net -325.11, PF 0.94, 1028 trades, DD 836.41 (8.25%), win 30.45%, avg win 17.55 / loss -9.71, stagnation 924.4 d, final 9674.89.
 - L9. Cumulative table (cumulative_table.py '*-sma-tunnel-*', DB-derived): M15 RECHAZADO optimization -2219.78/0.77/1404/26.24%/23.79%; H1 RECHAZADO optimization -325.11/0.94/1028/8.25%/30.45%. All tasks T1-T6 done.
+- L10. User (verbatim): "RUN 4H". New task T7: EURUSD H4 RUN via library mode, exact v-c9d13f744b0dd1ef72c0854b172b2b45, same S2-S5. prepare_library_runs.py TIMEFRAMES ('H1','H4'); target backend/var/missions/20261114-eurusd-h4-sma-tunnel-001 (design 20261114-eurusd-h4-smat-run-001) created; launched job-5 prep+runner.
+- L11. job-5 exit0 (27m49s): H4 prep (profile sha 8b5bfae2daa20d0f..., captured 2026-11-14T18:05:00Z, spread 2 pts, swaps -8.0/+0.8, same approved freeze) then runner. H4 REJECTED at optimization all_points_unprofitable (9 points); gate rejection, not technical. Semantic VERIFIED 6/6 (5969 records), linked to v-c9d13f744b0dd1ef72c0854b172b2b45. IS defaults: net -374.05, PF 0.80, 420 trades, DD 482.93 (4.83%), win 34.05%, avg win 10.89 / loss -8.67, stagnation 1399.0 d, final 9625.95. Cumulative table: M15/H1/H4 all RECHAZADO optimization. T7 done.
