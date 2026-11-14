@@ -402,7 +402,11 @@ No altera criterios económicos, el código del EA ni ningún permiso, y no es
 autoridad de ejecución. No aplica a la revalidación decisiva ni al OOS final en
 Model4, ni a los tiempos de arranque, terminación o limpieza de los runners
 profesionales, y no extiende un deadline de job o de misión ya fijado. Omitir el
-campo conserva el comportamiento anterior.
+campo conserva el valor anterior. Para la selección exploratoria Model1 con Job
+propio, el límite también se aplica al tiempo real de ejecución: al vencer, se
+solicita terminar únicamente ese Job y se espera una limpieza acotada. El resultado
+es un timeout, sin sellar el reporte parcial. Model4 conserva la supervisión de
+plazos del job y de la misión; esto no reanuda ni repite una ejecución consumida.
 
 ```text
 Prepara una campaña profesional. Genera archivos nuevos para perfil, campaña y

@@ -1930,6 +1930,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                         design=design,
                         candidate=candidate,
                         reserve_execution_fn=mission_reserver,
+                        m1_tester_timeout_seconds=configs.m1_tester_timeout_seconds,
                     ),
                     reserve_execution_fn=mission_reserver,
                 ),
@@ -1982,12 +1983,22 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         )
 
 
+def _make_professional_boundary(args, m1_tester_timeout_seconds, progress):
+    from rtb.orchestrator.producers import OwnedMt5ProfessionalBoundary
+
+    return OwnedMt5ProfessionalBoundary(
+        terminal_data_dir=Path(args.tick_pin_terminal_dir), progress=progress,
+        m1_tester_timeout_seconds=m1_tester_timeout_seconds,
+    )
+
+
 def _build_tester_deps(
     args: argparse.Namespace,
     conn: sqlite3.Connection | None = None,
     professional_boundary: object | None = None,
     reserve_execution_fn: Callable[[str, str], None] | None = None,
     candidate: Candidate | None = None,
+    m1_tester_timeout_seconds: float = 300.0,
 ) -> TesterDeps:
     """The tester seam, with operator reporting ON unless `--no-report`.
 
@@ -2004,7 +2015,6 @@ def _build_tester_deps(
     """
     from rtb.operator_jobs.progress import OperatorJobProgressRecorder
     from rtb.orchestrator.producers import (
-        OwnedMt5ProfessionalBoundary,
         build_causal_producer,
         build_cost_conversion_capture_producer,
         build_final_oos_producer,
@@ -2014,8 +2024,8 @@ def _build_tester_deps(
     )
 
     progress = OperatorJobProgressRecorder.from_environment(conn)
-    boundary = professional_boundary or OwnedMt5ProfessionalBoundary(
-        terminal_data_dir=Path(args.tick_pin_terminal_dir), progress=progress
+    boundary = professional_boundary or _make_professional_boundary(
+        args, m1_tester_timeout_seconds, progress
     )
     if conn is not None and candidate is not None:
         from rtb.orchestrator.reuse_dispatch_guard import (
@@ -2112,6 +2122,7 @@ def _compose_tester_deps(
     design: StrategyDesignRecord,
     candidate: Candidate,
     reserve_execution_fn: Callable[[str, str], None] | None = None,
+    m1_tester_timeout_seconds: float = 300.0,
 ) -> TesterDeps:
     """Bind minted generation authority before constructing professional producers."""
     bind_generated_authority(
@@ -2121,9 +2132,12 @@ def _compose_tester_deps(
         now_utc=_now_utc_iso(),
     )
     if reserve_execution_fn is None:
-        return _build_tester_deps(args, conn, candidate=candidate)
+        return _build_tester_deps(
+            args, conn, candidate=candidate, m1_tester_timeout_seconds=m1_tester_timeout_seconds,
+        )
     return _build_tester_deps(
         args, conn, reserve_execution_fn=reserve_execution_fn, candidate=candidate,
+        m1_tester_timeout_seconds=m1_tester_timeout_seconds,
     )
 
 

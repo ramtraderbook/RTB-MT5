@@ -29,7 +29,6 @@ from rtb.operator_jobs.supervisor import launch_job
 from rtb.orchestrator import __main__ as composition
 from rtb.orchestrator.bootstrap import resolve_pipeline_jobs_root
 from rtb.orchestrator.producers import (
-    OwnedMt5ProfessionalBoundary,
     _reservation,
     build_optimization_producer,
 )
@@ -366,9 +365,9 @@ def main(argv: list[str] | None = None) -> int:
                     result = execute_exact_dispatch(
                         conn, args=args, approved=approved, campaign=campaign,
                         candidate=candidate, artifacts=staged, configs=configs,
-                        boundary=OwnedMt5ProfessionalBoundary(
-                            terminal_data_dir=Path(args.tick_pin_terminal_dir),
-                            progress=OperatorJobProgressRecorder.from_environment(conn),
+                        boundary=composition._make_professional_boundary(
+                            args, configs.m1_tester_timeout_seconds,
+                            OperatorJobProgressRecorder.from_environment(conn),
                         ),
                     )
             finally:

@@ -781,6 +781,7 @@ class OwnedProcess:
         tree_timeout: float = 30.0,
         kill_after_root: bool = False,
         root_exit_grace: float = 0.0,
+        runtime_deadline: float | None = None,
     ) -> tuple[int, str, str]:
         with self._communication_lock:
             if root_exit_grace < 0:
@@ -791,11 +792,15 @@ class OwnedProcess:
             root_exit_observed_at: float | None = None
             accounting: JobAccounting | None = None
             while True:
+                if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+                    raise TimeoutError("owned process runtime deadline expired")
                 if self._termination_requested.is_set() and deadline is None:
                     deadline = time.monotonic() + tree_timeout
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError("owned process tree did not become empty")
                 poll_seconds = _POLL_SECONDS
+                if runtime_deadline is not None:
+                    poll_seconds = min(poll_seconds, max(0.0, runtime_deadline - time.monotonic()))
                 if deadline is not None:
                     poll_seconds = min(poll_seconds, max(0.0, deadline - time.monotonic()))
                 finished = False

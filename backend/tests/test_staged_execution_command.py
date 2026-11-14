@@ -402,6 +402,95 @@ def test_worker_profile_document_is_read_once_and_second_bytes_cannot_change_exe
     assert configs.optimization.axes[0].name == "period"
 
 
+@pytest.mark.parametrize("limit", [300, 900])
+def test_owned_worker_main_propagates_m1_runtime_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, limit: int,
+) -> None:
+    """Exercise worker main, real profile loader and exploratory runner construction."""
+    from datetime import date
+
+    config = tmp_path / "config" / "pipeline.json"
+    config.parent.mkdir()
+    document = _valid_config()
+    document["m1_tester_timeout_seconds"] = limit
+    config.write_text(json.dumps(document), encoding="utf-8")
+    args = SimpleNamespace(
+        wall_clock_seconds=60, db=str(tmp_path / "isolated.db"),
+        workspace_root=str(tmp_path), owned_worker=True, config=str(config),
+        profile_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+        dispatch_id="d" * 64, registry="unused", terminal_id="research_01",
+        candidate_id="candidate", tick_pin_terminal_dir=str(tmp_path),
+    )
+    monkeypatch.setattr(
+        staged_execution, "_parser", lambda: SimpleNamespace(parse_args=lambda _argv: args),
+    )
+    monkeypatch.setattr(staged_execution, "_require_supervised_binding", lambda *_args: "fake-job")
+    monkeypatch.setattr(staged_execution, "_drive_args", lambda _args: _args)
+    composition = staged_execution.composition
+    monkeypatch.setattr(
+        composition, "_dry_compose", lambda *_args, **_kwargs: ({"result": "PASS"}, 0),
+    )
+    monkeypatch.setattr(composition, "_load_registry", lambda _path: object())
+    monkeypatch.setattr(
+        composition, "_approve", lambda *_args: SimpleNamespace(path=tmp_path / "terminal.exe"),
+    )
+    monkeypatch.setattr(staged_execution, "list_terminal_processes", lambda: [])
+    candidate = SimpleNamespace(campaign_id=1, state="BACKTESTED", candidate_id="candidate")
+    campaign = SimpleNamespace(
+        train_start_utc="2022-01-01T00:00:00Z", oos_start_utc="2025-11-01T00:00:00Z",
+    )
+    monkeypatch.setattr(
+        staged_execution, "CandidateRepository",
+        lambda _conn: SimpleNamespace(get=lambda _id: candidate),
+    )
+    monkeypatch.setattr(
+        staged_execution, "CampaignRepository",
+        lambda _conn: SimpleNamespace(get_by_row_id=lambda _id: campaign),
+    )
+    monkeypatch.setattr(staged_execution, "validate_m1_capacity", lambda **_kwargs: None)
+    monkeypatch.setattr(composition, "_resolve_design", lambda *_args: object())
+    artifacts = SimpleNamespace(
+        code_sha256="b" * 64, jobs_cwd=str(tmp_path), ex5_path=tmp_path / "x.ex5", period="H1",
+    )
+    monkeypatch.setattr(composition, "_compose_artifacts", lambda *_args, **_kwargs: artifacts)
+    monkeypatch.setattr(composition, "_stage_artifacts", lambda *_args: artifacts)
+    monkeypatch.setattr(
+        staged_execution.OperatorJobProgressRecorder, "from_environment", lambda _conn: None,
+    )
+    pinned = SimpleNamespace(
+        window_from_utc="2022-01-01T00:00:00Z", window_to_utc="2022-02-01T00:00:00Z",
+        canonical_sha256=lambda: "d" * 64,
+    )
+    monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
+    captured = []
+
+    def runner(**kwargs):
+        captured.append(kwargs["runtime_timeout_seconds"])
+        raise RuntimeError("fake runner boundary")
+
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
+
+    def dispatch(_conn, *, boundary, **kwargs):
+        assert kwargs["configs"].m1_tester_timeout_seconds == limit
+        with pytest.raises(RuntimeError, match="fake runner boundary"):
+            boundary.execute_exploratory(
+                approved=object(), artifacts=artifacts, candidate=candidate, parameters={},
+                dispatch=SimpleNamespace(dispatch_id="e" * 64, plan_sha256="f" * 64),
+                generation=SimpleNamespace(attempt_id="a" * 64),
+                professional_profile=SimpleNamespace(
+                    symbol="EURUSD", canonical_sha256=lambda: "c" * 64,
+                ),
+                from_date=date(2022, 1, 1), to_date=date(2022, 1, 31),
+                recorded_at_utc="2026-11-14T00:00:00Z",
+            )
+        return {"status": "fake-completed"}
+
+    monkeypatch.setattr(staged_execution, "execute_exact_dispatch", dispatch)
+    assert staged_execution.main([]) == 0
+    assert captured == [limit]
+    assert json.loads(capsys.readouterr().out) == {"status": "fake-completed"}
+
+
 def test_command_requires_explicit_authorization_and_json() -> None:
     base = [
         "--candidate-id", "c", "--dispatch-id", "d", "--db", "db",

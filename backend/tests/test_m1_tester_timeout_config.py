@@ -256,6 +256,42 @@ def test_real_profile_900_reaches_every_ordinary_m1_dispatch(conn, tmp_path: Pat
     )
 
 
+@pytest.mark.parametrize("value", [300, 900])
+def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, value) -> None:
+    from types import SimpleNamespace
+
+    from rtb.orchestrator.__main__ import _make_professional_boundary
+
+    configs = _via_pipeline_profile(tmp_path, _document(m1_tester_timeout_seconds=value))
+    args = SimpleNamespace(tick_pin_terminal_dir=tmp_path)
+    boundary = _make_professional_boundary(args, configs.m1_tester_timeout_seconds, None)
+    captured = {}
+
+    def runner(**kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("captured runner")
+
+    pinned = SimpleNamespace(
+        window_from_utc="2022-01-01T00:00:00Z", window_to_utc="2022-02-01T00:00:00Z",
+        canonical_sha256=lambda: "d" * 64,
+    )
+    monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
+    profile = SimpleNamespace(symbol="EURUSD", canonical_sha256=lambda: "c" * 64)
+    with pytest.raises(RuntimeError, match="captured runner"):
+        boundary.execute_exploratory(
+            approved=object(), artifacts=SimpleNamespace(
+                code_sha256="b" * 64, jobs_cwd=str(tmp_path),
+                ex5_path=tmp_path / "x.ex5", period="H1",
+            ), candidate=SimpleNamespace(candidate_id="candidate"), parameters={},
+            dispatch=SimpleNamespace(dispatch_id="e" * 64, plan_sha256="f" * 64),
+            generation=SimpleNamespace(attempt_id="a" * 64), professional_profile=profile,
+            from_date=date(2022, 1, 1), to_date=date(2022, 1, 31),
+            recorded_at_utc="2026-11-10T00:00:00Z",
+        )
+    assert captured["runtime_timeout_seconds"] == value
+
+
 def test_default_profile_keeps_the_legacy_call_shape(conn, tmp_path: Path) -> None:
     """An omitted setting must pass through exactly as it did before the field."""
     configs = dataclasses.replace(

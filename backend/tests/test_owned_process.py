@@ -245,6 +245,106 @@ def test_normal_execution_is_not_bounded_by_tree_timeout() -> None:
     assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
 
 
+def test_owned_tester_runtime_timeout_terminates_only_its_job_without_sealing(tmp_path) -> None:
+    from rtb.tester.process import OwnedProcessRunner
+
+    adapter = Adapter(messages=[JobMessage("new", 1)], codes={"process": None},
+                      terminate_effect="root")
+    owned = _owned(adapter)
+    journal, report = tmp_path / "journal", tmp_path / "report.htm"
+    journal.write_bytes(b"before")
+    report.write_bytes(b"partial")
+    origin = snapshot_spawn_origin(
+        owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report,
+    )
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return owned, origin
+
+    runner = OwnedProcessRunner(
+        owner_name=owned.owner_name, terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report, launcher=Launcher(),
+        runtime_timeout_seconds=0.02,
+    )
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(runner.run(("fake",), cwd=tmp_path, timeout=0.02)),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(0.5)
+    if worker.is_alive():
+        owned.request_termination()  # Release the fake on the unfixed implementation.
+        worker.join(1)
+        pytest.fail("normal owned execution did not time out")
+    assert len(results) == 1 and results[0].timed_out and results[0].exit_code is None
+    assert adapter.events.count("terminate") == 1
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert runner.origin is None and runner.artifact_evidence is None
+    assert runner.owned_composite_sha256 is None
+
+
+def test_owned_tester_legacy_timeout_does_not_bound_normal_execution(tmp_path) -> None:
+    from rtb.tester.process import OwnedProcessRunner
+
+    adapter = Adapter(messages=[JobMessage("new", 1)], codes={"process": None},
+                      terminate_effect="root")
+    owned = _owned(adapter)
+    journal, report = tmp_path / "journal", tmp_path / "report"
+    journal.write_bytes(b"before")
+    report.write_bytes(b"report")
+    origin = snapshot_spawn_origin(
+        owner_name=owned.owner_name, metadata=owned.metadata, terminal_data_dir=tmp_path,
+        lease_sha256="a" * 64, journal_path=journal, report_path=report,
+    )
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return owned, origin
+
+    runner = OwnedProcessRunner(
+        owner_name=owned.owner_name, terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report, launcher=Launcher(),
+    )
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(runner.run(("fake",), cwd=tmp_path, timeout=0.02)),
+        daemon=True,
+    )
+    worker.start()
+    assert adapter.waiting.wait(1)
+    time.sleep(0.06)
+    was_running = worker.is_alive()
+    adapter.codes["process"] = 0
+    adapter.terminate_effect = None
+    adapter.messages.extend([JobMessage("exit", 1), JobMessage("empty", None)])
+    worker.join(1)
+    assert was_running and not worker.is_alive()
+    assert results[0].timed_out is False
+    assert "terminate" not in adapter.events
+    assert runner.artifact_evidence is not None
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True, "1"])
+def test_owned_tester_rejects_invalid_timeout_before_spawn(tmp_path, timeout) -> None:
+    from rtb.tester.errors import ProcessLaunchError
+    from rtb.tester.process import OwnedProcessRunner
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            pytest.fail("invalid timeout spawned")
+
+    runner = OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=tmp_path / "journal", report_path=tmp_path / "report", launcher=Launcher(),
+    )
+    with pytest.raises(ProcessLaunchError, match="finite positive"):
+        runner.run(("fake",), cwd=tmp_path, timeout=timeout)
+
+
 def test_requested_active_tree_remains_bounded() -> None:
     adapter = Adapter(messages=[], accounting=JobAccounting(1, 1))
     owned = _owned(adapter)

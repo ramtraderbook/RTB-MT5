@@ -371,6 +371,7 @@ class OwnedProcessRunner:
         journal_wait_seconds: float = 5.0,
         journal_mode: str = "append",
         journal_reader: JournalAppendReader | None = None,
+        runtime_timeout_seconds: float | None = None,
     ) -> None:
         from rtb.owned_process import OwnedProcessLauncher
 
@@ -386,6 +387,7 @@ class OwnedProcessRunner:
         self.startup_wait_seconds = startup_wait_seconds
         self.journal_wait_seconds = journal_wait_seconds
         self.journal_reader = journal_reader
+        self.runtime_timeout_seconds = runtime_timeout_seconds
         if journal_mode not in {"append", "replace"}:
             raise ProcessLaunchError("owned journal mode must be append or replace")
         self.journal_mode = journal_mode
@@ -397,6 +399,23 @@ class OwnedProcessRunner:
         del cwd
         from rtb.owned_process import owned_artifact_composite_sha256
 
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or timeout <= 0
+            or timeout > sys.float_info.max
+            or not math.isfinite(timeout)
+        ):
+            raise ProcessLaunchError("owned tester timeout must be finite positive seconds")
+        runtime_timeout = self.runtime_timeout_seconds
+        if runtime_timeout is not None and (
+            isinstance(runtime_timeout, bool)
+            or not isinstance(runtime_timeout, (int, float))
+            or runtime_timeout <= 0
+            or runtime_timeout > sys.float_info.max
+            or not math.isfinite(runtime_timeout)
+        ):
+            raise ProcessLaunchError("owned runtime timeout must be finite positive seconds")
         report_path = self.report_path or self._report_path_from_command(command)
         if self.journal_reader is not None:
             self.journal_reader.begin()
@@ -414,6 +433,8 @@ class OwnedProcessRunner:
         )
         try:
             owned.resume()
+            started = time.monotonic()
+            runtime_deadline = None if runtime_timeout is None else started + runtime_timeout
             if self.journal_canary is not None:
                 if (
                     not isinstance(self.startup_wait_seconds, (int, float))
@@ -426,16 +447,34 @@ class OwnedProcessRunner:
                     appended = self._journal_append(origin)
                     if self.journal_canary(appended):
                         break
+                    if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+                        owned.request_termination()
+                        try:
+                            owned.communicate_tree(tree_timeout=DRAIN_TIMEOUT_SECONDS)
+                        except TimeoutError:
+                            pass
+                        return ProcessResult(None, "", "", True)
                     if time.monotonic() >= deadline:
                         owned.request_termination()
                         owned.communicate_tree(tree_timeout=timeout)
                         raise OwnedJournalSealError("owned journal capability canary was absent")
                     time.sleep(0.05)
             try:
-                exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=timeout)
+                if runtime_deadline is None:
+                    exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=timeout)
+                else:
+                    exit_code, stdout, stderr = owned.communicate_tree(
+                        tree_timeout=DRAIN_TIMEOUT_SECONDS, runtime_deadline=runtime_deadline,
+                    )
             except TimeoutError:
                 owned.request_termination()
-                owned.communicate_tree(tree_timeout=timeout)
+                if runtime_deadline is None:
+                    owned.communicate_tree(tree_timeout=timeout)
+                else:
+                    try:
+                        owned.communicate_tree(tree_timeout=DRAIN_TIMEOUT_SECONDS)
+                    except TimeoutError:
+                        pass
                 return ProcessResult(None, "", "", True)
             # MetaTester publishes its per-run Agent journal only after the
             # completed Job's owner handles are released. Ownership evidence

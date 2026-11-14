@@ -1507,7 +1507,7 @@ def test_owned_runner_rejects_invalid_canary_at_startup_without_sealing(
             return Owned(), SimpleNamespace(journal_before_size=0)
 
     monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
-    clock = iter((0.0, 0.0, 60.0))
+    clock = iter((0.0, 0.0, 60.0, 60.0))
     monkeypatch.setattr(process.time, "monotonic", lambda: next(clock))
     runner = process.OwnedProcessRunner(
         owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
@@ -1518,7 +1518,7 @@ def test_owned_runner_rejects_invalid_canary_at_startup_without_sealing(
         startup_wait_seconds=60.0, journal_wait_seconds=15.0,
     )
     with pytest.raises(OwnedJournalSealError, match="capability canary"):
-        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=120.0)
     assert calls == ["resume", "terminate-owned", "communicate-owned", "close"]
     assert runner.startup_wait_seconds == 60.0 and runner.journal_wait_seconds == 15.0
 
@@ -1547,7 +1547,7 @@ def test_owned_runner_canary_timeout_terminates_only_owned_tree_and_never_seals(
             return Owned(), SimpleNamespace(journal_before_size=0)
 
     monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
-    clock = iter((0.0, 0.0, 60.0))
+    clock = iter((0.0, 0.0, 60.0, 60.0))
     monkeypatch.setattr(process.time, "monotonic", lambda: next(clock))
     runner = process.OwnedProcessRunner(
         owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
@@ -1557,7 +1557,7 @@ def test_owned_runner_canary_timeout_terminates_only_owned_tree_and_never_seals(
         journal_wait_seconds=15.0,
     )
     with pytest.raises(OwnedJournalSealError, match="capability canary"):
-        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=120.0)
     assert calls == ["resume", "terminate-owned", "communicate-owned", "close"]
     assert runner.startup_wait_seconds == 60.0 and runner.journal_wait_seconds == 15.0
 

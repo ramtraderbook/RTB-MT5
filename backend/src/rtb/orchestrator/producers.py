@@ -714,6 +714,7 @@ class OwnedMt5ProfessionalBoundary:
         copy_ticks_range=None,
         progress=None,
         tester_timeout_seconds: float = 300.0,
+        m1_tester_timeout_seconds: float = 300.0,
     ) -> None:
         if (
             isinstance(tester_timeout_seconds, bool)
@@ -725,6 +726,11 @@ class OwnedMt5ProfessionalBoundary:
         self.terminal_data_dir = Path(terminal_data_dir)
         self.progress = progress
         self._tester_timeout_seconds = float(tester_timeout_seconds)
+        from rtb.orchestrator.models import _require_m1_tester_timeout_seconds
+
+        self._m1_tester_timeout_seconds = _require_m1_tester_timeout_seconds(
+            m1_tester_timeout_seconds
+        )
         if copy_ticks_range is None:
             from rtb.tester import read_owned_tick_stream
             from rtb.tester.attestation import IndependentTickEvidenceReader
@@ -827,6 +833,7 @@ class OwnedMt5ProfessionalBoundary:
             # replace semantics as the professional runner instead of refusing
             # the recreation as a truncation.
             journal_mode="replace",
+            runtime_timeout_seconds=self._m1_tester_timeout_seconds,
         )
 
         def run_model1(**_forced):
