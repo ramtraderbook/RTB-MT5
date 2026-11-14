@@ -28,6 +28,7 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - T4 (S1) Publish/qualify H1 version once in library — route: parent — commit: this doc
 - T5 (S2-S5) M15 RUN via library mode exact version — route: parent — commit: this doc
 - T6 (S6) Final closure + cumulative table — route: parent — commit: this doc
+- T7 (S2-S6) H4 RUN via library mode exact version + closure — route: parent — commit: this doc
 
 ## Log
 
@@ -42,3 +43,5 @@ published to the library; M15 reuses the exact qualified library version (no sec
 - L9. prepare_library_runs.py create M15 -> backend/var/missions/20261113-eurusd-m15-ema-rvi-cross-001 (library mode exact version). Launched job-5: prep then runner if runner-prepare exists and 0 campaigns.
 - L10. job-5 exit0 (22m48s). M15 profile sha cdf1bcce072e26f9fd9fdab346997cddc27d1dcc085ef7281880e0ef45ed84ae captured 2026-11-14T00:21:53Z, spread 2 pts, swaps -8.0/+0.8, 7/7 windows complete, stress frozen as S4. REJECTED at optimization all_points_unprofitable (9 points); gate rejection (exit3), no technical failure. Semantic VERIFIED 8/8 (95492 records); publication linked to v-ae68876377a7ab2ba485c696fb995c78 (no second registration). IS defaults: net -4864.59, PF 0.90, 1866 trades, DD 5511.38 (54.32%), win 29.15%, avg win 81.00 / loss -34.39, expectancy -2.61, stagnation 1371.8 d, final 5135.41. No Model4/OOS in any RUN.
 - L11. Cumulative table (cumulative_table.py glob '*-ema-rvi-cross-00[12]', DB-derived, mode=ro): ▶ M15 RECHAZADO optimization -4864.59/0.90/1866/54.32%/29.15%; H1 -001 PARADA TÉCNICA drive (pre-correction source, buffer default 0, never published); H1 -002 RECHAZADO optimization -1414.16/0.88/461/20.21%/29.07%. T1-T6 done.
+- L12. User (verbatim): "Run 4h". T7: prepare_library_runs.py TIMEFRAMES ('M15','H4'); created backend/var/missions/20261113-eurusd-h4-ema-rvi-cross-001 (library mode v-ae68876377a7ab2ba485c696fb995c78, same S2-S5, all 8 examples). Launched job-6 prep+runner.
+- L13. job-6 exit0 (30m40s). H4 profile sha e03b3792ab33c37f5309809ad15fa15e576d09db0e4d8af6a484e2c06e7b5f1b captured 2026-11-14T01:04:47Z, spread 2 pts, swaps -8.0/+0.8, 7/7 windows complete, stress frozen as S4. Semantic VERIFIED 8/8 (5969 records, reverse-exit observed), mint linked to v-ae68876377a7ab2ba485c696fb995c78. Optimization passed; REJECTED at sensitivity profitable_neighbor_fraction 0.5 < 0.8 (gate rejection, exit3). IS defaults: net -309.48, PF 0.88, 113 trades, DD 641.08 (6.30%), win 35.40%, avg win 58.54 / loss -32.69, expectancy -2.74, stagnation 1125.4 d, final 9690.52. No Model4/OOS. Cumulative table: ▶ H4 RECHAZADO sensitivity -309.48/0.88/113/6.30%/35.40% plus prior rows. T7 done.
