@@ -405,8 +405,14 @@ profesionales, y no extiende un deadline de job o de misión ya fijado. Omitir e
 campo conserva el valor anterior. En la selección exploratoria Model1 vinculada a
 un perfil, con Job propio y registrador de progreso autenticado, rige el tiempo
 restante autorizado del job o misión, fijado antes de preparar el tester. Además,
-tras el fin nativo exacto, 15 minutos sin crecimiento observable del reporte pueden
-indicar un posible atasco de finalización: no lo prueban. Durante el cálculo, la
+tras las líneas esperadas de inicio y fin, solo un archivo regular nuevo en la ruta
+exacta de reporte generada para ese despacho permite observar la finalización.
+Quince minutos sin crecimiento observable pueden indicar un posible atasco, no lo
+prueban; sin archivo la fase es desconocida y rige solo el límite total. La
+observación usa metadatos, no valida ni sella el reporte. El archivo y el journal
+son evidencia cooperativa, no autenticación criptográfica: un actor con acceso al
+mismo usuario o privilegiado podría falsificar ambos. No está probado que un
+Print nativo con saltos de línea produzca esta suplantación. Durante el cálculo, la
 falta de operaciones o de evidencia no demuestra inactividad; se mantiene el límite
 total. Si la evidencia no es confiable, el estado es desconocido. Al vencer un límite
 se termina únicamente el Job propio, con limpieza acotada y sin sellar el reporte

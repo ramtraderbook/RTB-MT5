@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -73,6 +74,10 @@ class ProgressObserver:
         self.started = True
         self.day = self.current_date()
         try:
+            self._check_report(initial=True)
+        except OSError:
+            self.invalid = True
+        try:
             with self.journal.open('rb') as stream:
                 info = os.fstat(stream.fileno())
                 self.identity = (info.st_dev, info.st_ino)
@@ -116,6 +121,8 @@ class ProgressObserver:
                     stream.seek(self.offset)
                     data = stream.read(self.budget)
                     self.offset += len(data)
+                    if len(self.prefix) < _ANCHOR:
+                        self.prefix += data[:_ANCHOR - len(self.prefix)]
                     self.tail = (self.tail + data)[-_ANCHOR:]
                     backlog = self.offset < info.st_size
                     self._consume(data)
@@ -124,10 +131,13 @@ class ProgressObserver:
                 self.invalid = True
         except OSError:
             self.invalid = True
-        if self.finished and not self.invalid and not backlog:
-            self._report()
+        if not self.invalid:
+            try:
+                self._check_report()
+            except OSError:
+                self.invalid = True
         phase: Phase = ('unknown' if self.invalid or backlog or not self.seen else
-                        'finalization' if self.finished else
+                        ('finalization' if self.report_present else 'unknown') if self.finished else
                         'calculation' if self.last_time is not None else 'unknown')
         return ProgressSample(phase, self.token, backlog, phase == 'finalization',
                               self.report_present if phase == 'finalization' else None)
@@ -176,7 +186,6 @@ class ProgressObserver:
         if source == 'Tester' and text == expected_finish:
             if self.seen and not self.finished:
                 self.finished = True
-                self._baseline_report()
             else:
                 self.invalid = True
             return
@@ -195,35 +204,29 @@ class ProgressObserver:
             self.last_time = stamp
             self.token += 1
 
-    def _baseline_report(self) -> None:
-        try:
-            stat = self.report.stat()
-        except FileNotFoundError:
-            return
-        except OSError:
-            self.invalid = True
-            return
-        self.report_identity = (stat.st_dev, stat.st_ino)
-        self.report_size = stat.st_size
-        self.report_present = True
-
-    def _report(self) -> None:
-        try:
-            stat = self.report.stat()
-        except FileNotFoundError:
-            if self.report_identity is not None:
-                self.invalid = True
-            return
-        except OSError:
-            self.invalid = True
-            return
-        identity = (stat.st_dev, stat.st_ino)
+    def _check_report(self, *, initial: bool = False) -> None:
+        # lstat every component: following a junction or symlink is not evidence
+        # that the expected engine-owned path was used.
+        path = self.report.absolute()
+        for component in reversed((path, *path.parents)):
+            try:
+                info = component.lstat()
+            except FileNotFoundError:
+                if component != path or self.report_identity is not None:
+                    raise
+                return
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise OSError('report path alias')
+        if initial or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError('report is not a fresh regular file')
+        identity = (info.st_dev, info.st_ino)
         if self.report_identity is None:
             self.report_identity = identity
-            self.report_size = 0
-        if identity != self.report_identity or stat.st_size < self.report_size:
-            self.invalid = True
-        elif stat.st_size > self.report_size:
-            self.report_size = stat.st_size
-            self.token += 1
+            self.report_size = info.st_size
+        elif identity != self.report_identity or info.st_size < self.report_size:
+            raise OSError('report replaced or shrunk')
+        elif info.st_size > self.report_size:
+            self.report_size = info.st_size
+            if self.finished:
+                self.token += 1
         self.report_present = True

@@ -50,9 +50,10 @@ def test_duplicate_foreign_and_finish_report(tmp_path):
     path, report, obs = make(tmp_path)
     append(path, START + FINISH.replace('run.ex5', 'other.ex5'))
     assert obs.sample().phase == 'unknown'
+    report.write_bytes(b'abc')
     append(path, FINISH)
     assert obs.sample().phase == 'finalization'
-    report.write_bytes(b'abc')
+    report.write_bytes(b'abcd')
     assert obs.sample().token == 1
     assert obs.sample().token == 1
     append(path, START)
@@ -83,12 +84,118 @@ def test_prefinish_report_growth_is_not_progress(tmp_path):
     assert obs.sample().token == 1
 
 
-def test_missing_report_after_finish_is_known_finalization(tmp_path):
+def test_forged_finish_without_report_is_unknown(tmp_path):
     path, _, obs = make(tmp_path)
     append(path, START + FINISH)
     sample = obs.sample()
-    assert sample.phase == 'finalization' and sample.inactivity_authority
-    assert sample.report_present is False
+    assert sample.phase == 'unknown' and not sample.inactivity_authority
+
+
+def test_preexisting_report_never_grants_authority(tmp_path):
+    path = tmp_path / 'agent.log'
+    report = tmp_path / 'report.htm'
+    report.write_bytes(b'old')
+    obs = ProgressObserver(path, report, expert=r'Experts\run.ex5', symbol='XAUUSD',
+                           timeframe='M15', start='2022.01.01 00:00',
+                           end='2023.01.01 00:00')
+    obs.begin()
+    append(path, START + FINISH)
+    assert not obs.sample().inactivity_authority
+
+
+def test_report_replacement_and_shrink_refuse(tmp_path):
+    for mode in ('replace', 'shrink'):
+        root = tmp_path / mode
+        root.mkdir()
+        path, report, obs = make(root)
+        report.write_bytes(b'partial')
+        append(path, START + FINISH)
+        assert obs.sample().inactivity_authority
+        if mode == 'replace':
+            report.rename(root / 'old-report')
+            report.write_bytes(b'other-report')
+        else:
+            report.write_bytes(b'x')
+        assert not obs.sample().inactivity_authority
+
+
+def test_nonregular_and_hardlinked_report_refuse(tmp_path):
+    import os
+
+    for mode in ('directory', 'hardlink'):
+        root = tmp_path / mode
+        root.mkdir()
+        path, report, obs = make(root)
+        if mode == 'directory':
+            report.mkdir()
+        else:
+            target = root / 'target'
+            target.write_bytes(b'partial')
+            os.link(target, report)
+        append(path, START + FINISH)
+        assert not obs.sample().inactivity_authority
+
+
+def test_report_reparse_and_io_failure_refuse(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    for mode in ('reparse', 'io'):
+        root = tmp_path / mode
+        root.mkdir()
+        path, report, obs = make(root)
+        report.write_bytes(b'partial')
+        original = Path.lstat
+
+        def checked(candidate, *args, _report=report, _mode=mode, _original=original, **kwargs):
+            if candidate == _report:
+                if _mode == 'io':
+                    raise OSError('unreadable')
+                info = _original(candidate, *args, **kwargs)
+                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+            return _original(candidate, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'lstat', checked)
+            append(path, START + FINISH)
+            assert not obs.sample().inactivity_authority
+        assert not obs.sample().inactivity_authority
+
+
+def test_replacement_and_tiny_chunk_head_anchors(tmp_path):
+    for mode in ('replacement', 'empty', 'missing'):
+        root = tmp_path / mode
+        root.mkdir()
+        path = root / 'agent.log'
+        if mode == 'replacement':
+            path.write_bytes(b'old journal')
+        elif mode == 'empty':
+            path.write_bytes(b'')
+        obs = ProgressObserver(path, root / 'report.htm', expert=r'Experts\run.ex5',
+            symbol='XAUUSD', timeframe='M15', start='2022.01.01 00:00',
+            end='2023.01.01 00:00', read_budget=3, allow_initial_replacement=True)
+        obs.begin()
+        path.write_bytes((START + trade('2022.01.03 15:15:00')).encode())
+        sample = obs.sample()
+        while sample.backlog:
+            sample = obs.sample()
+        assert sample.phase == 'calculation'
+        raw = path.read_bytes()
+        path.write_bytes(b'XX' + raw[2:])
+        assert obs.sample().phase == 'unknown'
+
+
+def test_new_journal_head_rewrite_invalidates(tmp_path):
+    path = tmp_path / 'agent.log'
+    obs = ProgressObserver(path, tmp_path / 'report.htm', expert=r'Experts\run.ex5',
+                           symbol='XAUUSD', timeframe='M15', start='2022.01.01 00:00',
+                           end='2023.01.01 00:00')
+    obs.begin()
+    path.write_bytes((START + trade('2022.01.03 15:15:00')).encode())
+    assert obs.sample().phase == 'calculation'
+    data = path.read_bytes()
+    path.write_bytes(b'XX' + data[2:])
+    assert obs.sample().phase == 'unknown'
 
 
 def test_same_size_rewrite_and_foreign_start_fail_closed(tmp_path):
@@ -132,10 +239,12 @@ def test_date_rotation_refuses_even_with_original_file(tmp_path):
 
 def test_first_written_utf16_bom_preserves_finish_authority(tmp_path):
     path = tmp_path / 'agent.log'
-    observer = ProgressObserver(path, tmp_path / 'report.htm',
+    report = tmp_path / 'report.htm'
+    observer = ProgressObserver(path, report,
         expert=chr(92).join(('Experts', 'run.ex5')), symbol='XAUUSD', timeframe='M15',
         start='2022.01.01 00:00', end='2023.01.01 00:00')
     observer.begin()
+    report.write_bytes(b'partial')
     path.write_bytes(bytes((255, 254)) + (START + FINISH).encode('utf-16-le'))
     sample = observer.sample()
     assert sample.phase == 'finalization'
@@ -146,10 +255,12 @@ def test_split_boms_and_odd_chunks_preserve_fencing(tmp_path):
     for encoding, bom in (('utf-16-le', bytes((255, 254))),
                           ('utf-8', bytes((239, 187, 191)))):
         path = tmp_path / f'{encoding}.log'
-        obs = ProgressObserver(path, tmp_path / 'report.htm',
+        report = tmp_path / f'{encoding}.htm'
+        obs = ProgressObserver(path, report,
             expert=chr(92).join(('Experts', 'run.ex5')), symbol='XAUUSD', timeframe='M15',
             start='2022.01.01 00:00', end='2023.01.01 00:00', read_budget=3)
         obs.begin()
+        report.write_bytes(b'partial')
         path.write_bytes(bom + (START + FINISH).encode(encoding))
         sample = obs.sample()
         while sample.backlog:

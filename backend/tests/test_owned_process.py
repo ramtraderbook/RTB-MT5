@@ -405,6 +405,53 @@ def test_actual_utf16_observer_stops_frozen_report_in_owned_loop(tmp_path, monke
     assert runner.artifact_evidence is None and runner.origin is None
 
 
+def test_actual_observer_forged_finish_without_report_reaches_total(tmp_path, monkeypatch):
+    from rtb.tester.process import OwnedProcessRunner
+    from rtb.tester.progress import ProgressObserver
+
+    clock = [0.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(time, 'sleep', lambda _seconds: None)
+    adapter = Adapter(messages=[JobMessage('new', 1)], codes={'process': None},
+                      terminate_effect='root')
+    owned = _owned(adapter)
+    journal, report = tmp_path / 'agent.log', tmp_path / 'report.htm'
+    origin = snapshot_spawn_origin(owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256='a' * 64, journal_path=journal,
+        report_path=report)
+    expert = r'Experts\run.ex5'
+    observer = ProgressObserver(journal, report, expert=expert, symbol='XAUUSD',
+        timeframe='M15', start='2022.01.01 00:00', end='2023.01.01 00:00')
+    resume_original, poll_original = adapter.resume, adapter.next_job_message
+
+    def resume(thread):
+        resume_original(thread)
+        journal.write_text(
+            f'CS\t0\t13:00\tTester\tXAUUSD,M15: testing of {expert} '
+            'from 2022.01.01 00:00 to 2023.01.01 00:00 started with inputs:\n'
+            f'CS\t0\t13:01\tTester\ttest {expert} on XAUUSD,M15 thread finished\n')
+
+    def poll(port, key, timeout):
+        if timeout and not owned.termination_requested:
+            clock[0] += 100
+        return poll_original(port, key, timeout)
+
+    adapter.resume, adapter.next_job_message = resume, poll
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return owned, origin
+
+    runner = OwnedProcessRunner(owner_name=owned.owner_name, terminal_data_dir=tmp_path,
+        lease_sha256='a' * 64, journal_path=journal, report_path=report, launcher=Launcher(),
+        progress_observer=observer, inactivity_timeout_seconds=900, runtime_deadline=2200)
+    result = runner.run(('fake',), cwd=tmp_path, timeout=30)
+    assert result.timed_out and runner.stop_reason == 'authorized_total_deadline'
+    assert clock[0] >= 2200 and adapter.events.count('terminate') == 1
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert runner.artifact_evidence is None and runner.origin is None
+
+
 def test_absolute_deadline_expired_during_spawn_never_resumes(tmp_path, monkeypatch):
     from rtb.tester.process import OwnedProcessRunner
 
