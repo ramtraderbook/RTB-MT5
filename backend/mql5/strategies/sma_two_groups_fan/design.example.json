@@ -1,0 +1,181 @@
+{
+  "schema_version": 2,
+  "strategy_id": "sma-two-groups-fan-rev2-example",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "Revision 2 (lifecycle correction) (sma-two-groups-fan): fast SMA 3/5/8/10/12/15 and slow SMA 30/35/40/45/50/60 on close, chart timeframe. At each closed bar, a signal is the first bar [1] where all twelve SMAs rise versus [2] and both groups are strictly ordered (BUY 3>5>8>10>12>15 and 30>35>40>45>50>60; SELL mirror), with |SMA30-SMA60| >= flat_atr_mult x ATR(14). The signal arms an emulated stop entry at the signal bar high (BUY) / low (SELL): the first tick breaking the level within pending_expiry_bars bars opens a market position; a SMA3/SMA15 cross against it or expiry cancels it. SL = signal bar low/high, at least 50 points from the level; no TP; USD 50 projected price-stop risk; one position. Trailing stop at trail_points from price, only tightened. Exit at the close of a bar where SMA3 crosses SMA15 against the position; an opposite signal closes and arms the opposite entry. Costs, gaps and slippage can exceed the projected risk.",
+  "signals": {
+    "entry_description": "First closed bar with both SMA groups rising and strictly ordered (fan), outside flat (slow-group spread >= flat_atr_mult x ATR14); emulated stop entry at the signal bar extreme within pending_expiry_bars; symmetric long and short.",
+    "exit_description": "Signal-bar stop, trailing at trail_points, no TP; close at the bar close after SMA3 crosses SMA15 against the position, or on an opposite signal (reversal)."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Evaluate completed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Kernel price-stop sizing, legacy market entry, stop tightening and own-position close."
+    }
+  ],
+  "parameters": [
+    {
+      "name": "trail_points",
+      "type": "int",
+      "default": 50,
+      "minimum": 10,
+      "maximum": 1000,
+      "step": 20,
+      "optimizable": true
+    },
+    {
+      "name": "flat_atr_mult",
+      "type": "double",
+      "default": 0.5,
+      "minimum": 0.0,
+      "maximum": 5.0,
+      "step": 0.2,
+      "optimizable": true
+    },
+    {
+      "name": "pending_expiry_bars",
+      "type": "int",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 20,
+      "step": 1,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "'Group goes up' means every SMA of the group rises on the closed bar ([1] > [2]); 'strict order' means strictly decreasing values from the shortest to the longest period (mirror for SELL).",
+    "The signal candle is the first closed bar where both group conditions hold; the Buy/Sell Stop is emulated by a market entry on the first tick breaking its high/low within pending_expiry_bars bars (operator-approved emulation).",
+    "'Flat' is |SMA30-SMA60| < flat_atr_mult x ATR(14); news/'speculation' filtering is not implementable in the tester and is not modelled.",
+    "'Crossing the MA in the fast group' is SMA3 crossing SMA15; no TP was given, so none is set; minimum SL distance 50 points.",
+    "The operator runs H1 and M15 instead of the strategy's H4-and-higher note; the source uses only chart symbol and timeframe and requires USD risk conversion evidence."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "long-entry",
+      "given": "Fresh rising ordered fan in both groups, outside flat, flat book, risk sized.",
+      "expect": "long",
+      "conditions": {
+        "long_setup": 1,
+        "can_long": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "long_setup": "unit_interval",
+        "can_long": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "short-entry",
+      "given": "Fresh falling ordered fan in both groups, outside flat, flat book, risk sized.",
+      "expect": "short",
+      "conditions": {
+        "short_setup": 1,
+        "can_short": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "short_setup": "unit_interval",
+        "can_short": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_short_signal": true,
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "flat-blocks-long",
+      "given": "Fresh rising fan but the slow-group spread is below flat_atr_mult x ATR.",
+      "expect": "no long",
+      "conditions": {
+        "fresh_long": 1,
+        "trend_ok": 0
+      },
+      "condition_scales": {
+        "fresh_long": "unit_interval",
+        "trend_ok": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "flat-blocks-short",
+      "given": "Fresh falling fan but the slow-group spread is below flat_atr_mult x ATR.",
+      "expect": "no short",
+      "conditions": {
+        "fresh_short": 1,
+        "trend_ok": 0
+      },
+      "condition_scales": {
+        "fresh_short": "unit_interval",
+        "trend_ok": "unit_interval"
+      },
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "continuation-no-long",
+      "given": "Rising ordered fan that already held on the previous bar (not fresh).",
+      "expect": "no long",
+      "conditions": {
+        "long_fan": 1,
+        "fresh_long": 0
+      },
+      "condition_scales": {
+        "long_fan": "unit_interval",
+        "fresh_long": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "continuation-no-short",
+      "given": "Falling ordered fan that already held on the previous bar (not fresh).",
+      "expect": "no short",
+      "conditions": {
+        "short_fan": 1,
+        "fresh_short": 0
+      },
+      "condition_scales": {
+        "short_fan": "unit_interval",
+        "fresh_short": "unit_interval"
+      },
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "checked-exit",
+      "given": "A bar-close cross or opposite signal requests an exit, and a checked flat book is observed after the close.",
+      "expect": "exit",
+      "conditions": {
+        "exit_checked": 1,
+        "exit_requested": 1
+      },
+      "condition_scales": {
+        "exit_checked": "unit_interval",
+        "exit_requested": "unit_interval"
+      },
+      "expected_exit": true
+    }
+  ]
+}

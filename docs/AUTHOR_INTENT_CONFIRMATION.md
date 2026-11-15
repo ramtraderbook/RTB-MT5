@@ -90,7 +90,8 @@ user choices and not measurements):
   no-trade condition excludes that window.
 
 The pair separates "acts" from "is blocked", which is the whole point. A summary
-whose examples both describe the same outcome is not yet reviewable.
+whose examples both describe the same outcome is not yet reviewable. For lifecycle
+scenario coverage during preparation, see [EA lifecycle verification](EA_LIFECYCLE_VERIFICATION.md).
 
 Examples are illustrations of the approved interpretation. Never label them as
 measured results, and never present them as proof of profitability, safe
