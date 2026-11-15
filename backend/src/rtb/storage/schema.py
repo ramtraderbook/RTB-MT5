@@ -6572,6 +6572,36 @@ END;
 """
 
 
+_MIGRATION_098_AUTHORED_REVISION_BINDINGS = """
+CREATE TABLE authored_revision_bindings (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    design_id TEXT NOT NULL UNIQUE REFERENCES strategy_designs(design_id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    parent_version_id TEXT NOT NULL CHECK (length(trim(parent_version_id)) > 0),
+    expected_manifest_sha256 TEXT NOT NULL CHECK (
+        length(expected_manifest_sha256)=64 AND expected_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
+    parent_provenance_sha256 TEXT NOT NULL CHECK (
+        length(parent_provenance_sha256)=64 AND parent_provenance_sha256 NOT GLOB '*[^0-9a-f]*'),
+    library_strategy_id TEXT NOT NULL CHECK (length(trim(library_strategy_id)) > 0),
+    group_name TEXT NOT NULL CHECK (length(trim(group_name)) > 0),
+    group_description TEXT NOT NULL CHECK (length(trim(group_description)) > 0),
+    group_created_at_utc TEXT NOT NULL CHECK (group_created_at_utc GLOB '????-??-??T??:??:??*Z')
+) STRICT;
+CREATE TRIGGER authored_revision_bindings_subject BEFORE INSERT ON authored_revision_bindings
+WHEN NOT EXISTS (SELECT 1 FROM strategy_designs
+                 WHERE design_id=NEW.design_id AND campaign_id=NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT, 'authored revision design/campaign mismatch'); END;
+CREATE TRIGGER authored_revision_bindings_no_update BEFORE UPDATE ON authored_revision_bindings
+BEGIN SELECT RAISE(ABORT, 'authored revision binding is write-once'); END;
+CREATE TRIGGER authored_revision_bindings_no_delete BEFORE DELETE ON authored_revision_bindings
+BEGIN SELECT RAISE(ABORT, 'authored revision binding is write-once'); END;
+CREATE TRIGGER authored_revision_bindings_no_reinsert BEFORE INSERT ON authored_revision_bindings
+WHEN EXISTS (SELECT 1 FROM authored_revision_bindings
+             WHERE design_id=NEW.design_id OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT, 'authored revision binding identity is write-once'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6670,6 +6700,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (95, _MIGRATION_095_POST_MINT_VALIDATION_CLAIM_LINKS),
                     (96, _MIGRATION_096_COST_CONVERSION_EVIDENCE),
                     (97, _MIGRATION_097_CANDIDATE_POSITIVE_INCONCLUSIVE),
+                    (98, _MIGRATION_098_AUTHORED_REVISION_BINDINGS),
 )
 
 
