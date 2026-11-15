@@ -847,6 +847,7 @@ class OwnedMt5ProfessionalBoundary:
                 inputs=parameters,
                 model=1,
                 runner=runner,
+                timeout=self._m1_tester_timeout_seconds,
                 cwd=work_root / "exploratory" / dispatch.dispatch_id,
                 **pending_kwargs,
             )

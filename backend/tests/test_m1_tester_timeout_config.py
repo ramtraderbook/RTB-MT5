@@ -269,8 +269,19 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
 
     def runner(**kwargs):
         captured.update(kwargs)
-        raise RuntimeError("captured runner")
+        return object()
 
+    from rtb.tester.process import ProcessTimeoutError
+
+    def timed_out_backtest(*_args, timeout=300.0, **_kwargs):
+        captured["reported_timeout"] = timeout
+        raise ProcessTimeoutError(f"terminal timed out after {timeout}s")
+
+    monkeypatch.setattr("rtb.tester.backtest.run_backtest", timed_out_backtest)
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.execute_exploratory_backtest",
+        lambda _reservation, *, tester_runner, **_kwargs: tester_runner(),
+    )
     pinned = SimpleNamespace(
         window_from_utc="2022-01-01T00:00:00Z", window_to_utc="2022-02-01T00:00:00Z",
         canonical_sha256=lambda: "d" * 64,
@@ -278,7 +289,7 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
     monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
     monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
     profile = SimpleNamespace(symbol="EURUSD", canonical_sha256=lambda: "c" * 64)
-    with pytest.raises(RuntimeError, match="captured runner"):
+    with pytest.raises(ProcessTimeoutError) as failure:
         boundary.execute_exploratory(
             approved=object(), artifacts=SimpleNamespace(
                 code_sha256="b" * 64, jobs_cwd=str(tmp_path),
@@ -290,6 +301,8 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
             recorded_at_utc="2026-11-10T00:00:00Z",
         )
     assert captured["runtime_timeout_seconds"] == value
+    assert captured["reported_timeout"] == value
+    assert str(failure.value) == f"terminal timed out after {float(value)}s"
 
 
 def test_default_profile_keeps_the_legacy_call_shape(conn, tmp_path: Path) -> None:

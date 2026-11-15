@@ -405,7 +405,8 @@ profesionales, y no extiende un deadline de job o de misión ya fijado. Omitir e
 campo conserva el valor anterior. Para la selección exploratoria Model1 con Job
 propio, el límite también se aplica al tiempo real de ejecución: al vencer, se
 solicita terminar únicamente ese Job y se espera una limpieza acotada. El resultado
-es un timeout, sin sellar el reporte parcial. Model4 conserva la supervisión de
+es un timeout, sin sellar el reporte parcial; el mensaje indica ese mismo límite
+configurado, no un valor predeterminado distinto. Model4 conserva la supervisión de
 plazos del job y de la misión; esto no reanuda ni repite una ejecución consumida.
 
 ```text
