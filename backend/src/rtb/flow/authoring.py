@@ -107,6 +107,7 @@ from rtb.flow.workspace_paths import (
     reject_symlinked_design_root,
 )
 from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
+from rtb.storage.authored_revisions import AuthoredRevisionBinding, AuthoredRevisionRepository
 from rtb.storage.campaigns import Campaign
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import (
@@ -353,6 +354,7 @@ def register_strategy_design(
     campaign_id: int,
     created_at_utc: str,
     request_id: str | None = None,
+    authored_revision: AuthoredRevisionBinding | None = None,
 ) -> dict[str, object]:
     """Register a new design's authoring workspace: validate -> get-
     precheck -> scaffold (filesystem, idempotent) -> draft (DB, the
@@ -454,6 +456,12 @@ def register_strategy_design(
     the step-4 get-precheck ensures scaffold itself never runs again
     once a row already exists, so a retry can never clobber authored
     workspace content."""
+    if authored_revision is not None and (
+        not isinstance(authored_revision, AuthoredRevisionBinding)
+        or authored_revision.design_id != design_id
+        or authored_revision.campaign_id != campaign_id
+    ):
+        raise DesignRegistrationError("authored revision target does not match registration")
     strategy_design = StrategyDesign.model_validate(design)
     validate_strategy_design_for_registration(strategy_design)
     fingerprint = strategy_fingerprint(strategy_design)
@@ -524,6 +532,8 @@ def register_strategy_design(
                 created_at_utc=created_at_utc,
                 fingerprint=fingerprint,
             )
+            if authored_revision is not None:
+                AuthoredRevisionRepository(workspace.conn).bind(authored_revision)
             if request_id is not None:
                 request_repository.bind_design_attribution(request_id, design_id)
         except sqlite3.IntegrityError as exc:

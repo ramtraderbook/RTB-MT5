@@ -12,6 +12,7 @@ import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from typing import Protocol
 
 from mcp import types
@@ -21,6 +22,7 @@ from rtb.flow.run_limits import (
     DEFAULT_TESTER_TIMEOUT_SECONDS,
     TesterRunLimits,
 )
+from rtb.strategy_library.authored_revisions import AuthoredRevisionDeclaration
 
 JsonObject = dict[str, object]
 EvidenceSink = Callable[[JsonObject], None]
@@ -61,6 +63,10 @@ class ToolSession(Protocol):
     async def call_tool(self, name: str, arguments: JsonObject) -> types.CallToolResult: ...
 
 
+class _Omitted(Enum):
+    TOKEN = 0
+
+
 @dataclass(frozen=True)
 class MissionRunConfig:
     """Complete public input for one bounded unattended mission run."""
@@ -81,6 +87,7 @@ class MissionRunConfig:
     expected_workspace_dir: str | None = None
     source_mode: str = "authored"
     library_declaration: JsonObject | None = None
+    authored_revision: object = _Omitted.TOKEN
     resume_existing_registration: bool = False
     source_sha256: str | None = None
     smoke_diagnostics: bool = False
@@ -215,6 +222,8 @@ class UnattendedMissionClient:
                     "request_id": request_id,
                     "design_id": config.design_id,
                     "design": config.design,
+                    **({"authored_revision": config.authored_revision}
+                       if config.authored_revision is not _Omitted.TOKEN else {}),
                 },
             )
             self._expect(
@@ -623,6 +632,15 @@ class UnattendedMissionClient:
             "authored", "library"
         }:
             self._fail("config", "run", "source_mode must be authored or library")
+        if config.authored_revision is not _Omitted.TOKEN:
+            if config.source_mode != "authored":
+                self._fail("config", "run", "authored_revision requires authored mode")
+            try:
+                AuthoredRevisionDeclaration.parse(config.authored_revision)
+            except ValueError as exc:
+                self._fail("config", "run", str(exc))
+            if config.resume_existing_registration:
+                self._fail("config", "run", "authored_revision cannot resume without binding proof")
         if config.source_mode == "authored":
             self._config_string(config.source, "source")
             if config.library_declaration is not None:

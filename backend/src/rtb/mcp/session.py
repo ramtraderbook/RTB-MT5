@@ -24,6 +24,7 @@ from rtb.research_binding import binding_for_campaign
 from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.storage.strategy_library import StrategyLibraryArtifactStore
 from rtb.strategy_library import StrategyLibraryPublicationService
+from rtb.strategy_library.authored_revisions import prepare_authored_revision
 from rtb.strategy_library.authority import DurableVersionAuthority
 from rtb.strategy_library.origins import register_origin_workspace
 from rtb.strategy_library.post_mint_validation import (
@@ -244,12 +245,13 @@ def build_live_research_session(
     # The SAME service retains every publication and native smoke phase in the
     # program-owned durable version authority on the same library root (T4b1b),
     # signed through the configured evidence-authority policy (`authority=None`).
+    durable_authority = DurableVersionAuthority(infrastructure.library_artifact_root)
     library = StrategyLibraryPublicationService(
         conn=infrastructure.conn,
         artifacts=StrategyLibraryArtifactStore(infrastructure.library_artifact_root),
         workspace_root=infrastructure.workspace_root,
         kernel_root=infrastructure.kernel_root,
-        durable_authority=DurableVersionAuthority(infrastructure.library_artifact_root),
+        durable_authority=durable_authority,
     )
     return LiveResearchSession(
         binding=binding,
@@ -262,6 +264,13 @@ def build_live_research_session(
             ),
             now_fn=infrastructure.now_fn,
             campaign=binding,
+            prepare_authored_revision=lambda design_id, campaign_id, declaration: (
+                prepare_authored_revision(
+                    infrastructure.conn, design_id=design_id, campaign_id=campaign_id,
+                    declaration=declaration, artifact_root=infrastructure.library_artifact_root,
+                    kernel_root=infrastructure.kernel_root, durable_authority=durable_authority,
+                )
+            ),
             after_source_write=lambda: register_origin_workspace(
                 conn=infrastructure.conn,
                 artifact_root=infrastructure.library_artifact_root,

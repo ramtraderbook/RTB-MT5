@@ -36,6 +36,7 @@ from rtb.reporting.pipeline_summary import (
     render_ea_reference,
 )
 from rtb.requests.models import ResearchExecutionMode
+from rtb.strategy_library.authored_revisions import AuthoredRevisionDeclaration
 
 
 class ConfigError(ValueError):
@@ -66,13 +67,14 @@ _TOP_LEVEL = frozenset({"server", "mission", "output"})
 _COMPACT_TOP_LEVEL = frozenset({"prepare"})
 _PREPARE = frozenset({
     "local_root", "terminal_id", "registry", "pipeline_profile", "bundle_path",
-    "authorization_path", "source_path", "source_mode", "library_declaration",
+    "authorization_path", "source_path", "source_mode", "library_declaration", "authored_revision",
     "candidate_id", "bind_arguments", "drive_arguments", "max_polls",
     "poll_interval_seconds", "paths", "resume_existing_registration", "smoke_diagnostics",
     "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 })
 _PREPARE_REQUIRED = _PREPARE - {
-    "paths", "source_path", "source_mode", "library_declaration", "resume_existing_registration",
+    "paths", "source_path", "source_mode", "library_declaration", "authored_revision",
+    "resume_existing_registration",
     "smoke_diagnostics", "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 }
 _PREPARE_PATHS = frozenset({
@@ -92,13 +94,13 @@ _SERVER = frozenset(
 )
 _MISSION = frozenset({
     "bundle", "authorization", "design", "source", "design_id", "candidate_id", "source_relpath",
-    "source_mode", "library_declaration", "bind_arguments", "drive_arguments",
+    "source_mode", "library_declaration", "authored_revision", "bind_arguments", "drive_arguments",
     "resume_existing_registration", "source_sha256",
     "idempotency_prefix", "max_polls", "poll_interval_seconds", "smoke_diagnostics",
     "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 })
 _MISSION_REQUIRED = _MISSION - {
-    "source", "source_relpath", "source_mode", "library_declaration",
+    "source", "source_relpath", "source_mode", "library_declaration", "authored_revision",
     "resume_existing_registration", "source_sha256", "smoke_diagnostics",
     "tester_timeout_seconds", "diagnostic_capture_limit_bytes",
 }
@@ -212,6 +214,19 @@ def _validate_authorization_for_client(authorization: dict[str, object]) -> None
         raise ConfigError(f"invalid authorization declaration: {exc}") from exc
 
 
+def _validate_authored_revision(body: dict[str, object], source_mode: object) -> None:
+    if "authored_revision" not in body:
+        return
+    if source_mode != "authored":
+        raise ConfigError("authored_revision requires authored mode")
+    try:
+        AuthoredRevisionDeclaration.parse(body["authored_revision"])
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    if body.get("resume_existing_registration", False) is True:
+        raise ConfigError("authored_revision cannot resume without binding proof")
+
+
 def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerConfig:
     """Expand compact declarations, then use the complete-config parser unchanged."""
     prepare = _object(root["prepare"], "prepare")
@@ -240,6 +255,7 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
     source_mode = prepare.get("source_mode", "authored")
     if not isinstance(source_mode, str) or source_mode not in {"authored", "library"}:
         raise ConfigError("prepare.source_mode must be authored or library")
+    _validate_authored_revision(prepare, source_mode)
     bundle, design = _validate_compact_bundle(_read_json_object(bundle_path, "bundle"))
     authorization = _read_json_object(authorization_path, "authorization")
     _validate_authorization_for_client(authorization)
@@ -287,6 +303,8 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
             "design_id": design.strategy_id,
             "candidate_id": _string(prepare, "candidate_id"),
             "source_mode": source_mode,
+            **({"authored_revision": prepare["authored_revision"]}
+               if "authored_revision" in prepare else {}),
             "resume_existing_registration": prepare.get("resume_existing_registration", False),
             "smoke_diagnostics": prepare.get("smoke_diagnostics", False),
             "tester_timeout_seconds": limits.timeout_seconds,
@@ -387,6 +405,7 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
     source_mode = mission_body.get("source_mode", "authored")
     if not isinstance(source_mode, str) or source_mode not in {"authored", "library"}:
         raise ConfigError("mission.source_mode must be authored or library")
+    _validate_authored_revision(mission_body, source_mode)
     library_declaration = mission_body.get("library_declaration")
     if source_mode == "authored":
         if library_declaration is not None:
@@ -478,6 +497,8 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         expected_workspace_dir=str(server.workspace_root / design_id),
         source_mode=source_mode,
         library_declaration=library_declaration,
+        **({"authored_revision": mission_body["authored_revision"]}
+           if "authored_revision" in mission_body else {}),
         resume_existing_registration=resume,
         source_sha256=source_sha256,
         smoke_diagnostics=smoke_diagnostics,

@@ -81,8 +81,10 @@ from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError, requir
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
+from rtb.storage.authored_revisions import AuthoredRevisionBinding
 from rtb.storage.campaigns import CampaignRepository
 from rtb.storage.errors import StorageError
+from rtb.strategy_library.authored_revisions import AuthoredRevisionDeclaration
 
 __all__ = ["AuthoringContext", "build_authoring_tool_definitions"]
 
@@ -126,6 +128,9 @@ class AuthoringContext:
     # Composition-owned, invoked only after a successful source write. Legacy
     # standalone contexts retain their existing return payload and behavior.
     after_source_write: Callable[[], object] | None = None
+    prepare_authored_revision: (
+        Callable[[str, int, AuthoredRevisionDeclaration], AuthoredRevisionBinding] | None
+    ) = None
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -262,6 +267,14 @@ def _make_register_handler(
             # refusal here can no longer be standing in for an omitted
             # argument.
             ctx.campaign.require_row_id(arguments["campaign_id"])
+            revision_args = {}
+            if "authored_revision" in arguments:
+                declaration = AuthoredRevisionDeclaration.parse(arguments["authored_revision"])
+                if ctx.prepare_authored_revision is None:
+                    raise ValueError("authored revision resolver is not configured")
+                revision_args["authored_revision"] = ctx.prepare_authored_revision(
+                    arguments["design_id"], arguments["campaign_id"], declaration
+                )
             result = register_strategy_design(
                 ctx.workspace,
                 design=arguments["design"],
@@ -269,6 +282,7 @@ def _make_register_handler(
                 campaign_id=arguments["campaign_id"],
                 created_at_utc=ctx.now_fn(),
                 request_id=arguments.get("request_id"),
+                **revision_args,
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
@@ -474,6 +488,13 @@ _REGISTER_TOOL = types.Tool(
                     "was launched with (--campaign-id) -- the campaign whose out-of-sample "
                     "period the server's evidence window was validated against."
                 ),
+            },
+            "authored_revision": {
+                "type": "object", "additionalProperties": False,
+                "properties": {"version_id": {"type": "string"},
+                               "expected_manifest_sha256": {"type": "string"}},
+                "required": ["version_id", "expected_manifest_sha256"],
+                "description": "Optional verified parent group for a new authored revision.",
             },
             "request_id": {
                 "type": "string",
