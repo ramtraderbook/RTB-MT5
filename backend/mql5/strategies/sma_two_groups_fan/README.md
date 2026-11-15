@@ -35,6 +35,26 @@ For native compilation, copy `strategy.mq5` into a separate preparation workspac
 existing generation scaffold does. Relative includes are intentionally retained.
 Compilation does not run the Strategy Tester or establish broker behavior.
 
+## Controlled native lifecycle check
+
+The opt-in test below executes extracted, source-bound `OnTick` and its four
+helpers in MQL5, with synthetic observations and fake trade wrappers incapable
+of sending broker orders. It covers 14 scenarios in both directions and an
+early-return negative control. It is not whole-EA initialization, real-kernel,
+broker execution or performance proof. Run only under explicit native validation
+authority on the registered research terminal:
+
+```bash
+RTB_SMA_FAN_NATIVE_OPT_IN=1 ./.venv/Scripts/python.exe -m pytest -q -s \
+  -m real_terminal backend/tests/test_flow_sma_fan_native.py
+```
+
+The ordinary zero-trade smoke verdict is expected to fail; fixture case evidence
+is assessed separately. This never creates a campaign or spends a campaign's OOS.
+Parent-owned execution may retain source, binary, compile log and diagnostics in
+an exclusive new folder under `backend/var/strategy-corrections/` by setting
+`RTB_SMA_FAN_NATIVE_EVIDENCE_ROOT`. Missing or contradictory cases fail the test.
+
 Any publication or evaluation must use a fresh authorized revision, native
 verification and the existing library/mission lifecycle. Do not overwrite the
 published rev1, remint old candidates, renew spent budgets, or reinterpret the

@@ -1,0 +1,243 @@
+#property strict
+// Test-only dependency fakes; no Trade SDK, native order functions or broker writes.
+struct SStrategyContext { int fixture; };
+struct STradeStopSnapshot
+  { long side; double sl; double tp; double volume; double opened; };
+
+bool f_new_bar, f_buffer_ok, f_rates_ok, f_read_after_close, f_keep_position;
+int f_owned, f_pending, f_pending_after_close, f_side, f_book_reads;
+int f_entries, f_closes, f_trails, f_sequence, f_close_sequence, f_entry_sequence;
+bool f_exit_seen;
+double f_values[13][3];
+double f_bid, f_ask, f_stop, f_risk, f_distance;
+
+bool Context_IsNewBar(const SStrategyContext &ctx) { return f_new_bar; }
+bool Trade_IsBlocked() { return false; }
+bool Trade_ReadOwnBook(const SStrategyContext &ctx, int &owned, int &pending)
+  {
+   f_book_reads++;
+   owned = f_owned; pending = f_pending;
+   return f_closes == 0 || f_read_after_close;
+  }
+bool Trade_ReadOwnStopAt(const SStrategyContext &ctx, const int index, STradeStopSnapshot &snap)
+  {
+   snap.side = f_side == 1 ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+   snap.sl = f_stop; snap.tp = 0.0; snap.volume = 0.1; snap.opened = 1.2;
+   return index == 0 && f_owned == 1;
+  }
+bool Trade_TightenOwnStop(const SStrategyContext &ctx, const double sl)
+  { f_trails++; f_stop = sl; return true; }
+int Trade_CloseAllOwn(const SStrategyContext &ctx)
+  {
+   f_closes++; f_close_sequence = ++f_sequence;
+   if(f_keep_position) return 0;
+   f_owned = 0; f_pending = f_pending_after_close;
+   return 1;
+  }
+double Risk_LotForCashRisk(const SStrategyContext &ctx, const double risk, const double distance)
+  { f_risk = risk; f_distance = distance; return distance > 0.0 ? 0.1 : 0.0; }
+bool FixtureEntry(const int side, const double lot, const double sl, const double tp)
+  {
+   f_entries++; f_entry_sequence = ++f_sequence;
+   if(f_owned != 0 || f_pending != 0 || lot != 0.1 || tp != 0.0) return false;
+   f_owned = 1; f_side = side; f_stop = sl;
+   return true;
+  }
+bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double sl, const double tp)
+  { return FixtureEntry(1, lot, sl, tp); }
+bool Trade_OpenShort(const SStrategyContext &ctx, const double lot, const double sl, const double tp)
+  { return FixtureEntry(-1, lot, sl, tp); }
+void Signal_Log(const SStrategyContext &ctx, const string event, const string payload)
+  {
+   if(event == "SIGNAL_EVAL" && StringFind(payload, "exit=1;") >= 0)
+      f_exit_seen = true;
+  }
+bool FixtureSymbolInfoTick(const string symbol, MqlTick &tick)
+  { tick.time = D'2022.01.03 12:00:00'; tick.bid = f_bid; tick.ask = f_ask; return true; }
+double FixtureSymbolInfoDouble(const string symbol, const ENUM_SYMBOL_INFO_DOUBLE property)
+  { return 0.00001; }
+int FixtureCopyBuffer(const int handle, const int buffer, const int start,
+                      const int count, double &values[])
+  {
+   if(!f_buffer_ok || handle < 0 || handle >= 13 || count > 3) return -1;
+   ArrayResize(values, count);
+   for(int i = 0; i < count; i++) values[i] = f_values[handle][i];
+   return count;
+  }
+int FixtureCopyRates(const string symbol, const ENUM_TIMEFRAMES period, const int start,
+                     const int count, MqlRates &bars[])
+  {
+   if(!f_rates_ok || count != 1) return -1;
+   ArrayResize(bars, 1);
+   bars[0].time = D'2022.01.03 11:00:00';
+   bars[0].high = 1.25; bars[0].low = 1.15; bars[0].close = 1.2; bars[0].open = 1.2;
+   return 1;
+  }
+
+@@DECLARATIONS@@
+#define SymbolInfoTick FixtureSymbolInfoTick
+#define SymbolInfoDouble FixtureSymbolInfoDouble
+#define CopyBuffer FixtureCopyBuffer
+#define CopyRates FixtureCopyRates
+#define OnTick Strategy_OnTick
+@@PRODUCTION@@
+#undef OnTick
+#undef CopyRates
+#undef CopyBuffer
+#undef SymbolInfoDouble
+#undef SymbolInfoTick
+
+enum FIXTURE_CASE
+  {
+   HELD_CROSS_EXIT, OPPOSITE_CLOSE_REARM, VALID_EXPIRY_EDGE, EXPIRED_ROLLOVER,
+   INVALIDATED_ROLLOVER, FAILED_BUFFER_READ, FAILED_RATES_READ,
+   INTRABAR_TRAILING, INTRABAR_TRIGGER, POSITION_STOP_DISAPPEARS,
+   CLOSE_STAYS_OPEN, CLOSE_PENDING_READBACK, CLOSE_READ_FAILURE,
+   HELD_FAILED_INDICATORS, FIXTURE_CASE_COUNT
+  };
+
+void ResetFixture(const int side)
+  {
+   f_new_bar = true; f_buffer_ok = true; f_rates_ok = true;
+   f_read_after_close = true; f_keep_position = false;
+   f_owned = 0; f_pending = 0; f_pending_after_close = 0; f_side = side;
+   f_book_reads = 0; f_entries = 0; f_closes = 0; f_trails = 0;
+   f_sequence = 0; f_close_sequence = 0; f_entry_sequence = 0; f_exit_seen = false;
+   f_bid = 1.2; f_ask = 1.20002; f_stop = side == 1 ? 1.10 : 1.30;
+   f_risk = 0.0; f_distance = 0.0;
+   for(int h = 0; h < 13; h++)
+      for(int i = 0; i < 3; i++) f_values[h][i] = 1.2;
+   f_values[12][0] = 0.002;
+   g_f3 = 0; g_f5 = 1; g_f8 = 2; g_f10 = 3; g_f12 = 4; g_f15 = 5;
+   g_s30 = 6; g_s35 = 7; g_s40 = 8; g_s45 = 9; g_s50 = 10; g_s60 = 11; g_atr = 12;
+   g_uncertain = false; g_bar_ready = true; g_held_side = 0;
+   g_arm_side = 0; g_arm_level = 0.0; g_arm_sl = 0.0; g_arm_age = 0;
+   g_trail_refusals = 0;
+  }
+
+void CrossAgainst(const int side)
+  {
+   f_values[0][0] = side == 1 ? 1.18 : 1.22;
+   f_values[0][1] = side == 1 ? 1.22 : 1.18;
+   f_values[5][0] = 1.2; f_values[5][1] = 1.2;
+  }
+void FreshFan(const int side)
+  {
+   for(int h = 0; h < 12; h++)
+     {
+      // Controlled indicator observations, not a copy of the signal predicate.
+      double current = 1.2 - side * h * 0.001;
+      f_values[h][0] = current;
+      f_values[h][1] = current - side * 0.0005;
+      f_values[h][2] = current - side * 0.0004;
+     }
+  }
+void Hold(const int side)
+  { f_owned = 1; f_side = side; g_held_side = side; }
+void Arm(const int side, const int age)
+  {
+   g_arm_side = side; g_arm_age = age;
+   g_arm_level = side == 1 ? 1.19 : 1.21;
+   g_arm_sl = side == 1 ? 1.10 : 1.30;
+  }
+void AdvanceTrigger(const int side)
+  {
+   f_new_bar = false;
+   f_bid = side == 1 ? 1.26 : 1.14;
+   f_ask = f_bid + 0.00002;
+  }
+
+bool RunCase(const FIXTURE_CASE which, const int side)
+  {
+   ResetFixture(side);
+   if(which == HELD_CROSS_EXIT)
+     {
+      Hold(side); CrossAgainst(side); Strategy_OnTick();
+      return f_trails == 1 && f_closes == 1 && f_entries == 0 && f_owned == 0
+             && g_held_side == 0 && g_arm_side == 0 && f_exit_seen;
+     }
+   if(which == OPPOSITE_CLOSE_REARM)
+     {
+      Hold(side); FreshFan(-side); Strategy_OnTick();
+      bool armed = f_closes == 1 && f_owned == 0 && g_arm_side == -side && f_entries == 0;
+      AdvanceTrigger(-side); Strategy_OnTick();
+      return armed && f_trails == 1 && f_entries == 1 && f_side == -side
+             && f_close_sequence < f_entry_sequence && g_arm_side == 0
+             && g_held_side == -side && f_exit_seen;
+     }
+   if(which == VALID_EXPIRY_EDGE || which == INTRABAR_TRIGGER)
+     {
+      Arm(side, which == VALID_EXPIRY_EDGE ? 2 : 1);
+      f_new_bar = which == VALID_EXPIRY_EDGE;
+      double expected_distance = side == 1 ? (f_ask - g_arm_sl) / _Point
+                                          : (g_arm_sl - f_bid) / _Point;
+      Strategy_OnTick();
+      bool entered = f_entries == 1 && g_held_side == side && g_arm_side == 0
+                     && f_closes == 0 && f_trails == 0 && f_risk == 50.0
+                     && MathAbs(f_distance - expected_distance) < 0.000001;
+      // The same trigger cannot dispatch the consumed arm a second time.
+      f_new_bar = false; Strategy_OnTick();
+      return entered && f_entries == 1 && g_arm_age == (which == VALID_EXPIRY_EDGE ? 3 : 1);
+     }
+   if(which == EXPIRED_ROLLOVER || which == INVALIDATED_ROLLOVER)
+     {
+      Arm(side, which == EXPIRED_ROLLOVER ? 3 : 1);
+      if(which == INVALIDATED_ROLLOVER) CrossAgainst(side);
+      Strategy_OnTick();
+      return f_entries == 0 && f_closes == 0 && f_trails == 0 && g_arm_side == 0
+             && f_owned == 0 && g_arm_age == (which == EXPIRED_ROLLOVER ? 4 : 2);
+     }
+   if(which == FAILED_BUFFER_READ || which == FAILED_RATES_READ)
+     {
+      Arm(side, 2);
+      if(which == FAILED_BUFFER_READ) f_buffer_ok = false;
+      else f_rates_ok = false;
+      Strategy_OnTick();
+      bool refused = !g_bar_ready && f_entries == 0 && g_arm_age == 3;
+      f_new_bar = false; f_buffer_ok = true; f_rates_ok = true; Strategy_OnTick();
+      refused = refused && f_entries == 0 && !g_bar_ready && g_arm_age == 3;
+      f_new_bar = true; Strategy_OnTick();
+      return refused && f_entries == 0 && f_owned == 0 && g_arm_side == 0 && g_arm_age == 4;
+     }
+   if(which == INTRABAR_TRAILING)
+     {
+      Hold(side); f_new_bar = false; Strategy_OnTick();
+      return f_trails == 1 && f_closes == 0 && f_entries == 0 && f_owned == 1;
+     }
+   if(which == POSITION_STOP_DISAPPEARS)
+     {
+      g_held_side = side; f_new_bar = false; Strategy_OnTick();
+      return g_held_side == 0 && f_owned == 0 && f_book_reads == 1
+             && f_entries == 0 && f_closes == 0 && f_trails == 0;
+     }
+   if(which == HELD_FAILED_INDICATORS)
+     {
+      Hold(side); CrossAgainst(side); f_buffer_ok = false; Strategy_OnTick();
+      bool waiting = f_trails == 1 && f_closes == 0 && !g_bar_ready;
+      f_buffer_ok = true; f_new_bar = true; Strategy_OnTick();
+      return waiting && f_closes == 1 && f_owned == 0 && f_entries == 0 && f_exit_seen;
+     }
+   // A valid opposite fan must not rearm/enter when close readback is not flat/available.
+   Hold(side); FreshFan(-side);
+   if(which == CLOSE_STAYS_OPEN) f_keep_position = true;
+   else if(which == CLOSE_PENDING_READBACK) f_pending_after_close = 1;
+   else if(which == CLOSE_READ_FAILURE) f_read_after_close = false;
+   else return false;
+   Strategy_OnTick();
+   bool refused = f_closes == 1 && f_entries == 0 && g_arm_side == 0 && !f_exit_seen;
+   f_new_bar = false; Strategy_OnTick();
+   return refused && f_entries == 0 && g_arm_side == 0;
+  }
+
+int OnInit()
+  {
+   for(int c = 0; c < FIXTURE_CASE_COUNT; c++)
+      for(int side = -1; side <= 1; side += 2)
+        {
+         bool passed = RunCase((FIXTURE_CASE)c, side);
+         Print(StringFormat("RTB|@@VERSION@@|sma_lifecycle_case|case=%d;side=%d;passed=%d;entries=%d;closes=%d;trails=%d;arm=%d;age=%d;owned=%d;production_sha=@@DIGEST@@;control=@@CONTROL@@;end=1", c, side, passed ? 1 : 0, f_entries, f_closes, f_trails, g_arm_side, g_arm_age, f_owned));
+        }
+   return INIT_SUCCEEDED;
+  }
+void OnTick() {}
+void OnDeinit(const int reason) {}
