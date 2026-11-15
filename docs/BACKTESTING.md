@@ -249,6 +249,15 @@ wall-clock budget at atomic reservation; they never extend either. A shorter job
 deadline can still stop work sooner: a timeout is not a completion guarantee.
 Native execution still requires a separate explicit grant; no prior grant is renewed.
 
+Separately, profile-bound owned exploratory Model1 work with an authenticated job
+progress recorder uses the remaining authorized job/mission time as its fixed total
+deadline. After an exactly attributed native finish, 15 minutes without observable
+report growth can indicate a possible finalization stall, not a proven deadlock.
+Sparse or missing calculation progress, including no trades, is unknown and only
+subject to the total deadline. A timeout never seals a partial report. This does not
+cover every Model1 path: unsupervised legacy and authoring verification retain their
+existing limits, and Model4 keeps its existing supervision.
+
 ## 3. Stage flow, eligibility and which data each stage reads
 
 | Stage | Data | Decisive? | Persisted as a run role? |

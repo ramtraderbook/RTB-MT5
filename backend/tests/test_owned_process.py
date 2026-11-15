@@ -287,6 +287,187 @@ def test_owned_tester_runtime_timeout_terminates_only_its_job_without_sealing(tm
     assert runner.owned_composite_sha256 is None
 
 
+@pytest.mark.parametrize(
+    ("phase", "growth", "expected"),
+    [("unknown", False, "authorized_total_deadline"),
+     ("exception", False, "authorized_total_deadline"),
+     ("lost_authority", False, "authorized_total_deadline"),
+     ("calculation", True, "authorized_total_deadline"),
+     ("finalization", False, "possible_report_finalization_stall"),
+     ("finalization", True, "authorized_total_deadline")],
+)
+def test_progress_policy_drives_real_owned_loop(tmp_path, monkeypatch, phase, growth, expected):
+    from types import SimpleNamespace
+
+    from rtb.tester.process import OwnedProcessRunner
+
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    adapter = Adapter(messages=[JobMessage("new", 1)], codes={"process": None},
+                      terminate_effect="root")
+    original_poll = adapter.next_job_message
+
+    def poll(port, key, timeout):
+        clock[0] += 100 if timeout and not owned.termination_requested else 0
+        return original_poll(port, key, timeout)
+
+    adapter.next_job_message = poll
+    owned = _owned(adapter)
+    journal, report = tmp_path / "journal", tmp_path / "report.htm"
+    journal.write_bytes(b"old")
+    report.write_bytes(b"partial")
+    origin = snapshot_spawn_origin(owner_name=owned.owner_name, metadata=owned.metadata,
+                                  terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+                                  journal_path=journal, report_path=report)
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            assert observer.begun
+            return owned, origin
+
+    class Observer:
+        begun = False
+        count = 0
+
+        def begin(self):
+            self.begun = True
+
+        def sample(self):
+            self.count += 1
+            if phase == "exception":
+                raise OSError("unreadable")
+            actual = 'finalization' if phase == 'lost_authority' and self.count == 1 else phase
+            return SimpleNamespace(phase=actual, token=self.count if growth else 0,
+                                   inactivity_authority=actual == "finalization")
+
+    observer = Observer()
+    runner = OwnedProcessRunner(owner_name=owned.owner_name, terminal_data_dir=tmp_path,
+        lease_sha256="a" * 64, journal_path=journal, report_path=report,
+        launcher=Launcher(), progress_observer=observer, inactivity_timeout_seconds=900,
+        runtime_deadline=2000)
+    result = runner.run(("fake",), cwd=tmp_path, timeout=30)
+    assert result.timed_out and result.exit_code is None
+    assert runner.stop_reason == expected
+    assert clock[0] >= 900
+    assert adapter.events.count("terminate") == 1
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert runner.artifact_evidence is None and runner.origin is None
+
+
+def test_actual_utf16_observer_stops_frozen_report_in_owned_loop(tmp_path, monkeypatch):
+    from rtb.tester.process import OwnedProcessRunner
+    from rtb.tester.progress import ProgressObserver
+
+    clock = [0.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(time, 'sleep', lambda _seconds: None)
+    adapter = Adapter(messages=[JobMessage('new', 1)], codes={'process': None},
+                      terminate_effect='root')
+    owned = _owned(adapter)
+    journal, report = tmp_path / 'agent.log', tmp_path / 'report.htm'
+    origin = snapshot_spawn_origin(owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256='a' * 64, journal_path=journal,
+        report_path=report)
+    expert = chr(92).join(('Experts', 'run.ex5'))
+    start = (f'CS\t0\t13:41:26.554\tTester\tXAUUSD,M15: testing of {expert} '
+             'from 2022.01.01 00:00 to 2023.01.01 00:00 started with inputs:\n')
+    finish = f'CS\t0\t18:56:02.640\tTester\ttest {expert} on XAUUSD,M15 thread finished\n'
+    observer = ProgressObserver(journal, report, expert=expert, symbol='XAUUSD',
+        timeframe='M15', start='2022.01.01 00:00', end='2023.01.01 00:00')
+    original_resume, original_poll = adapter.resume, adapter.next_job_message
+
+    def resume(thread):
+        original_resume(thread)
+        journal.write_bytes(bytes((255, 254)) + (start + finish).encode('utf-16-le'))
+        report.write_bytes(b'partial')
+
+    def poll(port, key, timeout):
+        if timeout and not owned.termination_requested:
+            clock[0] += 100
+        return original_poll(port, key, timeout)
+
+    adapter.resume, adapter.next_job_message = resume, poll
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return owned, origin
+
+    runner = OwnedProcessRunner(owner_name=owned.owner_name, terminal_data_dir=tmp_path,
+        lease_sha256='a' * 64, journal_path=journal, report_path=report, launcher=Launcher(),
+        progress_observer=observer, inactivity_timeout_seconds=900, runtime_deadline=2200)
+    result = runner.run(('fake',), cwd=tmp_path, timeout=30)
+    assert result.timed_out
+    assert runner.stop_reason == 'possible_report_finalization_stall'
+    assert 900 <= clock[0] <= 1100
+    assert adapter.events.count('terminate') == 1
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert runner.artifact_evidence is None and runner.origin is None
+
+
+def test_absolute_deadline_expired_during_spawn_never_resumes(tmp_path, monkeypatch):
+    from rtb.tester.process import OwnedProcessRunner
+
+    clock = [1.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    adapter = Adapter(messages=[JobMessage("new", 1)], codes={"process": None},
+                      terminate_effect="root")
+    owned = _owned(adapter)
+    journal, report = tmp_path / "journal", tmp_path / "report"
+    origin = snapshot_spawn_origin(owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256="a" * 64, journal_path=journal,
+        report_path=report)
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            clock[0] = 20.0
+            return owned, origin
+
+    runner = OwnedProcessRunner(owner_name=owned.owner_name, terminal_data_dir=tmp_path,
+        lease_sha256="a" * 64, journal_path=journal, report_path=report,
+        launcher=Launcher(), runtime_deadline=10.0)
+    assert runner.run(("fake",), cwd=tmp_path, timeout=30).timed_out
+    assert "resume" not in adapter.events
+    assert adapter.events.count("terminate") == 1
+    assert runner.stop_reason == "authorized_total_deadline"
+    assert runner.artifact_evidence is None
+
+
+@pytest.mark.parametrize("deadline", [0, -1, True, float("nan"), float("inf"), "10"])
+def test_absolute_deadline_invalid_before_spawn(tmp_path, deadline):
+    from rtb.tester.errors import ProcessLaunchError
+    from rtb.tester.process import OwnedProcessRunner
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            pytest.fail("invalid deadline spawned")
+
+    runner = OwnedProcessRunner(owner_name="owner", terminal_data_dir=tmp_path,
+        lease_sha256="a" * 64, journal_path=tmp_path / "j", report_path=tmp_path / "r",
+        launcher=Launcher(), runtime_deadline=deadline)
+    with pytest.raises(ProcessLaunchError):
+        runner.run(("fake",), cwd=tmp_path, timeout=30)
+
+
+def test_progress_observer_uses_actual_tester_config(tmp_path):
+    from rtb.tester.process import OwnedProcessRunner
+
+    config = tmp_path / 'tester.ini'
+    config.write_text('[Tester]\nExpert=folder\\run.ex5\nSymbol=XAUUSD\nPeriod=M15\n'
+                      'FromDate=2022.01.01\nToDate=2023.01.01\nReport=result\n')
+    runner = OwnedProcessRunner(owner_name='owner', terminal_data_dir=tmp_path,
+        lease_sha256='a' * 64, journal_path=tmp_path / 'j', progress_supervision=True)
+    command = ('fake', f'/config:{config}')
+    report = runner._report_path_from_command(command)
+    observer = runner._progress_observer_from_command(command, report)
+    assert observer.expert == r'Experts\folder\run.ex5'
+    assert (observer.symbol, observer.timeframe, observer.start, observer.end) == (
+        'XAUUSD', 'M15', '2022.01.01 00:00', '2023.01.01 00:00')
+    assert observer.report == tmp_path / 'result.htm'
+    config.write_text(config.read_text().replace('folder\\run.ex5', '..\\run.ex5'))
+    assert runner._progress_observer_from_command(command, report) is None
+
+
 def test_owned_tester_legacy_timeout_does_not_bound_normal_execution(tmp_path) -> None:
     from rtb.tester.process import OwnedProcessRunner
 

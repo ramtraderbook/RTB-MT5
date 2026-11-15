@@ -191,7 +191,7 @@ from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Protocol
 
 from rtb.jobs_root import DEFAULT_JOBS_ROOT
@@ -372,6 +372,10 @@ class OwnedProcessRunner:
         journal_mode: str = "append",
         journal_reader: JournalAppendReader | None = None,
         runtime_timeout_seconds: float | None = None,
+        progress_observer: object | None = None,
+        inactivity_timeout_seconds: float | None = None,
+        runtime_deadline: float | None = None,
+        progress_supervision: bool = False,
     ) -> None:
         from rtb.owned_process import OwnedProcessLauncher
 
@@ -388,6 +392,12 @@ class OwnedProcessRunner:
         self.journal_wait_seconds = journal_wait_seconds
         self.journal_reader = journal_reader
         self.runtime_timeout_seconds = runtime_timeout_seconds
+        self.progress_observer = progress_observer
+        self.progress_supervision = progress_supervision
+        self.inactivity_timeout_seconds = inactivity_timeout_seconds
+        self.runtime_deadline = runtime_deadline
+        self.stop_reason: str | None = None
+        self.progress_state = None
         if journal_mode not in {"append", "replace"}:
             raise ProcessLaunchError("owned journal mode must be append or replace")
         self.journal_mode = journal_mode
@@ -416,11 +426,35 @@ class OwnedProcessRunner:
             or not math.isfinite(runtime_timeout)
         ):
             raise ProcessLaunchError("owned runtime timeout must be finite positive seconds")
+        for value in (self.inactivity_timeout_seconds, self.runtime_deadline):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or value <= 0 or value > sys.float_info.max or not math.isfinite(value)
+            ):
+                raise ProcessLaunchError("owned progress bounds must be finite positive seconds")
+        if (self.inactivity_timeout_seconds is not None and self.progress_observer is None
+                and not self.progress_supervision):
+            raise ProcessLaunchError("inactivity bound requires a progress observer")
+        runtime_deadline = self.runtime_deadline
+        if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+            self.stop_reason = "authorized_total_deadline"
+            return ProcessResult(None, "", "", True)
         report_path = self.report_path or self._report_path_from_command(command)
         if self.journal_reader is not None:
             self.journal_reader.begin()
             self.journal_path = self.journal_reader.initial_path
 
+        observer = self.progress_observer
+        if observer is None and self.progress_supervision:
+            observer = self._progress_observer_from_command(command, report_path)
+        if observer is not None:
+            try:
+                observer.begin()
+            except Exception:
+                observer = None  # Unavailable observation never grants inactivity authority.
+        if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+            self.stop_reason = "authorized_total_deadline"
+            return ProcessResult(None, "", "", True)
         owned, origin = self.launcher.start_attested(
             self.owner_name,
             tuple(command),
@@ -432,9 +466,42 @@ class OwnedProcessRunner:
             environment=_sanitized_child_environment(),
         )
         try:
+            if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+                self.stop_reason = "authorized_total_deadline"
+                owned.request_termination()
+                try:
+                    owned.communicate_tree(tree_timeout=DRAIN_TIMEOUT_SECONDS)
+                except TimeoutError:
+                    pass
+                return ProcessResult(None, "", "", True)
             owned.resume()
             started = time.monotonic()
-            runtime_deadline = None if runtime_timeout is None else started + runtime_timeout
+            if runtime_deadline is None and runtime_timeout is not None:
+                runtime_deadline = started + runtime_timeout
+            last_key = None
+            last_progress = None
+
+            def poll_progress():
+                nonlocal last_key, last_progress
+                try:
+                    sample = observer.sample()
+                except Exception:
+                    sample = None
+                self.progress_state = sample
+                if (sample is None or sample.phase != "finalization"
+                        or not sample.inactivity_authority):
+                    last_key = last_progress = None
+                    return
+                now = time.monotonic()
+                if runtime_deadline is not None and now >= runtime_deadline:
+                    return
+                key = (sample.phase, sample.token)
+                if key != last_key:
+                    last_key, last_progress = key, now
+                elif (self.inactivity_timeout_seconds is not None and last_progress is not None
+                      and now - last_progress >= self.inactivity_timeout_seconds):
+                    self.stop_reason = "possible_report_finalization_stall"
+                    raise TimeoutError(self.stop_reason)
             if self.journal_canary is not None:
                 if (
                     not isinstance(self.startup_wait_seconds, (int, float))
@@ -448,6 +515,10 @@ class OwnedProcessRunner:
                     if self.journal_canary(appended):
                         break
                     if runtime_deadline is not None and time.monotonic() >= runtime_deadline:
+                        self.stop_reason = (
+                            "authorized_total_deadline" if self.runtime_deadline is not None
+                            else "runtime_timeout"
+                        )
                         owned.request_termination()
                         try:
                             owned.communicate_tree(tree_timeout=DRAIN_TIMEOUT_SECONDS)
@@ -460,13 +531,21 @@ class OwnedProcessRunner:
                         raise OwnedJournalSealError("owned journal capability canary was absent")
                     time.sleep(0.05)
             try:
-                if runtime_deadline is None:
+                if runtime_deadline is None and observer is None:
                     exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=timeout)
                 else:
-                    exit_code, stdout, stderr = owned.communicate_tree(
-                        tree_timeout=DRAIN_TIMEOUT_SECONDS, runtime_deadline=runtime_deadline,
-                    )
+                    options = {"tree_timeout": DRAIN_TIMEOUT_SECONDS}
+                    if runtime_deadline is not None:
+                        options["runtime_deadline"] = runtime_deadline
+                    if observer is not None:
+                        options["on_poll"] = poll_progress
+                    exit_code, stdout, stderr = owned.communicate_tree(**options)
             except TimeoutError:
+                if self.stop_reason is None:
+                    self.stop_reason = (
+                        "authorized_total_deadline" if self.runtime_deadline is not None
+                        else "runtime_timeout"
+                    )
                 owned.request_termination()
                 if runtime_deadline is None:
                     owned.communicate_tree(tree_timeout=timeout)
@@ -532,6 +611,52 @@ class OwnedProcessRunner:
             return self.journal_reader.read_bytes()
         current = self.journal_path.read_bytes() if self.journal_path.exists() else b""
         return current if self.journal_mode == "replace" else current[origin.journal_before_size :]
+
+    def _progress_observer_from_command(self, command: Sequence[str], report: Path):
+        """Attribute observation only to the generated Tester config, or return unknown."""
+        from rtb.tester.progress import ProgressObserver
+
+        try:
+            configs = [arg[8:] for arg in command if arg.startswith('/config:')]
+            if len(configs) != 1:
+                return None
+            raw = Path(configs[0]).read_bytes()
+            text = raw.decode('utf-16-le' if b'\x00' in raw else 'utf-8').lstrip('\ufeff')
+            fields = {}
+            in_tester = False
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith('[') and line.endswith(']'):
+                    in_tester = line == '[Tester]'
+                elif in_tester and '=' in line:
+                    key, _, value = line.partition('=')
+                    if key in fields:
+                        return None
+                    fields[key] = value.strip()
+            expert = fields['Expert']
+            path = PureWindowsPath(expert)
+            if (not expert or path.is_absolute() or path.drive or
+                    any(part in {'.', '..'} for part in path.parts) or
+                    not expert.lower().endswith('.ex5')):
+                return None
+            symbol, period = fields['Symbol'], fields['Period']
+            if not re.fullmatch(r'[A-Za-z0-9_.#-]+', symbol) or not re.fullmatch(
+                r'(?:M(?:1|2|3|4|5|6|10|12|15|20|30)|H(?:1|2|3|4|6|8|12)|D1|W1|MN1)',
+                period,
+            ):
+                return None
+            start = datetime.strptime(fields['FromDate'], '%Y.%m.%d')
+            end = datetime.strptime(fields['ToDate'], '%Y.%m.%d')
+            if start > end:
+                return None
+            return ProgressObserver(
+                self.journal_path, report, expert='Experts\\' + str(path), symbol=symbol,
+                timeframe=period, start=start.strftime('%Y.%m.%d 00:00'),
+                end=end.strftime('%Y.%m.%d 00:00'),
+                allow_initial_replacement=self.journal_mode == 'replace',
+            )
+        except (OSError, UnicodeError, KeyError, ValueError):
+            return None
 
     def _report_path_from_command(self, command: Sequence[str]) -> Path:
         config_arg = next((value for value in command if value.startswith("/config:")), None)
@@ -1671,8 +1796,17 @@ def launch(
         # ran may be why -- for `run_backtest()` this bound covers the
         # whole tester run, so a candidate EA that hangs exhausts it. A
         # subclass, so every caller catching the base is unaffected.
+        reason = getattr(active_runner if runner is None else runner, "stop_reason", None)
+        if reason == "authorized_total_deadline":
+            message = "authorized total deadline expired"
+        elif reason == "possible_report_finalization_stall":
+            seconds = runner.inactivity_timeout_seconds
+            message = (f"possible report finalization stall after {seconds:g} "
+                       "seconds without observable report progress")
+        else:
+            message = f"timed out after {timeout}s"
         raise ProcessTimeoutError(
-            f"terminal {approved.terminal_id!r} timed out after {timeout}s "
+            f"terminal {approved.terminal_id!r} {message} "
             f"(command: {command!r}, job dir: {job_dir})"
         )
 

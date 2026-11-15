@@ -130,6 +130,46 @@ def test_date_rotation_refuses_even_with_original_file(tmp_path):
     assert obs.sample().phase == 'unknown'
 
 
+def test_first_written_utf16_bom_preserves_finish_authority(tmp_path):
+    path = tmp_path / 'agent.log'
+    observer = ProgressObserver(path, tmp_path / 'report.htm',
+        expert=chr(92).join(('Experts', 'run.ex5')), symbol='XAUUSD', timeframe='M15',
+        start='2022.01.01 00:00', end='2023.01.01 00:00')
+    observer.begin()
+    path.write_bytes(bytes((255, 254)) + (START + FINISH).encode('utf-16-le'))
+    sample = observer.sample()
+    assert sample.phase == 'finalization'
+    assert sample.inactivity_authority
+
+
+def test_split_boms_and_odd_chunks_preserve_fencing(tmp_path):
+    for encoding, bom in (('utf-16-le', bytes((255, 254))),
+                          ('utf-8', bytes((239, 187, 191)))):
+        path = tmp_path / f'{encoding}.log'
+        obs = ProgressObserver(path, tmp_path / 'report.htm',
+            expert=chr(92).join(('Experts', 'run.ex5')), symbol='XAUUSD', timeframe='M15',
+            start='2022.01.01 00:00', end='2023.01.01 00:00', read_budget=3)
+        obs.begin()
+        path.write_bytes(bom + (START + FINISH).encode(encoding))
+        sample = obs.sample()
+        while sample.backlog:
+            sample = obs.sample()
+        assert sample.phase == 'finalization' and sample.inactivity_authority
+
+
+def test_initial_replace_is_allowed_only_before_start(tmp_path):
+    path = tmp_path / 'agent.log'
+    path.write_bytes(b'old journal')
+    obs = ProgressObserver(path, tmp_path / 'report.htm', expert=r'Experts\run.ex5',
+                           symbol='XAUUSD', timeframe='M15', start='2022.01.01 00:00',
+                           end='2023.01.01 00:00', allow_initial_replacement=True)
+    obs.begin()
+    path.write_bytes((START + trade('2022.01.03 15:15:00')).encode())
+    assert obs.sample().phase == 'calculation'
+    path.write_bytes(b'foreign rewrite')
+    assert obs.sample().phase == 'unknown'
+
+
 def test_utf16_and_incomplete_lines(tmp_path):
     path, _, obs = make(tmp_path)
     append(path, START + trade('2022.01.03 15:15:00')[:-1], 'utf-16-le')

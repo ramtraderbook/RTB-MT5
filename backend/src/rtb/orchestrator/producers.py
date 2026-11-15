@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -787,6 +788,21 @@ class OwnedMt5ProfessionalBoundary:
         from rtb.tester import backtest as tester_backtest
         from rtb.tester import read_owned_m1_identity
 
+        supervision = {}
+        if self.progress is not None:
+            started_at = time.monotonic()
+            remaining = self.progress.remaining_deadline_seconds()
+            if (isinstance(remaining, bool) or not isinstance(remaining, (int, float))
+                    or not math.isfinite(remaining) or remaining <= 0):
+                raise ValueError("authenticated remaining deadline must be finite positive seconds")
+            supervision = {
+                "runtime_deadline": started_at + remaining,
+                "inactivity_timeout_seconds": 900.0,
+                "progress_supervision": True,
+            }
+        else:
+            supervision = {"runtime_timeout_seconds": self._m1_tester_timeout_seconds}
+
         pending_kwargs = {}
         if _kwargs.get("pending_registry_authority") is not None:
             pending_kwargs["pending_registry_authority"] = _kwargs["pending_registry_authority"]
@@ -833,7 +849,7 @@ class OwnedMt5ProfessionalBoundary:
             # replace semantics as the professional runner instead of refusing
             # the recreation as a truncation.
             journal_mode="replace",
-            runtime_timeout_seconds=self._m1_tester_timeout_seconds,
+            **supervision,
         )
 
         def run_model1(**_forced):

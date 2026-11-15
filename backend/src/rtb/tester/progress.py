@@ -41,6 +41,7 @@ class ProgressObserver:
         self, journal: Path, report: Path, *, expert: str, symbol: str,
         timeframe: str, start: str, end: str, read_budget: int = 65536,
         current_date: Callable[[], date] = date.today,
+        allow_initial_replacement: bool = False,
     ) -> None:
         if read_budget < 2 or not all((expert, symbol, timeframe, start, end)):
             raise ValueError('invalid observation configuration')
@@ -64,6 +65,7 @@ class ProgressObserver:
         self.report_identity: tuple[int, int] | None = None
         self.report_present = False
         self.day: date | None = None
+        self.allow_initial_replacement = allow_initial_replacement
 
     def begin(self) -> None:
         if self.started:
@@ -97,21 +99,26 @@ class ProgressObserver:
                 identity = (info.st_dev, info.st_ino)
                 if self.identity is None:
                     self.identity = identity
-                if identity != self.identity or info.st_size < self.offset:
-                    self.invalid = True
-                else:
+                changed = identity != self.identity or info.st_size < self.offset
+                if not changed:
                     prefix = stream.read(len(self.prefix))
                     stream.seek(self.offset - len(self.tail))
-                    tail = stream.read(len(self.tail))
-                    if prefix != self.prefix or tail != self.tail:
-                        self.invalid = True
-                    else:
-                        stream.seek(self.offset)
-                        data = stream.read(self.budget)
-                        self.offset += len(data)
-                        self.tail = (self.tail + data)[-_ANCHOR:]
-                        backlog = self.offset < info.st_size
-                        self._consume(data)
+                    changed = prefix != self.prefix or stream.read(len(self.tail)) != self.tail
+                if changed and self.allow_initial_replacement and not self.seen:
+                    self.allow_initial_replacement = False
+                    self.identity = identity
+                    self.offset = 0
+                    self.prefix = self.tail = self.buffer = b''
+                    self.encoding = None
+                elif changed:
+                    self.invalid = True
+                if not self.invalid:
+                    stream.seek(self.offset)
+                    data = stream.read(self.budget)
+                    self.offset += len(data)
+                    self.tail = (self.tail + data)[-_ANCHOR:]
+                    backlog = self.offset < info.st_size
+                    self._consume(data)
         except FileNotFoundError:
             if self.identity is not None:
                 self.invalid = True
@@ -128,7 +135,10 @@ class ProgressObserver:
     def _consume(self, data: bytes) -> None:
         self.buffer += data
         if self.encoding is None and len(self.buffer) >= 4:
-            self.encoding = 'utf-16-le' if self.buffer[1:2] == b'\0' else 'utf-8'
+            self.encoding = (
+                'utf-16-le' if self.buffer.startswith(b'\xff\xfe') or self.buffer[1:2] == b'\0'
+                else 'utf-8'
+            )
         if self.encoding is None:
             return
         delimiter = b'\n\0' if self.encoding == 'utf-16-le' else b'\n'

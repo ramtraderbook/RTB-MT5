@@ -402,12 +402,17 @@ No altera criterios económicos, el código del EA ni ningún permiso, y no es
 autoridad de ejecución. No aplica a la revalidación decisiva ni al OOS final en
 Model4, ni a los tiempos de arranque, terminación o limpieza de los runners
 profesionales, y no extiende un deadline de job o de misión ya fijado. Omitir el
-campo conserva el valor anterior. Para la selección exploratoria Model1 con Job
-propio, el límite también se aplica al tiempo real de ejecución: al vencer, se
-solicita terminar únicamente ese Job y se espera una limpieza acotada. El resultado
-es un timeout, sin sellar el reporte parcial; el mensaje indica ese mismo límite
-configurado, no un valor predeterminado distinto. Model4 conserva la supervisión de
-plazos del job y de la misión; esto no reanuda ni repite una ejecución consumida.
+campo conserva el valor anterior. En la selección exploratoria Model1 vinculada a
+un perfil, con Job propio y registrador de progreso autenticado, rige el tiempo
+restante autorizado del job o misión, fijado antes de preparar el tester. Además,
+tras el fin nativo exacto, 15 minutos sin crecimiento observable del reporte pueden
+indicar un posible atasco de finalización: no lo prueban. Durante el cálculo, la
+falta de operaciones o de evidencia no demuestra inactividad; se mantiene el límite
+total. Si la evidencia no es confiable, el estado es desconocido. Al vencer un límite
+se termina únicamente el Job propio, con limpieza acotada y sin sellar el reporte
+parcial. Esto no protege todas las rutas M1: las rutas heredadas sin registrador y
+la verificación de autoría conservan sus límites existentes. Model4 conserva su
+supervisión anterior. No se reanuda ni repite una ejecución consumida.
 
 ```text
 Prepara una campaña profesional. Genera archivos nuevos para perfil, campaña y

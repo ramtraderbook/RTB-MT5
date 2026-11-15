@@ -305,6 +305,45 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
     assert str(failure.value) == f"terminal timed out after {float(value)}s"
 
 
+def test_authenticated_exploratory_uses_remaining_absolute_deadline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from rtb.orchestrator.producers import OwnedMt5ProfessionalBoundary
+
+    clock = [100.0]
+    monkeypatch.setattr('rtb.orchestrator.producers.time.monotonic', lambda: clock[0])
+    calls = []
+    progress = SimpleNamespace(remaining_deadline_seconds=lambda: calls.append('remaining') or 3600)
+    boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path, progress=progress,
+                                           copy_ticks_range=object(), m1_tester_timeout_seconds=900)
+    pinned = SimpleNamespace(window_from_utc='2022-01-01T00:00:00Z',
+        window_to_utc='2022-02-01T00:00:00Z', canonical_sha256=lambda: 'd' * 64)
+
+    def identity(*_args):
+        clock[0] += 500
+        return pinned
+
+    monkeypatch.setattr('rtb.tester.read_owned_m1_identity', identity)
+    captured = {}
+    monkeypatch.setattr('rtb.orchestrator.producers.make_owned_process_runner',
+                        lambda **kwargs: captured.update(kwargs) or object())
+    monkeypatch.setattr('rtb.orchestrator.producers.execute_exploratory_backtest',
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('stop')))
+    profile = SimpleNamespace(symbol='EURUSD', canonical_sha256=lambda: 'c' * 64)
+    with pytest.raises(RuntimeError, match='stop'):
+        boundary.execute_exploratory(approved=object(), artifacts=SimpleNamespace(
+            code_sha256='b' * 64, jobs_cwd=str(tmp_path), ex5_path=tmp_path / 'x.ex5',
+            period='H1'), candidate=SimpleNamespace(candidate_id='candidate'), parameters={},
+            dispatch=SimpleNamespace(dispatch_id='e' * 64, plan_sha256='f' * 64),
+            generation=SimpleNamespace(attempt_id='a' * 64), professional_profile=profile,
+            from_date=date(2022, 1, 1), to_date=date(2022, 1, 31), recorded_at_utc='now')
+    assert calls == ['remaining']
+    assert captured['runtime_deadline'] == 3700
+    assert captured['inactivity_timeout_seconds'] == 900
+    assert captured['progress_supervision'] is True
+    assert captured.get('runtime_timeout_seconds') is None
+
+
 def test_default_profile_keeps_the_legacy_call_shape(conn, tmp_path: Path) -> None:
     """An omitted setting must pass through exactly as it did before the field."""
     configs = dataclasses.replace(
