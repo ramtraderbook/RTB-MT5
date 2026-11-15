@@ -16,6 +16,7 @@ import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from rtb.storage.authored_revisions import AuthoredRevisionError, AuthoredRevisionRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.storage.strategy_library import StrategyLibraryPublicationRepository
 from rtb.strategy_library.catalogue_origins import CatalogueOriginError, resolve_origin_workspace
@@ -59,6 +60,12 @@ def overlay_authored_sources(
         if not isinstance(subject.design_id, str) or not _SLUG.fullmatch(subject.design_id):
             continue
         try:
+            binding = AuthoredRevisionRepository(conn).get(subject.design_id)
+        except AuthoredRevisionError as exc:
+            raise CatalogueOriginError(
+                "origin_reference_unusable", "the authored revision binding is unusable"
+            ) from exc
+        try:
             design = json.loads(subject.design_json)
             strategy_id = design.get("strategy_id") if isinstance(design, dict) else None
             if not isinstance(strategy_id, str) or not _SLUG.fullmatch(strategy_id):
@@ -67,6 +74,34 @@ def overlay_authored_sources(
         except (ValueError, TypeError, OSError, OriginRegistrationError):
             continue
         if directory is None:
+            continue
+        if binding is not None:
+            bound_versions = StrategyLibraryPublicationRepository(conn).versions_bound_to_subject(
+                design_id=subject.design_id,
+                campaign_id=repository.library_campaign_id(subject.design_id),
+            )
+            document = groups.setdefault(binding.library_strategy_id, {
+                "library_strategy_id": binding.library_strategy_id,
+                "name": binding.group_name,
+                "description": binding.group_description,
+                "created_at_utc": binding.group_created_at_utc,
+                "versions": [], "pending_registrations": [],
+            })
+            if any(version["version_id"] in bound_versions for version in document["versions"]):
+                continue
+            for field, expected in (("name", binding.group_name),
+                                    ("description", binding.group_description),
+                                    ("created_at_utc", binding.group_created_at_utc)):
+                if document.get(field) is not None and document[field] != expected:
+                    raise CatalogueOriginError(
+                        "origin_reference_unusable", "authored revision group identity conflicts"
+                    )
+            drafts = list(document.get("authored_revision_drafts", ()))
+            drafts.append({
+                "design_id": subject.design_id, "origin_key": origin_key,
+                "workspace_directory": directory, "authorship": "authored_draft",
+            })
+            document["authored_revision_drafts"] = drafts
             continue
         key = f"strategy-{subject.design_id}"
         document = groups.setdefault(key, {

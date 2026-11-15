@@ -2202,6 +2202,17 @@ class StrategyLibraryRunResponse(BaseModel):
     final_results_source: StrictStr | None = None
 
 
+class StrategyLibraryAuthoredRevisionDraftResponse(BaseModel):
+    """A source-present authored revision, not a published version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    design_id: StrictStr
+    origin_key: StrictStr
+    workspace_directory: StrictStr
+    authorship: Literal["authored_draft"]
+
+
 class StrategyLibraryStrategyResponse(BaseModel):
     """One library strategy grouping: identity, versions and pending items.
 
@@ -2222,6 +2233,9 @@ class StrategyLibraryStrategyResponse(BaseModel):
     authorship: Literal["authored_draft", "registered"] | None = None
     workspace_directory: StrictStr | None = None
     runs: list[StrategyLibraryRunResponse] | None = None
+    authored_revision_drafts: list[StrategyLibraryAuthoredRevisionDraftResponse] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("origin_key")
     @classmethod
