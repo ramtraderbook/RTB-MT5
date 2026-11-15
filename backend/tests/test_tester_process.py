@@ -110,6 +110,280 @@ from rtb.tester.tick_divergence import (
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 
 
+@pytest.mark.parametrize("symbol", ["XAUUSD+", "US30!", "GBPUSD&", "A.*[x]", " café "])
+def test_progress_ini_observes_exact_writer_symbol(tmp_path: Path, symbol: str) -> None:
+    from datetime import date
+
+    from rtb.tester.config_gen import BacktestConfig, write_tester_ini
+
+    config = tmp_path / "tester.ini"
+    write_tester_ini(BacktestConfig(
+        expert="example.ex5", symbol=symbol, period="H1", from_date=date(2020, 1, 1),
+        to_date=date(2020, 1, 2), report="report",
+    ), config)
+    journal, report = tmp_path / "agent.log", tmp_path / "report.htm"
+    runner = process.OwnedProcessRunner(
+        owner_name="fake", terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, launcher=object(),
+    )
+    observer = runner._progress_observer_from_command([f"/config:{config}"], report)
+    assert observer is not None
+    observer.begin()
+    journal.write_text(
+        f"a\tb\tc\tTester\t{symbol},H1: testing of Experts\\example.ex5 from "
+        "2020.01.01 00:00 to 2020.01.02 00:00 started with inputs:\n"
+        f"a\tb\tc\tTester\ttest Experts\\example.ex5 on {symbol},H1 thread finished\n",
+        encoding="utf-8",
+    )
+    report.write_text("report", encoding="utf-8")
+    assert observer.sample().phase == "finalization"
+    wrong_journal, wrong_report = tmp_path / 'wrong.log', tmp_path / 'wrong.htm'
+    runner.journal_path = wrong_journal
+    wrong = runner._progress_observer_from_command([f'/config:{config}'], wrong_report)
+    assert wrong is not None
+    wrong.begin()
+    wrong_journal.write_text(
+        f'a\tb\tc\tTester\t{symbol}x,H1: testing of Experts\\example.ex5 from '
+        '2020.01.01 00:00 to 2020.01.02 00:00 started with inputs:\n', encoding='utf-8',
+    )
+    wrong_report.write_text('report', encoding='utf-8')
+    assert wrong.sample().phase == 'unknown'
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        (None, "phase=unknown backlog=unknown report=unknown"),
+        (SimpleNamespace(phase="unknown", backlog=True, report_present=None),
+         "phase=unknown backlog=true report=unknown"),
+        (SimpleNamespace(phase="calculation", backlog=False, report_present=False),
+         "phase=calculation backlog=false report=missing"),
+        (SimpleNamespace(phase="finalization", backlog=False, report_present=True),
+         "phase=finalization backlog=false report=present"),
+        (SimpleNamespace(phase="secret", backlog="secret", report_present="secret"),
+         "phase=unknown backlog=unknown report=unknown"),
+    ],
+)
+def test_progress_timeout_exposes_only_allowlisted_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample: object, expected: str,
+) -> None:
+    _identity_realpath(monkeypatch)
+    runner = FakeRunner(process.ProcessResult(None, "", "", True))
+    runner.progress_supervision = True
+    runner.progress_state = sample
+    runner.stop_reason = "authorized_total_deadline"
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=[], cwd=tmp_path, runner=runner, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    message = str(raised.value)
+    command = [str(_approved().path).replace('/', '\\'), '/portable']
+    assert message == (
+        f"terminal 'research_01' authorized total deadline expired ({expected}) "
+        f"(command: {command!r}, job dir: {tmp_path.absolute()})"
+    )
+    assert "secret" not in message
+
+
+def test_progress_timeout_before_spawn_and_legacy_message(tmp_path: Path, monkeypatch) -> None:
+    _identity_realpath(monkeypatch)
+    runner = process.OwnedProcessRunner(
+        owner_name="fake", terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=tmp_path / "journal", launcher=object(), runtime_deadline=1,
+        progress_supervision=True,
+    )
+    monkeypatch.setattr(process.time, "monotonic", lambda: 2.0)
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=[], cwd=tmp_path, runner=runner, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    command = [str(_approved().path).replace('/', '\\'), '/portable']
+    assert str(raised.value) == (
+        "terminal 'research_01' authorized total deadline expired "
+        "(phase=unknown backlog=unknown report=unknown) "
+        f"(command: {command!r}, job dir: {tmp_path.absolute()})"
+    )
+    legacy = FakeRunner(process.ProcessResult(None, '', '', True))
+    legacy.progress_state = SimpleNamespace(phase='finalization', backlog=True, report_present=True)
+    legacy.stop_reason = 'runtime_timeout'
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=[], cwd=tmp_path, runner=legacy, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    assert str(raised.value) == (
+        f"terminal 'research_01' timed out after 900s (command: {command!r}, "
+        f"job dir: {tmp_path.absolute()})"
+    )
+
+
+def test_progress_inactivity_timeout_message_is_exact(tmp_path: Path, monkeypatch) -> None:
+    _identity_realpath(monkeypatch)
+    runner = FakeRunner(process.ProcessResult(None, '', '', True))
+    runner.progress_supervision = True
+    runner.stop_reason = 'possible_report_finalization_stall'
+    runner.inactivity_timeout_seconds = 900
+    runner.progress_state = SimpleNamespace(
+        phase='finalization', backlog=False, report_present=True,
+    )
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=[], cwd=tmp_path, runner=runner, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    command = [str(_approved().path).replace('/', '\\'), '/portable']
+    assert str(raised.value) == (
+        "terminal 'research_01' possible report finalization stall after 900 seconds "
+        "without observable report progress (phase=finalization backlog=false report=present) "
+        f"(command: {command!r}, job dir: {tmp_path.absolute()})"
+    )
+
+
+def test_progress_runtime_timeout_fallback_message_is_exact(tmp_path: Path, monkeypatch) -> None:
+    _identity_realpath(monkeypatch)
+    runner = FakeRunner(process.ProcessResult(None, '', '', True))
+    runner.progress_supervision = True
+    runner.stop_reason = 'runtime_timeout'
+    runner.progress_state = None
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=[], cwd=tmp_path, runner=runner, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    command = [str(_approved().path).replace('/', '\\'), '/portable']
+    assert str(raised.value) == (
+        "terminal 'research_01' timed out after 900s "
+        "(phase=unknown backlog=unknown report=unknown) "
+        f"(command: {command!r}, job dir: {tmp_path.absolute()})"
+    )
+
+
+@pytest.mark.parametrize('symbol', ['', 'EURUSD\x01', 'EURUSD\t'])
+def test_progress_ini_refuses_empty_or_control_symbol(tmp_path: Path, symbol: str) -> None:
+    config = tmp_path / 'tester.ini'
+    config.write_text('[Tester]\nExpert=example.ex5\nSymbol=' + symbol +
+                      '\nPeriod=H1\nFromDate=2020.01.01\nToDate=2020.01.02\n',
+                      encoding='utf-8')
+    runner = process.OwnedProcessRunner(
+        owner_name='fake', terminal_data_dir=tmp_path, lease_sha256='a' * 64,
+        journal_path=tmp_path / 'journal', launcher=object(),
+    )
+    assert runner._progress_observer_from_command([f'/config:{config}'], tmp_path / 'r') is None
+
+
+@pytest.mark.parametrize('symbol', ['EURUSD\r', 'EURUSD\n', 'EURUSD\t', 'EURUSD\x01'])
+def test_progress_ini_writer_rejects_controls_before_write(tmp_path: Path, symbol: str) -> None:
+    from datetime import date
+
+    from rtb.tester.config_gen import BacktestConfig, write_tester_ini
+    from rtb.tester.errors import ConfigError
+
+    existing = tmp_path / 'existing.ini'
+    existing.write_bytes(b'unchanged')
+    target = tmp_path / 'new.ini'
+    with pytest.raises(ConfigError):
+        write_tester_ini(BacktestConfig(
+            expert='example.ex5', symbol=symbol, period='H1', from_date=date(2020, 1, 1),
+            to_date=date(2020, 1, 2), report='report',
+        ), target)
+    assert not target.exists()
+    assert existing.read_bytes() == b'unchanged'
+
+
+def test_progress_ini_duplicate_and_control_only_disable_observer(tmp_path: Path) -> None:
+    runner = process.OwnedProcessRunner(
+        owner_name='fake', terminal_data_dir=tmp_path, lease_sha256='a' * 64,
+        journal_path=tmp_path / 'journal', launcher=object(),
+    )
+    config = tmp_path / 'tester.ini'
+    base = ('[Tester]\nExpert=example.ex5\nSymbol=EURUSD\nPeriod=H1\n'
+            'FromDate=2020.01.01\nToDate=2020.01.02\nReport=result\n')
+    command = [f'/config:{config}']
+    config.write_text(base, encoding='utf-8')
+    assert runner._progress_observer_from_command(command, tmp_path / 'result.htm') is not None
+    for malformed in (base + 'Symbol=GBPUSD\n', base.replace('EURUSD', 'EURUSD\t')):
+        config.write_text(malformed, encoding='utf-8')
+        assert runner._progress_observer_from_command(command, tmp_path / 'result.htm') is None
+        assert runner._report_path_from_command(command) == tmp_path / 'result.htm'
+
+
+@pytest.mark.parametrize(('case', 'state'), [
+    ('begin', 'phase=unknown backlog=unknown report=unknown'),
+    ('sample', 'phase=unknown backlog=unknown report=unknown'),
+    ('ini', 'phase=unknown backlog=unknown report=unknown'),
+    ('unknown', 'phase=unknown backlog=true report=unknown'),
+    ('calculation', 'phase=calculation backlog=false report=missing'),
+    ('finalization', 'phase=finalization backlog=false report=present'),
+    ('stall', 'phase=finalization backlog=false report=present'),
+    ('malicious', 'phase=unknown backlog=unknown report=unknown'),
+])
+def test_progress_public_owned_loop_diagnostics(tmp_path: Path, monkeypatch, case, state) -> None:
+    _identity_realpath(monkeypatch)
+    clock = [1.0]
+    monkeypatch.setattr(process.time, 'monotonic', lambda: clock[0])
+    calls = []
+
+    class Observer:
+        def begin(self):
+            if case == 'begin':
+                raise OSError('secret')
+
+        def sample(self):
+            if case == 'sample':
+                raise OSError('secret')
+            values = {
+                'unknown': ('unknown', True, None),
+                'calculation': ('calculation', False, False),
+                'finalization': ('finalization', False, True),
+                'stall': ('finalization', False, True),
+                'malicious': ('secret', 'secret', 'secret'),
+            }
+            phase, backlog, present = values[case]
+            return SimpleNamespace(phase=phase, backlog=backlog, report_present=present,
+                                   inactivity_authority=case == 'stall', token=0)
+
+    class Owned:
+        def resume(self): calls.append('resume')
+        def request_termination(self): calls.append('terminate')
+        def close(self): calls.append('close')
+        def communicate_tree(self, **options):
+            if 'runtime_deadline' in options:
+                if 'on_poll' in options:
+                    for _ in range(11 if case == 'stall' else 1):
+                        options['on_poll']()
+                        clock[0] += 100
+                clock[0] = 2000.0
+                raise TimeoutError('secret')
+            return 0, '', ''
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return Owned(), object()
+
+    runner = process.OwnedProcessRunner(
+        owner_name='fake', terminal_data_dir=tmp_path, lease_sha256='a' * 64,
+        journal_path=tmp_path / 'journal', report_path=tmp_path / 'report',
+        launcher=Launcher(), progress_observer=None if case == 'ini' else Observer(),
+        progress_supervision=True, inactivity_timeout_seconds=900, runtime_deadline=2000,
+    )
+    args = []
+    if case == 'ini':
+        config = tmp_path / 'unsupported.ini'
+        config.write_text('[Tester]\nExpert=example.ex5\nSymbol=EURUSD\nPeriod=H7\n'
+                          'FromDate=2020.01.01\nToDate=2020.01.02\n', encoding='utf-8')
+        args = [f'/config:{config}']
+    with pytest.raises(process.ProcessTimeoutError) as raised:
+        process.launch(_approved(), args=args, cwd=tmp_path, runner=runner, timeout=900,
+                       research_prefix=_RESEARCH_PREFIX)
+    command = [str(_approved().path).replace('/', '\\'), *args, '/portable']
+    cause = (
+        'possible report finalization stall after 900 seconds without observable report progress'
+        if case == 'stall' else 'authorized total deadline expired'
+    )
+    assert str(raised.value) == (
+        f"terminal 'research_01' {cause} ({state}) "
+        f"(command: {command!r}, job dir: {tmp_path.absolute()})"
+    )
+    assert 'secret' not in str(raised.value)
+    assert calls == ['resume', 'terminate', 'close']
+    assert runner.stop_reason == (
+        'possible_report_finalization_stall' if case == 'stall' else 'authorized_total_deadline'
+    )
+    assert runner.artifact_evidence is None
+
+
 def test_chunked_tick_reader_preserves_order_without_boundary_replay() -> None:
     import numpy as np
 

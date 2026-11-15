@@ -414,8 +414,12 @@ son evidencia cooperativa, no autenticación criptográfica: un actor con acceso
 mismo usuario o privilegiado podría falsificar ambos. No está probado que un
 Print nativo con saltos de línea produzca esta suplantación. Durante el cálculo, la
 falta de operaciones o de evidencia no demuestra inactividad; se mantiene el límite
-total. Si la evidencia no es confiable, el estado es desconocido. Al vencer un límite
-se termina únicamente el Job propio, con limpieza acotada y sin sellar el reporte
+total. Si la evidencia no es confiable, el estado es desconocido. La observación
+conserva el símbolo exacto del INI, incluidos sufijos admitidos como `+`, `!` y `&`.
+Al vencer un límite, el mensaje supervisado informa solo fase, lecturas pendientes
+y presencia del reporte como estados acotados (`phase`, `backlog`, `report`);
+`unknown` incluye observación no disponible o muestra desconocida y no implica atasco.
+Se termina únicamente el Job propio, con limpieza acotada y sin sellar el reporte
 parcial. Esto no protege todas las rutas M1: las rutas heredadas sin registrador y
 la verificación de autoría conservan sus límites existentes. Model4 conserva su
 supervisión anterior. No se reanuda ni repite una ejecución consumida.

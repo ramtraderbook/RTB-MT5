@@ -37,6 +37,10 @@ Each `launch()` call gets its own isolated working directory under
 `backend/var/tester_jobs/<uuid4>/` unless the caller supplies one
 explicitly (spec requirement "Per-job isolated working directory").
 
+Progress-supervised timeouts append only bounded phase, backlog and report
+state tokens; unknown covers unavailable observation or an unknown sample.
+Tester INI symbol observation retains exact writer-accepted broker names.
+
 A timeout is always a hard failure (`ProcessLaunchError`), regardless
 of tool. A non-zero exit code is ALSO a hard failure by default, but
 callers may pass `check_exit_code=False` to opt out — a later PR (EA
@@ -614,6 +618,8 @@ class OwnedProcessRunner:
 
     def _progress_observer_from_command(self, command: Sequence[str], report: Path):
         """Attribute observation only to the generated Tester config, or return unknown."""
+        from rtb.tester.config_gen import _reject_control_characters
+        from rtb.tester.errors import ConfigError
         from rtb.tester.progress import ProgressObserver
 
         try:
@@ -624,15 +630,16 @@ class OwnedProcessRunner:
             text = raw.decode('utf-16-le' if b'\x00' in raw else 'utf-8').lstrip('\ufeff')
             fields = {}
             in_tester = False
-            for line in text.splitlines():
-                line = line.strip()
+            for line in text.split('\n'):
+                line = line.removesuffix('\r')
+                _reject_control_characters('ini line', line)
                 if line.startswith('[') and line.endswith(']'):
                     in_tester = line == '[Tester]'
                 elif in_tester and '=' in line:
                     key, _, value = line.partition('=')
                     if key in fields:
                         return None
-                    fields[key] = value.strip()
+                    fields[key] = value if key == 'Symbol' else value.strip()
             expert = fields['Expert']
             path = PureWindowsPath(expert)
             if (not expert or path.is_absolute() or path.drive or
@@ -640,7 +647,7 @@ class OwnedProcessRunner:
                     not expert.lower().endswith('.ex5')):
                 return None
             symbol, period = fields['Symbol'], fields['Period']
-            if not re.fullmatch(r'[A-Za-z0-9_.#-]+', symbol) or not re.fullmatch(
+            if not symbol or not re.fullmatch(
                 r'(?:M(?:1|2|3|4|5|6|10|12|15|20|30)|H(?:1|2|3|4|6|8|12)|D1|W1|MN1)',
                 period,
             ):
@@ -655,7 +662,7 @@ class OwnedProcessRunner:
                 end=end.strftime('%Y.%m.%d 00:00'),
                 allow_initial_replacement=self.journal_mode == 'replace',
             )
-        except (OSError, UnicodeError, KeyError, ValueError):
+        except (OSError, UnicodeError, KeyError, ValueError, ConfigError):
             return None
 
     def _report_path_from_command(self, command: Sequence[str]) -> Path:
@@ -1805,6 +1812,19 @@ def launch(
                        "seconds without observable report progress")
         else:
             message = f"timed out after {timeout}s"
+        selected_runner = active_runner if runner is None else runner
+        if getattr(selected_runner, 'progress_supervision', False) is True:
+            sample = getattr(selected_runner, 'progress_state', None)
+            phase = getattr(sample, 'phase', None)
+            if type(phase) is not str or phase not in ('unknown', 'calculation', 'finalization'):
+                phase = 'unknown'
+            backlog = getattr(sample, 'backlog', None)
+            report = getattr(sample, 'report_present', None)
+            backlog_text = 'true' if backlog is True else 'false' if backlog is False else 'unknown'
+            report_text = (
+                'present' if report is True else 'missing' if report is False else 'unknown'
+            )
+            message += f' (phase={phase} backlog={backlog_text} report={report_text})'
         raise ProcessTimeoutError(
             f"terminal {approved.terminal_id!r} {message} "
             f"(command: {command!r}, job dir: {job_dir})"
