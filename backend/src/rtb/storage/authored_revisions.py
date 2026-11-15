@@ -6,9 +6,11 @@ No version, source, evidence, or qualification is transferred by this record.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 
 
@@ -50,6 +52,16 @@ def _validate(binding: AuthoredRevisionBinding) -> None:
         datetime.fromisoformat(stamp[:-1] + "+00:00")
     except ValueError as exc:
         raise AuthoredRevisionError("invalid group_created_at_utc") from exc
+
+
+def authored_revision_sha256(binding: AuthoredRevisionBinding) -> str:
+    """Digest the validated complete immutable binding as canonical UTF-8 JSON."""
+    _validate(binding)
+    encoded = json.dumps(
+        asdict(binding), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 _COLUMNS = tuple(field.name for field in fields(AuthoredRevisionBinding))

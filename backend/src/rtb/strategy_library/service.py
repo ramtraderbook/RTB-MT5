@@ -110,6 +110,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -131,6 +132,7 @@ from rtb.flow.verification import (
     _resolve_artifact_paths,
 )
 from rtb.flow.workspace_paths import _check_no_symlink_ancestor, _is_symlink_or_junction
+from rtb.storage.authored_revisions import AuthoredRevisionRepository, authored_revision_sha256
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -752,7 +754,43 @@ class StrategyLibraryPublicationService:
             design_id=design_id, campaign_id=campaign_id, candidate_id=candidate_id
         )
         timestamp = _require_timestamp(now_utc)
+        binding = AuthoredRevisionRepository(self._conn).get(provenance.design_id)
+        resolved_metadata = PublicationMetadata() if metadata is None else metadata
+        if binding is not None:
+            from rtb.strategy_library.authored_revisions import verify_stored_authored_revision
+
+            verify_stored_authored_revision(
+                self._conn, binding=binding, artifact_root=self.artifact_root,
+                kernel_root=self.kernel_root, durable_authority=self._durable,
+            )
+            if binding.campaign_id != provenance.campaign_row_id:
+                raise PublicationContractError("authored revision campaign does not match")
+            if not isinstance(resolved_metadata, PublicationMetadata):
+                raise PublicationContractError("metadata must be a PublicationMetadata value")
+            for actual, expected in ((resolved_metadata.name, binding.group_name),
+                                     (resolved_metadata.strategy_description,
+                                      binding.group_description)):
+                if actual is not None and actual != expected:
+                    raise PublicationContractError("authored revision group metadata conflicts")
+            existing_group = self._library.repository.get_strategy(binding.library_strategy_id)
+            if existing_group is not None and (
+                existing_group.name, existing_group.description, existing_group.created_at_utc
+            ) != (binding.group_name, binding.group_description, binding.group_created_at_utc):
+                raise PublicationContractError("authored revision group identity conflicts")
+            existing_versions = self._library.repository.versions_for_provenance(
+                provenance.provenance_sha256
+            )
+            if any(version.library_strategy_id != binding.library_strategy_id
+                   for version in existing_versions):
+                raise PublicationContractError("authored revision version group conflicts")
+            if existing_versions:
+                self._check_existing_metadata(
+                    provenance=provenance, version=existing_versions[-1],
+                    metadata=resolved_metadata, library_strategy_id=binding.library_strategy_id,
+                )
         reuse_link = self._publication.get_evaluation_link(f"reuse-{provenance.design_id}")
+        if binding is not None and reuse_link is not None:
+            raise PublicationContractError("authored revision cannot be a library reuse")
         if reuse_link is not None:
             return self._link_minted_reuse(
                 provenance=provenance,
@@ -771,11 +809,11 @@ class StrategyLibraryPublicationService:
                 recorded_at_utc=timestamp,
             )
         semantic_observation = self._durable_semantic_observation(provenance)
-        resolved_metadata = PublicationMetadata() if metadata is None else metadata
         if not isinstance(resolved_metadata, PublicationMetadata):
             raise PublicationContractError("metadata must be a PublicationMetadata value")
         missing = resolved_metadata.missing_fields()
-        library_strategy_id = self.library_strategy_id(provenance.design_id)
+        library_strategy_id = (self.library_strategy_id(provenance.design_id) if binding is None
+                               else binding.library_strategy_id)
         provenance_sha256 = provenance.provenance_sha256
         attested_kinds = () if semantic_observation is None else ("semantic",)
         existing = self._library.repository.versions_for_provenance(provenance_sha256)
@@ -802,6 +840,7 @@ class StrategyLibraryPublicationService:
             metadata=resolved_metadata,
             library_strategy_id=library_strategy_id,
             timestamp=timestamp,
+            binding=binding,
         )
         context = provenance.evidence_context()
         version_id = published.version.version_id
@@ -1593,22 +1632,10 @@ class StrategyLibraryPublicationService:
         DOES supply complete metadata, it must reproduce the pinned manifest
         exactly -- a different one is refused, never applied.
         """
-        if metadata.is_complete():
-            candidate_manifest = self._manifest_for(
-                provenance=provenance,
-                metadata=metadata,
-                library_strategy_id=library_strategy_id,
-            )
-            candidate_sha256 = version_manifest_payload(candidate_manifest).manifest_sha256
-            if candidate_sha256 != version.manifest_sha256:
-                raise StrategyLibraryConflictError(
-                    f"authorship {provenance.design_id!r} is already published as version "
-                    f"{version.version_id!r} with manifest {version.manifest_sha256}; the "
-                    "supplied metadata would redefine an immutable version, which is refused "
-                    "-- a changed description or supported-input contract needs its own "
-                    "version, and a change to the algorithm or its dependencies needs a new "
-                    "authorship"
-                )
+        self._check_existing_metadata(
+            provenance=provenance, version=version, metadata=metadata,
+            library_strategy_id=library_strategy_id,
+        )
         context = provenance.evidence_context()
         prepared = tuple(
             self._prepare_observation(
@@ -1657,6 +1684,25 @@ class StrategyLibraryPublicationService:
             technical_qualification=self.qualification_for_version(version.version_id),
         )
 
+    def _check_existing_metadata(self, *, provenance, version, metadata, library_strategy_id):
+        """Refuse a complete retry that changes the already published manifest."""
+        if metadata.is_complete():
+            candidate_manifest = self._manifest_for(
+                provenance=provenance,
+                metadata=metadata,
+                library_strategy_id=library_strategy_id,
+            )
+            candidate_sha256 = version_manifest_payload(candidate_manifest).manifest_sha256
+            if candidate_sha256 != version.manifest_sha256:
+                raise StrategyLibraryConflictError(
+                    f"authorship {provenance.design_id!r} is already published as version "
+                    f"{version.version_id!r} with manifest {version.manifest_sha256}; the "
+                    "supplied metadata would redefine an immutable version, which is refused "
+                    "-- a changed description or supported-input contract needs its own "
+                    "version, and a change to the algorithm or its dependencies needs a new "
+                    "authorship"
+                )
+
     def _manifest_for(
         self,
         *,
@@ -1675,6 +1721,7 @@ class StrategyLibraryPublicationService:
         self._require_exposed_inputs(
             supported_inputs, design=design, design_id=provenance.design_id
         )
+        binding = AuthoredRevisionRepository(self._conn).get(provenance.design_id)
         return build_version_manifest(
             library_strategy_id=library_strategy_id,
             version_id=f"v-{provenance.provenance_sha256[:32]}",
@@ -1686,6 +1733,9 @@ class StrategyLibraryPublicationService:
             ),
             supported_inputs=supported_inputs,
             provenance_sha256=provenance.provenance_sha256,
+            authored_revision_sha256=(
+                None if binding is None else authored_revision_sha256(binding)
+            ),
         )
 
     def _publish_version(
@@ -1695,24 +1745,28 @@ class StrategyLibraryPublicationService:
         metadata: PublicationMetadata,
         library_strategy_id: str,
         timestamp: str,
+        binding=None,
     ):
         manifest = self._manifest_for(
             provenance=provenance,
             metadata=metadata,
             library_strategy_id=library_strategy_id,
         )
-        self._library.repository.register_strategy(
-            library_strategy_id=library_strategy_id,
-            name=str(metadata.name),
-            description=str(metadata.strategy_description),
-            created_at_utc=timestamp,
-        )
-        return self._library.publish_version(
-            manifest=manifest,
-            source_bytes=provenance.authored_source_bytes,
-            registration_request_id=f"req-{provenance.provenance_sha256[:24]}",
-            created_at_utc=timestamp,
-        )
+        with (nullcontext() if binding is None else transaction(self._conn)):
+            group = self._library.repository.register_strategy(
+                library_strategy_id=library_strategy_id,
+                name=str(metadata.name),
+                description=str(metadata.strategy_description),
+                created_at_utc=timestamp if binding is None else binding.group_created_at_utc,
+            ).strategy
+            if binding is not None and group.created_at_utc != binding.group_created_at_utc:
+                raise PublicationContractError("authored revision group identity conflicts")
+            return self._library.publish_version(
+                manifest=manifest,
+                source_bytes=provenance.authored_source_bytes,
+                registration_request_id=f"req-{provenance.provenance_sha256[:24]}",
+                created_at_utc=timestamp,
+            )
 
     def _recorded_check_kinds(self, version_id: str) -> frozenset[str]:
         """The check kinds that already have an evidence row on this version."""

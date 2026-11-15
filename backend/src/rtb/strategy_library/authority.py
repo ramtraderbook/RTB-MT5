@@ -106,10 +106,18 @@ import re
 import sqlite3
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from rtb.storage.authored_revisions import (
+    AuthoredRevisionBinding,
+    AuthoredRevisionRepository,
+    authored_revision_sha256,
+)
+from rtb.storage.authored_revisions import (
+    _validate as _validate_revision_binding,
+)
 from rtb.storage.errors import StorageError
 from rtb.storage.evidence import load_professional_evidence_authority
 from rtb.storage.strategy_library import (
@@ -246,6 +254,7 @@ class DurableVersionView:
     qualification: TechnicalQualification
     pending_intents: tuple[PendingIntent, ...] = ()
     authored_account: AuthoredAccount | None = None
+    authored_revision: AuthoredRevisionBinding | None = None
 
 
 def _canonical(value: object) -> str:
@@ -627,13 +636,24 @@ class DurableVersionAuthority:
             "SELECT design_json FROM strategy_designs WHERE design_id = ?", (design_id,)).fetchone()
         if design is None:
             raise DurableAuthorityError(f"the original design {design_id!r} is missing")
-        return _envelope({
+        identity = {
             "kind": _IDENTITY_KIND, "version_id": version_id,
             "origin_key": _origin_identity_key(conn), "strategy": list(strategy),
             "version": list(version), "provenance": provenance.to_document(),
             "provenance_sha256": record.provenance_sha256, "design_id": design_id,
             "design_json": design[0],
-        }, signer)
+        }
+        binding = AuthoredRevisionRepository(conn).get(design_id)
+        if binding is not None:
+            from rtb.strategy_library.authored_revisions import verify_stored_authored_revision
+
+            verify_stored_authored_revision(
+                conn, binding=binding, artifact_root=self._root, kernel_root=kernel_root,
+                durable_authority=self,
+            )
+            identity["authored_revision"] = asdict(binding)
+        _revision_from_identity(identity, _strategy_record(strategy), record)
+        return _envelope(identity, signer)
 
     # -- reads ----------------------------------------------------------------
 
@@ -949,6 +969,7 @@ class DurableVersionAuthority:
             provenance_document=identity["provenance"], design_json=identity["design_json"],
             evidence=evidence, smoke_rows=smoke, attestations=attestations,
             qualification=qualification, pending_intents=pending, authored_account=account,
+            authored_revision=_revision_from_identity(identity, strategy, version),
         )
 
     # -- read-only enumeration (T3b) --------------------------------------------
@@ -1053,6 +1074,36 @@ def _payload_sha256(payload: Mapping[str, Any]) -> str:
     return _sha256(_canonical(payload).encode("utf-8"))
 
 
+def _revision_from_identity(identity, strategy, version):
+    """Validate the signed optional binding against the child's own identity."""
+    marker = version.manifest.authored_revision_sha256
+    if "authored_revision" not in identity:
+        if marker is not None:
+            raise DurableAuthorityError("authored revision binding is missing")
+        return None
+    if marker is None:
+        raise DurableAuthorityError("authored revision manifest marker is missing")
+    try:
+        binding = AuthoredRevisionBinding(**identity["authored_revision"])
+        _validate_revision_binding(binding)
+        provenance = identity["provenance"]
+        if (authored_revision_sha256(binding) != marker
+                or binding.design_id != identity["design_id"]
+                or binding.design_id != provenance["design_id"]
+                or binding.campaign_id != provenance["campaign_row_id"]
+                or binding.library_strategy_id != version.library_strategy_id
+                or (binding.library_strategy_id, binding.group_name, binding.group_description,
+                    binding.group_created_at_utc) != (
+                        strategy.library_strategy_id, strategy.name, strategy.description,
+                        strategy.created_at_utc)):
+            raise ValueError("revision subject or group differs")
+        return binding
+    except (TypeError, ValueError, KeyError) as exc:
+        raise DurableAuthorityError(
+            "authored revision identity is malformed or mismatched"
+        ) from exc
+
+
 def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any]):
     """Parse one identity + snapshot with the origin's readers and qualify it.
 
@@ -1087,6 +1138,7 @@ def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any
             or strategy.library_strategy_id != version.library_strategy_id):
         raise DurableAuthorityError(
             f"version {version_id!r} identity does not match its own pinned digests")
+    _revision_from_identity(identity, strategy, version)
     for record in evidence:
         context = json.loads(record.context_json)
         if (any(context.get(name) != getattr(record, name) for name in _CONTEXT_FACTS)

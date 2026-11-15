@@ -485,6 +485,7 @@ class LibraryVersionManifest:
     dependencies: LibraryDependencyManifest
     supported_inputs: tuple[LibrarySupportedInput, ...]
     provenance_sha256: str | None = None
+    authored_revision_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -941,6 +942,10 @@ def normalize_version_manifest(manifest: object) -> LibraryVersionManifest:
         provenance_sha256=(
             None if provenance is None else _require_sha256(provenance, field="provenance_sha256")
         ),
+        authored_revision_sha256=(
+            None if manifest.authored_revision_sha256 is None else _require_sha256(
+                manifest.authored_revision_sha256, field="authored_revision_sha256")
+        ),
     )
 
 
@@ -953,6 +958,7 @@ def build_version_manifest(
     dependencies: LibraryDependencyManifest,
     supported_inputs: tuple[LibrarySupportedInput, ...],
     provenance_sha256: str | None = None,
+    authored_revision_sha256: str | None = None,
 ) -> LibraryVersionManifest:
     """Build the normalized manifest, so a caller can compute its digest first.
 
@@ -970,6 +976,7 @@ def build_version_manifest(
             dependencies=dependencies,
             supported_inputs=supported_inputs,
             provenance_sha256=provenance_sha256,
+            authored_revision_sha256=authored_revision_sha256,
         )
     )
 
@@ -1014,6 +1021,8 @@ def version_manifest_payload(manifest: object) -> VersionManifestPayload:
         "supported_inputs_sha256": sha256_hex(supported_inputs_json.encode()),
         "version_id": normalized.version_id,
     }
+    if normalized.authored_revision_sha256 is not None:
+        document["authored_revision_sha256"] = normalized.authored_revision_sha256
     manifest_json = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return VersionManifestPayload(
         manifest_json=manifest_json,
@@ -1044,7 +1053,11 @@ def _require_exact_keys(document: object, keys: frozenset[str], *, field: str) -
 
 def _manifest_from_document(document: object) -> LibraryVersionManifest:
     """Rebuild a manifest from a stored document, refusing any extra or missing key."""
-    keys = _require_exact_keys(document, _MANIFEST_KEYS, field="version manifest")
+    expected = _MANIFEST_KEYS
+    if isinstance(document, Mapping) and "authored_revision_sha256" in document:
+        _require_sha256(document["authored_revision_sha256"], field="authored_revision_sha256")
+        expected = expected | {"authored_revision_sha256"}
+    keys = _require_exact_keys(document, expected, field="version manifest")
     if keys["manifest_version"] != _MANIFEST_VERSION:
         raise StrategyLibraryContractError(
             f"version manifest declares manifest_version {keys['manifest_version']!r}; "
@@ -1079,6 +1092,7 @@ def _manifest_from_document(document: object) -> LibraryVersionManifest:
         ),
         supported_inputs=supported_inputs,
         provenance_sha256=keys["provenance_sha256"],
+        authored_revision_sha256=keys.get("authored_revision_sha256"),
     )
 
 

@@ -19,4 +19,6 @@ The direct native `register_strategy_design` tool accepts the same `authored_rev
 
 ## Boundary
 
-This registration step does not itself complete catalogue suppression or publication under the existing group. Those consumers require separate integration and verification. A parent selection does not authorize a RUN, bypass native gates, establish qualification, or transfer approval.
+A bound revision's new version manifest includes `authored_revision_sha256`, the canonical digest of its complete immutable binding. Durable retention verifies the parent and signs that binding with the child's own identity; readers require the marker and binding to match. The child retains its own provenance and qualification, independently of later parent status. Unbound legacy manifests omit the marker and retain their existing bytes, including custom-group records.
+
+Readers must understand the optional manifest field before consuming new revision versions; older readers that enforce the original exact manifest keys can refuse them. Catalogue suppression remains separate integration work. A parent selection does not authorize a RUN, bypass native gates, establish qualification, or transfer approval.
