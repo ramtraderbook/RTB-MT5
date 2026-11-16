@@ -21,6 +21,16 @@ through a handle whose final path is checked against the scanned directory.
 On other platforms ancestor revalidation is best-effort and is not atomic with
 unlink. Filesystem errors are recorded, never raised.
 
+MetaTester also replaces the CURRENT day's agent journal with a new file once it
+nears ~1 GiB (observed repeatedly on this broker build, not documented). A
+replacement during a diagnostic capture makes the capture refuse "log identity
+changed". So ``rotate_oversized_current_logs`` renames today's ``YYYYMMDD.log`` in
+``Tester/logs`` and ``Tester/Agent-*/logs`` (never ``archive``) to
+``YYYYMMDD-rtb-rotated-<time>.log`` in the same directory once it reaches
+``ROTATE_AT_BYTES``; MT5 then starts a fresh file. The renamed file keeps its date
+name, so the deletion rule above removes it after ``KEEP_DAYS``. Nothing is
+deleted by rotation; callers must hold the same quiet-terminal guard as pruning.
+
 A leaf: stdlib only, imports nothing from ``rtb``.
 """
 
@@ -34,6 +44,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 KEEP_DAYS = 2
+ROTATE_AT_BYTES = 512 * 1024 * 1024
 
 _NAME = re.compile(r"^(\d{8})(?:-[A-Za-z0-9._-]+)?\.log$")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -43,6 +54,12 @@ _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 class RetentionResult:
     deleted: tuple[Path, ...]
     bytes_freed: int
+    failures: tuple[tuple[Path, str], ...]
+
+
+@dataclass(frozen=True)
+class RotationResult:
+    rotated: tuple[tuple[Path, Path], ...]
     failures: tuple[tuple[Path, str], ...]
 
 
@@ -265,3 +282,42 @@ def prune_tester_logs(terminal_dir: Path, *, local_today: date) -> RetentionResu
         deleted.append(path)
         freed += freed_bytes
     return RetentionResult(tuple(deleted), freed, tuple(failures))
+
+
+def rotate_oversized_current_logs(
+    terminal_dir: Path, *, local_today: date, limit_bytes: int = ROTATE_AT_BYTES
+) -> RotationResult:
+    """Rename today's oversized live journals aside; see the module rule."""
+    root = Path(os.path.abspath(terminal_dir))
+    failures: list[tuple[Path, str]] = []
+    name = f"{local_today:%Y%m%d}.log"
+    rotated: list[tuple[Path, Path]] = []
+    for directory in _journal_directories(root, failures):
+        if directory.name == "archive":
+            continue
+        source = directory / name
+        try:
+            info = os.lstat(source)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            failures.append((source, f"{type(exc).__name__}: {exc}"))
+            continue
+        if not _is_plain(info, stat.S_IFREG) or info.st_size < limit_bytes:
+            continue
+        stamp = datetime.now().strftime("%H%M%S%f")
+        target = directory / f"{local_today:%Y%m%d}-rtb-rotated-{stamp}.log"
+        try:
+            chain = [root]
+            for part in directory.relative_to(root).parts:
+                chain.append(chain[-1] / part)
+            if not all(_plain_directory(part, failures) for part in chain):
+                raise OSError("journal directory changed before rotation")
+            if os.path.lexists(target):
+                raise OSError("rotation target already exists")
+            os.rename(source, target)
+        except OSError as exc:
+            failures.append((source, f"{type(exc).__name__}: {exc}"))
+            continue
+        rotated.append((source, target))
+    return RotationResult(tuple(sorted(rotated)), tuple(failures))

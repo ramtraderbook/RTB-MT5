@@ -976,6 +976,22 @@ idea. El pipeline es la parte predecible; llegar al candidato, no.
 Estas cifras son una estimación operativa del equipo y sus ventanas medidas, no
 una promesa de duración para otro símbolo, período o máquina.
 
+### Log diario de MT5 cerca de 1 GB
+
+MT5 escribe un log del agente del Strategy Tester por día local. Cuando ese archivo
+se acerca a 1 GB, MetaTester lo reemplaza por uno nuevo; si eso ocurre en medio de
+una captura de diagnóstico, el RUN se detiene con `log identity changed`. No hace
+falta esperar a la medianoche:
+
+- Cada drive (`python -m rtb.orchestrator`), con el terminal quieto, renombra el log
+  del día que supere 512 MiB a `AAAAMMDD-rtb-rotated-<hora>.log`. MT5 abre un archivo
+  nuevo y el renombrado se borra solo a los dos días.
+- Fuera de un drive se puede hacer a mano: sin `terminal64.exe` ni
+  `metatester64.exe` en ejecución y sin un RUN en curso, mueva el log del día a
+  `Tester/Agent-127.0.0.1-3000/logs/archive/` y continúe de inmediato.
+
+Nunca borre ni mueva el log mientras un RUN está corriendo.
+
 ### Detalle de métricas y comparación IS/OOS
 
 El manual [BACKTESTING.md](BACKTESTING.md) es la referencia detallada del módulo

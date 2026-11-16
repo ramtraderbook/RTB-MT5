@@ -714,3 +714,115 @@ def test_list_process_names_parses_and_fails_closed(monkeypatch: pytest.MonkeyPa
         monkeypatch.setattr(process_inventory.subprocess, "run", run(stdout, code))
         with pytest.raises(process_inventory.ProcessInventoryError):
             process_inventory.list_process_names()
+
+
+# --- Oversized current-day journal rotation -------------------------------------
+
+
+def test_rotation_threshold_is_512_mib() -> None:
+    assert retention.ROTATE_AT_BYTES == 512 * 1024 * 1024
+
+
+def test_rotates_only_todays_oversized_log_in_live_journal_directories(terminal: Path) -> None:
+    live, agent, archive = _dirs(terminal)
+    rotated = [_touch(live / "20261111.log", 10), _touch(agent / "20261111.log", 12)]
+    untouched = [
+        _touch(live / "20261110.log", 50),
+        _touch(agent / "20261111-manual.log", 50),
+        _touch(archive / "20261111.log", 50),
+        _touch(agent / "20261112.log", 50),
+    ]
+    contents = {path: path.read_bytes() for path in rotated}
+
+    result = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    )
+
+    assert result.failures == ()
+    assert [source for source, _ in result.rotated] == sorted(rotated)
+    for source, target in result.rotated:
+        assert not source.exists()
+        assert target.parent == source.parent
+        assert target.name.startswith("20261111-rtb-rotated-") and target.name.endswith(".log")
+        assert retention._name_date(target.name) == TODAY
+        assert target.read_bytes() == contents[source]
+    assert all(path.exists() for path in untouched)
+
+
+def test_a_current_log_below_the_limit_is_not_rotated(terminal: Path) -> None:
+    small = _touch(_dirs(terminal)[1] / "20261111.log", 9)
+
+    result = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    )
+
+    assert result.rotated == () and result.failures == ()
+    assert small.exists()
+
+
+def test_a_symlinked_current_log_is_not_rotated(terminal: Path, tmp_path: Path) -> None:
+    target = _touch(tmp_path / "outside" / "precious.log", 20)
+    link = _dirs(terminal)[0] / "20261111.log"
+    _symlink_or_skip(link, target, directory=False)
+
+    result = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    )
+
+    assert result.rotated == ()
+    assert target.exists() and os.path.lexists(link)
+
+
+def test_rotated_logs_are_later_pruned_by_the_date_rule(terminal: Path) -> None:
+    _touch(_dirs(terminal)[1] / "20261111.log", 10)
+    (_, target), = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    ).rotated
+    _touch(_dirs(terminal)[1] / "20261115.log")
+
+    result = prune_tester_logs(terminal, local_today=date(2026, 11, 15))
+
+    assert target in result.deleted and not target.exists()
+
+
+def test_the_drive_rotates_after_pruning_only_when_quiet(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, _running("C:/MT5/Darwinex-Demo/terminal64.exe")
+    )
+    order: list[str] = []
+    monkeypatch.setattr(
+        orchestrator_main, "prune_tester_logs",
+        lambda *a, **k: order.append("prune") or retention.RetentionResult((), 0, ()),
+    )
+
+    def rotate(terminal_dir, *, local_today):
+        order.append("rotate")
+        assert terminal_dir == terminal and local_today == date.today()
+        return retention.RotationResult((), ())
+
+    monkeypatch.setattr(orchestrator_main, "rotate_oversized_current_logs", rotate)
+
+    document, _status = orchestrator_main._drive(_DRIVE_ARGS)
+
+    assert order == ["prune", "rotate"]
+    assert document["kind"] == "REFUSED"
+    assert capsys.readouterr().out == ""
+
+
+def test_the_drive_never_rotates_a_terminal_that_is_not_quiet(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = _touch(_dirs(terminal)[1] / f"{date.today():%Y%m%d}.log")
+    orchestrator_main = _drive_until_db_refusal(
+        monkeypatch, terminal, _running(str(terminal / "terminal64.exe"))
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(
+        orchestrator_main, "rotate_oversized_current_logs", lambda *a, **k: calls.append(a)
+    )
+
+    orchestrator_main._drive(_DRIVE_ARGS)
+
+    assert calls == [] and current.exists()

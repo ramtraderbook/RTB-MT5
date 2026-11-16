@@ -315,7 +315,11 @@ from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
-from rtb.tester_log_retention import newest_journal_mtime_ns, prune_tester_logs
+from rtb.tester_log_retention import (
+    newest_journal_mtime_ns,
+    prune_tester_logs,
+    rotate_oversized_current_logs,
+)
 
 __all__ = ["main"]
 
@@ -789,9 +793,9 @@ def _prune_tester_journals(approved: ApprovedTarget) -> None:
         if busy is not None:
             logger.info("tester journal retention skipped: %s", busy)
             return
-        result = prune_tester_logs(
-            terminal_dir, local_today=datetime.now().astimezone().date()
-        )
+        local_today = datetime.now().astimezone().date()
+        result = prune_tester_logs(terminal_dir, local_today=local_today)
+        rotation = rotate_oversized_current_logs(terminal_dir, local_today=local_today)
     except Exception as exc:  # noqa: BLE001 -- retention must never affect a drive
         logger.warning("tester journal retention skipped (%s)", type(exc).__name__)
         return
@@ -799,6 +803,11 @@ def _prune_tester_journals(approved: ApprovedTarget) -> None:
         logger.info(
             "tester journal retention: deleted %d file(s), freed %d bytes, %d failure(s)",
             len(result.deleted), result.bytes_freed, len(result.failures),
+        )
+    if rotation.rotated or rotation.failures:
+        logger.info(
+            "tester journal rotation: rotated %d oversized current log(s), %d failure(s)",
+            len(rotation.rotated), len(rotation.failures),
         )
 
 

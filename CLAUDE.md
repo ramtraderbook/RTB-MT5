@@ -2974,6 +2974,22 @@ JSON stdout document, exit code and evidence are unchanged, and one stderr line
 appears only when something was deleted or failed. Do not widen the patterns or
 make the window configurable without moving the readers' window with it.
 
+**The current day's journal is rotated, never waited out.** MetaTester replaces
+today's agent journal with a new file once it nears ~1 GiB (observed repeatedly,
+not documented). If that happens during a smoke/semantic/mint diagnostic capture,
+the capture correctly refuses "log identity changed" and the RUN stops. Under the
+same quiet guard, the same drive call therefore also runs
+`rotate_oversized_current_logs()`: today's `YYYYMMDD.log` in `Tester/logs` and
+`Tester/Agent-*/logs` (never `archive`) at or above `ROTATE_AT_BYTES` (512 MiB) is
+RENAMED to `YYYYMMDD-rtb-rotated-<time>.log` in the same directory, MT5 starts a
+fresh file, and the date rule above deletes the renamed file after `KEEP_DAYS`.
+Nothing is deleted at rotation time. 512 MiB leaves room for one RUN's authoring
+captures (about 3 x 35 MB on H1, 3 x 150 MB on M15) before the next drive. Outside a
+drive, an operator may do the same by hand: with no `terminal64.exe`/`metatester64.exe`
+running and no RUN in progress, move today's agent log aside (for example into
+`logs/archive/<date>-pre-<campaign>.log`) and continue at once. **Never wait for
+local midnight to get a fresh log;** that cost the operator hours on 2026-11-16.
+
 Not covered, by design: `%TEMP%` scratch directories left by AI/agent sessions
 (for example isolated repository copies made by verifiers). They are not program
 output; review them by hand and delete only directories no running process uses.
