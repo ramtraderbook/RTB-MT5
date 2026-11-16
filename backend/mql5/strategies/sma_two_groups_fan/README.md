@@ -1,12 +1,21 @@
-# Two groups of SMA — lifecycle correction
+# Two groups of SMA — revision 3 (ATR trailing)
 
 `strategy.mq5` is a portable corrected source example, not a published library
 version and not an approved-for-demo EA. `design.example.json` describes its
 verification claims; its identifier is an example, not a new mission identity.
 
-The original evaluated rev1 remains unchanged in its mission workspace. This
-correction preserves SMA periods, parameters, sizing, SL, trailing and signal
-rules. It changes lifecycle ordering only:
+Revision 3 (operator-approved) changes one rule: the trailing distance is
+`trail_atr_mult` x ATR(14) of the last evaluated closed bar (default 2.0, grid
+1.5/2.0/3.0) instead of fixed `trail_points` (50). Revision 2 telemetry on
+EURUSD H1 showed the 50-point trail closing positions intrabar, so the SMA3/15
+cross exit was never reached (0 of 154 bars held at close); a fixed point
+distance is also not portable across symbols. No trailing is applied until a
+closed bar supplied a valid ATR. Every other rule is unchanged.
+
+The original evaluated rev1 remains unchanged in its mission workspace, and rev2
+is preserved in git history and in its mission copy. The rev2 lifecycle
+correction (retained here) preserved SMA periods, parameters, sizing, SL,
+trailing and signal rules, and changed lifecycle ordering only:
 
 - Held-position trailing cannot bypass closed-bar exit/reversal processing.
 - A new bar's expiry and invalidation checks precede an armed entry's trigger.

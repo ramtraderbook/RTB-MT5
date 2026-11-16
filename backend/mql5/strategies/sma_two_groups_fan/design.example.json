@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "strategy_id": "sma-two-groups-fan-rev2-example",
+  "strategy_id": "sma-two-groups-fan-rev3-example",
   "market": {
     "symbol": "EURUSD",
     "timeframe": "H1"
@@ -9,10 +9,10 @@
     "long",
     "short"
   ],
-  "behavior": "Revision 2 (lifecycle correction) (sma-two-groups-fan): fast SMA 3/5/8/10/12/15 and slow SMA 30/35/40/45/50/60 on close, chart timeframe. At each closed bar, a signal is the first bar [1] where all twelve SMAs rise versus [2] and both groups are strictly ordered (BUY 3>5>8>10>12>15 and 30>35>40>45>50>60; SELL mirror), with |SMA30-SMA60| >= flat_atr_mult x ATR(14). The signal arms an emulated stop entry at the signal bar high (BUY) / low (SELL): the first tick breaking the level within pending_expiry_bars bars opens a market position; a SMA3/SMA15 cross against it or expiry cancels it. SL = signal bar low/high, at least 50 points from the level; no TP; USD 50 projected price-stop risk; one position. Trailing stop at trail_points from price, only tightened. Exit at the close of a bar where SMA3 crosses SMA15 against the position; an opposite signal closes and arms the opposite entry. Costs, gaps and slippage can exceed the projected risk.",
+  "behavior": "Revision 3 (ATR-scaled trailing, lifecycle-corrected) (sma-two-groups-fan): fast SMA 3/5/8/10/12/15 and slow SMA 30/35/40/45/50/60 on close, chart timeframe. At each closed bar, a signal is the first bar [1] where all twelve SMAs rise versus [2] and both groups are strictly ordered (BUY 3>5>8>10>12>15 and 30>35>40>45>50>60; SELL mirror), with |SMA30-SMA60| >= flat_atr_mult x ATR(14). The signal arms an emulated stop entry at the signal bar high (BUY) / low (SELL): the first tick breaking the level within pending_expiry_bars bars opens a market position; a SMA3/SMA15 cross against it or expiry cancels it. SL = signal bar low/high, at least 50 points from the level; no TP; USD 50 projected price-stop risk; one position. Trailing stop at trail_atr_mult x ATR(14) of the last closed bar from price, only tightened. Exit at the close of a bar where SMA3 crosses SMA15 against the position; an opposite signal closes and arms the opposite entry. Costs, gaps and slippage can exceed the projected risk.",
   "signals": {
     "entry_description": "First closed bar with both SMA groups rising and strictly ordered (fan), outside flat (slow-group spread >= flat_atr_mult x ATR14); emulated stop entry at the signal bar extreme within pending_expiry_bars; symmetric long and short.",
-    "exit_description": "Signal-bar stop, trailing at trail_points, no TP; close at the bar close after SMA3 crosses SMA15 against the position, or on an opposite signal (reversal)."
+    "exit_description": "Signal-bar stop, trailing at trail_atr_mult x ATR(14), no TP; close at the bar close after SMA3 crosses SMA15 against the position, or on an opposite signal (reversal)."
   },
   "risk": {
     "mode": "fixed_cash_risk",
@@ -38,12 +38,12 @@
   ],
   "parameters": [
     {
-      "name": "trail_points",
-      "type": "int",
-      "default": 50,
-      "minimum": 10,
-      "maximum": 1000,
-      "step": 20,
+      "name": "trail_atr_mult",
+      "type": "double",
+      "default": 2.0,
+      "minimum": 0.5,
+      "maximum": 5.0,
+      "step": 0.5,
       "optimizable": true
     },
     {

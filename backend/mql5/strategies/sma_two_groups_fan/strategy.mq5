@@ -5,8 +5,8 @@
 #include "../Include/RTB/TradeManagement.mqh"
 #include "../Include/RTB/SignalLogger.mqh"
 
-// Two groups of SMA (sma-two-groups-fan), lifecycle correction revision 2.
-// Not published or evaluated: prior RUNs used the unchanged revision 1.
+// Two groups of SMA (sma-two-groups-fan), revision 3: ATR-scaled trailing distance.
+// Revision 2 (lifecycle correction, fixed-point trailing) is preserved in git history.
 // Fast group SMA 3/5/8/10/12/15 and slow group SMA 30/35/40/45/50/60 on close, chart timeframe.
 // Signal bar = last closed bar [1] that is the FIRST bar where all twelve SMAs rise ([1] > [2])
 // and both groups are strictly ordered (BUY 3>5>8>10>12>15 and 30>35>40>45>50>60; SELL mirror).
@@ -14,7 +14,8 @@
 // entry at the signal bar high (BUY) / low (SELL); the first tick breaking that level within
 // pending_expiry_bars closed bars opens a market position. SL = signal bar low / high, at least
 // MIN_SL_POINTS from the level; no TP. Lot sized for InpRiskPerTrade projected price-stop risk.
-// Trailing stop at trail_points from price, only tightened. Exit at the close of a bar where
+// Trailing stop at trail_atr_mult x ATR(14) of the last evaluated closed bar from price,
+// only tightened. Exit at the close of a bar where
 // SMA3 crosses SMA15 against the position; an opposite signal closes and arms the opposite entry.
 // The armed entry is cancelled by a SMA3/SMA15 cross against it or by expiry. Max one position.
 // Symbol, timeframe and window agnostic.
@@ -38,7 +39,7 @@ input int InpMaxPositions = 1;
 input double InpRiskPerTrade = 50.0;
 input double InpFixedLot = 0.0;
 input bool InpDiagnosticMode = false;
-input int trail_points = 50;
+input double trail_atr_mult = 2.0;
 input double flat_atr_mult = 0.5;
 input int pending_expiry_bars = 3;
 
@@ -68,12 +69,13 @@ double g_arm_level = 0.0;
 double g_arm_sl = 0.0;
 int g_arm_age = 0;
 int g_trail_refusals = 0;
+double g_trail_atr = 0.0;
 
 int OnInit()
   {
    if(InpMaxPositions != 1 || InpFixedLot != 0.0 || !MathIsValidNumber(InpRiskPerTrade)
       || InpRiskPerTrade <= 0.0 || InpRiskPerTrade > 50.0
-      || trail_points < 5 || trail_points > 1000
+      || !MathIsValidNumber(trail_atr_mult) || trail_atr_mult < 0.1 || trail_atr_mult > 20.0
       || !MathIsValidNumber(flat_atr_mult) || flat_atr_mult < 0.0 || flat_atr_mult > 5.0
       || pending_expiry_bars < 1 || pending_expiry_bars > 20)
       return INIT_PARAMETERS_INCORRECT;
@@ -178,10 +180,11 @@ void OnTick()
       if(!Trade_ReadOwnStopAt(g_ctx, 0, snap)) { g_uncertain = true; return; }
       held_side = snap.side == POSITION_TYPE_BUY ? 1 : (snap.side == POSITION_TYPE_SELL ? -1 : 0);
       if(held_side == 0) { g_uncertain = true; return; }
-      double trail_sl = held_side == 1 ? OnGrid(tick.bid - trail_points * _Point) : OnGrid(tick.ask + trail_points * _Point);
+      double trail_sl = held_side == 1 ? OnGrid(tick.bid - trail_atr_mult * g_trail_atr) : OnGrid(tick.ask + trail_atr_mult * g_trail_atr);
       bool better = held_side == 1 ? trail_sl > snap.sl + TRAIL_MIN_STEP_POINTS * _Point
                                    : trail_sl < snap.sl - TRAIL_MIN_STEP_POINTS * _Point;
-      if(better && snap.sl > 0.0)
+      // No trailing until a closed bar supplied a valid ATR distance.
+      if(g_trail_atr > 0.0 && better && snap.sl > 0.0)
         {
          if(!Trade_TightenOwnStop(g_ctx, trail_sl))
             g_trail_refusals++;
@@ -211,6 +214,7 @@ void OnTick()
       if(CopyBuffer(g_s50, 0, 1, 3, s50) != 3 || !Valid3(s50)) return;
       if(CopyBuffer(g_s60, 0, 1, 3, s60) != 3 || !Valid3(s60)) return;
       if(CopyBuffer(g_atr, 0, 1, 1, atr) != 1 || !MathIsValidNumber(atr[0]) || atr[0] <= 0.0) return;
+      g_trail_atr = atr[0];
       MqlRates bars[];
       ArraySetAsSeries(bars, true);
       if(CopyRates(_Symbol, _Period, 1, 1, bars) != 1) return;

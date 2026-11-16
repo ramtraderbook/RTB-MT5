@@ -112,7 +112,7 @@ void ResetFixture(const int side)
    g_s30 = 6; g_s35 = 7; g_s40 = 8; g_s45 = 9; g_s50 = 10; g_s60 = 11; g_atr = 12;
    g_uncertain = false; g_bar_ready = true; g_held_side = 0;
    g_arm_side = 0; g_arm_level = 0.0; g_arm_sl = 0.0; g_arm_age = 0;
-   g_trail_refusals = 0;
+   g_trail_refusals = 0; g_trail_atr = 0.002;
   }
 
 void CrossAgainst(const int side)

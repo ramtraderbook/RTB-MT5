@@ -20,7 +20,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _SOURCE = _ROOT / "backend/mql5/strategies/sma_two_groups_fan/strategy.mq5"
 _TEMPLATE = Path(__file__).parent / "fixtures/mql5/sma_fan_lifecycle_harness.mq5.in"
 _KERNEL_CONTEXT = _ROOT / "backend/mql5/kernel/StrategyContext.mqh"
-_SOURCE_SHA256 = "038f86375fcaeb3797263bdcb1a3deda514b812ba72cad457ed54fb1a4fbd6b8"
+_SOURCE_SHA256 = "b39a57fc006fe711e4e945e91f1f7ee16ae165668e3f9fcbbca1e06343e422e3"
 _FUNCTIONS = ("OnGrid", "Valid3", "LongFan", "ShortFan", "OnTick")
 _EARLY_RETURN_FAILURES = {
     "HELD_CROSS_EXIT", "OPPOSITE_CLOSE_REARM", "CLOSE_STAYS_OPEN",

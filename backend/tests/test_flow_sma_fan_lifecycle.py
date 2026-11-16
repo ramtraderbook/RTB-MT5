@@ -99,16 +99,35 @@ def test_intra_bar_entries_keep_actual_quote_sizing_and_consume_arm(source):
         assert f"if(!Trade_Open{side}(g_ctx, entry_lot, g_arm_sl, 0.0))" in entry
 
 
-def test_original_trailing_and_parameter_rules_are_retained(source):
+def test_trailing_is_an_atr_multiple_and_other_rules_are_retained(source):
     for declaration in (
-        "input int trail_points = 50;", "input double flat_atr_mult = 0.5;",
+        "input double trail_atr_mult = 2.0;", "input double flat_atr_mult = 0.5;",
         "input int pending_expiry_bars = 3;", "input double InpRiskPerTrade = 50.0;",
         "input int InpMaxPositions = 1;", "const double MIN_SL_POINTS = 50.0;",
         "const double TRAIL_MIN_STEP_POINTS = 5.0;",
-        "tick.bid - trail_points * _Point", "tick.ask + trail_points * _Point",
-        "if(better && snap.sl > 0.0)", "if(!Trade_TightenOwnStop(g_ctx, trail_sl))",
+        "tick.bid - trail_atr_mult * g_trail_atr", "tick.ask + trail_atr_mult * g_trail_atr",
+        "if(g_trail_atr > 0.0 && better && snap.sl > 0.0)",
+        "if(!Trade_TightenOwnStop(g_ctx, trail_sl))",
     ):
         assert declaration in source
+    assert "trail_points" not in source
+    body = _block(source, "void OnTick()")
+    held = _block(body, "if(own == 1)")
+    assert "g_trail_atr > 0.0" in held
+    closed_bar = _block(body, "if(new_bar)\n")
+    cache = closed_bar.index("g_trail_atr = atr[0];")
+    assert closed_bar.index("CopyBuffer(g_atr, 0, 1, 1, atr)") < cache
+    assert cache < closed_bar.index("g_bar_ready = true;")
+
+
+def test_design_example_declares_atr_trailing_parameter():
+    document = json.loads((ROOT / "design.example.json").read_text(encoding="utf-8"))
+    parameters = {p["name"]: p for p in document["parameters"]}
+    assert "trail_points" not in parameters
+    trail = parameters["trail_atr_mult"]
+    assert (trail["type"], trail["default"], trail["optimizable"]) == ("double", 2.0, True)
+    assert trail["minimum"] <= 1.5 and trail["maximum"] >= 3.0
+    assert "Revision 3" in document["behavior"]
 
 
 def test_checked_exit_example_references_observation_not_signal_intent(source):
