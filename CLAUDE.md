@@ -2981,9 +2981,10 @@ the capture correctly refuses "log identity changed" and the RUN stops. Under th
 same quiet guard, the same drive call therefore also runs
 `rotate_oversized_current_logs()`: today's `YYYYMMDD.log` in `Tester/logs` and
 `Tester/Agent-*/logs` (never `archive`) at or above `ROTATE_AT_BYTES` (512 MiB) is
-RENAMED to `YYYYMMDD-rtb-rotated-<time>.log` in the same directory, MT5 starts a
-fresh file, and the date rule above deletes the renamed file after `KEEP_DAYS`.
-Nothing is deleted at rotation time. 512 MiB leaves room for one RUN's authoring
+RENAMED to `YYYYMMDD-rtb-rotated-<time>.log` in the same directory and MT5 starts a
+fresh file. Nothing is deleted at rotation time: a LATER quiet drive deletes the
+renamed file under the date rule above (its date strictly earlier than today minus
+`KEEP_DAYS`, and never while it is its directory's most recently modified log). 512 MiB leaves room for one RUN's authoring
 captures (about 3 x 35 MB on H1, 3 x 150 MB on M15) before the next drive. Outside a
 drive, an operator may do the same by hand: with no `terminal64.exe`/`metatester64.exe`
 running and no RUN in progress, move today's agent log aside (for example into

@@ -826,3 +826,36 @@ def test_the_drive_never_rotates_a_terminal_that_is_not_quiet(
     orchestrator_main._drive(_DRIVE_ARGS)
 
     assert calls == [] and current.exists()
+
+
+def test_a_rotation_failure_is_recorded_and_keeps_the_source(
+    terminal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _touch(_dirs(terminal)[0] / "20261111.log", 10)
+    before = source.read_bytes()
+
+    def denied(*_args):
+        raise PermissionError("rotation denied")
+
+    monkeypatch.setattr(retention.os, "rename", denied)
+    result = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    )
+
+    assert result.rotated == ()
+    assert result.failures == ((source, "PermissionError: rotation denied"),)
+    assert source.read_bytes() == before
+    assert tuple(source.parent.iterdir()) == (source,)
+
+
+def test_a_rotated_log_keeps_the_cutoff_and_newest_protection(terminal: Path) -> None:
+    _touch(_dirs(terminal)[0] / "20261111.log", 10)
+    (_, target), = retention.rotate_oversized_current_logs(
+        terminal, local_today=TODAY, limit_bytes=10
+    ).rotated
+    before = target.read_bytes()
+    _touch(target.parent / "20261113.log")
+    assert target not in prune_tester_logs(terminal, local_today=date(2026, 11, 13)).deleted
+    os.utime(target, ns=(2 * 10**18, 2 * 10**18))
+    assert target not in prune_tester_logs(terminal, local_today=date(2026, 11, 15)).deleted
+    assert target.read_bytes() == before

@@ -984,8 +984,10 @@ una captura de diagnóstico, el RUN se detiene con `log identity changed`. No ha
 falta esperar a la medianoche:
 
 - Cada drive (`python -m rtb.orchestrator`), con el terminal quieto, renombra el log
-  del día que supere 512 MiB a `AAAAMMDD-rtb-rotated-<hora>.log`. MT5 abre un archivo
-  nuevo y el renombrado se borra solo a los dos días.
+  del día que alcance o supere 512 MiB a `AAAAMMDD-rtb-rotated-<hora>.log`, en la misma
+  carpeta. MT5 abre un archivo nuevo. Un drive posterior borra el renombrado cuando su
+  fecha ya es anterior a hoy menos dos días, salvo que sea el log más reciente de su
+  carpeta.
 - Fuera de un drive se puede hacer a mano: sin `terminal64.exe` ni
   `metatester64.exe` en ejecución y sin un RUN en curso, mueva el log del día a
   `Tester/Agent-127.0.0.1-3000/logs/archive/` y continúe de inmediato.
