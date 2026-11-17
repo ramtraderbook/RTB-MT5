@@ -544,6 +544,25 @@ function monteCarloTradeSummary(row, data, currency) {
   return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas · operaciones", n(data.losing_streak_max)], ["Racha de pérdidas P50 · operaciones", n(data.losing_streak_p50)], ["Racha de pérdidas P90 · operaciones", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
+// The strip reads only recorded rows and the same passed fields used by the journey.
+export function recordedStages(rows) {
+  const recorded = rows.filter((row) => row.kind === "run" ? row.evidence?.available === true : row.available === true || (row.attempts?.length > 0));
+  if (!recorded.length) return "";
+  return `<nav class="recorded-stages" aria-label="Etapas registradas">${recorded.map((row) => {
+    // Runs and execution attempts carry no stage verdict here: an attempt's PASS certifies the
+    // execution, not the OOS gate, so it is reported as a recorded fact, never as "superado".
+    if (row.kind === "run") return stageLink(row, "#ejecuciones", "Ejecución registrada");
+    if (row.kind === "attempts") return stageLink(row, "#recorrido", `${row.attempts.length} ${row.attempts.length === 1 ? "ejecución registrada" : "ejecuciones registradas"}`);
+    const statuses = row.kind === "optimization" ? (row.passes || []).map((pass) => pass.passed) : [row.passed];
+    const text = statuses.length && statuses.every((status) => typeof status === "boolean")
+      ? statuses.map(result).join(" · ") : "Estado no documentado";
+    return stageLink(row, "#recorrido", text);
+  }).join("")}</nav>`;
+}
+
+function stageLink(row, target, text) {
+  return `<a href="${target}"><strong>${e(STAGES[row.key] || row.label)}</strong><small>${e(text)}</small></a>`;
+}
 // `context.monteCarloCurrency` is optional: the caller supplies it only from a run that is
 // the Monte Carlo baseline backtest itself. Every other stage ignores it.
 export function journeyPresentation(rows, context = {}) {

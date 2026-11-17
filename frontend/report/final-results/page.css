@@ -807,3 +807,19 @@ table.data-table {
   .selector.segmented { display: flex; width: 100%; }
   .selector.segmented button { flex: 1 1 0; padding-inline: var(--space-1); font-size: 12px; }
 }
+
+/* Decision and recorded stages remain separate from economic measurements. */
+.detail-head { justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-4); }
+.detail-head h1 { font-size: clamp(28px, 3vw, 38px); }
+.detail-head .badge { font-size: 15px; white-space: normal; }
+.notice { font-size: 13px; line-height: 1.5; }
+.recorded-stages { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-3) 0; }
+.recorded-stages a { display: grid; min-width: 0; flex: 1 1 135px; padding: var(--space-2); border: 1px solid var(--line); border-radius: 4px; background: var(--paper); text-decoration: none; font-size: 12px; overflow-wrap: anywhere; }
+.recorded-stages small { color: var(--muted); font-size: 11px; }
+.summary-cards { grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); background: var(--paper); }
+.summary-card { min-height: 0; padding: 10px 12px; }
+.summary-card dt { font-size: 12px; }
+.summary-card dd > span { font-size: 21px; }
+.summary-card dd small { color: var(--muted); font-size: 10px; line-height: 1.35; }
+@media (max-width: 760px) { .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+

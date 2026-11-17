@@ -139,7 +139,47 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")?.textContent).toBe("Positivo no concluyente"));
+      expect(document.querySelector(".detail-head .badge").classList.contains("verdict-positive_inconclusive")).toBe(true);
       expect(document.querySelector(".notice").textContent).toContain("Motivo exacto del OOS");
+    });
+  });
+
+  it("summarizes recorded journey stages without inventing an OOS failure", async () => {
+    const payload = capturedApiDto();
+    payload.verdict = "rejected";
+    payload.journey = [
+      { key: "optimization", kind: "optimization", label: "Optimización", available: true, passes: [{ passed: true }] },
+      { key: "sensitivity", kind: "robustness", label: "Sensibilidad", available: true, passed: false },
+      { key: "classic_walk_forward", kind: "robustness", label: "Walk-forward clásico", available: true },
+      { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: false } },
+    ];
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(3));
+      const items = [...document.querySelectorAll(".recorded-stages a")];
+      expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico"]);
+      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Criterio superado", "Criterio no superado", "Estado no documentado"]);
+      expect(items.every((item) => item.getAttribute("href") === "#recorrido")).toBe(true);
+      expect(document.querySelector(".recorded-stages").textContent).not.toContain("OOS final");
+    });
+  });
+
+  it("never reads a passed execution attempt as a passed OOS stage in the strip", async () => {
+    const payload = capturedApiDto();
+    payload.verdict = "rejected";
+    payload.journey = [
+      { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: true } },
+      { key: "professional_attempts", kind: "attempts", label: "Verificación de ejecución", attempts: [{ stage: "final-oos", verdict: "PASS" }, { stage: "winner-revalidation", verdict: "PASS" }] },
+    ];
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(2));
+      const items = [...document.querySelectorAll(".recorded-stages a")];
+      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Ejecución registrada", "2 ejecuciones registradas"]);
+      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#ejecuciones", "#recorrido"]);
+      expect(document.querySelector(".recorded-stages").textContent).not.toMatch(/superad/i);
     });
   });
 
