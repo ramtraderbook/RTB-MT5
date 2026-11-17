@@ -390,12 +390,15 @@ Its 2026-11 redesign changed presentation only; the specification and evidence a
 - **Verdict badges.** `badge()` adds one of `verdict-approved`, `verdict-rejected`,
   `verdict-positive_inconclusive` or `verdict-undocumented`, so the four readings differ by
   text, outline and colour. The text still comes from `verdictText()` only.
-- **Recorded-stage strip.** `recordedStages()` in `presentation.mjs` lists only journey rows
-  that are recorded, in their recorded order. Optimization and robustness rows show their own
-  stored `passed` value with the existing "Criterio superado / no superado" labels, or "Estado
-  no documentado" when there is no value. Run rows read "Ejecución registrada" and the attempts
-  row reads "N ejecuciones registradas". An attempt's `PASS` certifies that the execution ran,
-  not that the OOS gate passed, so the strip never shows it as "superado".
+- **Stage strip.** `recordedStages()` in `presentation.mjs` lists every journey row in its
+  recorded order. A row with a stored boolean `passed` (optimization passes, robustness, the true
+  walk-forward) uses the journey's own labels: "Criterio superado", "Criterio no superado", or
+  "No evaluado" when no boolean is stored. Several optimization passes are listed as "Pasada N".
+  Recorded runs read "Ejecución registrada", and a row with an attempts list reads "N ejecuciones
+  registradas". An attempt's `PASS` certifies that the execution ran, not that the OOS gate
+  passed, so the strip never shows it as "superado". A row with no record is shown dashed: it
+  reads "No alcanzada" only when the row says the evaluation stopped after the OOS rejection, and
+  "Sin registro disponible" otherwise. An absent stage is never shown as a failure.
 - **Selector placement.** The OOS / IS / period selector stays above the KPI row because it
   scopes the KPIs as well as the chart.
 - **No new data.** Every number, curve, percentile and label comes from the payload. Walk-forward
@@ -403,7 +406,20 @@ Its 2026-11 redesign changed presentation only; the specification and evidence a
 
 To check a change to these files visually against the live API without restarting the
 servers, use `design/final-results-redesign/capture-routed.cjs`. It serves this checkout's page
-assets and fetches the data read-only from the running API. Then compare its output with
-`compare-semantic.cjs`, which checks number tokens, links, ids and horizontal overflow at six
-widths. `qa-checks.cjs` adds checks for clipped content, keyboard use of the selector, theme
+assets with the live response's headers, so the page runs under its real Content-Security-Policy.
+The data comes read-only from the running API. Then compare its output with
+`compare-semantic.cjs`. It checks number tokens, critical phrases (verdicts and their order,
+warnings, authentication wording), links, ids and horizontal overflow at six widths.
+`qa-checks.cjs` adds checks for clipped content, keyboard use of the selector, theme
 persistence and axe.
+
+These scripts are local verification tools, not part of the product, and they assume this
+machine:
+
+- the Chromium path in their `EXE` constant;
+- a running API with Vite on `http://localhost:5183`;
+- a baseline captured beforehand into
+  `C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/` (`targets.json` and
+  `semantic.json`), which is untracked.
+
+On another machine, adjust those paths first.

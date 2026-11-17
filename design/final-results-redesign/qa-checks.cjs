@@ -15,7 +15,8 @@ let axeSource = null;
 try { axeSource = fs.readFileSync(require.resolve("axe-core/axe.min.js", { paths: [nm] }), "utf8"); } catch { /* axe not installed */ }
 
 async function route(context) {
-  await context.route("**/api/reports/final-results.html*", (r) => r.fulfill({ status: 200, contentType: "text/html", body: fs.readFileSync(path.join(pageDir, "index.html")) }));
+  // Live headers (CSP included) with this checkout's body.
+  await context.route("**/api/reports/final-results.html*", async (r) => r.fulfill({ response: await r.fetch(), body: fs.readFileSync(path.join(pageDir, "index.html")) }));
   await context.route("**/api/reports/final-results/**", (r) => {
     const name = decodeURIComponent(new URL(r.request().url()).pathname.split("/api/reports/final-results/")[1]);
     const file = path.join(pageDir, name);
@@ -52,7 +53,9 @@ const clipped = () => {
         const key = `${name}@${width}-${theme}`;
         const entry = { clipped: await p.evaluate(clipped), theme: await p.evaluate(() => document.documentElement.dataset.theme) };
         if (axeSource && width === 1440) {
-          await p.addScriptTag({ content: axeSource });
+          // Evaluated through DevTools rather than an inline <script>, which the page CSP forbids;
+          // every pass therefore keeps running under the live policy.
+          await p.evaluate(axeSource);
           entry.axe = await p.evaluate(async () => (await axe.run(document, { resultTypes: ["violations"] })).violations.map((v) => `${v.id}(${v.impact}) x${v.nodes.length}`));
         }
         if (name !== "catalogue" && width === 1440 && theme === "dark") {

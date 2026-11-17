@@ -17,9 +17,13 @@ const [outDir, mode = "all"] = process.argv.slice(2);
 const targetsFile = "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/targets.json";
 
 async function routeAssets(context, served) {
-  await context.route("**/api/reports/final-results.html*", (route) => {
+  // Keep the live response's headers (including its Content-Security-Policy) and swap only
+  // the body, so captures run under the same policy as the served page.
+  await context.route("**/api/reports/final-results.html*", async (route) => {
     served.add("final-results.html");
-    route.fulfill({ status: 200, contentType: "text/html", body: fs.readFileSync(path.join(pageDir, "index.html")) });
+    const live = await route.fetch();
+    if (!live.headers()["content-security-policy"]) served.add("WARNING: live response carries no CSP header");
+    await route.fulfill({ response: live, body: fs.readFileSync(path.join(pageDir, "index.html")) });
   });
   await context.route("**/api/reports/final-results/**", (route) => {
     const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/api/reports/final-results/")[1]);

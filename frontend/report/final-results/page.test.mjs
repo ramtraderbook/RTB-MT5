@@ -144,24 +144,37 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
-  it("summarizes recorded journey stages without inventing an OOS failure", async () => {
+  it("summarizes every journey stage without inventing an OOS failure", async () => {
     const payload = capturedApiDto();
     payload.verdict = "rejected";
     payload.journey = [
-      { key: "optimization", kind: "optimization", label: "Optimización", available: true, passes: [{ passed: true }] },
+      { key: "optimization", kind: "optimization", label: "Optimización", available: true, passes: [{ passed: true }, { passed: false }] },
       { key: "sensitivity", kind: "robustness", label: "Sensibilidad", available: true, passed: false },
-      { key: "classic_walk_forward", kind: "robustness", label: "Walk-forward clásico", available: true },
+      { key: "classic_walk_forward", kind: "robustness", label: "Walk-forward clásico", available: true, passed: null },
+      { key: "monte_carlo", kind: "robustness", label: "Monte Carlo", available: true, passed: "PASS" },
+      { key: "true_walk_forward", kind: "attempts", label: "Walk-forward verdadero", available: false, passed: null, absence_context: "stopped_after_oos_rejection" },
       { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: false } },
     ];
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(3));
+      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(6));
       const items = [...document.querySelectorAll(".recorded-stages a")];
-      expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico"]);
-      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Criterio superado", "Criterio no superado", "Estado no documentado"]);
-      expect(items.every((item) => item.getAttribute("href") === "#recorrido")).toBe(true);
-      expect(document.querySelector(".recorded-stages").textContent).not.toContain("OOS final");
+      expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico", "Monte Carlo", "Walk-forward con reoptimización", "OOS final"]);
+      // A non-boolean stored value is not evidence of a pass; an absent stage is never a failure.
+      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Pasada 1: Criterio superado · Pasada 2: Criterio no superado", "Criterio no superado", "No evaluado", "No evaluado", "No alcanzada", "Sin registro disponible"]);
+      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#recorrido", "#recorrido", "#recorrido", "#recorrido", "#recorrido", "#ejecuciones"]);
+      expect(items.map((item) => item.classList.contains("stage-absent"))).toEqual([false, false, false, false, true, true]);
+    });
+  });
+
+  it("renders one strip item per journey row of the captured backend payload", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
+      expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(payload.journey.length);
     });
   });
 
@@ -178,8 +191,7 @@ describe("final-results routes and chart inspection", () => {
         window.dispatchEvent(new window.PopStateEvent("popstate"));
         await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
         const items = [...document.querySelectorAll(".recorded-stages a")];
-        expect(items).toHaveLength(1);
-        expect(items[0].querySelector("small").textContent).toBe(label);
+        expect(items.map((item) => item.querySelector("small").textContent)).toEqual([label, "Sin registro disponible"]);
         expect(items[0].getAttribute("href")).toBe("#recorrido");
       });
     }
