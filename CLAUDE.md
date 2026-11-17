@@ -2524,8 +2524,11 @@ or broker acceptance claim).**
    `library_declaration` (`version_id`, `expected_manifest_sha256`) together
    with the RUN's OWN fields: `symbol`, `timeframe`, `direction`, `profile_id`
    (the campaign's stored execution profile), `requested_capital` (the
-   request's reference capital), `requested_inputs` (exactly the target
-   design's parameters) and `evaluation_windows` (inside the campaign horizon).
+   request's reference capital), `requested_inputs` (the requested subset of target
+   design parameters; the target design itself retains its complete signature) and
+   `evaluation_windows` (inside the campaign horizon). Native materialization checks
+   every effective input: an input omitted from the version's supported contract may
+   be inherited only at its original same-typed pinned value; refusal stops the run.
    The runner validates all of these before its first MCP call.
 4. The runner registers the target design, materializes the retained source
    into it, and the target then compiles, smokes, verifies and mints under its
