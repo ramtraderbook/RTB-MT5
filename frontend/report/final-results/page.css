@@ -762,7 +762,12 @@ table.data-table {
 .group { margin: 0 0 var(--space-4); }
 .group-heading { position: sticky; top: 0; z-index: 2; padding: var(--space-2) var(--space-3); border: 1px solid var(--grid); border-radius: 8px 8px 0 0; background: var(--paper); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--grid); border-top: 0; border-radius: 0 0 8px 8px; }
-.card { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); min-width: 0; padding: var(--space-4); border: 1px solid var(--grid); border-radius: 8px; background: var(--paper); }
+.card { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); min-width: 0; height: 100%; padding: 15px; border: 1px solid var(--grid); border-radius: 8px; background: var(--paper); }
+.badge.verdict-approved { color: var(--green); border: 2px solid var(--green); border-radius: 999px; background: var(--paper); }
+.badge.verdict-rejected { color: var(--red); border: 2px solid var(--red); border-radius: 3px; background: var(--paper); }
+.badge.verdict-positive_inconclusive { color: var(--warning); border: 2px dashed var(--warning); border-radius: 3px; background: var(--paper); }
+.badge.verdict-undocumented { color: var(--muted); border: 2px dotted var(--muted); border-radius: 999px; background: var(--paper); }
+@media (forced-colors: active) { .badge { border-color: CanvasText; } }
 .card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2); min-width: 0; }
 .card-head .card-identity { flex: 1 1 160px; }
 .card-head .card-verdict { flex: 0 0 auto; max-width: 100%; }
@@ -774,7 +779,7 @@ table.data-table {
 .card-stats dd { margin: 0; }
 .card-middle { display: block; min-width: 0; margin: 0; }
 .card-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); margin-top: auto; padding-top: var(--space-2); border-top: 1px solid var(--grid); }
-.card-source { color: var(--muted); overflow-wrap: anywhere; }
+.card-source, .card-sub, .card > details { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .card-bottom .card-link { margin-left: auto; }
 .section { margin-top: var(--space-6); }
 .section-heading { margin-bottom: var(--space-4); }

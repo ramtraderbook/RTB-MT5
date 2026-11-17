@@ -1386,6 +1386,19 @@ describe("evidenced position-opening headlines", () => {
   const jsonResponse = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   const pagedCatalogue = (items, total) => ({ ...EMPTY_CATALOGUE, items, total, groups: [{ symbol: "EURUSD", timeframe: "H1" }, { symbol: "XAUUSD", timeframe: "H1" }], counters: { total, approved: total, rejected: 0 } });
 
+  it("distinguishes all four catalogue verdicts by class and text", () => {
+    const cases = [["approved", "Aprobada para demo"], ["rejected", "Rechazada para demo"], ["positive_inconclusive", "Positivo no concluyente"], [null, "Veredicto no documentado"]];
+    const items = cases.map(([verdict], index) => ({ ...pagedItem(`v${index}`, "EURUSD", `Strategy ${index}`), verdict }));
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, items.length)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll(".card .badge")).toHaveLength(4));
+      const badges = [...document.querySelectorAll(".card .badge")];
+      cases.forEach(([verdict, text], index) => {
+        expect(badges[index].textContent).toBe(text);
+        expect(badges[index].classList.contains(`verdict-${verdict || "undocumented"}`)).toBe(true);
+      });
+    });
+  });
+
   it("offers Reintentar after a catalogue failure and re-issues the same request", () => {
     const urls = [];
     return withShell(
@@ -1663,11 +1676,11 @@ describe("evidenced position-opening headlines", () => {
     );
 
     it.each([
-      ["approved", "Aprobada para demo", "badge approved"],
-      ["rejected", "Rechazada para demo", "badge rejected"],
-      [undefined, "Veredicto no documentado", "badge"],
-      [null, "Veredicto no documentado", "badge"],
-      ["pending", "Veredicto no documentado", "badge"],
+      ["approved", "Aprobada para demo", "badge approved verdict-approved"],
+      ["rejected", "Rechazada para demo", "badge rejected verdict-rejected"],
+      [undefined, "Veredicto no documentado", "badge verdict-undocumented"],
+      [null, "Veredicto no documentado", "badge verdict-undocumented"],
+      ["pending", "Veredicto no documentado", "badge verdict-undocumented"],
     ])("S42: verdict %s reads the same in the detail header and the catalogue card", async (verdict, text, className) => {
       const detail = await detailBadge(verdict);
       expect(detail).toEqual({ text, className });

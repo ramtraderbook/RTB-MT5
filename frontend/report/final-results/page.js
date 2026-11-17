@@ -1056,7 +1056,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function badge(verdict) {
     const known = verdict === "approved" || verdict === "rejected";
-    return `<span class="badge${known ? ` ${verdict}` : ""}">${verdictText(verdict)}</span>`;
+    const visual = known ? verdict : verdict === "positive_inconclusive" || verdict === "POSITIVE_INCONCLUSIVE" ? "positive_inconclusive" : "undocumented";
+    return `<span class="badge${known ? ` ${verdict}` : ""} verdict-${visual}">${verdictText(verdict)}</span>`;
   }
 
   // Stable, unique heading ids so each card is named by its visible title.
