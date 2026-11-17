@@ -42,6 +42,8 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 
 - S9. User selected "Corregir el runner y continuar M15" for the explicit proposal: "una corrección acotada del runner para reutilizar los inputs fijos originales, con tests y revisión independiente, y después continuar M15 sin cambiar la EA, versión ni criterios". Preserve native refusal for unsupported requested inputs and different omitted defaults, existing mission limits, full target design and immutable publication; no new version or source authoring.
 
+- S10. User request verbatim: "run XAUUSD,  XTIUSD  GBPUSD USDJPY 1h". Four sequential exact-version H1 library RUNs; inherit the approved interpretation, IS/OOS windows, USD10000 capital, USD50 projected price-stop risk, MC policy and per-RUN budgets. Fresh own profiles/coverage and previously approved asset-specific cost methods, no EURUSD stress copied to other assets; same source bytes, no re-authoring or pip rescaling. Preserve cumulative closure across all six RUNs.
+
 ## Tasks
 
 - T1 (S2, S6) EA source, design, README, tests; offline checks — route: worker/parent — DONE offline: five focused tests and Ruff passed; native lifecycle remains T2 (L5) — commits: 70d7041f, b3757314; correction commit recorded below
@@ -50,6 +52,12 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 - T3 (S7) Publish/qualify the version once (same EA) — route: parent — DONE: version qualified (L8)
 - T5 (S9) Correct shared-runner library input subset handling, regression tests/docs, independent verification — route: worker + verifier — DONE scoped correction: parent386tests/Ruff; independent execution unavailable, inspection recorded — commits:50aa0d9a,8c5a838b
 - T4 (S1, S7-S9) EURUSD M15 library RUN reusing the published version; cumulative closure — route: parent — DONE: M15 economic rejection at sensitivity (L12)
+
+- T6 (S10) Prepare mission-only factories/declarations for four H1 assets — route: worker/parent — DONE: four declarations structurally checked (L14)
+- T7 (S10, S8) XAUUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical stop at mint, no candidate/IS/OOS (L16)
+- T8 (S10, S8) XTIUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical stop at mint, no candidate/IS/OOS (L18)
+- T9 (S10, S8) GBPUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L20)
+- T10 (S10, S8) USDJPY H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L22)
 
 ## Log
 
@@ -148,3 +156,65 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   No tuning from cross-RUN table. All operational tasks concluded by native economic outcomes, not demo approval.
   Software proof limits unchanged:386parenttests/Ruff and differential passed; independent execution unavailable,
   independent source review recorded. No full repository suite/live broker trading test, no remote publishing.
+- L13. User request verbatim: "run XAUUSD,  XTIUSD  GBPUSD USDJPY 1h". Continue exact same published CSBB
+  version sequentially at H1, no source modification or parameter selection from previous results. Explorer maps
+  newest four-asset factory (20261117-eurusd-h1-bulldozer-001) and asset cost helpers. DATA-COVERAGE.md lacks current
+  tables for these four assets; fresh Doctor profile/dataset captures must establish actual coverage. CSBB pip
+  remains ten points on3/5digits, otherwise one point; no automatic rescaling for metals/oil. Any unobservable
+  exit claim or unsupported currency/cost evidence remains a real technical stop, not permission to rewrite EA.
+- L14. T6 worker wrote mission-only prepare_multi_asset_runs.py and freeze_costs_asset.py in CSBB H1 preparation;
+  bound to exact original version/manifest, inherit newest four-asset template via checked in-memory adaptations.
+  Three compilations and artifact-free declaration checks passed. Parent create exit0; four target folders
+  20261117-{xauusd,xtiusd,gbpusd,usdjpy}-h1-csbb-001: twelve params/six examples, no DBs or cost_stress copied,
+  supported-overrides derived from publication, source unchanged0ec231a...35ef. Parent launched XAUUSD-only
+  prepare_native.sh as job-7, output evidence/prepare.{stdout,stderr}.txt. No strategy evaluation yet.
+  Pre-evaluation official cost research retained in evidence/four-assets-cost-research.json: execution-costs
+  page fetched, no per-side commission doubling; oil page footer-only and market table redirect failure disclosed.
+  Prior per-asset methods preserved, fresh captures still required. No historical cost calibration claimed.
+- L15. XAUUSD preparation job-7 exit0 after10m41s: profile1 sha93a20fb76fd2fbf01736950d5e71ba76af6f7ec0640fa431bf5c8d92a4eeb3b1,
+  capture2026-11-17T23:00:59.631442Z, spread81points, swaps-55.4/+30.3points; structural facts USD/USD,mode2,
+  contract100,point0.01,swapmode1,Wednesdaytriple verified. Approved method halfspread rounded up/prior maximum
+  freezes spreadextra0..41points and swapextra0..57.3USD/lot/weightednight; not historical calibration.
+  LONG/SHORTnativepreviews compatible/executable; zero campaigns/candidates/backtests beforelaunch; RunnerConfig
+  valid. Authority expiry2026-11-18T23:01:01Z,budgets32/2/1/1/0/86400. Parent launched canonical runner job-8,
+  stdout/stderr under XAUUSD evidence/runner.{stdout,stderr}.log. Awaitevent,no polling/retry.
+- L16. XAUUSD runner job-8 exit1 after1m42s: technical mint refusal, not an economic rejection. Native compile/
+  static/smoke passed;22666semanticrecords verified five examples but checked-exit NOT_OBSERVED (zero matches).
+  freeze_and_mint error: "every declared expected_exit claim must be observed before mint"; unobserved_exit_example_ids
+  ['checked-exit']. Persisted1campaign/0candidates/0backtests; no measurement/Model4/OOS. No source/claim removal or
+  automatic XAU retry. Closure and six-mission cumulative table delivered in chat. Parent launched independent
+  authorized XTIUSD native preparation job-9; stdout/stderr target evidence/prepare.{stdout,stderr}.txt. T7 done
+  denotes this final operational stop, never completed strategy evaluation. No assumption about why exit absent.
+- L17. XTIUSD preparation job-9 exit0 after2m46s: profile1sha2809b51a2dc613d60a3ecebb78aca99f79c25a071ad8add5664e5254d4adcd89,
+  native spread6points, swaps+60.8/-108.4USD/lot(mode3),contract1000,point0.01,USD/USD,calc2. Approved method freezes
+  extra spread0..3points,swap0..64.85USD/lot/night,equal weekdays[0,1,1,1,1,1,0]. Bothnativepreviews compatible;
+  freezehash valid,zero campaigns/candidates/backtests,RunnerConfig valid. Expiry2026-11-18T23:06:40Z,
+  budgets32/2/1/1/0/86400. Parent launched canonical XTIUSD runner job-10; awaitevent,no polling/retry.
+- L18. XTIUSD runnerjob-10exit1 after1m39s: technicalmintrefusal, same exact message "every declared expected_exit
+  claim must be observed before mint". Five semanticexamplesVERIFIED but checked-exitNOT_OBSERVED zero matches
+  over22660records; structuralviolations empty. Compile/static/smokepassed, stderr empty;1campaign0candidates/
+  0backtests. No measurement/Model4/OOS, no economic verdict. No retry or claim removal. Closure and DB-derived
+  cumulative table delivered. Parent launched GBPUSD nativepreparejob-11, output targetevidence/prepare.{stdout,stderr}.txt.
+- L19. GBPUSD nativepreparejob-11exit0 after6m39s: profile1shacef812d717473495090c03c26463457f1beac6a21db81905b77c85f2aef7663d,
+  nativespread8points,swaps-3.9/-3.4points; USD/USDcalc5point1e-5contract100000swapmode1Wednesdaytriple verified.
+  Approvedmethod freezesextra spread0..4.5points/swap0..3.9USDlotnightcalendar[0,1,1,3,1,1,0]. Parentverified
+  freezedigest,bothnativepreviewscompatible,zero campaigns/candidates/backtests,RunnerConfigvalid.
+  Expiry2026-11-18T23:15:44Zbudgets32/2/1/1/0/86400. CanonicalGBPUSD runnerjob-12launched;awaitevent.
+- L20. GBPUSD runnerjob-12exit1 after2m: technicalmintrefusal, checked-exitNOT_OBSERVED0matches/23860records;
+  fiveotherexamplesVERIFIED,structuralviolationsnone,compile/static/smokepassed,stderrblank. Exactmintmessage:
+  "every declared expected_exit claim must be observed before mint".1campaign0candidates0backtests,noIS/OOS/Model4.
+  Closure and database cumulative table delivered; no retry/sourcechange/claimremoval. Parent started independent
+  USDJPY nativepreparejob-13, targetevidence/prepare.{stdout,stderr}.txt; freshcurrencyconversionguard remains.
+- L21. USDJPY nativepreparejob-13exit0 after7m56s: profile1sha8a93e49c2a158a3ee04566abca91e6b02206f567db0558db9908737a6731ad6e,
+  capture2026-11-17T23:26:22.072052Z,nativespread7points/swaps+6.9/-16.7points,USDaccount/JPYprofit,
+  calc5,point0.001,contract100000,swapmode1Wedtriple. Halfadverse835JPYlot within approved1650JPY priorconvertedbound;
+  no new FXrate invented. Freezeextra0..8points/0..10.43USDlotnightcalendar[0,1,1,3,1,1,0]. NativeLONG/SHORT
+  previewscompatible/executable,freezedigestintact,zero campaigns/candidates/backtests,RunnerConfigvalid.
+  Expiry2026-11-18T23:26:24Zbudgets32/2/1/1/0/86400. CanonicalUSDJPY runnerjob-14launched;awaitevent.
+- L22. USDJPY runnerjob-14exit1 after1m56s: technicalmintrefusal, checked-exitNOT_OBSERVED0matches/23875records;
+  fiveotherexamplesVERIFIED,structuralviolationsnone,compile/static/smokepassed,stderrblank. Exactmessage:
+  "every declared expected_exit claim must be observed before mint".1campaign0candidates0backtests; noIS/OOS/Model4.
+  AllfournewH1RUNs reached this same evidence stop, not economic rejections. HistoricalEURUSDoutcomes unchanged;
+  source/version/parameters/costs not rewritten; no retries or missing-claim removal. Final six-RUN table recomputed
+  from each mission DB via canonical cumulative_table.py. All authorized attempts concluded; no active background
+  execution remains. A separate investigation of unobserved exits would be next work, not automatic reevaluation.
