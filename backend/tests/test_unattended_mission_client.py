@@ -683,6 +683,18 @@ def test_hashes_bind_exact_provider_text_and_deterministic_author_evidence_docum
     )
 
 
+def test_unknown_library_input_preserves_existing_diagnostic() -> None:
+    changes = _library_changes()
+    changes["library_declaration"]["requested_inputs"] = {"Unknown": 10}
+    session = FakeSession(_success())
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+    assert str(raised.value) == (
+        "config/run: library inputs must exactly match target design inputs"
+    )
+    assert session.calls == []
+
+
 def _library_changes() -> dict[str, object]:
     design = {
         "schema_version": 2,
