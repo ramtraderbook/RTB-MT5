@@ -28,7 +28,7 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
     Bears[1] < 0; fresh only.
   - Zone [0;+100] buys only / [-100;0] sells only = direction filter (never sell with CCI > 0, never buy with CCI < 0).
   - SL = 20 pips + spread at entry (1 pip = 10 points on 3/5-digit quotes); breakeven at +30 pips (SL to entry,
-    tighten only); TP parameter tp_pips default 60 (changed to 80 in L3: grid is centred on the default); lot sized for USD 50 risk to SL (costs separate).
+    tighten only); TP parameter tp_pips default 80 (explicit user approval L5; supersedes original default60); lot sized for USD 50 risk to SL (costs separate).
   - Exit/reversal: SL/TP/BE; a fresh opposite signal at bar close closes and reverses. One position max.
   - Examples: CCI 135, Stoch 62 (prev 55, signal 58), Bulls +0.0008 -> BUY. Stoch at 84 -> no trade; later drops to
     70 then 74 with main > signal -> BUY. CCI 60 -> no trade. Long held + fresh SELL -> close and go short.
@@ -42,9 +42,9 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 
 ## Tasks
 
-- T1 (S2, S6) EA source, design, README, tests; offline checks — route: worker — pending — commit: -
+- T1 (S2, S6) EA source, design, README, tests; offline checks — route: worker/parent — DONE offline: five focused tests and Ruff passed; native lifecycle remains T2 (L5) — commits: 70d7041f, b3757314; correction commit recorded below
 - T2 (S1, S3-S5, S7) EURUSD H1 mission: fresh DB, profile capture, cost research/freeze, authorization, runner;
-  closure — route: parent — pending
+  closure — route: parent — IN PROGRESS: native preparation exit0, prelaunch state validated (L5)
 - T3 (S7) Publish/qualify the version once (same EA) — route: parent — pending
 - T4 (S1, S7, S8) EURUSD M15 library RUN reusing the published version; cumulative closure — route: parent — pending
 
@@ -70,3 +70,22 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   Tests written with the source (no behavior-level RED). Legacy bool entry wrappers, as the 4uj precedent. Deviation:
   tp_pips default 60 -> 80, because the optimization grid is centred on the parameter default and only 80 makes the
   approved grid {40,60,80,100,120} expressible. Source SHA dda8c7ba69037bf4bae92050a8ecd821cf1d18f2f36d3fdfe83aa815a13ee2e5.
+- L4. Independent verifier mwl6aykk-4-uvrr: T1 NOT complete. Missing seven consumed dependency observations;
+  order_refused payload literals long/short are malformed key/value diagnostics; TP default60->80 lacked explicit
+  interpretation approval. Four structural tests passed; native lifecycle proof remains pending. No strategy
+  evaluation dispatched. Profile-only preparation job-1 completed exit0 after5m49s; source/bundle bindings require
+  correction and revalidation before any shared runner launch, preserving existing authority expiry/budgets.
+- L5. User selected verbatim: "TP inicial 80; grilla 40–120". Added all eleven consumed buffer/shift observations
+  and key=value refusal diagnostics. Meaningful regression RED: four failures/one pass; GREEN: five passed, Ruff
+  clean; parent rerun five passed. Independent recheck confirms corrections by inspection but ran zero tests due
+  to its commit-bound verification restriction (execution proof unavailable there, not a pass). Native lifecycle
+  remains pending in T2. Current source SHA 0ec231a0210177e8db8a3155cfe7fa61f8b2c8de2fa4b59ba5996e06413435ef.
+  Native preparation exit0: profile1 378e4c0c22125f2371e507a64b3982e5256db9faff534776f902a2d34bbaf09d,
+  captured2026-11-17T21:01:45.839315Z, spread4points, swap-8/+0.9points; cost freeze unchanged. Prior measured_count0.
+  Parent verified zero campaigns/candidates/backtests, rebound corrected source and script hashes, validated
+  RunnerConfig; original authorization unchanged, expiry2026-11-18T21:01:48Z and budgets32/2/1/1/0/86400.
+  Cost research retained in evidence/cost-research-before-evaluation.json: official commission example5EUR/lot
+  roundtrip (converted to account currency), not fixed5USD; declared2.5 is technical reference only. Native baseline
+  costs remain authoritative; incremental stress unchanged. Official time-page fetch returned footer only;
+  approved modeled calendar is not independently verified historical coverage. Risk: item6 (native lifecycle proof
+  pending; scoped structural tests and independent source inspection only).

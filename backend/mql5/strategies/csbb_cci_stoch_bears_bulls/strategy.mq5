@@ -10,6 +10,13 @@
 // RTB_DEPENDENCY Stochastic PERIOD_CURRENT g_stoch 0 1 20
 // RTB_DEPENDENCY Bears PERIOD_CURRENT g_bears 0 1 13
 // RTB_DEPENDENCY Bulls PERIOD_CURRENT g_bulls 0 1 13
+// RTB_DEPENDENCY CCI_prev PERIOD_CURRENT g_cci 0 2 120
+// RTB_DEPENDENCY Stochastic_main_prev PERIOD_CURRENT g_stoch 0 2 20
+// RTB_DEPENDENCY Stochastic_main_prev2 PERIOD_CURRENT g_stoch 0 3 20
+// RTB_DEPENDENCY Stochastic_signal PERIOD_CURRENT g_stoch 1 1 20
+// RTB_DEPENDENCY Stochastic_signal_prev PERIOD_CURRENT g_stoch 1 2 20
+// RTB_DEPENDENCY Bears_prev PERIOD_CURRENT g_bears 0 2 13
+// RTB_DEPENDENCY Bulls_prev PERIOD_CURRENT g_bulls 0 2 13
 input long InpMagicNumber = 2026111702;
 input int InpMaxPositions = 1;
 input double InpRiskPerTrade = 50.0;
@@ -125,6 +132,6 @@ void OnTick()
    bool risk_ok = MathIsValidNumber(lot) && lot > 0;
    string signal = long_setup && can_trade && risk_ok ? "long" : (short_setup && can_trade && risk_ok ? "short" : "none");
    Signal_Log(g_ctx,"SIGNAL_EVAL",StringFormat("bar_time=%s;shift=1;signal=%s;own_count=%d;max_positions=%d;lot=%.8f;long_setup=%d;short_setup=%d;can_trade=%d;risk_ok=%d;stoch_overbought=%d;cci_below=%d;bears_block=%d;exit=%d;exit_requested=%d",TimeToString(bars[0].time,TIME_DATE | TIME_SECONDS),signal,own,InpMaxPositions,signal == "none" ? 0.0 : lot,long_setup ? 1 : 0,short_setup ? 1 : 0,can_trade ? 1 : 0,risk_ok ? 1 : 0,main[0]>=stoch_upper ? 1 : 0,cci[0]<=cci_level ? 1 : 0,bears[0]>=0 ? 1 : 0,exited ? 1 : 0,exit_requested ? 1 : 0));
-   if(signal == "long") { if(!Trade_OpenLong(g_ctx,lot,long_sl,long_tp)) Signal_Log(g_ctx,"order_refused","long"); }
-   else if(signal == "short") { if(!Trade_OpenShort(g_ctx,lot,short_sl,short_tp)) Signal_Log(g_ctx,"order_refused","short"); }
+   if(signal == "long") { if(!Trade_OpenLong(g_ctx,lot,long_sl,long_tp)) Signal_Log(g_ctx,"order_refused","side=long"); }
+   else if(signal == "short") { if(!Trade_OpenShort(g_ctx,lot,short_sl,short_tp)) Signal_Log(g_ctx,"order_refused","side=short"); }
   }
