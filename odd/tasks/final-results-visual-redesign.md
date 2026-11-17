@@ -1,0 +1,41 @@
+# Final-results visual redesign (report page, frontend only)
+
+Visual/UX redesign of `/api/reports/final-results.html` (`frontend/report/final-results/`).
+Canonical, complete specification: `docs/RTB_MT5_ESPECIFICACION_FINAL_REDISENO_FINAL_RESULTS.md`
+(read it whole; the S# below quote its operative lines and point to its sections).
+
+## Specs
+
+- S1 (§0, §0.1): "IMPLEMENTAR, verificar y documentar un rediseño **exclusivamente visual/UX** de la pantalla indicada y su vista de detalle." "Esta iteración NO es una migración a React." All ten §0.1 restrictions are binding verbatim, including "**NO modificar** el backend, contratos/API, rutas HTTP, base de datos..." and "**NO inventar, extrapolar ni recalcular** métricas, curvas, simulaciones, percentiles...". User: "no corrompas al programa no lo danes".
+- S2 (§1.2, §1.3): edit only `frontend/report/final-results/{page.css,page.js,index.html,presentation.mjs}`; `charts.mjs`/`catalogue.mjs` "solo si es imprescindible"; tests and `frontend/report/README.md`. Preserve `helpers.mjs, format.mjs, comparability.mjs, narrative.mjs, theme.js, vendor-lightweight-charts.mjs`. "**No mezclar** el diseño del catálogo dinámico con los HTML de etapa autocontenidos."
+- S3 (§3): style "_Quant Research Terminal_"; light/dark via `theme.js`; existing tokens; WCAG AA; "Estado expresado también por texto/iconografía/forma, no solo color." A/B variants on the same fixture; "implementar **A** como versión candidata principal y conservar **B solo como comparación de prototipo**".
+- S4 (§4, FR-CAT-01..04): catalogue header/counters ("**no deducir un cuarto contador a partir de diferencias**"), filters + URL behaviour preserved, comparable cards, mini-curve only when `mini_series.available`. Acceptance: "se conservan valor exacto, categoría de fuente, veredicto, identificadores, orden semántico y URL."
+- S5 (§5, FR-DET-01..03): decision header with registered reason; "`approved`, `rejected`, `positive_inconclusive` y no documentado son **cuatro lecturas visualmente diferentes**"; compact recorded-stage summary ("ninguna etapa «verde» por mera presencia de resultados positivos"); OOS KPIs, IS/Combined scoped separately.
+- S6 (§5, FR-DET-04..05): larger balance/drawdown chart with existing library; "Si IS/OOS no son comparables ... mantener **dos gráficos separados**"; "**No generar sparkline sintética con net profit.**"; executions roles kept distinct.
+- S7 (§6, FR-ANA-01..02): optimization heatmap only for two real dimensions; states `scored, excluded, unscored, unmeasured, selected`; sensitivity "El offset se muestra como desplazamiento declarado, NO porcentaje inferido."
+- S8 (§6, FR-ANA-03..04): walk-forward "en orden temporal real"; Monte Carlo "No introducir histogramas, conos de equity ni bandas de confianza si la fuente ... solo conserva **cuantiles agregados**."
+- S9 (§6 FR-ANA-05..06, §7 FR-UX-01..02): rules/params by provenance; "Evidencia y trazabilidad" collapsed, critical alerts always visible; anchors `#resultado`, `#ejecuciones`, `#como-opera`, `#recorrido`, `#evidencia` unchanged.
+- S10 (§7 FR-UX-03..05, §8): state table of FR-UX-03; responsive "320, 390, 768, 1024, 1440 y 1920 px" with "**Nunca** scroll horizontal de toda la página"; keyboard/aria/reduced-motion/forced-colors; §8 integrity contracts; "comparar instantáneas semánticas de DOM antes y después".
+- S11 (§9 F0, §10, §11): baseline captures before any edit; run `npm run lint`, `npm test`, `npm run build`, `npx playwright test e2e/final-results-layout.spec.ts`; isolated E2E only with its prerequisites; QA-01..QA-28; deliverables of §11. "No ejecutar pipelines profesionales reales ni consumir el OOS por motivos de testing visual".
+
+## Tasks
+
+| ID | Specs | Work | Route | Commit |
+|---|---|---|---|---|
+| T0 | S1,S2,S10,S11 | F0 baseline: read code+tests, reconcile prior `odd/tasks/final-results-*.md`, run existing suites, before-screenshots (themes x widths, all views), semantic DOM snapshot, invariants checklist | explore + inline | — |
+| T1 | S3 | A/B composition prototypes on the same fixture under `design/final-results-redesign/` (not product code) | inline | — |
+| T2 | S3,S4 | F1 design tokens + catalogue | worker/inline | — |
+| T3 | S5 | F2a decision header, stage summary, KPIs | worker/inline | — |
+| T4 | S6 | F2b main chart + documented executions | worker/inline | — |
+| T5 | S7 | F3a optimization + sensitivity | worker/inline | — |
+| T6 | S8 | F3b walk-forward + Monte Carlo | worker/inline | — |
+| T7 | S9 | F3c rules/params, evidence panel, section navigation | worker/inline | — |
+| T8 | S10,S11 | F4 regression: QA matrix, responsive/a11y, after-screenshots, DOM diff, README, closure | verify | — |
+
+## Log
+
+- L1 (user, 2026-11-17): "analiza interpeta organiza el trabajo detallado en C:\Users\Administrator\Desktop\RTB-MT5\docs RTB_MT5_ESPECIFICACION_FINAL_REDISENO_FINAL_RESULTS , es decir vamos a mejora la web: http://localhost:5183/api/reports/final-results.html? , no corrompas al programa no lo danes..."
+- L2 (analysis): spec states it was written from static GitHub review, without a real visual session; T0 baseline is therefore mandatory before design decisions. Target area: ~14.4k lines in `frontend/report/final-results/` (page.js 1600, page.css 801, presentation.mjs 621, charts.mjs 594; page.test.mjs 4797). Twenty prior `odd/tasks/final-results-*`/report docs exist and may already cover parts (charts refinement, metrics redesign, IS/OOS parity); T0 must reconcile them so no prior guarantee is undone. Branch first (currently on `main`).
+- L3 (T0 baseline, 2026-11-17, branch `feat/final-results-visual-redesign`): `npm run lint` exit 0 (3 pre-existing warnings outside scope); `npx vitest run report/final-results` 12 files passed, 1 skipped, 615 passed / 8 skipped; `npm run build` OK. `npx playwright test e2e/final-results-layout.spec.ts` FAILS 2/2 before any change: it targets the React route `/final-results` (`.final-results-table`), not this report page, so it is a pre-existing failure outside scope and not a gate for this redesign. Log: `.odd-baseline/tests-before.txt` (local, untracked).
+- L4 (T0 map): fetch only via `helpers.mjs` `requestPath` (`/api/final-results-report[...]`); detail head `page.js:1489-1507` (badge, `.notice`, `OOS_IS_CONTAMINATED` alert, section nav, `[data-view]` selector, `#runview`, five anchors). CSS `page.css` has stacked override layers (base 30+, redesign 101+, catalogue 497+, refinements 750+) and breakpoints 1100/1000/850/760/600/480/420: consolidate carefully, the cascade decides. Brittle pins: `page.test.mjs` selectors (`.detail-head .badge`, `.notice`, `[data-view]`, `data-phase`, `[data-summary-*]`), `refinement.test.mjs` CSS regex (grid, sticky nav from 1024px, spacing tokens, prose width), `palette.test.mjs` (WCAG/ΔE contrast, CSS tokens equal chart colours), `e2e/final-results-report.spec.ts` (classes `.phase-card .selector .chart-frame .balance-path .reset-marker`, Axe, no external/non-GET). Prior guarantees to keep: no inline styles (CSP; classes/CSSOM only), dark+light themes both kept (React's dark-only theme excludes `frontend/report/`), no dependencies, no interpolated equity, IS fields from their own record, closes != operations, source identity/coverage visible.
+- L5 (T0 capture, read-only, live API 8010 via Vite 5183): `.odd-baseline/capture.cjs` (local, excluded) captured catalogue + approved + rejected details (OOS/IS/combined) in dark/light at 390/1440 and the semantic DOM snapshot (`semantic.json`: main text, hrefs, ids, aria-pressed, horizontal overflow) at 320/390/768/1024/1440/1920. 19 cards (5 approved, 14 rejected); no positive_inconclusive or undocumented verdict in live data, so QA-03 needs a unit fixture. 0 console errors, 0 external requests, 0 document overflow at all widths. Visual findings: (catalogue) approved and rejected badges look identical (outlined, colour-neutral); cards are very tall and repeat labels ("Operaciones documentadas" + its caption, an unlabeled monetary DD figure under the % DD), long source line, empty grid space; (detail) verdict badge is small and far right, no recorded-stage summary before the KPIs, KPI grid leaves an empty grey filler cell, each KPI repeats "Unidad/Fuente" micro-text, and the chart sits after ~1000px of KPIs.
