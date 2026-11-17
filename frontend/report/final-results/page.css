@@ -826,3 +826,36 @@ table.data-table {
 .summary-card dd small { color: var(--muted); font-size: 10px; line-height: 1.35; }
 @media (max-width: 760px) { .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
+/* Analytical evidence: presentation only; each scroll region retains its own contents. */
+#recorrido .journey { gap: var(--space-5); }
+#recorrido .journey-entry { min-width: 0; }
+#recorrido .journey-entry > header h3 { font-size: 17px; }
+#recorrido .journey-entry .panel { min-width: 0; padding: var(--space-5); border-color: var(--grid); box-shadow: none; }
+#recorrido .journey-visual { grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: var(--space-5); }
+#recorrido .journey-visual > * { min-width: 0; }
+#recorrido .journey-visual h4 { font-size: 19px; font-weight: 600; }
+#recorrido .journey-visual p, #recorrido .heatmap-legend { font-size: 13px !important; line-height: 1.55; }
+#recorrido .heatmap-wrap { max-width: 100%; padding: 2px 4px 8px; }
+#recorrido .heatmap-cell { min-width: 88px; min-height: 64px; padding: 10px 8px; }
+#recorrido .heatmap-cell small, #recorrido .cell-figures { font-size: 11px; }
+#recorrido .heatmap-key { gap: var(--space-2) var(--space-4); margin: var(--space-3) 0; }
+#recorrido .heatmap-key li { color: var(--text); font-size: 12px; }
+#recorrido .optimization-point { min-width: 0; }
+#recorrido .evidence-bars { gap: 14px 12px; }
+#recorrido .evidence-bar, #recorrido .evidence-bar b { font-size: 12px; }
+#recorrido .evidence-bar small { font-size: 11px; }
+#recorrido .percentile-summary, #recorrido .mc-trade-summary, #recorrido .mc-distribution { min-width: 0; }
+#recorrido .percentile-row { gap: var(--space-2); }
+#recorrido .percentile-row > div { min-width: 0; padding: var(--space-2); border: 1px solid var(--line); border-left: 3px solid var(--balance); background: var(--surface); overflow-wrap: anywhere; }
+#recorrido .percentile-row[data-measure="drawdown"] > div { border-left-color: var(--drawdown); }
+#recorrido .percentile-row span { font-size: 12px; }
+#recorrido .mc-trade-summary h4, #recorrido .mc-distribution h4 { margin: var(--space-5) 0 var(--space-2); color: var(--heading); font-size: 16px; }
+#recorrido .mc-ladder { padding: var(--space-3) var(--space-4); }
+#recorrido .ladder-readout { line-height: 1.6; }
+#recorrido .data-table-wrap { max-width: 100%; }
+@media (max-width: 760px) {
+  #recorrido .journey-visual { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  #recorrido .journey-entry .panel { padding: var(--space-4); }
+  #recorrido .evidence-bars { grid-template-columns: minmax(0, 1fr) minmax(40px, .7fr) max-content; gap: 12px 6px; }
+}
+
