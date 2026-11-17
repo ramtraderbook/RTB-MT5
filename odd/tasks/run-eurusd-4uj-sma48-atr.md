@@ -96,3 +96,21 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   incremental scenario), candidate link recorded, no new EA. REJECTED at optimization: all_points_unprofitable, 9
   points. IS defaults: net -4,484.80, PF 0.83, 1,734 trades, DD 48.24%, return/DD -0.92, stagnation 1,234.7 d, win
   25.03%. No Model4/OOS spent. M15 diagnostic capture stayed within the 128 MiB cap (semantic passed).
+- L9. User request (verbatim): "run XAUUSD GBPUSD WTIUSD GBPUSD  1h". Interpreted as three H1 library RUNs
+  (GBPUSD once; WTIUSD = broker symbol XTIUSD) of the same published version v-3b3021ca.../manifest 66cd67c7...
+  Copied the template's prepare_multi_asset_runs.py, freeze_costs_asset.py (previously approved per-asset cost
+  rules: most adverse of the prior approved bound and 50% of the fresh native spread/swap) and run_h1_assets.sh
+  into mission -001, identity text adapted, SYMBOLS XAUUSD/XTIUSD/GBPUSD. First create refused (a CR in the
+  injected manifest literal, SyntaxError, nothing written); fixed, create exit0: targets
+  20261117-{xauusd,xtiusd,gbpusd}-h1-4uj-001. run_h1_assets.sh launched (sequential, prep-failure skip, program log
+  rotation above 500 MiB).
+- L10. run_h1_assets.sh exit0 (1h03m). XAUUSD H1: technical stop at freeze_and_mint (no candidate): semantic VERIFIED
+  for 6 examples but checked-exit NOT_OBSERVED (0 matches) -> "every declared expected_exit claim must be observed
+  before mint". Likely cause (not proven): on 2-digit gold one 'pip' is one point (0.01), so 25-pip SL / 110-pip TP
+  are USD 0.25 / 1.10 and positions close by SL/TP inside the bar, never reaching an SMA48 exit at bar close. Fixing
+  needs a strategy revision (user decision). Program rotated the agent day log (570 MB) before XTIUSD. XTIUSD H1
+  REJECTED optimization all_points_unprofitable: IS net -5,703.91, PF 0.70, 729 trades, DD 63.89%, stagnation 1,398 d,
+  win 11.80%. GBPUSD H1 REJECTED optimization all_points_unprofitable: IS net -1,634.43, PF 0.90, 654 trades, DD
+  32.70%, stagnation 1,365 d, win 15.60%. Cost stress max (spread points / swap USD per lot-night): XAUUSD 23/57.3,
+  XTIUSD 2.5/64.85, GBPUSD 4.5/3.9. No Model4/OOS spent anywhere.
+- T5 (L9) XAUUSD/XTIUSD/GBPUSD H1 library RUNs + cumulative closures — route: parent — DONE (L10)
