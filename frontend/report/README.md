@@ -379,3 +379,31 @@ no sidecar is a search of five whose shape is known for three, and
 Each copy placeholder appears ONCE. The page substitutes with a plain
 `String.replace`, which replaces only the first occurrence — a first
 draft used `{n}` three times and the last two reached the page verbatim.
+
+## Final-results page: presentation decisions (2026-11 redesign)
+
+`final-results/` is the dynamic catalogue and detail page served at
+`/reports/final-results.html` (and `/api/reports/final-results.html` through Vite).
+Its 2026-11 redesign changed presentation only; the specification and evidence are in
+`odd/tasks/final-results-visual-redesign.md`.
+
+- **Verdict badges.** `badge()` adds one of `verdict-approved`, `verdict-rejected`,
+  `verdict-positive_inconclusive` or `verdict-undocumented`, so the four readings differ by
+  text, outline and colour. The text still comes from `verdictText()` only.
+- **Recorded-stage strip.** `recordedStages()` in `presentation.mjs` lists only journey rows
+  that are recorded, in their recorded order. Optimization and robustness rows show their own
+  stored `passed` value with the existing "Criterio superado / no superado" labels, or "Estado
+  no documentado" when there is no value. Run rows read "Ejecución registrada" and the attempts
+  row reads "N ejecuciones registradas". An attempt's `PASS` certifies that the execution ran,
+  not that the OOS gate passed, so the strip never shows it as "superado".
+- **Selector placement.** The OOS / IS / period selector stays above the KPI row because it
+  scopes the KPIs as well as the chart.
+- **No new data.** Every number, curve, percentile and label comes from the payload. Walk-forward
+  windows keep their recorded order. Monte Carlo shows stored levels only.
+
+To check a change to these files visually against the live API without restarting the
+servers, use `design/final-results-redesign/capture-routed.cjs`. It serves this checkout's page
+assets and fetches the data read-only from the running API. Then compare its output with
+`compare-semantic.cjs`, which checks number tokens, links, ids and horizontal overflow at six
+widths. `qa-checks.cjs` adds checks for clipped content, keyboard use of the selector, theme
+persistence and axe.
