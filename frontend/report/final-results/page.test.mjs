@@ -165,6 +165,26 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it("shows a persisted true walk-forward verdict in the strip without breaking the detail view", async () => {
+    for (const [passed, label] of [[true, "Criterio superado"], [false, "Criterio no superado"]]) {
+      const payload = capturedApiDto();
+      // Backend shape: kind "attempts" with a stored boolean and no attempts array.
+      payload.journey = [
+        { key: "true_walk_forward", label: "Walk-forward verdadero", kind: "attempts", available: true, passed },
+        { key: "professional_attempts", kind: "attempts", label: "Verificación de ejecución", attempts: [] },
+      ];
+      await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+        window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
+        const items = [...document.querySelectorAll(".recorded-stages a")];
+        expect(items).toHaveLength(1);
+        expect(items[0].querySelector("small").textContent).toBe(label);
+        expect(items[0].getAttribute("href")).toBe("#recorrido");
+      });
+    }
+  });
+
   it("never reads a passed execution attempt as a passed OOS stage in the strip", async () => {
     const payload = capturedApiDto();
     payload.verdict = "rejected";

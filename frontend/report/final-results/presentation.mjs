@@ -552,7 +552,9 @@ export function recordedStages(rows) {
     // Runs and execution attempts carry no stage verdict here: an attempt's PASS certifies the
     // execution, not the OOS gate, so it is reported as a recorded fact, never as "superado".
     if (row.kind === "run") return stageLink(row, "#ejecuciones", "Ejecución registrada");
-    if (row.kind === "attempts") return stageLink(row, "#recorrido", `${row.attempts.length} ${row.attempts.length === 1 ? "ejecución registrada" : "ejecuciones registradas"}`);
+    // Execution attempts are counted; an "attempts" row without that list (true walk-forward)
+    // carries its own stored verdict and falls through to the recorded `passed` below.
+    if (Array.isArray(row.attempts)) return stageLink(row, "#recorrido", `${row.attempts.length} ${row.attempts.length === 1 ? "ejecución registrada" : "ejecuciones registradas"}`);
     const statuses = row.kind === "optimization" ? (row.passes || []).map((pass) => pass.passed) : [row.passed];
     const text = statuses.length && statuses.every((status) => typeof status === "boolean")
       ? statuses.map(result).join(" · ") : "Estado no documentado";
