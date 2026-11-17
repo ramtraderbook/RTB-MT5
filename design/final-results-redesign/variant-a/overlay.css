@@ -1,0 +1,27 @@
+/* Research Terminal: presentation only, using the report's theme tokens. */
+.badge.prototype-approved { color: var(--green); border: 2px solid var(--green); border-radius: 99px; background: var(--paper); }
+.badge.prototype-rejected { color: var(--red); border: 2px solid var(--red); border-radius: 3px; background: var(--paper); }
+.badge.prototype-inconclusive { color: var(--warning); border: 2px dashed var(--warning); border-radius: 3px; background: var(--paper); }
+.badge.prototype-undocumented { color: var(--muted); border: 2px dotted var(--muted); border-radius: 99px; background: var(--paper); }
+.detail-head { align-items: center; padding: 12px 0; }
+.detail-head h1 { font-size: clamp(26px, 3vw, 38px); }
+.detail-head .badge { font-size: 15px; padding: 9px 14px; white-space: normal; }
+.notice { margin-bottom: 8px; }
+.prototype-stages { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.prototype-stages a { display: grid; gap: 2px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); text-decoration: none; font-size: 12px; }
+.prototype-stages small { color: var(--muted); }
+.section-nav { margin-bottom: 10px; padding-block: 8px; }
+.summary-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); background: var(--paper); gap: 0; }
+.summary-card { min-height: 0; padding: 10px 12px; border-right: 1px solid var(--line); }
+.summary-card dt { font-size: 12px; }
+.summary-card dd > span { font-size: 21px; }
+.summary-card dd small { font-size: 10px; line-height: 1.3; }
+.chart-panel { margin-top: 14px; }
+.card { padding: 15px; height: 100%; }
+.card h3 { font-size: 20px; margin-top: 7px; }
+.card-stats { gap: 8px; }
+.card-middle { margin: 8px 0; }
+.card-source, .card-sub, .card > details { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.journey-entry .panel { border: 1px solid var(--line); border-radius: 7px; }
+@media (max-width: 760px) { .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .detail-head { gap: 6px; } .prototype-stages a { flex: 1 1 130px; } }
+@media (forced-colors: active) { .badge { border-color: CanvasText !important; } }
