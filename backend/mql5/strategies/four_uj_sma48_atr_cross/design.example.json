@@ -1,0 +1,203 @@
+{
+  "schema_version": 2,
+  "strategy_id": "four-uj-sma48-atr-cross-rev1-example",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "Revision 1 (4uj-sma48-atr-cross): evaluated at the close of bar [1], entry at the next bar open. BUY when close > SMA(48) and ATR(14) crosses above its SMA(14); SELL when close < SMA(48) and ATR(14) crosses below its SMA(14). No entry in flat (|SMA48[1]-SMA48[5]| < flat_atr_mult x ATR14) or speculation (signal bar range > spec_atr_mult x ATR14). SL = max(sl_min_pips, distance to the signal-bar low/high), TP = tp_pips, breakeven at +be_trigger_pips (SL to open price, tighten only), USD 50 projected price-stop risk, one position. Exit at the close of a bar closing beyond SMA(48) against the position; the full opposite signal reverses; an ATR cross alone never closes. One pip is 10 points on 3/5-digit quotes. Costs, gaps and slippage can exceed the projected risk.",
+  "signals": {
+    "entry_description": "Closed bar with close beyond SMA(48) and ATR(14) crossing its SMA(14) in the matching direction (up for long, down for short), outside flat and speculation filters; market entry at the next bar open; symmetric long and short.",
+    "exit_description": "SL max(sl_min_pips, signal-bar extreme), TP tp_pips, breakeven at be_trigger_pips; close at the bar close beyond SMA(48) against the position, reversing on the full opposite signal."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Evaluate completed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Kernel price-stop sizing, legacy market entry with TP, stop tightening and own-position close."
+    }
+  ],
+  "parameters": [
+    {
+      "name": "tp_pips",
+      "type": "double",
+      "default": 110.0,
+      "minimum": 50.0,
+      "maximum": 300.0,
+      "step": 10.0,
+      "optimizable": true
+    },
+    {
+      "name": "be_trigger_pips",
+      "type": "double",
+      "default": 27.5,
+      "minimum": 10.0,
+      "maximum": 60.0,
+      "step": 2.5,
+      "optimizable": true
+    },
+    {
+      "name": "sl_min_pips",
+      "type": "double",
+      "default": 25.0,
+      "minimum": 5.0,
+      "maximum": 100.0,
+      "step": 5.0,
+      "optimizable": false
+    },
+    {
+      "name": "flat_atr_mult",
+      "type": "double",
+      "default": 0.1,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "step": 0.05,
+      "optimizable": false
+    },
+    {
+      "name": "spec_atr_mult",
+      "type": "double",
+      "default": 2.5,
+      "minimum": 1.0,
+      "maximum": 10.0,
+      "step": 0.5,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "'ATR crosses its MA' uses ATR(14) and a simple 14-period average of ATR, compared on the last two closed bars; the sell rule is literal (ATR crossing downward).",
+    "'Flat' is a SMA(48) move over four bars smaller than flat_atr_mult x ATR(14); 'speculation' is a signal bar wider than spec_atr_mult x ATR(14); news is not modelled.",
+    "'Points' in the source text are read as pips (10 points on 3/5-digit quotes); minimum SL 25 pips, breakeven 25-30 pips (default 27.5, the midpoint), TP 100-120 pips (default 110).",
+    "Exit 'at the reverse signal' / 'reverse breakdown of SMA(48)' is a bar close beyond SMA(48) against the position; a full opposite signal on that bar reverses.",
+    "The operator runs EURUSD H1 and M15 instead of the strategy's USD/JPY H4 note; the source uses only chart symbol and timeframe and requires USD risk conversion evidence."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "long-entry",
+      "given": "Close above SMA48, ATR crosses above its MA, outside flat and speculation, flat book, risk sized.",
+      "expect": "long",
+      "conditions": {
+        "long_setup": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "long_setup": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "short-entry",
+      "given": "Close below SMA48, ATR crosses below its MA, outside flat and speculation, flat book, risk sized.",
+      "expect": "short",
+      "conditions": {
+        "short_setup": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "short_setup": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_short_signal": true,
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "below-sma-blocks-long",
+      "given": "ATR crosses above its MA but the close is not above SMA48.",
+      "expect": "no long",
+      "conditions": {
+        "atr_up": 1,
+        "above": 0
+      },
+      "condition_scales": {
+        "atr_up": "unit_interval",
+        "above": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "speculation-blocks-long",
+      "given": "Close above SMA48 and ATR crosses up, but the signal bar range exceeds spec_atr_mult x ATR.",
+      "expect": "no long",
+      "conditions": {
+        "above": 1,
+        "atr_up": 1,
+        "spec": 1
+      },
+      "condition_scales": {
+        "above": "unit_interval",
+        "atr_up": "unit_interval",
+        "spec": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "flat-blocks-short",
+      "given": "Close below SMA48 and ATR crosses down, but SMA48 is flat.",
+      "expect": "no short",
+      "conditions": {
+        "below": 1,
+        "atr_dn": 1,
+        "flat": 1
+      },
+      "condition_scales": {
+        "below": "unit_interval",
+        "atr_dn": "unit_interval",
+        "flat": "unit_interval"
+      },
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "atr-cross-alone-holds-long",
+      "given": "Long held, ATR crosses down while the close stays above SMA48.",
+      "expect": "no exit",
+      "conditions": {
+        "held_long": 1,
+        "above": 1,
+        "atr_dn": 1
+      },
+      "condition_scales": {
+        "held_long": "unit_interval",
+        "above": "unit_interval",
+        "atr_dn": "unit_interval"
+      },
+      "expected_exit": false
+    },
+    {
+      "example_id": "checked-exit",
+      "given": "A bar close beyond SMA48 against the position requests an exit, and a checked flat book is observed after the close.",
+      "expect": "exit",
+      "conditions": {
+        "exit_requested": 1
+      },
+      "condition_scales": {
+        "exit_requested": "unit_interval"
+      },
+      "expected_exit": true
+    }
+  ]
+}
