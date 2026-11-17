@@ -41,11 +41,11 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 
 ## Tasks
 
-- T1 (S2, S6) EA source, design, README, tests; offline + controlled native checks — route: parent — pending
+- T1 (S2, S6) EA source, design, README, tests; offline checks (native compile/smoke/semantic owned by T2 pipeline) — route: parent — DONE — commit: ae6c1b3a
 - T2 (S1, S3-S5, S7) EURUSD H1 mission: fresh DB, profile capture, cost research/freeze, authorization, runner;
-  closure — route: parent — pending
-- T3 (S7) Publish/qualify the version once (same EA) — route: parent — pending
-- T4 (S1, S7, S8) EURUSD M15 library RUN reusing the published version; cumulative closure — route: parent — pending
+  closure — route: parent — DONE: RUN REJECTED at optimization (L7)
+- T3 (S7) Publish/qualify the version once (same EA) — route: parent — DONE (L8)
+- T4 (S1, S7, S8) EURUSD M15 library RUN reusing the published version; cumulative closure — route: parent — DONE: RUN REJECTED at optimization (L8)
 
 ## Log
 
@@ -61,3 +61,38 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   early “false” signals, so act strictly according to the system."
 - L2. No "4UJ" EA in the strategy library (78 entries checked by name) -> authored mode. Interpretation S6
   presented per docs/AUTHOR_INTENT_CONFIRMATION.md; user selected "Aprobado".
+- L3. T1: backend/mql5/strategies/four_uj_sma48_atr_cross/{strategy.mq5,design.example.json,README.md} and
+  backend/tests/test_flow_four_uj_lifecycle.py: 8 passed (source contracts, public static checks, 2 PERIOD_CURRENT
+  dependencies portable on EURUSD H1/M15 and USDJPY H4); Ruff clean. Tests were written after the source (no RED
+  observed). One SIGNAL_EVAL record per bar (avoids the M15 128 MiB capture cap seen with two records/bar).
+  Deviation recorded: be_trigger_pips default 27.5 (midpoint of the approved 25-30) so the symmetric grid
+  {25,27.5,30} is expressible. No separate controlled native harness; native compile/smoke/semantic in T2.
+  Commit ae6c1b3a on feat/4uj-sma48-atr-cross (632 lines incl. task doc; one EA unit).
+- L4. T2 mission backend/var/missions/20261117-eurusd-h1-4uj-001 created from the newest complete template
+  20261117-eurusd-h1-bulldozer-001 (declarations/scripts only; no DB, evidence, bundle or authorization copied).
+  IDs campaign/design 20261117-eurusd-h1-4uj-001, candidate 20261117-eurusd-h1-4uj-c001. Source SHA
+  21d15e10a1bc60c85b2de0aec257e3b839804f3f234332f2ec62bf74aadeb411, complexity 59 (limit 80). Pipeline: sensitivity
+  tp_pips/be_trigger_pips +-20% OAT, axes tp_pips 100-120 step 10, be_trigger_pips 25-30 step 2.5, risk_policy
+  DD95<=25/P10>=1%/ruin 75-5, cost_stress removed pending fresh freeze. prepare_native.sh launched.
+- L5. Cost research (2026-11-17, before any evaluation): Darwinex commission 2.5 USD per order per lot, 50/50
+  entry/exit on MT5 (help.darwinex.com/execution-costs, help.darwinex.com/differences-between-mt4-and-mt5);
+  EURUSD average spread ~0.2-0.38 pips = 2-4 points (myfxbook darwinex spreads; thetradersspread review citing the
+  Darwinex spreads feed of 2026-10-16); swaps type per native profile (help.darwinex.com/swaps). Applied only the
+  previously authorized incremental scenario: extra spread 0-3 points, extra swap 0-8.1 USD/lot/night, broker
+  00:00 cutoff, Wednesday x3; commission is baseline (not recharged). Missing: historical spread/swap series
+  (current snapshot is not historical calibration).
+- L6. prepare_native.sh exit0 (5m57s): profile 1 f1e1fc3f95bffc040c33cd16c539b3f618b31879341a84094125957333e90dc5
+  captured 2026-11-17T16:33:21Z (Tradeslide Trading Tech Limited / Darwinex-Demo, spread 3 points, swaps
+  -8.0/+0.9 points); cost stress frozen; prior check measured_count 0; authorization expiry
+  2026-11-18T16:33:23Z, budgets 32/2/1/1/0/86400. Agent day log 184 MB. Shared runner launched.
+- L7. Runner exit0 (20m59s): EURUSD H1 REJECTED at optimization: all_points_unprofitable, 9 points, min 30 trades
+  (job exit3 = gate rejection, not technical). compile/static/smoke/semantic/mint/generation/IS passed. IS defaults
+  (Model1, USD 10,000): net -1,453.69, PF 0.89, 601 trades, max DD 23.49%, return/DD -0.60, stagnation 1,071.9 d,
+  win 17.47% (cumulative_table.py). No Model4/OOS spent. EA indexed as strategy-20261117-eurusd-h1-4uj-001
+  (publication pending). publish_then_m15.sh launched (T3 publish/qualify, then M15 library prep and runner).
+- L8. publish_then_m15.sh exit0 (27m56s). T3: version v-3b3021ca52441b09a5f162f026b24829 published under the same EA
+  strategy-20261117-eurusd-h1-4uj-001, status qualified (technical only, not demo approval). T4: mission
+  20261117-eurusd-m15-4uj-001 in library mode (fresh profile/cost freeze: spread 4 points, swaps -8.0/+0.9; same
+  incremental scenario), candidate link recorded, no new EA. REJECTED at optimization: all_points_unprofitable, 9
+  points. IS defaults: net -4,484.80, PF 0.83, 1,734 trades, DD 48.24%, return/DD -0.92, stagnation 1,234.7 d, win
+  25.03%. No Model4/OOS spent. M15 diagnostic capture stayed within the 128 MiB cap (semantic passed).
