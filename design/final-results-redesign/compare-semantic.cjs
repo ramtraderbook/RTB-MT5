@@ -1,3 +1,5 @@
+// aria-pressed entries come from [data-view] buttons; controls without data-view (the
+// catalogue Tarjetas/Tabla toggle) are new and excluded, the detail view selector stays exact.
 // Compare a semantic snapshot against the baseline: number-bearing tokens, critical phrases
 // (verdicts in their order, warnings, provenance and authentication wording), hrefs, ids, overflow.
 // Usage: node compare-semantic.cjs <baseline semantic.json> <candidate semantic.json>
@@ -21,7 +23,7 @@ for (const key of Object.keys(base).filter((k) => k.endsWith("@1440"))) {
   const cc = count(c.text.match(CRITICAL) || []);
   const missingCritical = [...count(b.text.match(CRITICAL) || [])].filter(([t, n]) => (cc.get(t) || 0) < n).map(([t, n]) => `${t} x${n - (cc.get(t) || 0)}`);
   const verdictOrderEqual = JSON.stringify(b.text.match(VERDICTS) || []) === JSON.stringify((c.text.match(VERDICTS) || []).slice(0, (b.text.match(VERDICTS) || []).length));
-  report[key] = { tokens: tokens(b.text).length, missingTokens, missingCritical, verdictOrderEqual, missingHrefs, missingIds, pressedEqual: JSON.stringify(b.pressed) === JSON.stringify(c.pressed) };
+  report[key] = { tokens: tokens(b.text).length, missingTokens, missingCritical, verdictOrderEqual, missingHrefs, missingIds, pressedEqual: JSON.stringify(b.pressed) === JSON.stringify(c.pressed.filter((p) => !p.startsWith("undefined:"))) };
 }
 report.overflow = Object.fromEntries(Object.entries(cand).filter(([, v]) => v.overflowX > 0).map(([k, v]) => [k, v.overflowX]));
 console.log(JSON.stringify(report, null, 2));
