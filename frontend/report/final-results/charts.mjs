@@ -362,7 +362,13 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   // Plain text: the library spaces points by position, so the axis must say so.
   const axisNote = element("p", "chart-axis-note");
   axisNote.textContent = `Eje horizontal: una posición por muestra registrada: ${axisPositions(runs)}; no es proporcional al tiempo calendario.${excludedNote ? ` ${excludedNote}.` : ""}`;
-  titles.append(balanceTitle, drawdownTitle, axisNote);
+  const guide = element("details", "chart-reading-guide");
+  const guideLabel = element("summary");
+  guideLabel.textContent = "Cómo leer el gráfico";
+  guide.append(guideLabel, balanceTitle, drawdownTitle);
+  titles.append(guide);
+  // Missing evidence is a warning, not optional reading guidance.
+  (excludedNote ? titles : guide).append(axisNote);
   const reset = element("button", "chart-reset", { type: "button" });
   reset.textContent = "Restablecer zoom";
   heading.append(titles, reset);
@@ -390,7 +396,15 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   // The chart's "time" is the ordinal; both labels map it back to that sample's real timestamp.
   // HH:MM is read from the sample's own timestamp text, the same reading the readout prints; no timezone conversion.
   const clockMinutes = (value) => { const match = typeof value === "string" && value.match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/); return match ? `${match[1]}:${match[2]}` : ""; };
-  const tickLabel = (value) => { const entry = byOrdinal.get(value); if (!entry) return ""; const minutes = clockMinutes(entry.point.time_utc); return minutes ? `${dateFormatter(entry.point.time_utc)} ${minutes}` : dateFormatter(entry.point.time_utc); };
+  const tickLabel = (value) => {
+    const entry = byOrdinal.get(value);
+    if (!entry) return "";
+    const stamp = entry.point.time_utc;
+    const date = dateFormatter(stamp);
+    const minutes = clockMinutes(stamp);
+    const narrow = frame.clientWidth > 0 && frame.clientWidth < 480;
+    return minutes && !narrow ? `${date} ${minutes}` : date;
+  };
   const crosshairLabel = (value) => { const entry = byOrdinal.get(value); return entry ? `${dateFormatter(entry.point.time_utc)} · ${entry.point.time_utc} ${clockLabel}` : ""; };
   const colorsNow = () => readColors(doc);
   const markerColor = (colors) => colors.heading ?? colors.text ?? colors.axis;

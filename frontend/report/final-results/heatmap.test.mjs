@@ -193,6 +193,7 @@ describe("optimization heatmap legend, values, axes and marker (T4)", () => {
     expect(y.textContent).toContain("Stop · múltiplo de ATR");
     expect(x.textContent).toContain("Eje horizontal");
     expect(y.textContent).toContain("Eje vertical");
+    for (const label of [x, y]) expect(label.closest("details:not([open]), [hidden], .visually-hidden")).toBeNull();
     expect(host.querySelector(".optimization-heatmap thead th").textContent).not.toContain("Stop · múltiplo de ATR");
   });
   it("marks exactly the selected cell with a distinct outlined class", () => {

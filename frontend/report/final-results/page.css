@@ -94,7 +94,8 @@ body > header { background: var(--paper); border-bottom: 1px solid var(--line); 
 .brand b { display: grid; place-items: center; width: 31px; height: 31px; background: var(--navy); color: var(--on-accent); font: 21px var(--serif); }
 .brand span, .kicker { color: var(--muted); font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; }
 .brand span { border-left: 1px solid var(--line); padding-left: 12px; } .brand a { margin-left: auto; font-size: 12px; color: var(--link); }
-.skip { position: fixed; top: -70px; left: 12px; z-index: 4; background: var(--paper); padding: 10px; } .skip:focus { top: 12px; }
+.skip { position: fixed; top: 12px; left: 12px; z-index: 4; background: var(--paper); padding: 10px; }
+.skip:not(:focus) { clip-path: inset(50%); pointer-events: none; }
 h1, h2, h3 { color: var(--heading); font-family: var(--serif); font-weight: 600; line-height: 1.25; }
 h1 { margin: 6px 0 8px; font-size: clamp(28px, 2.3vw, 32px); letter-spacing: -.02em; } h2 { margin: 0; font-size: 21px; letter-spacing: -.01em; } h3 { margin: 7px 0; font-size: 16px; }
 .deck { max-width: 55ch; margin: 0; color: var(--muted); } .kicker { margin: 0; }
@@ -979,11 +980,13 @@ table.data-table {
 /* Strategy and traceability: retain the existing evidence and provenance labels. */
 #como-opera .strategy-grid, #evidencia .evidence-grid { align-items: start; }
 #como-opera .strategy-rules, #como-opera .selected-parameters, #evidencia .panel { min-width: 0; box-shadow: none; }
-/* Parameters fill as many compact columns as fit (two at desktop, one on narrow screens), so a
-   long parameter list does not run far below the rules beside it. */
-#como-opera .selected-parameters .parameter-map { grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); column-gap: var(--space-5); row-gap: 0; }
+/* Keep parameter columns readable and cap the grid at three columns. */
+#como-opera .selected-parameters .parameter-map { grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); column-gap: var(--space-3); row-gap: 0; max-width: 780px; }
 #como-opera .selected-parameters .parameter-map > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; gap: var(--space-3); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: var(--space-2) 0; }
-#como-opera .selected-parameters .parameter-map dd { margin: 0; text-align: right; font: 600 15px/1.4 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+#como-opera .selected-parameters .parameter-map dd { margin: 0; overflow-wrap: anywhere; text-align: right; font: 600 15px/1.4 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) {
+  #como-opera .selected-parameters .parameter-map > div { padding-block: var(--space-1); }
+}
 #evidencia .panel { padding: var(--space-4); }
 #evidencia details > summary, #como-opera details > summary { padding-block: var(--space-1); line-height: 1.5; }
 .section-nav a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

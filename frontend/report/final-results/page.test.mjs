@@ -2437,7 +2437,7 @@ describe("final-results visual DOM contracts", () => {
       selected_model4_is: { label: "IS revalidado M4", available: false, unavailable_reason: "bound backtest is unavailable", balance: { available: false, samples: [], unavailable_reason: "persisted balance samples are unavailable" }, attempt: null, receipt_context: { available: false, reason: "authenticated Model4 receipt binding is unavailable" } },
       design: { available: false, source_unavailable_reason: "candidate-bound strategy design is unavailable" }, campaign_window: null,
       journey: [{ key: "selected_model4_is", label: "IS revalidado M4", available: false, unavailable_reason: "bound backtest is unavailable" }],
-      limitations: ["Missing evidence is unavailable and is not replaced with zero."],
+      limitations: ["Missing evidence is unavailable and is not replaced with zero.", "Balance samples are realized balance, not floating equity."],
     };
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(location.search.includes("candidate=20260804-xauusd-h4-macd-rsi-c001") ? rejectedDetail : location.search.includes("source=pilot") ? pilotDetail : location.search.includes("candidate=candidate-1") ? detail : catalogue) })));
     window.history.replaceState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001");
@@ -2446,6 +2446,10 @@ describe("final-results visual DOM contracts", () => {
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("MACD RSI"));
     expect(document.querySelector("#catalogue").hidden).toBe(true);
     expect(document.querySelector("#runview .chart-frame")).toBeNull();
+    const limits = document.querySelector("#evidencia .evidence-grid > .panel:last-child").textContent;
+    expect(limits.match(/balance realizado, no equity flotante/gi) ?? []).toHaveLength(1);
+    expect(limits).toContain("no permite afirmar independencia estadística");
+    expect(limits).toContain("No se calculan métricas globales");
     const requestsBeforeAnchorNavigation = fetch.mock.calls.length;
     window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001#recorrido");
     window.dispatchEvent(new PopStateEvent("popstate"));

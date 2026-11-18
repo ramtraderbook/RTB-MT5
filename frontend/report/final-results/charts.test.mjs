@@ -191,6 +191,25 @@ describe("run chart composition through the injected factory", () => {
     expect(timeScale.tickMarkFormatter(99)).toBe("");
   }));
 
+  it("keeps the long chart notes in a closed disclosure without hiding zoom", () => withFake((document) => {
+    const host = document.getElementById("host");
+    renderRunChart(host, sampleRun("IS"));
+    const guide = host.querySelector("details.chart-reading-guide");
+    expect(guide?.open).toBe(false);
+    expect(guide.querySelector("summary").textContent).toBe("Cómo leer el gráfico");
+    expect(guide.querySelector(".chart-axis-note").textContent).toContain("no es proporcional al tiempo calendario");
+    expect(host.querySelector(".chart-reset").closest("details")).toBeNull();
+  }));
+
+  it("uses date-only ticks on a narrow chart and preserves the full inspection timestamp", () => withFake((document, window, fake) => {
+    const host = document.getElementById("host");
+    Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 320 });
+    renderRunChart(host, sampleRun("IS"));
+    const { timeScale, localization } = fake.charts[0].options;
+    expect(timeScale.tickMarkFormatter(2)).toBe("02/01/2024");
+    expect(localization.timeFormatter(2)).toBe("02/01/2024 · 2024-01-02T00:00:00Z reloj no documentado");
+  }));
+
   it("maps every ordinal back to its own sample through the injected date formatter and the preserved clock", () => withFake((document, window, fake) => {
     const host = document.getElementById("host");
     const seen = [];
@@ -231,7 +250,7 @@ describe("run chart composition through the injected factory", () => {
     expect(output.textContent).toContain("Balance realizado: 97 ");
   }));
 
-  it("states in a visible caption and in the label that the horizontal axis is one position per sample", () => withFake((document) => {
+  it("states in the reading guide and chart label that the horizontal axis is one position per sample", () => withFake((document) => {
     const host = document.getElementById("host");
     const caption = "Eje horizontal: una posición por muestra registrada: la apertura y cada operación cerrada; no es proporcional al tiempo calendario.";
     renderRunChart(host, sampleRun("IS"));
@@ -239,8 +258,10 @@ describe("run chart composition through the injected factory", () => {
     expect(note.textContent).toBe(caption);
     expect(note.hidden).toBe(false);
     expect(note.getAttribute("style")).toBeNull();
-    const titles = host.querySelector(".chart-pane-titles");
-    expect([...titles.children].map((node) => node.className)).toEqual(["chart-pane-title", "chart-pane-title drawdown-label", "chart-axis-note"]);
+    const guide = host.querySelector(".chart-reading-guide");
+    expect([...guide.children].slice(1).map((node) => node.className)).toEqual(["chart-pane-title", "chart-pane-title drawdown-label", "chart-axis-note"]);
+    guide.open = true;
+    expect(guide.contains(note)).toBe(true);
     const label = frameOf(host).getAttribute("aria-label");
     expect(label).toContain("eje horizontal: una posición por muestra registrada (la apertura y cada operación cerrada), no proporcional al tiempo calendario");
     expect(label).toContain("2 muestras");
