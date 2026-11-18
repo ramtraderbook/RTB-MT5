@@ -1502,6 +1502,41 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  it("sorts nonnumeric net values last in either direction and displays their absence", () => {
+    const items = [{ ...pagedItem("bad", "EURUSD", "Bad"), metrics: { total_net_profit: "100" } }, pagedItem("good", "EURUSD", "Good")];
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, 2)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll(".card")).toHaveLength(2));
+      const absence = document.querySelector(".card .metric").textContent;
+      document.querySelector('[data-catalogue-view="table"]').click();
+      for (let i = 0; i < 2; i++) {
+        document.querySelector('[data-catalogue-sort="net"]').click();
+        const rows = [...document.querySelectorAll('.catalogue-table tbody tr')];
+        expect(rows.map(row => row.querySelector('a').textContent)).toEqual(["Good", "Bad"]);
+        expect(rows[1].querySelector('[data-label="Beneficio neto OOS"]').textContent).toBe(absence);
+      }
+    });
+  });
+
+  it("focuses the newly appended table row", () => withShell(
+    () => vi.fn(url => Promise.resolve(jsonResponse(new URL(String(url), "https://example.invalid").searchParams.get("offset") === "0" ? pagedCatalogue([pagedItem("one", "EURUSD", "One")], 2) : pagedCatalogue([pagedItem("two", "EURUSD", "Two")], 2)))),
+    async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(1));
+      document.querySelector('[data-catalogue-view="table"]').click();
+      document.querySelector('#more').click();
+      await vi.waitFor(() => expect(document.querySelectorAll('.catalogue-table tbody tr')).toHaveLength(2));
+      expect(document.activeElement).toBe(document.querySelectorAll('.catalogue-table tbody tr')[1].querySelector('a'));
+    },
+  ));
+
+  it("renders cards when the cached shell lacks the table", () => withShell(
+    () => { document.querySelector('#catalogue-table').remove(); return vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue([pagedItem('one', 'EURUSD', 'One')], 1)))); },
+    async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(1));
+      expect(document.querySelector('#status').textContent).not.toContain('No fue posible cargar');
+      expect(document.querySelector('#cards').hidden).toBe(false);
+    },
+  ));
+
   it("distinguishes all four catalogue verdicts by class and text", () => {
     const cases = [["approved", "Aprobada para demo"], ["rejected", "Rechazada para demo"], ["positive_inconclusive", "Positivo no concluyente"], [null, "Veredicto no documentado"]];
     const items = cases.map(([verdict], index) => ({ ...pagedItem(`v${index}`, "EURUSD", `Strategy ${index}`), verdict }));

@@ -1095,8 +1095,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   }
 
   const tableColumns = [
-    ["strategy", "Estrategia", item => strategyTitle(item)],
-    ["asset", "Activo · TF", item => item.symbol && item.timeframe ? `${item.symbol}\u0000${item.timeframe}` : null],
+    ["strategy", "Estrategia", item => [item.display_name, item.strategy_id].some(value => typeof value === "string" && value.trim()) ? strategyTitle(item) : null],
+    ["asset", "Activo · TF", item => typeof item.symbol === "string" && item.symbol.trim() && typeof item.timeframe === "string" && item.timeframe.trim() ? `${item.symbol}\u0000${item.timeframe}` : null],
     ["verdict", "Veredicto", item => ({ approved: 3, positive_inconclusive: 2, POSITIVE_INCONCLUSIVE: 2, rejected: 1 })[itemVerdict(item)] ?? null],
     ["net", "Beneficio neto OOS", item => item.metrics?.total_net_profit],
     ["pf", "Factor de beneficio", item => item.metrics?.profit_factor],
@@ -1108,11 +1108,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   ];
   function renderTable() {
     const host = byId("catalogue-table");
+    if (!host) return;
     if (!state.items.length) { host.innerHTML = ""; return; }
     const ordered = [...state.items];
     if (catalogueSort) {
       const column = tableColumns.find(([key]) => key === catalogueSort.key);
-      const value = (item) => { const result = column[2](item); return result == null || typeof result === "number" && !Number.isFinite(result) || result === "" ? null : result; };
+      const value = (item) => { const result = column[2](item); return ["strategy", "asset"].includes(column[0]) ? typeof result === "string" && result.trim() ? result : null : typeof result === "number" && Number.isFinite(result) ? result : null; };
       ordered.sort((a, b) => {
         const x = value(a), y = value(b);
         if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
@@ -1138,8 +1139,11 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     }));
   }
   function applyCatalogueView() {
+    const table = byId("catalogue-table");
+    const controls = document.querySelectorAll("[data-catalogue-view]");
+    if (!table || !controls.length) { byId("cards").hidden = false; return; }
     byId("cards").hidden = catalogueView === "table" && state.items.length > 0;
-    byId("catalogue-table").hidden = catalogueView !== "table" || !state.items.length;
+    table.hidden = catalogueView !== "table" || !state.items.length;
     document.querySelectorAll("[data-catalogue-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.catalogueView === catalogueView)));
     if (catalogueView === "table") renderTable();
   }
@@ -1226,6 +1230,13 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       restoreForm(catalogue.groups);
       if (append && previousCount) appendCards(state.items.slice(previousCount)); else renderCards();
       applyCatalogueView();
+      if (append && catalogueView === "table" && byId("catalogue-table") && document.querySelectorAll("[data-catalogue-view]").length) {
+        const added = new Set(state.items.slice(previousCount).map(item => detailLink(item)));
+        const link = [...byId("catalogue-table").querySelectorAll("tbody tr th a")].find(node => added.has(node.getAttribute("href")));
+        const status = byId("status");
+        if (!link) status.setAttribute("tabindex", "-1");
+        (link || status).focus({ preventScroll: true });
+      }
     }).catch(() => {
       if (generation !== catalogueGeneration || !catalogueIsRequested()) return;
       setBusy("cards", false);

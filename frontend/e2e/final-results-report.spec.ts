@@ -61,6 +61,10 @@ async function expectTextFragments(locator: Locator, expected: readonly string[]
   for (const fragment of expected) await expect(locator).toContainText(fragment);
 }
 
+async function expectRenderedChart(frame: Locator): Promise<void> {
+  await expect.poll(async () => frame.locator("canvas").evaluateAll(nodes => nodes.some(node => node.width > 0 && node.height > 0))).toBe(true);
+}
+
 async function attachSummary(testInfo: TestInfo, summary: object): Promise<void> {
   const path = testInfo.outputPath("frc-05-summary.json");
   writeFileSync(path, `${JSON.stringify(summary, null, 2)}\n`);
@@ -255,6 +259,8 @@ test.describe("FRC-05", () => {
   await expect(combinedFrames.nth(0)).toHaveAttribute("aria-label", /^IS revalidado M4 autenticado/);
   await expect(combinedFrames.nth(1)).toHaveAttribute("aria-label", /^OOS final M4 autenticado/);
   await expect(page.locator(".combined-chart-host .chart-data-summary").first()).toContainText("primera muestra");
+  await expectRenderedChart(combinedFrames.nth(0));
+  await expectRenderedChart(combinedFrames.nth(1));
   await expect(page.locator(".combined-chart-host .chart-reset")).toHaveCount(2);
   await expect(page.locator("#runview")).toContainText("No existe una estadística global de cuenta");
   await axe(page, "combined", axeResults);
@@ -302,13 +308,24 @@ test.describe("FRC-05", () => {
   let historicalRejectedHref: string | null = null;
   for (const href of rejectedHrefs) {
     expect(href).toContain("source=operational");
-    await page.goto(`${reportPath}${href}`, { waitUntil: "networkidle" });
-    const historicalIs = page.getByRole("button", { name: "IS histórico documentado", exact: true });
-    if (await historicalIs.count() && !(await page.locator("#runview").innerText()).includes("M4 autenticado")) { historicalRejectedHref = href; break; }
+    const params = new URL(href!, "http://local").searchParams;
+    const source = params.get("source"), candidate = params.get("candidate");
+    expect(source).toBeTruthy(); expect(candidate).toBeTruthy();
+    const response = await page.request.get(`/final-results-report/sources/${encodeURIComponent(source!)}/${encodeURIComponent(candidate!)}`);
+    expect(response.ok()).toBe(true);
+    const payload = await response.json();
+    const final = payload.final_oos;
+    const authenticated = final?.authentication?.status === "authenticated" && final?.receipt_context?.available === true && final.receipt_context.model === "M4";
+    if (!authenticated && (payload.selected_is || payload.selected_model4_is)?.kind === "historical_reported_is") { historicalRejectedHref = href; break; }
   }
   if (!historicalRejectedHref) {
-    testInfo.annotations.push({ type: "skipped-block", description: "No operational rejection with an unauthenticated final OOS and a documented historical IS is registered." });
+    const reason = "No operational rejection with an unauthenticated final OOS and a documented historical IS is registered.";
+    testInfo.annotations.push({ type: "skipped-block", description: reason });
+    // A mid-test skip would hide the other completed checks; make the annotation visible too.
+    console.warn(reason);
   } else {
+    await page.goto(`${reportPath}${historicalRejectedHref}`, { waitUntil: "networkidle" });
+    await expect(page.getByRole("button", { name: "IS histórico documentado", exact: true })).toBeVisible();
     await expect(page.locator(".badge.rejected")).toBeVisible();
     await expect(page.locator(".recorded-summary")).toContainText("Resultado económico persistido");
     // The former "Evidencia de ejecución registrada; modelo no autenticado." copy was removed from
@@ -316,6 +333,7 @@ test.describe("FRC-05", () => {
     await expect(page.locator(".selector")).toContainText("OOS final · autenticación no disponible");
     await expect(page.locator("#runview .chart-pane-title").first()).toContainText("Balance realizado");
     await expect(page.locator("#runview .chart-data-summary").first()).toContainText("drawdown monetario");
+    await expectRenderedChart(page.locator("#runview .chart-frame").first());
     await expect(page.locator("#runview")).not.toContainText("M4 autenticado");
     await axe(page, "rejected-detail", axeResults);
     await capture(page, testInfo, "frc-05-rejected");
@@ -323,6 +341,7 @@ test.describe("FRC-05", () => {
     await expect(page.locator("#runview")).toContainText("Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado.");
     await expect(page.locator("#runview")).not.toContainText("M4 autenticado");
     await expect(page.locator("#runview .chart-data-summary").first()).toContainText("drawdown monetario");
+    await expectRenderedChart(page.locator("#runview .chart-frame").first());
     await axe(page, "historical-is", axeResults);
   }
 
@@ -456,6 +475,7 @@ test.describe("F3 controlled", () => {
         text: (await page.locator("#runview").innerText()).slice(0, 1200),
         reasons: await page.locator("#runview .unavailable").allInnerTexts(),
       };
+      for (const frame of await page.locator(host).all()) await expectRenderedChart(frame);
       await page.screenshot({ path: testInfo.outputPath(`f3-controlled-desktop-${view}.png`), fullPage: true });
     }
 
