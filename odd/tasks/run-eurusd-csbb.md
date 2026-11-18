@@ -61,7 +61,7 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 - T9 (S10, S8) GBPUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L20)
 - T10 (S10, S8) USDJPY H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L22)
 
-- T11 (S11) Final post-merge checks, main integration, origin synchronization, task-branch cleanup — route: parent — IN PROGRESS
+- T11 (S11) Final post-merge checks, main integration, origin synchronization, task-branch cleanup — route: parent — DONE: delivered8c3ffbb0; closure record follows (L25)
 
 ## Log
 
@@ -230,3 +230,10 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   deprecationwarning; fullrepositorysuite not run. Independent verifier execution remains unavailable as L10,
   not retroactively a pass. Fresh origin fetchjob-16 started before main integration. Risk:item3(shared runner
   contract); delivery explicitly authorized in S11, not inferred from review.
+- L25. Fresh fetch exposed five additional frontendE2E/docs commits on origin/main612a6e74. Integrated without
+  conflicts in8c3ffbb0; comparison201cccf1..HEAD confirms no backend source/test/MQL drift from the checked tree.
+  Main fast-forwarded and pushed successfully. Independent ls-remote confirms origin/main exactly
+  8c3ffbb00ba51ccc836a797a1cef62460598d8a1, matching localmain/remote-trackingmain. Taskbranch deleted locally;
+  remoteCSBBbranch absent (never published). Six unrelated untracked paths and all other branches/worktrees and
+  operational evidence preserved. This closure record is a documentation-only follow-up to that verified delivery.
+  Topic closed by human request; no new RUN/retry, technical mint stops remain unresolved evidence outcomes.
