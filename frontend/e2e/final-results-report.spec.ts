@@ -185,7 +185,10 @@ test.describe("FRC-05", () => {
   await expect(page.locator(".selector")).toContainText("IS revalidado M4 autenticado");
   await page.getByRole("button", { name: /OOS final/ }).click();
   await expectTextFragments(page.locator("#runview"), ["867,32", "3,73", "1,72 %", "18"]);
+  await expect(page.locator("#runview")).not.toContainText("867,32 USD");
   await expectTextFragments(page.locator("#ejecuciones"), ["673,69", "190", "859,67", "189"]);
+  await expect(page.locator("#ejecuciones")).not.toContainText("673,69 USD");
+  await expect(page.locator("#ejecuciones")).not.toContainText("859,67 USD");
   await expectTextFragments(page.locator("#como-opera"), ["Cuándo entra", "Cuándo sale", "Cómo controla el riesgo", "Configuración seleccionada", "compra a Ask", "No vuelve a entrar en esa misma vela."]);
   await expectTextFragments(page.locator("#recorrido"), ["Optimización", "Sensibilidad", "Walk-forward", "Monte Carlo"]);
   await expect(page.locator(".phase-card")).toHaveCount(3);
@@ -252,7 +255,8 @@ test.describe("FRC-05", () => {
   await capture(page, testInfo, "frc-05-selected-is");
   await page.getByRole("button", { name: /Vista del período/ }).click();
   // The period view keeps IS and OOS as two separate charts (formerly two SVG balance paths),
-  // one frame per phase in recorded order; separate panels replace the old boundary marker.
+  // one frame per phase in recorded order; aria-labels identify the OOS boundary.
+  // .chart-reset is the reset-zoom control, not the boundary marker.
   const combinedFrames = page.locator(".combined-chart-host .chart-frame");
   await expect(combinedFrames).toHaveCount(2);
   expect(await combinedFrames.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase")))).toEqual(["is", "oos"]);

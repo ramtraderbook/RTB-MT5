@@ -1121,15 +1121,23 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         return comparison * (catalogueSort.direction === "ascending" ? 1 : -1);
       });
     }
-    const headers = tableColumns.map(([key, label, read]) => read ? `<th scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th scope="col">${label}</th>`).join("");
+    const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
     const rows = ordered.map(item => {
       const m = item.metrics || {}, href = escape(detailLink(item)), title = escape(strategyTitle(item));
-      const count = Number.isSafeInteger(m.total_trades) && m.total_trades >= 0 ? number(m.total_trades) : "No documentado";
+      const count = `<dl>${documentedOperationTile(item, "final-oos", "documented-operations")}</dl>`;
       const cells = [escape(item.symbol) + " · " + escape(item.timeframe), badge(itemVerdict(item)), money(m.total_net_profit, runCurrency(item)), number(m.profit_factor), number(m.return_to_max_drawdown, " ×"), `${number(m.max_drawdown_percent, " %")}<small>${money(m.max_drawdown, runCurrency(item))}</small>`, openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id)), count, escape(humanDate(itemDate(item))), `<a href="${href}">Ver informe <span aria-hidden="true">↗</span></a>`];
       const labels = [...tableColumns.slice(1).map(column => column[1]), "Informe"];
-      return `<tr><th scope="row"><a href="${href}">${title}</a><small>Fuente: ${escape(sourceLabel(item.source))}</small></th>${cells.map((cell, i) => `<td data-label="${labels[i]}">${cell}</td>`).join("")}</tr>`;
+      return `<tr role="row"><th role="rowheader" scope="row"><a href="${href}">${title}</a><small>Candidato: ${escape(item.candidate_id)}</small><small>Fuente: ${escape(sourceLabel(item.source))}</small></th>${cells.map((cell, i) => `<td role="cell" data-label="${labels[i]}">${cell}</td>`).join("")}</tr>`;
     }).join("");
-    host.innerHTML = `<p class="catalogue-sort-note">Orden aplicado a las ${ordered.length} evaluaciones cargadas.</p><div class="catalogue-table-scroll" tabindex="0" role="region" aria-label="Tabla de resultados"><table class="catalogue-table"><caption>Métricas del OOS final registradas; los valores ausentes se ordenan al final.</caption><thead><tr>${headers}<th scope="col">Informe</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const countLabel = ordered.length === 1 ? "la 1 evaluación cargada" : `las ${ordered.length} evaluaciones cargadas`;
+    const note = catalogueSort ? `<p class="catalogue-sort-note">Orden aplicado a ${countLabel} de ${state.total}${ordered.length < state.total ? "; carga más para incluir el resto" : ""}. <button type="button" data-catalogue-reset>Orden original</button></p>` : "";
+    host.innerHTML = `${note}<div class="catalogue-table-scroll" tabindex="0" role="region" aria-label="Tabla de resultados"><table role="table" class="catalogue-table"><caption>Métricas del OOS final registradas; los valores ausentes se ordenan al final.</caption><thead role="rowgroup"><tr role="row">${headers}<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">Informe</span></th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
+    host.querySelector('[data-catalogue-reset]')?.addEventListener('click', () => {
+      const key = catalogueSort.key;
+      catalogueSort = null;
+      renderTable();
+      host.querySelector(`[data-catalogue-sort="${key}"]`)?.focus();
+    });
     host.querySelectorAll("[data-catalogue-sort]").forEach(button => button.addEventListener("click", () => {
       const key = button.dataset.catalogueSort;
       const direction = catalogueSort?.key === key ? catalogueSort.direction === "ascending" ? "descending" : "ascending" : ["asset", "strategy"].includes(key) ? "ascending" : "descending";

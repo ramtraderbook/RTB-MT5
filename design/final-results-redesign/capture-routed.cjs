@@ -8,13 +8,16 @@ const fs = require("fs");
 const root = path.resolve(__dirname, "..", "..");
 const pageDir = path.join(root, "frontend", "report", "final-results");
 const { chromium } = require(path.join(root, "frontend", "node_modules", "playwright"));
-const EXE = "C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium_headless_shell-1254\\chrome-headless-shell-win64\\chrome-headless-shell.exe";
+// Machine-specific defaults, overridable: RTB_FR_CHROMIUM (browser executable) and
+// RTB_FR_BASELINE (directory holding the baseline targets.json and semantic.json).
+const EXE = process.env.RTB_FR_CHROMIUM || "C:/Users/Administrator/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe";
+const BASELINE = process.env.RTB_FR_BASELINE || "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before";
 const BASE = "http://localhost:5183/api/reports/final-results.html";
 const WIDTHS = [320, 390, 768, 1024, 1440, 1920];
 const SHOT_WIDTHS = [390, 1440];
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 const [outDir, mode = "all"] = process.argv.slice(2);
-const targetsFile = "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/targets.json";
+const targetsFile = path.join(BASELINE, "targets.json");
 
 async function routeAssets(context, served) {
   // Keep the live response's headers (including its Content-Security-Policy) and swap only
@@ -28,7 +31,7 @@ async function routeAssets(context, served) {
   await context.route("**/api/reports/final-results/**", (route) => {
     const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/api/reports/final-results/")[1]);
     const file = path.join(pageDir, name);
-    if (!file.startsWith(pageDir) || !fs.existsSync(file)) return route.continue();
+    if (!file.startsWith(pageDir + path.sep) || !fs.existsSync(file)) return route.fulfill({ status: 404, contentType: "text/plain", body: "asset not in the served directory" });
     served.add(name);
     route.fulfill({ status: 200, contentType: TYPES[path.extname(file)] || "application/octet-stream", body: fs.readFileSync(file) });
   });
@@ -44,7 +47,7 @@ async function semantic(page) {
     text: document.querySelector("main")?.innerText ?? document.body.innerText,
     hrefs: [...document.querySelectorAll("a[href]")].map((a) => a.getAttribute("href")),
     ids: [...document.querySelectorAll("[id]")].map((e) => e.id),
-    pressed: [...document.querySelectorAll("[aria-pressed]")].map((e) => `${e.dataset.view}:${e.getAttribute("aria-pressed")}`),
+    pressed: [...document.querySelectorAll("[aria-pressed]")].map((e) => e.dataset.catalogueView ? `catalogue:${e.dataset.catalogueView}:${e.getAttribute("aria-pressed")}` : `${e.dataset.view}:${e.getAttribute("aria-pressed")}`),
     overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   }));
 }

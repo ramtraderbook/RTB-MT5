@@ -7,10 +7,13 @@ const path = require("path");
 const fs = require("fs");
 const root = path.resolve(__dirname, "..", "..");
 const { chromium } = require(path.join(root, "frontend", "node_modules", "playwright"));
-const EXE = "C:/Users/Administrator/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe";
+// Machine-specific defaults, overridable: RTB_FR_CHROMIUM (browser executable) and
+// RTB_FR_BASELINE (directory holding the baseline targets.json and semantic.json).
+const EXE = process.env.RTB_FR_CHROMIUM || "C:/Users/Administrator/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe";
+const BASELINE = process.env.RTB_FR_BASELINE || "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before";
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 const [assetDir, outDir] = process.argv.slice(2).map((p) => path.resolve(p));
-const targets = JSON.parse(fs.readFileSync("C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/targets.json", "utf8"));
+const targets = JSON.parse(fs.readFileSync(path.join(BASELINE, "targets.json"), "utf8"));
 
 // Each section is located by a stable anchor or heading text present before and after.
 const SECTIONS = {
@@ -33,7 +36,7 @@ async function route(context) {
   await context.route("**/api/reports/final-results/**", (r) => {
     const name = decodeURIComponent(new URL(r.request().url()).pathname.split("/api/reports/final-results/")[1]);
     const file = path.join(assetDir, name);
-    if (!file.startsWith(assetDir) || !fs.existsSync(file)) return r.continue();
+    if (!file.startsWith(assetDir + path.sep) || !fs.existsSync(file)) return r.fulfill({ status: 404, contentType: "text/plain", body: "asset not in the served directory" });
     r.fulfill({ status: 200, contentType: TYPES[path.extname(file)] || "application/octet-stream", body: fs.readFileSync(file) });
   });
 }

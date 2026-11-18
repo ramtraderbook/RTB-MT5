@@ -428,10 +428,11 @@ persistence and axe.
 These scripts are local verification tools, not part of the product, and they assume this
 machine:
 
-- the Chromium path in their `EXE` constant;
+- a Chromium executable: set `RTB_FR_CHROMIUM`, or keep the default path of this machine;
 - a running API with Vite on `http://localhost:5183`;
-- a baseline captured beforehand into
-  `C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/` (`targets.json` and
-  `semantic.json`), which is untracked.
+- a baseline captured beforehand (`targets.json` and `semantic.json`, untracked): set
+  `RTB_FR_BASELINE` to its directory, or keep the default
+  `C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/`.
 
-On another machine, adjust those paths first.
+A requested asset that is not in the served directory answers 404; it is never fetched from the
+live API. `compose-comparison.cjs` takes the before/after labels and the data note as arguments.

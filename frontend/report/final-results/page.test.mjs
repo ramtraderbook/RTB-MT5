@@ -1502,6 +1502,44 @@ describe("evidenced position-opening headlines", () => {
     });
   });
 
+  it.each([[1, 1, 'Orden aplicado a la 1 evaluación cargada de 1'], [2, 60, 'Orden aplicado a las 2 evaluaciones cargadas de 60; carga más para incluir el resto']])('shows active sort coverage and restores API order (%s of %s)', (count, total, note) => {
+    const items = [pagedItem('one', 'EURUSD', 'Zulu'), pagedItem('two', 'EURUSD', 'Alpha')].slice(0, count);
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, total)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(count));
+      document.querySelector('[data-catalogue-view="table"]').click();
+      expect(document.querySelector('.catalogue-sort-note')).toBeNull();
+      document.querySelector('[data-catalogue-sort="strategy"]').click();
+      expect(document.querySelector('.catalogue-sort-note').textContent).toContain(note);
+      document.querySelector('[data-catalogue-reset]').click();
+      expect(document.querySelector('.catalogue-sort-note')).toBeNull();
+      expect([...document.querySelectorAll('.catalogue-table tbody th a')].map(a => a.textContent)).toEqual(items.map(i => i.display_name));
+      expect(document.activeElement).toBe(document.querySelector('[data-catalogue-sort="strategy"]'));
+    });
+  });
+
+  it('preserves card count qualifiers and candidate identities in the semantic table', () => {
+    const items = [{ ...pagedItem('one', 'EURUSD', 'Same'), metrics: { total_trades: 3 } }, pagedItem('two', 'EURUSD', 'Same')];
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, 2)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(2));
+      const qualifiers = [...document.querySelectorAll('.card .documented-count-qualifier')].map(el => el.textContent);
+      document.querySelector('[data-catalogue-view="table"]').click();
+      const table = document.querySelector('.catalogue-table');
+      expect(table.getAttribute('role')).toBe('table');
+      expect([...table.querySelectorAll('thead, tbody')].map(el => el.getAttribute('role'))).toEqual(['rowgroup', 'rowgroup']);
+      expect([...table.querySelectorAll('tr')].every(el => el.getAttribute('role') === 'row')).toBe(true);
+      expect([...table.querySelectorAll('thead th')].every(el => el.getAttribute('role') === 'columnheader')).toBe(true);
+      const rows = [...table.querySelectorAll('tbody tr')];
+      rows.forEach((row, i) => {
+        expect(row.querySelector('th').getAttribute('role')).toBe('rowheader');
+        expect(row.querySelector('th').textContent).toContain(items[i].candidate_id);
+        expect([...row.querySelectorAll('td')].every(el => el.getAttribute('role') === 'cell')).toBe(true);
+        expect(row.querySelector('[data-label="Operaciones documentadas"]').textContent).toContain(qualifiers[i]);
+      });
+      const nonsortable = [...table.querySelectorAll('thead th')].filter(el => !el.querySelector('button'));
+      expect(nonsortable.every(el => el.querySelector('.catalogue-mobile-sr-only'))).toBe(true);
+    });
+  });
+
   it("sorts nonnumeric net values last in either direction and displays their absence", () => {
     const items = [{ ...pagedItem("bad", "EURUSD", "Bad"), metrics: { total_net_profit: "100" } }, pagedItem("good", "EURUSD", "Good")];
     return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, 2)))), async (document) => {
