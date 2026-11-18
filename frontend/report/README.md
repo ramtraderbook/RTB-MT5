@@ -404,6 +404,17 @@ Its 2026-11 redesign changed presentation only; the specification and evidence a
 - **No new data.** Every number, curve, percentile and label comes from the payload. Walk-forward
   windows keep their recorded order. Monte Carlo shows stored levels only.
 
+### Browser E2E
+
+For the `F3 controlled` tests, start the read-only fixture server from the repository root:
+`python frontend/e2e/support/final-results-preview/server.py --port <n>`. For `FRC-05`,
+point at a real read-only API with the expected pilot data instead. Set
+`RTB_FINAL_RESULTS_BASE_URL` to that server and `RTB_FINAL_RESULTS_EVIDENCE_DIR` to an
+external evidence directory. `RTB_FINAL_RESULTS_EXPECTED_TOTAL` defaults to 5 and
+`RTB_FINAL_RESULTS_EXPECTED_SOURCES` defaults to 2; override them for the source registry.
+From `frontend/`, run `npx playwright test -c playwright.final-results.config.ts`;
+use `--grep "F3 controlled"` or `--grep "FRC-05"` to select the matching environment.
+
 To check a change to these files visually against the live API without restarting the
 servers, use `design/final-results-redesign/capture-routed.cjs`. It serves this checkout's page
 assets with the live response's headers, so the page runs under its real Content-Security-Policy.

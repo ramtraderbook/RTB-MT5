@@ -7,6 +7,8 @@ const pilotSource = "pilot-20260920-xauusd-h1-turtle-donchian-006";
 const expectedTotal = Number.parseInt(process.env.RTB_FINAL_RESULTS_EXPECTED_TOTAL ?? "5", 10);
 // Five is the verified isolated-pilot baseline. CI/operators must override it when their registered sources differ.
 if (!Number.isSafeInteger(expectedTotal) || expectedTotal < 1) throw new Error("RTB_FINAL_RESULTS_EXPECTED_TOTAL must be a positive integer when supplied.");
+const expectedSources = Number.parseInt(process.env.RTB_FINAL_RESULTS_EXPECTED_SOURCES ?? "2", 10);
+if (!Number.isSafeInteger(expectedSources) || expectedSources < 1) throw new Error("RTB_FINAL_RESULTS_EXPECTED_SOURCES must be a positive integer when supplied.");
 
 type Traffic = { failure?: string; method: string; status?: number; url: string };
 type RequestFailure = { error: string; method: string; url: string };
@@ -55,17 +57,6 @@ async function assertNoOverflow(page: Page): Promise<void> {
   expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth);
 }
 
-async function expectScreenAlignedMarkers(page: Page, selector: string): Promise<void> {
-  const positions = await page.locator(`${selector} .chart-marker`).evaluateAll((nodes) => nodes.map((node) => {
-    const marker = node as SVGCircleElement;
-    const bounds = marker.getBoundingClientRect();
-    return { x: bounds.left + bounds.width / 2, visible: marker.getAttribute("visibility"), width: bounds.width };
-  }));
-  expect(positions).toHaveLength(2);
-  expect(positions.every((point) => point.visible === "visible" && point.width > 0)).toBe(true);
-  expect(Math.abs(positions[0].x - positions[1].x)).toBeLessThan(0.5);
-}
-
 async function expectTextFragments(locator: Locator, expected: readonly string[]): Promise<void> {
   for (const fragment of expected) await expect(locator).toContainText(fragment);
 }
@@ -90,7 +81,9 @@ function sourceQualifiedUrl(candidateId: string): string {
   return `${reportPath}?source=${encodeURIComponent(pilotSource)}&candidate=${encodeURIComponent(candidateId)}`;
 }
 
-test("FRC-05: standalone final-results report accepts registered real sources without Vite", async ({ page, browser }, testInfo) => {
+test.describe("FRC-05", () => {
+ test.use({ colorScheme: "dark" });
+ test("FRC-05: standalone final-results report accepts registered real sources without Vite", async ({ page, browser }, testInfo) => {
   test.setTimeout(90_000);
   const traffic: Traffic[] = [];
   const pageErrors: string[] = [];
@@ -106,8 +99,9 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await expect(page.getByRole("heading", { name: "Resultados finales" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.getByLabel("Tema de la página")).toHaveValue("dark");
-  await expect(page.locator(".coverage-item.available")).toHaveCount(2);
-  await expect(page.locator(".coverage-item")).toContainText(["Base operativa", "Piloto 006"]);
+  await expect(page.locator(".coverage-item.available")).toHaveCount(expectedSources);
+  if (expectedSources === 2) await expect(page.locator(".coverage-item")).toContainText(["Base operativa", "Piloto 006"]);
+  else await expect(page.locator(".coverage-item").filter({ hasText: "Piloto 006" })).toHaveCount(1);
   await expect(page.locator("#status")).toContainText(`${expectedTotal} evaluaciones coincidentes`);
   await expect(page.locator(".card")).toHaveCount(expectedTotal);
   await assertNoOverflow(page);
@@ -129,9 +123,15 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   const pilotCandidate = new URL(pilotHref!, "http://local").searchParams.get("candidate");
   expect(pilotCandidate).toBeTruthy();
 
+  // The filter must show exactly what the API returns for the same search. One match held
+  // only in the original two-source registry; a live registry can hold several Turtle runs.
+  const searched = await page.request.get("/final-results-report?search=Turtle&limit=25&offset=0");
+  expect(searched.ok()).toBe(true);
+  const searchedTotal = (await searched.json()).total;
+  expect(Number.isSafeInteger(searchedTotal) && searchedTotal >= 1).toBe(true);
   await page.locator("#filters input[name='search']").fill("Turtle");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
-  await expect(page.locator(".card")).toHaveCount(1);
+  await expect(page.locator(".card")).toHaveCount(Math.min(searchedTotal, 25));
   await expect(page).toHaveURL(/search=Turtle/);
   const filteredPilotHref = await pilotCard.getByRole("link", { name: /Ver informe/ }).getAttribute("href");
   expect(filteredPilotHref).toContain(`source=${encodeURIComponent(pilotSource)}`);
@@ -166,17 +166,22 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await recordedDisclosure.locator("summary").click();
   const recordedSummary = await page.locator(".recorded-summary").innerText();
   expect(recordedSummary).toContain("Completa");
-  expect(recordedSummary).toContain("867,32 USD");
+  // The recorded summary prints a currency only when its provenance is evidenced; this
+  // pilot's summary carries none, so the amounts appear without "USD" (same before the redesign).
+  expect(recordedSummary).toContain("867,32");
+  expect(recordedSummary).not.toContain("867,32 USD");
   expect(recordedSummary).toContain("3,73");
-  expect(recordedSummary).toContain("179,9 USD");
+  expect(recordedSummary).toContain("179,9");
   expect(recordedSummary).toContain("1,72 %");
-  expect(recordedSummary).toContain("18");
+  // Closing deals are not opened operations: the summary states the opening count only when
+  // recorded ("No documentado" here, same before the redesign); the 18 deals stay in the OOS view.
+  expect(recordedSummary).toContain("No documentado");
   await recordedDisclosure.locator("summary").click();
   await expect(page.locator(".recorded-summary")).toBeHidden();
   await expect(page.locator(".selector")).toContainText("IS revalidado M4 autenticado");
   await page.getByRole("button", { name: /OOS final/ }).click();
-  await expectTextFragments(page.locator("#runview"), ["867,32 USD", "3,73", "1,72 %", "18"]);
-  await expectTextFragments(page.locator("#ejecuciones"), ["673,69 USD", "190", "859,67 USD", "189"]);
+  await expectTextFragments(page.locator("#runview"), ["867,32", "3,73", "1,72 %", "18"]);
+  await expectTextFragments(page.locator("#ejecuciones"), ["673,69", "190", "859,67", "189"]);
   await expectTextFragments(page.locator("#como-opera"), ["Cuándo entra", "Cuándo sale", "Cómo controla el riesgo", "Configuración seleccionada", "compra a Ask", "No vuelve a entrar en esa misma vela."]);
   await expectTextFragments(page.locator("#recorrido"), ["Optimización", "Sensibilidad", "Walk-forward", "Monte Carlo"]);
   await expect(page.locator(".phase-card")).toHaveCount(3);
@@ -211,20 +216,19 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await executionCoverage.locator(":scope > summary").click();
   await axe(page, "pilot-detail", axeResults);
 
-  const oosChart = page.locator(".run-chart-host svg[tabindex='0']");
+  const oosChart = page.locator(".run-chart-host .chart-frame");
   await oosChart.hover({ position: { x: 300, y: 80 } });
   await expect(page.locator(".run-chart-host .chart-tooltip")).toBeVisible();
   await capture(page, testInfo, "frc-05-pilot-oos-tooltip");
   await oosChart.focus();
   await page.keyboard.press("Home");
-  await expectScreenAlignedMarkers(page, ".run-chart-host");
   await expect(page.locator(".run-chart-host .chart-tooltip")).toContainText(pilotPayload.final_oos!.balance!.samples[0].time_utc);
   await expect(page.locator(".run-chart-host .chart-tooltip")).toBeVisible();
   await page.keyboard.press("End");
-  await expectScreenAlignedMarkers(page, ".run-chart-host");
   const lastSample = pilotPayload.final_oos!.balance!.samples.at(-1)!;
   await expect(page.locator(".run-chart-host .chart-tooltip")).toHaveAttribute("data-sample-time", lastSample.time_utc);
-  await expect(page.locator(".run-chart-host .chart-tooltip")).toContainText(`${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(lastSample.balance)} USD`);
+  await expect(page.locator(".run-chart-host .chart-tooltip")).toContainText(`${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(lastSample.balance)} divisa no documentada`);
+  // Without evidenced currency provenance the tooltip states it instead of assuming USD.
   await page.keyboard.press("Escape");
   await expect(page.locator(".run-chart-host .chart-tooltip")).toBeHidden();
 
@@ -240,11 +244,18 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   const widths = await page.locator("#recorrido .evidence-bars").first().locator("rect.positive").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
   expect(new Set(widths.map((width) => Math.round(width))).size).toBeGreaterThan(1);
   await page.getByRole("button", { name: "IS revalidado M4 autenticado", exact: true }).click();
-  await expect(page.locator("#runview")).toContainText("673,69 USD");
+  await expect(page.locator("#runview")).toContainText("673,69");
   await capture(page, testInfo, "frc-05-selected-is");
   await page.getByRole("button", { name: /Vista del período/ }).click();
-  await expect(page.locator(".combined-chart-host .balance-path")).toHaveCount(2);
-  await expect(page.locator(".combined-chart-host .reset-marker")).toHaveCount(1);
+  // The period view keeps IS and OOS as two separate charts (formerly two SVG balance paths),
+  // one frame per phase in recorded order; separate panels replace the old boundary marker.
+  const combinedFrames = page.locator(".combined-chart-host .chart-frame");
+  await expect(combinedFrames).toHaveCount(2);
+  expect(await combinedFrames.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase")))).toEqual(["is", "oos"]);
+  await expect(combinedFrames.nth(0)).toHaveAttribute("aria-label", /^IS revalidado M4 autenticado/);
+  await expect(combinedFrames.nth(1)).toHaveAttribute("aria-label", /^OOS final M4 autenticado/);
+  await expect(page.locator(".combined-chart-host .chart-data-summary").first()).toContainText("primera muestra");
+  await expect(page.locator(".combined-chart-host .chart-reset")).toHaveCount(2);
   await expect(page.locator("#runview")).toContainText("No existe una estadística global de cuenta");
   await axe(page, "combined", axeResults);
   await capture(page, testInfo, "frc-05-combined");
@@ -264,7 +275,7 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
 
   await page.goBack({ waitUntil: "networkidle" });
   await expect(page.getByRole("heading", { name: "Resultados finales" })).toBeVisible();
-  await expect(page.locator(".card")).toHaveCount(1);
+  await expect(page.locator(".card")).toHaveCount(Math.min(searchedTotal, 25));
   await expect(page.locator("#filters input[name='search']")).toHaveValue("Turtle");
   await expect(page).toHaveURL(/search=Turtle/);
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
@@ -292,17 +303,17 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await expect(page.locator("#runview")).toContainText("Modelo no autenticado");
   await expect(page.locator("#runview")).toContainText("Evidencia de ejecución registrada; modelo no autenticado.");
   await expect(page.locator("#runview .chart-pane-title").first()).toContainText("Balance realizado");
-  await expect(page.locator("#runview svg")).toHaveCount(2);
-  await expect(page.locator("#runview svg.result-chart")).toHaveCount(2);
-  await expect(page.locator("#runview svg.drawdown-chart")).toHaveCount(1);
+  await expect(page.locator("#runview .chart-frame")).toHaveCount(2);
+  await expect(page.locator("#runview .chart-data-summary")).toHaveCount(2);
+  await expect(page.locator("#runview .chart-data-summary").first()).toContainText("drawdown monetario");
   await expect(page.locator("#runview")).not.toContainText("M4 autenticado");
   await axe(page, "rejected-detail", axeResults);
   await capture(page, testInfo, "frc-05-rejected");
   await page.getByRole("button", { name: "IS histórico documentado", exact: true }).click();
   await expect(page.locator("#runview")).toContainText("Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado.");
   await expect(page.locator("#runview")).not.toContainText("M4 autenticado");
-  await expect(page.locator("#runview .balance-path")).toHaveCount(1);
-  await expect(page.locator("#runview svg.drawdown-chart")).toHaveCount(1);
+  await expect(page.locator("#runview .chart-frame")).toHaveCount(1);
+  await expect(page.locator("#runview .chart-data-summary")).toContainText("drawdown monetario");
   await axe(page, "historical-is", axeResults);
 
   const mobileContext = await browser.newContext({
@@ -316,12 +327,12 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
     observePage(mobilePage, evidence);
     await mobilePage.goto(sourceQualifiedUrl(pilotCandidate!), { waitUntil: "networkidle" });
     await assertNoOverflow(mobilePage);
-    const mobileChart = mobilePage.locator(".run-chart-host svg[tabindex='0']");
+    const mobileChart = mobilePage.locator(".run-chart-host .chart-frame");
     const urlBeforeTouch = mobilePage.url();
     await mobileChart.tap({ position: { x: 180, y: 80 } });
     expect(mobilePage.url()).toBe(urlBeforeTouch);
     await expect(mobilePage.locator(".run-chart-host .chart-tooltip")).toBeVisible();
-    await expectScreenAlignedMarkers(mobilePage, ".run-chart-host");
+    // Canvas crosshair replaces SVG markers; the visible readout proves inspection.
     await axe(mobilePage, "mobile", axeResults);
     await capture(mobilePage, testInfo, "frc-05-mobile-touch");
   } finally {
@@ -374,19 +385,15 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   expect(nonGetRequests).toEqual([]);
   expect(ordinaryFailures).toEqual([]);
   expect(viteAssets).toEqual([]);
+ });
 });
 
 // ---------------------------------------------------------------------------
 // F3 controlled fixture acceptance — ADDITIVE.
 //
-// These tests run against the OWNED deterministic preview (stdlib server under
-// `.rtb-oos-visual-check/frontend-closure-02/f2-f3/`) using the tracked captured payload's
-// inner `dto` member. They are selected with `--grep 'F3 controlled'`, so the native-pilot
-// FRC-05 test above stays byte-for-byte unchanged and is never executed here: its inputs
-// are the operational/pilot databases, which this acceptance must not read.
-//
-// Every curve count asserted below is a BALANCE PATH count (`.balance-path`), never a raw
-// `svg` count — the earlier reading counted chart decorations and overstated the curves.
+// These tests run against the tracked read-only deterministic preview server and fixture.
+// They are selected with `--grep 'F3 controlled'`, independently of the real-source FRC-05.
+// Detail charts use canvas; chart frames and accessible summaries replace SVG paths.
 // ---------------------------------------------------------------------------
 const f3Source = "controlled-xauusd";
 const f3Candidate = "20260805-xauusd-h4-macd-rsi-c001";
@@ -431,8 +438,8 @@ test.describe("F3 controlled", () => {
       await button.click();
       await page.waitForTimeout(250);
       const host = view === "combined"
-        ? "#runview .combined-chart-host .balance-path"
-        : "#runview .run-chart-host .balance-path";
+        ? "#runview .combined-chart-host .chart-frame"
+        : "#runview .run-chart-host .chart-frame";
       views[view] = {
         pressed: await button.getAttribute("aria-pressed"),
         paths: await page.locator(host).count(),
@@ -457,7 +464,7 @@ test.describe("F3 controlled", () => {
 
     // Keyboard inspection on the IS curve, which is the view that actually carries one.
     await page.locator(".selector button[data-view='is']").click();
-    const chart = page.locator("#runview .run-chart-host svg[tabindex='0']").first();
+    const chart = page.locator("#runview .run-chart-host .chart-frame").first();
     await expect(chart).toBeVisible();
     await chart.focus();
     await page.keyboard.press("Home");
@@ -552,7 +559,7 @@ test.describe("F3 controlled", () => {
       // The OOS view carries no curve by the payload's own state, so the IS view — which
       // does — is where touch inspection is meaningful.
       await page.locator(".selector button[data-view='is']").click();
-      const chart = page.locator("#runview .run-chart-host svg[tabindex='0']").first();
+      const chart = page.locator("#runview .run-chart-host .chart-frame").first();
       await expect(chart).toBeVisible();
       const urlBefore = page.url();
       await chart.tap({ position: { x: 100, y: 50 } });
@@ -598,7 +605,7 @@ test.describe("F3 controlled", () => {
       await attachSummary(testInfo, {
         suite: "F3 controlled", mobile_widths: widths, after_scroll_widths: mobileAfterScroll,
         mobile_table_scroll: mobileScroll,
-        is_paths: await page.locator("#runview .run-chart-host .balance-path").count(),
+        is_paths: await page.locator("#runview .run-chart-host .chart-frame").count(),
         requests: evidence.traffic.length,
       });
     } finally {
