@@ -44,6 +44,8 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 
 - S10. User request verbatim: "run XAUUSD,  XTIUSD  GBPUSD USDJPY 1h". Four sequential exact-version H1 library RUNs; inherit the approved interpretation, IS/OOS windows, USD10000 capital, USD50 projected price-stop risk, MC policy and per-RUN budgets. Fresh own profiles/coverage and previously approved asset-specific cost methods, no EURUSD stress copied to other assets; same source bytes, no re-authoring or pip rescaling. Preserve cumulative closure across all six RUNs.
 
+- S11. User closure request verbatim: "comot push lerge sincronizado todo y limpieza. demos por terminado". Integrate committed CSBB work into main, push to origin, verify local/remote synchronization, and remove only the task branch. Preserve unrelated branches/worktrees, untracked files and all operational evidence; no new RUN or retry.
+
 ## Tasks
 
 - T1 (S2, S6) EA source, design, README, tests; offline checks — route: worker/parent — DONE offline: five focused tests and Ruff passed; native lifecycle remains T2 (L5) — commits: 70d7041f, b3757314; correction commit recorded below
@@ -58,6 +60,8 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 - T8 (S10, S8) XTIUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical stop at mint, no candidate/IS/OOS (L18)
 - T9 (S10, S8) GBPUSD H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L20)
 - T10 (S10, S8) USDJPY H1 native preparation, same-version runner and cumulative closure — route: parent — DONE operational closure: technical mint stop, no candidate/IS/OOS (L22)
+
+- T11 (S11) Final post-merge checks, main integration, origin synchronization, task-branch cleanup — route: parent — IN PROGRESS
 
 ## Log
 
@@ -218,3 +222,11 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   source/version/parameters/costs not rewritten; no retries or missing-claim removal. Final six-RUN table recomputed
   from each mission DB via canonical cumulative_table.py. All authorized attempts concluded; no active background
   execution remains. A separate investigation of unobserved exits would be next work, not automatic reevaluation.
+- L23. User requested git fetch origin/git merge origin/main; both succeeded, merge201cccf1 without conflicts.
+  User then requested verbatim "comot push lerge sincronizado todo y limpieza. demos por terminado". Delivery scope
+  is committed CSBB changes only; preserve six unrelated untracked entries and other branches/worktree. No source
+  changes or new research authorized by closure. Post-merge scoped checks launched as job-15 before main push.
+- L24. Final post-merge job-15exit0:391tests passed, Ruffclean, gitdiff--checkclean. One existing Starlette/httpx
+  deprecationwarning; fullrepositorysuite not run. Independent verifier execution remains unavailable as L10,
+  not retroactively a pass. Fresh origin fetchjob-16 started before main integration. Risk:item3(shared runner
+  contract); delivery explicitly authorized in S11, not inferred from review.
