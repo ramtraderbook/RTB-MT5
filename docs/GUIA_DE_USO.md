@@ -743,9 +743,13 @@ Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
 `source_mode: "library"` y todos los campos siguientes. Este fragmento es solo
 ilustrativo y **no es ejecutable**: cada marcador debe sustituirse por datos
 reales confirmados, las ventanas deben pertenecer al horizonte de la campaña y
-los inputs deben coincidir exactamente con el diseño objetivo (`{}` solo si no
-hay inputs declarados). No invente un profile ID, capital, dirección, inputs ni
-fechas.
+`requested_inputs` contiene solo los parámetros del diseño objetivo que se desean
+configurar; puede ser un subconjunto o `{}`. El diseño objetivo debe conservar
+la firma completa de parámetros. La autoridad nativa valida todos los valores
+efectivos: los inputs que la versión no expone solo se admiten con el mismo tipo
+y valor fijados en el diseño original. Una negativa detiene la materialización;
+el runner no inventa valores ni reemplaza esa comprobación. No invente un profile
+ID, capital, dirección, inputs ni fechas.
 
 ```json
 {

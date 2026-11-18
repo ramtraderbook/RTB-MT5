@@ -1,0 +1,240 @@
+{
+  "schema_version": 2,
+  "strategy_id": "csbb-cci-stoch-bears-bulls-rev1-example",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "CSBB revision 1 evaluates fresh CCI, stochastic and power setups on the last closed bar and enters on the first tick of the next bar. A fresh opposing setup closes and reverses. SL is sl_pips plus spread, TP is tp_pips or absent when nonpositive, and breakeven tightens to entry. Maximum one position, with USD 50 projected price-stop risk; costs and slippage are separate.",
+  "signals": {
+    "entry_description": "Fresh CCI and stochastic setup with matching Bulls or Bears power.",
+    "exit_description": "SL, optional TP, breakeven, or checked close on a fresh opposite setup."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Evaluate closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Kernel sizing and checked trade operations."
+    }
+  ],
+  "parameters": [
+    {
+      "name": "tp_pips",
+      "type": "double",
+      "default": 80.0,
+      "minimum": 20.0,
+      "maximum": 300.0,
+      "step": 20.0,
+      "optimizable": true
+    },
+    {
+      "name": "be_trigger_pips",
+      "type": "double",
+      "default": 30.0,
+      "minimum": 1.0,
+      "maximum": 300.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "sl_pips",
+      "type": "double",
+      "default": 20.0,
+      "minimum": 1.0,
+      "maximum": 300.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "cci_period",
+      "type": "int",
+      "default": 120,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_k",
+      "type": "int",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_d",
+      "type": "int",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_slowing",
+      "type": "int",
+      "default": 6,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "bears_period",
+      "type": "int",
+      "default": 13,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "bulls_period",
+      "type": "int",
+      "default": 13,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "cci_level",
+      "type": "double",
+      "default": 100.0,
+      "minimum": 1.0,
+      "maximum": 500.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_upper",
+      "type": "double",
+      "default": 80.0,
+      "minimum": 1.0,
+      "maximum": 100.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_lower",
+      "type": "double",
+      "default": 20.0,
+      "minimum": 0.0,
+      "maximum": 99.0,
+      "step": 1.0,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "Points are read as pips.",
+    "SELL below +100 is read as below -100.",
+    "The CCI zone rule is a direction filter.",
+    "Undeclared TP is a parameter.",
+    "The operator overrides the timeframe note; the source uses the chart timeframe."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "long-entry",
+      "given": "Fresh long setup with a flat book and valid risk.",
+      "expect": "long",
+      "conditions": {
+        "long_setup": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "long_setup": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "short-entry",
+      "given": "Fresh short setup with a flat book and valid risk.",
+      "expect": "short",
+      "conditions": {
+        "short_setup": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "short_setup": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "stoch-overbought-blocks-long",
+      "given": "Stochastic is at or above the upper level.",
+      "expect": "no long",
+      "conditions": {
+        "stoch_overbought": 1
+      },
+      "condition_scales": {
+        "stoch_overbought": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "cci-below-level-blocks-long",
+      "given": "CCI is not above its long level.",
+      "expect": "no long",
+      "conditions": {
+        "cci_below": 1
+      },
+      "condition_scales": {
+        "cci_below": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "bears-blocks-short",
+      "given": "Bears power is nonnegative.",
+      "expect": "no short",
+      "conditions": {
+        "bears_block": 1
+      },
+      "condition_scales": {
+        "bears_block": "unit_interval"
+      },
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "checked-exit",
+      "given": "A reversal exit request produces checked flatness.",
+      "expect": "exit",
+      "conditions": {
+        "exit_requested": 1
+      },
+      "condition_scales": {
+        "exit_requested": "unit_interval"
+      },
+      "expected_exit": true
+    }
+  ]
+}

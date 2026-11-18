@@ -683,6 +683,18 @@ def test_hashes_bind_exact_provider_text_and_deterministic_author_evidence_docum
     )
 
 
+def test_unknown_library_input_preserves_existing_diagnostic() -> None:
+    changes = _library_changes()
+    changes["library_declaration"]["requested_inputs"] = {"Unknown": 10}
+    session = FakeSession(_success())
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+    assert str(raised.value) == (
+        "config/run: library inputs must exactly match target design inputs"
+    )
+    assert session.calls == []
+
+
 def _library_changes() -> dict[str, object]:
     design = {
         "schema_version": 2,
@@ -722,7 +734,10 @@ def _library_changes() -> dict[str, object]:
     }
 
 
-def test_library_mode_materializes_after_drafted_registration_without_source_write() -> None:
+@pytest.mark.parametrize("requested", [{"FastPeriod": 10}, {"FastPeriod": 10, "FixedPeriod": 20}])
+def test_library_mode_materializes_after_drafted_registration_without_source_write(
+    requested,
+) -> None:
     replies = _success()
     replies.pop("write_project_file")
     replies["freeze_and_mint"] = [
@@ -763,6 +778,11 @@ def test_library_mode_materializes_after_drafted_registration_without_source_wri
     # Library target strategy_id is bound to the already registered design ID.
     changes = _library_changes()
     changes["design"]["strategy_id"] = DESIGN_ID  # type: ignore[index]
+    changes["design"]["parameters"] = [
+        {"name": "FastPeriod", "default": 10, "minimum": 1, "maximum": 50},
+        {"name": "FixedPeriod", "default": 20, "minimum": 1, "maximum": 50},
+    ]
+    changes["library_declaration"]["requested_inputs"] = requested
     changes["bundle"]["strategy_design"] = changes["design"]  # type: ignore[index]
     session = FakeSession(replies)
 
@@ -774,6 +794,13 @@ def test_library_mode_materializes_after_drafted_registration_without_source_wri
     assert "write_project_file" not in names
     assert "generate_strategy" not in names
     assert "create_campaign" not in names
+    assert all(name in names for name in (
+        "compile_project", "run_smoke", "run_semantic", "freeze_and_mint",
+    ))
+    assert _args(session, "materialize_strategy_version")["requested_inputs"] == requested
+    mint = json.loads(session.result_texts["freeze_and_mint"][0])
+    assert mint["publication"]["status"] == "linked"
+    assert mint["publication"]["version_id"] == changes["library_declaration"]["version_id"]
     assert _args(session, "materialize_strategy_version") == {
         **changes["library_declaration"],
         "design_id": DESIGN_ID,
@@ -853,6 +880,41 @@ def test_library_materialization_identity_failure_stops_before_compile() -> None
     _error(raised, "materialize", "materialize_strategy_version")
     assert "compile_project" not in [name for name, _ in session.calls]
     assert "write_project_file" not in [name for name, _ in session.calls]
+
+
+@pytest.mark.parametrize("requested", [{"FastPeriod": 10}, {"FastPeriod": 10, "FixedPeriod": 20}])
+def test_library_input_subset_is_forwarded_without_synthesizing_defaults(requested) -> None:
+    changes = _library_changes()
+    changes["design"]["parameters"] = [
+        {"name": "FastPeriod", "default": 10, "minimum": 1, "maximum": 50},
+        {"name": "FixedPeriod", "default": 20, "minimum": 1, "maximum": 50},
+    ]
+    changes["library_declaration"]["requested_inputs"] = requested
+    replies = _success()
+    replies["materialize_strategy_version"] = [_result({"ok": False, "error": "native refusal"})]
+    session = FakeSession(replies)
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+    _error(raised, "materialize", "materialize_strategy_version")
+    assert _args(session, "materialize_strategy_version")["requested_inputs"] == requested
+    names = [name for name, _ in session.calls]
+    assert not set(names) & {
+        "write_project_file", "compile_project", "freeze_and_mint", "drive_candidate",
+    }
+
+
+@pytest.mark.parametrize("inputs", [{"Unknown": 10}, {"FastPeriod": True}, {"FastPeriod": 51}])
+def test_library_requested_inputs_reject_unknown_or_invalid_values(inputs) -> None:
+    changes = _library_changes()
+    changes["design"]["parameters"] = [
+        {"name": "FastPeriod", "default": 10, "minimum": 1, "maximum": 50},
+    ]
+    changes["library_declaration"]["requested_inputs"] = inputs
+    session = FakeSession(_success())
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+    _error(raised, "config", "run")
+    assert not session.calls
 
 
 def test_library_declaration_must_match_bundle_before_preview() -> None:

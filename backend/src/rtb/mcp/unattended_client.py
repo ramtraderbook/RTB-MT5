@@ -756,7 +756,7 @@ class UnattendedMissionClient:
             item.get("name"): item for item in parameters if isinstance(item, dict)
         }
         inputs = declaration["requested_inputs"]
-        if set(inputs) != set(parameter_by_name):
+        if not set(inputs) <= set(parameter_by_name):
             self._fail("config", "run", "library inputs must exactly match target design inputs")
         for name, value in inputs.items():
             parameter = parameter_by_name[name]
