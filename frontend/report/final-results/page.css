@@ -1,4 +1,15 @@
 /* Catalogue table: the wide grid scrolls locally and stacks on narrow screens. */
+.catalogue-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.catalogue-toolbar #status { margin: 8px 0; }
+.catalogue-count { color: var(--muted); font-size: 12px; }
+#status.catalogue-live-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.catalogue-table caption { caption-side: top; }
+@media (min-width: 760px) {
+  .catalogue-table tbody td:nth-child(n+4):nth-child(-n+9) { text-align: right; white-space: nowrap; }
+  .catalogue-table tbody td:nth-child(2), .catalogue-table tbody td:nth-child(3), .catalogue-table tbody td:nth-child(10), .catalogue-table tbody td:nth-child(11) { white-space: nowrap; }
+  .catalogue-table tbody .badge { white-space: nowrap; }
+}
+
 .catalogue-view-control { display: flex; justify-content: flex-end; margin: 8px 0; }
 .catalogue-view-control button { border-radius: 0; }
 .catalogue-view-control button:first-child { border-radius: 5px 0 0 5px; }
@@ -6,7 +17,7 @@
 .catalogue-view-control button[aria-pressed="true"] { background: var(--navy); color: var(--on-accent); }
 .catalogue-sort-note { color: var(--muted); font-size: 12px; }
 .catalogue-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); background: var(--paper); }
-.catalogue-table { width: 100%; min-width: 1200px; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.catalogue-table { width: 100%; min-width: 1100px; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .catalogue-table caption { text-align: left; padding: 12px; color: var(--muted); }
 .catalogue-table th, .catalogue-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
 .catalogue-table thead th { background: var(--surface); }
@@ -14,7 +25,12 @@
 .catalogue-table th[aria-sort] button::after { content: " ↕"; }
 .catalogue-table th[aria-sort="ascending"] button::after { content: " ↑"; }
 .catalogue-table th[aria-sort="descending"] button::after { content: " ↓"; }
-.catalogue-table tbody th { min-width: 200px; overflow-wrap: anywhere; }
+.catalogue-table tbody th { width: 190px; min-width: 190px; max-width: 220px; overflow-wrap: anywhere; }
+.catalogue-table .row-identity { margin: 2px 0 0; padding: 0; border: 0; font-weight: normal; }
+.catalogue-table .row-identity summary { font-size: 12px; }
+.catalogue-table td dl { margin: 0; }
+/* The qualifier wraps under its count so the whole table fits a 1440px screen without scrolling. */
+.catalogue-table .documented-count-qualifier { display: block; max-width: 18ch; margin-left: auto; font-size: 11px; line-height: 1.3; white-space: normal; }
 .catalogue-table tbody th small { display: block; color: var(--muted); font-weight: normal; }
 .catalogue-table td small { display: block; color: var(--muted); }
 /* The reused card tile carries its own label; the column header (or data-label) already names it. */
@@ -29,7 +45,11 @@
   .catalogue-table thead button { min-height: 32px; padding: 4px 10px; border: 1px solid var(--control-line); border-radius: 999px; }
   .catalogue-mobile-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .catalogue-table, .catalogue-table tbody, .catalogue-table tr, .catalogue-table th, .catalogue-table td { display: block; }
-  .catalogue-table tr { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .catalogue-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); line-height: 1.25; }
+  .catalogue-table tbody td { padding: 2px 0; }
+  .catalogue-table tbody th { grid-column: 1 / -1; width: auto; max-width: none; }
+  .catalogue-table caption { display: block; width: 100%; }
+  .catalogue-table tbody td::before { display: block; font-size: 12px; }
   .catalogue-table th, .catalogue-table td { border: 0; padding: 3px 0; min-width: 0; overflow-wrap: anywhere; }
   .catalogue-table td::before { content: attr(data-label) ": "; color: var(--muted); }
 }
@@ -583,7 +603,7 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .card-middle { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; }
 .card .metric { margin: 2px 0; font: 600 19px/1.25 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .card .metric-label, .card-stats dt { font-size: 11px; }
-.card .mini-chart-host .result-chart { max-height: 46px; }
+.card .mini-chart-host .result-chart { max-height: none; }
 .card-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 0; border: 0; }
 .card-stats > div { min-width: 0; }
 .card-stats dd { font-size: 15px; font-variant-numeric: tabular-nums; }
@@ -801,6 +821,12 @@ table.data-table {
 .group { margin: 0 0 var(--space-4); }
 .group-heading { position: sticky; top: 0; z-index: 2; padding: var(--space-2) var(--space-3); border: 1px solid var(--grid); border-radius: 8px 8px 0 0; background: var(--paper); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--grid); border-top: 0; border-radius: 0 0 8px 8px; }
+@media (min-width: 761px) {
+  .cards:has(> .card:only-child) { grid-template-columns: minmax(0, 1fr); }
+  .cards:has(> .card:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards:has(> .card:only-child) > .card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; }
+  .cards:has(> .card:only-child) .card-bottom { grid-column: 1 / -1; }
+}
 .card { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 0; height: 100%; padding: 10px 12px; border: 1px solid var(--grid); border-radius: 8px; background: var(--paper); }
 .badge.verdict-approved { color: var(--green); border: 2px solid var(--green); border-radius: 999px; background: var(--paper); }
 .badge.verdict-rejected { color: var(--red); border: 2px solid var(--red); border-radius: 3px; background: var(--paper); }
@@ -819,10 +845,13 @@ table.data-table {
 .card-stats dd { margin: 2px 0 0; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .card-stats dd small { font-size: 11px; line-height: 1.35; }
 .card-middle { display: block; min-width: 0; margin: 0; }
-.card-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); margin-top: auto; padding-top: var(--space-2); border-top: 1px solid var(--grid); }
-.card-source, .card-sub, .card > details { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.card-source { font-size: 11px; line-height: 1.35; }
-.card-bottom .card-link { margin-left: auto; }
+.card-bottom { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); margin-top: auto; padding-top: var(--space-2); border-top: 1px solid var(--grid); }
+.card-phase, .card-source, .card-sub, .card-bottom details { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.card-source { line-height: 1.4; grid-column: 1; }
+.card-bottom .card-link { grid-column: 2; grid-row: 1 / 3; }
+.card-bottom details { grid-column: 1 / -1; margin-top: 0; }
+.card-stats dt, .card-stats dd small, .card .mini-caption, .card .chart-tick { font-size: 12px; }
+@media (max-width: 600px) { #filters label:has(select[name="timeframe"]) { flex-basis: 100%; } }
 .section { margin-top: var(--space-6); }
 .section-heading { margin-bottom: var(--space-4); }
 .primary-summary { margin: var(--space-4) 0 var(--space-5); }

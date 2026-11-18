@@ -989,6 +989,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const main = byId("main");
     const catalogue = byId("catalogue");
     if (main && catalogue && status.parentElement !== main) main.insertBefore(status, catalogue);
+    status.classList.toggle("catalogue-live-status", catalogueIsRequested());
     status.textContent = text;
   }
   // One "Reintentar" control beside the live region: it re-issues exactly the request
@@ -1089,8 +1090,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="card-verdict">${badge(item.oos_outcome?.positive_inconclusive === true ? "positive_inconclusive" : item.verdict)}</div></div>
       <dl class="card-stats"><div><dt>Beneficio neto · OOS final</dt><dd class="metric">${money(metrics.total_net_profit, currency)}</dd></div><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>DD del evento de DD monetario máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown, currency)}</small></dd></div><div><dt>Aperturas con evidencia de ciclo</dt><dd>${openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id))}</dd></div>${documentedOperationTile(item, "final-oos", "documented-operations")}</dl>
       <div class="card-middle"><div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
-      <div class="card-bottom"><span class="card-phase">OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><span class="card-source">Fuente: ${escape(sourceLabel(item.source))}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a></div>
-      ${rawDisclosure("Identidad de la evaluación", { strategy_id: item.strategy_id, candidate_id: item.candidate_id, source: item.source })}
+      <div class="card-bottom"><span class="card-phase">OOS final · ${escape(item.mini_series?.available ? "Balance realizado" : "Curva no disponible")}</span><span class="card-source">Fuente: ${escape(sourceLabel(item.source))}</span><a class="card-link" href="${escape(detailHref)}" aria-label="Ver informe de ${escape(title)}">Ver informe <span aria-hidden="true">↗</span></a>
+      ${rawDisclosure("Identidad de la evaluación", { strategy_id: item.strategy_id, candidate_id: item.candidate_id, source: item.source })}</div>
     </article>`;
   }
 
@@ -1124,14 +1125,16 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
     const rows = ordered.map(item => {
       const m = item.metrics || {}, href = escape(detailLink(item)), title = escape(strategyTitle(item));
-      const count = `<dl>${documentedOperationTile(item, "final-oos", "documented-operations")}</dl>`;
+      // The standard qualifier is stated once in the caption; a row keeps it only when it differs.
+      const tile = documentedOperationTile(item, "final-oos", "documented-operations");
+      const count = `<dl>${tile.replace(`<small class="documented-count-qualifier">${escape(documentedQualifier)}</small>`, "")}</dl>`;
       const cells = [escape(item.symbol) + " · " + escape(item.timeframe), badge(itemVerdict(item)), money(m.total_net_profit, runCurrency(item)), number(m.profit_factor), number(m.return_to_max_drawdown, " ×"), `${number(m.max_drawdown_percent, " %")}<small>${money(m.max_drawdown, runCurrency(item))}</small>`, openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id)), count, escape(humanDate(itemDate(item))), `<a href="${href}">Ver informe <span aria-hidden="true">↗</span></a>`];
       const labels = [...tableColumns.slice(1).map(column => column[1]), "Informe"];
-      return `<tr role="row"><th role="rowheader" scope="row"><a href="${href}">${title}</a><small>Candidato: ${escape(item.candidate_id)}</small><small>Fuente: ${escape(sourceLabel(item.source))}</small></th>${cells.map((cell, i) => `<td role="cell" data-label="${labels[i]}">${cell}</td>`).join("")}</tr>`;
+      return `<tr role="row"><th role="rowheader" scope="row"><a href="${href}">${title}</a><details class="row-identity"><summary>Identidad</summary><small>Candidato: ${escape(item.candidate_id)}</small><small>Fuente: ${escape(sourceLabel(item.source))}</small></details></th>${cells.map((cell, i) => `<td role="cell" data-label="${labels[i]}">${cell}</td>`).join("")}</tr>`;
     }).join("");
     const countLabel = ordered.length === 1 ? "la 1 evaluación cargada" : `las ${ordered.length} evaluaciones cargadas`;
     const note = catalogueSort ? `<p class="catalogue-sort-note">Orden aplicado a ${countLabel} de ${state.total}${ordered.length < state.total ? "; carga más para incluir el resto" : ""}. <button type="button" data-catalogue-reset>Orden original</button></p>` : "";
-    host.innerHTML = `${note}<div class="catalogue-table-scroll" tabindex="0" role="region" aria-label="Tabla de resultados"><table role="table" class="catalogue-table"><caption>Métricas del OOS final registradas; los valores ausentes se ordenan al final.</caption><thead role="rowgroup"><tr role="row">${headers}<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">Informe</span></th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
+    host.innerHTML = `${note}<div class="catalogue-table-scroll" tabindex="0" role="region" aria-label="Tabla de resultados"><table role="table" class="catalogue-table"><caption>Métricas del OOS final registradas; los valores ausentes se ordenan al final. Operaciones documentadas: ${escape(documentedQualifier)}, salvo que la fila indique otra cosa.</caption><thead role="rowgroup"><tr role="row">${headers}<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">Informe</span></th></tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
     host.querySelector('[data-catalogue-reset]')?.addEventListener('click', () => {
       const key = catalogueSort.key;
       catalogueSort = null;
@@ -1165,7 +1168,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   function groupItems(items) {
     const grouped = new Map();
     items.forEach((item) => {
-      const key = `${assetName(item.symbol)} · ${item.symbol}`;
+      const name = assetName(item.symbol);
+      const key = name === item.symbol ? item.symbol : `${name} · ${item.symbol}`;
       grouped.set(key, [...(grouped.get(key) || []), item]);
     });
     return grouped;
@@ -1175,7 +1179,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     setBusy("cards", false);
     // The catalogue's own count belongs to the catalogue route: while a detail route
     // is the requested one, a late catalogue settle must not overwrite its state.
-    if (catalogueIsRequested()) announce(catalogueStatusText());
+    if (catalogueIsRequested()) {
+      const count = catalogueStatusText();
+      const visibleCount = document.querySelector("[data-catalogue-count]");
+      if (visibleCount) visibleCount.textContent = count;
+      announce(count);
+    }
     byId("more").hidden = state.items.length >= state.total;
   }
 
@@ -1369,6 +1378,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   };
   const openingDisplay = (item) => item.status === "available" ? number(item.value) : "No documentado";
 
+  // Shared wording: the card tile and the catalogue table caption state the same qualifier.
+  const documentedQualifier = "operaciones según MT5 · informe documentado";
   function documentedOperationTile(run, phase, className = "summary-card tone-neutral documented-operations") {
     // The report's count is distinct from lifecycle evidence. Never borrow another
     // population (significance, side breakdowns, or snapshot lifecycle counts).
@@ -1380,7 +1391,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const deals = available && dealItem?.status === "available"
       && Number.isSafeInteger(dealItem.value) && dealItem.value >= 0 ? dealItem.value : null;
     const { source, label } = runMetricsProvenance(run, phase);
-    const qualifier = available ? "operaciones según MT5 · informe documentado"
+    const qualifier = available ? documentedQualifier
       : "No documentado: el informe no declara un conteo de operaciones.";
     return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${number(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
   }

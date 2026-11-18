@@ -1459,6 +1459,24 @@ describe("evidenced position-opening headlines", () => {
   const jsonResponse = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   const pagedCatalogue = (items, total) => ({ ...EMPTY_CATALOGUE, items, total, groups: [{ symbol: "EURUSD", timeframe: "H1" }, { symbol: "XAUUSD", timeframe: "H1" }], counters: { total, approved: total, rejected: 0 } });
 
+  it("keeps the catalogue count beside the view control and identity in a disclosure", () => {
+    const item = { ...pagedItem("row-one", "EURUSD", "One"), metrics: { total_trades: 3 } };
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue([item], 1)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(1));
+      expect(document.querySelector('.catalogue-toolbar [data-catalogue-count]').textContent).toBe('1 evaluaciones coincidentes');
+      expect(document.querySelector('#status').textContent).toBe('1 evaluaciones coincidentes');
+      document.querySelector('[data-catalogue-view="table"]').click();
+      const disclosure = document.querySelector('.catalogue-table .row-identity');
+      expect(disclosure.open).toBe(false);
+      expect(disclosure.textContent).toContain('Candidato: row-one');
+      expect(disclosure.textContent).toContain('Fuente: Base operativa');
+      disclosure.open = true;
+      expect(disclosure.open).toBe(true);
+      expect(document.querySelector('.catalogue-table caption').textContent).toContain('operaciones según MT5 · informe documentado');
+      expect(document.querySelector('[data-label="Aperturas con evidencia de ciclo"]').textContent).toContain('No documentado');
+    });
+  });
+
   it("switches to a persisted sortable table without changing catalogue evidence or URL", () => {
     const items = [
       { ...pagedItem("one", "XAUUSD", "Zulu"), verdict: "rejected", metrics: { total_net_profit: -5, total_trades: 3 } },
@@ -1533,7 +1551,12 @@ describe("evidenced position-opening headlines", () => {
         expect(row.querySelector('th').getAttribute('role')).toBe('rowheader');
         expect(row.querySelector('th').textContent).toContain(items[i].candidate_id);
         expect([...row.querySelectorAll('td')].every(el => el.getAttribute('role') === 'cell')).toBe(true);
-        expect(row.querySelector('[data-label="Operaciones documentadas"]').textContent).toContain(qualifiers[i]);
+        // The standard qualifier is stated once in the caption; any other qualifier stays on its row.
+        const cell = row.querySelector('[data-label="Operaciones documentadas"]').textContent;
+        if (qualifiers[i] === 'operaciones según MT5 · informe documentado') {
+          expect(document.querySelector('.catalogue-table caption').textContent).toContain(qualifiers[i]);
+          expect(cell).not.toContain(qualifiers[i]);
+        } else expect(cell).toContain(qualifiers[i]);
       });
       const nonsortable = [...table.querySelectorAll('thead th')].filter(el => !el.querySelector('button'));
       expect(nonsortable.every(el => el.querySelector('.catalogue-mobile-sr-only'))).toBe(true);

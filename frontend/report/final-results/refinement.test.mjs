@@ -152,6 +152,20 @@ describe("native navigation and persisted appearance", () => {
 
 // Slice 2 unit D (T7, T8): the layout rules live in one marked block at the end of the
 // stylesheet, so each assertion reads the final cascade for its selector.
+describe("B1 catalogue composition", () => {
+  const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+  const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");
+  it("places the live result count beside the view controls", () => {
+    expect(html).toMatch(/class="catalogue-toolbar"[\s\S]*id="status"[\s\S]*class="catalogue-view-control"/);
+  });
+  it("provides count-aware cards and a two-column mobile table", () => {
+    expect(css).toMatch(/\.cards:has\(> \.card:only-child\)/);
+    expect(css).toMatch(/\.cards:has\(> \.card:nth-child\(2\):last-child\)/);
+    expect(css).toMatch(/\.catalogue-table tbody tr\s*\{[^}]*grid-template-columns:\s*repeat\(2/);
+    expect(css).toMatch(/\.catalogue-table caption\s*\{[^}]*caption-side:\s*top/);
+  });
+});
+
 describe("catalogue and detail layout rules", () => {
   const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
   const start = css.indexOf("/* Slice 2 unit D");
