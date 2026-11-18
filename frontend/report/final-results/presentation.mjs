@@ -544,6 +544,34 @@ function monteCarloTradeSummary(row, data, currency) {
   return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas · operaciones", n(data.losing_streak_max)], ["Racha de pérdidas P50 · operaciones", n(data.losing_streak_p50)], ["Racha de pérdidas P90 · operaciones", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
+// The strip lists every journey row in its recorded order and reads the same fields as the
+// journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
+export function recordedStages(rows) {
+  if (!rows.length) return "";
+  return `<nav class="recorded-stages" aria-label="Etapas registradas">${rows.map((row) => {
+    const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
+    // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
+    if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");
+    // Runs and execution attempts carry no stage verdict here: an attempt's PASS certifies the
+    // execution, not the OOS gate, so it is reported as a recorded fact, never as "superado".
+    if (row.kind === "run") return stageLink(row, "#ejecuciones", "Ejecución registrada");
+    // Execution attempts are counted; an "attempts" row without that list (true walk-forward)
+    // carries its own stored verdict and falls through to the recorded `passed` below.
+    if (Array.isArray(row.attempts)) return stageLink(row, "#recorrido", `${row.attempts.length} ${row.attempts.length === 1 ? "ejecución registrada" : "ejecuciones registradas"}`);
+    // Same wording as the journey's result(): a missing stored value reads "No evaluado".
+    // Several optimization passes keep one value each, identified by their position.
+    const passes = row.kind === "optimization" ? row.passes || [] : null;
+    const stored = (value) => result(typeof value === "boolean" ? value : null);
+    const text = passes
+      ? passes.length > 1 ? passes.map((pass, index) => `Pasada ${index + 1}: ${stored(pass.passed)}`).join(" · ") : stored(passes[0]?.passed)
+      : stored(row.passed);
+    return stageLink(row, "#recorrido", text);
+  }).join("")}</nav>`;
+}
+
+function stageLink(row, target, text, state = "") {
+  return `<a href="${target}"${state ? ` class="${state}"` : ""}><strong>${e(STAGES[row.key] || row.label)}</strong><small>${e(text)}</small></a>`;
+}
 // `context.monteCarloCurrency` is optional: the caller supplies it only from a run that is
 // the Monte Carlo baseline backtest itself. Every other stage ignores it.
 export function journeyPresentation(rows, context = {}) {

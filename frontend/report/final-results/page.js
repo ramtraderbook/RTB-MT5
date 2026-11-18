@@ -1,4 +1,4 @@
-import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, bindHeatmapNavigation, bindSortableTables, sortHead, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
+import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, recordedStages, bindHeatmapNavigation, bindSortableTables, sortHead, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
@@ -1056,7 +1056,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function badge(verdict) {
     const known = verdict === "approved" || verdict === "rejected";
-    return `<span class="badge${known ? ` ${verdict}` : ""}">${verdictText(verdict)}</span>`;
+    const visual = known ? verdict : verdict === "positive_inconclusive" || verdict === "POSITIVE_INCONCLUSIVE" ? "positive_inconclusive" : "undocumented";
+    return `<span class="badge${known ? ` ${verdict}` : ""} verdict-${visual}">${verdictText(verdict)}</span>`;
   }
 
   // Stable, unique heading ids so each card is named by its visible title.
@@ -1500,6 +1501,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <div class="notice ${escape(verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
       ${sampleAdvisory(payload.oos_sample_advisory)}
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
+      ${recordedStages(payload.journey || [])}
       <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>

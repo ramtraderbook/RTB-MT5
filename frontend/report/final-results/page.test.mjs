@@ -139,7 +139,79 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")?.textContent).toBe("Positivo no concluyente"));
+      expect(document.querySelector(".detail-head .badge").classList.contains("verdict-positive_inconclusive")).toBe(true);
       expect(document.querySelector(".notice").textContent).toContain("Motivo exacto del OOS");
+    });
+  });
+
+  it("summarizes every journey stage without inventing an OOS failure", async () => {
+    const payload = capturedApiDto();
+    payload.verdict = "rejected";
+    payload.journey = [
+      { key: "optimization", kind: "optimization", label: "Optimización", available: true, passes: [{ passed: true }, { passed: false }] },
+      { key: "sensitivity", kind: "robustness", label: "Sensibilidad", available: true, passed: false },
+      { key: "classic_walk_forward", kind: "robustness", label: "Walk-forward clásico", available: true, passed: null },
+      { key: "monte_carlo", kind: "robustness", label: "Monte Carlo", available: true, passed: "PASS" },
+      { key: "true_walk_forward", kind: "attempts", label: "Walk-forward verdadero", available: false, passed: null, absence_context: "stopped_after_oos_rejection" },
+      { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: false } },
+    ];
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(6));
+      const items = [...document.querySelectorAll(".recorded-stages a")];
+      expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico", "Monte Carlo", "Walk-forward con reoptimización", "OOS final"]);
+      // A non-boolean stored value is not evidence of a pass; an absent stage is never a failure.
+      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Pasada 1: Criterio superado · Pasada 2: Criterio no superado", "Criterio no superado", "No evaluado", "No evaluado", "No alcanzada", "Sin registro disponible"]);
+      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#recorrido", "#recorrido", "#recorrido", "#recorrido", "#recorrido", "#ejecuciones"]);
+      expect(items.map((item) => item.classList.contains("stage-absent"))).toEqual([false, false, false, false, true, true]);
+    });
+  });
+
+  it("renders one strip item per journey row of the captured backend payload", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
+      expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(payload.journey.length);
+    });
+  });
+
+  it("shows a persisted true walk-forward verdict in the strip without breaking the detail view", async () => {
+    for (const [passed, label] of [[true, "Criterio superado"], [false, "Criterio no superado"]]) {
+      const payload = capturedApiDto();
+      // Backend shape: kind "attempts" with a stored boolean and no attempts array.
+      payload.journey = [
+        { key: "true_walk_forward", label: "Walk-forward verdadero", kind: "attempts", available: true, passed },
+        { key: "professional_attempts", kind: "attempts", label: "Verificación de ejecución", attempts: [] },
+      ];
+      await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+        window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
+        const items = [...document.querySelectorAll(".recorded-stages a")];
+        expect(items.map((item) => item.querySelector("small").textContent)).toEqual([label, "Sin registro disponible"]);
+        expect(items[0].getAttribute("href")).toBe("#recorrido");
+      });
+    }
+  });
+
+  it("never reads a passed execution attempt as a passed OOS stage in the strip", async () => {
+    const payload = capturedApiDto();
+    payload.verdict = "rejected";
+    payload.journey = [
+      { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: true } },
+      { key: "professional_attempts", kind: "attempts", label: "Verificación de ejecución", attempts: [{ stage: "final-oos", verdict: "PASS" }, { stage: "winner-revalidation", verdict: "PASS" }] },
+    ];
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(2));
+      const items = [...document.querySelectorAll(".recorded-stages a")];
+      expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Ejecución registrada", "2 ejecuciones registradas"]);
+      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#ejecuciones", "#recorrido"]);
+      expect(document.querySelector(".recorded-stages").textContent).not.toMatch(/superad/i);
     });
   });
 
@@ -1386,6 +1458,19 @@ describe("evidenced position-opening headlines", () => {
   const jsonResponse = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   const pagedCatalogue = (items, total) => ({ ...EMPTY_CATALOGUE, items, total, groups: [{ symbol: "EURUSD", timeframe: "H1" }, { symbol: "XAUUSD", timeframe: "H1" }], counters: { total, approved: total, rejected: 0 } });
 
+  it("distinguishes all four catalogue verdicts by class and text", () => {
+    const cases = [["approved", "Aprobada para demo"], ["rejected", "Rechazada para demo"], ["positive_inconclusive", "Positivo no concluyente"], [null, "Veredicto no documentado"]];
+    const items = cases.map(([verdict], index) => ({ ...pagedItem(`v${index}`, "EURUSD", `Strategy ${index}`), verdict }));
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, items.length)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll(".card .badge")).toHaveLength(4));
+      const badges = [...document.querySelectorAll(".card .badge")];
+      cases.forEach(([verdict, text], index) => {
+        expect(badges[index].textContent).toBe(text);
+        expect(badges[index].classList.contains(`verdict-${verdict || "undocumented"}`)).toBe(true);
+      });
+    });
+  });
+
   it("offers Reintentar after a catalogue failure and re-issues the same request", () => {
     const urls = [];
     return withShell(
@@ -1663,11 +1748,11 @@ describe("evidenced position-opening headlines", () => {
     );
 
     it.each([
-      ["approved", "Aprobada para demo", "badge approved"],
-      ["rejected", "Rechazada para demo", "badge rejected"],
-      [undefined, "Veredicto no documentado", "badge"],
-      [null, "Veredicto no documentado", "badge"],
-      ["pending", "Veredicto no documentado", "badge"],
+      ["approved", "Aprobada para demo", "badge approved verdict-approved"],
+      ["rejected", "Rechazada para demo", "badge rejected verdict-rejected"],
+      [undefined, "Veredicto no documentado", "badge verdict-undocumented"],
+      [null, "Veredicto no documentado", "badge verdict-undocumented"],
+      ["pending", "Veredicto no documentado", "badge verdict-undocumented"],
     ])("S42: verdict %s reads the same in the detail header and the catalogue card", async (verdict, text, className) => {
       const detail = await detailBadge(verdict);
       expect(detail).toEqual({ text, className });
