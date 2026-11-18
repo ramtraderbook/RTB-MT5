@@ -896,8 +896,10 @@ table.data-table {
 /* Strategy and traceability: retain the existing evidence and provenance labels. */
 #como-opera .strategy-grid, #evidencia .evidence-grid { align-items: start; }
 #como-opera .strategy-rules, #como-opera .selected-parameters, #evidencia .panel { min-width: 0; box-shadow: none; }
-#como-opera .selected-parameters .parameter-map { grid-template-columns: 1fr; gap: 0; }
-#como-opera .selected-parameters .parameter-map > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; gap: var(--space-3); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: var(--space-3) 0; }
+/* Parameters fill as many compact columns as fit (two at desktop, one on narrow screens), so a
+   long parameter list does not run far below the rules beside it. */
+#como-opera .selected-parameters .parameter-map { grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); column-gap: var(--space-5); row-gap: 0; }
+#como-opera .selected-parameters .parameter-map > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; gap: var(--space-3); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: var(--space-2) 0; }
 #como-opera .selected-parameters .parameter-map dd { margin: 0; text-align: right; font: 600 15px/1.4 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
 #evidencia .panel { padding: var(--space-4); }
 #evidencia details > summary, #como-opera details > summary { padding-block: var(--space-1); line-height: 1.5; }
