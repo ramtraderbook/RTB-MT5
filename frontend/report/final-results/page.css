@@ -856,7 +856,9 @@ table.data-table {
 .section-heading { margin-bottom: var(--space-4); }
 .primary-summary { margin: var(--space-4) 0 var(--space-5); }
 .chart-panel { margin-bottom: var(--space-3); }
-.phase-grid { gap: var(--space-3); }
+.phase-grid { gap: var(--space-3); align-items: start; }
+.comparison-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 760px) { .comparison-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .strategy-grid, .evidence-grid { gap: var(--space-4); }
 .section-intro, .strategy-description, .detail-meta, .notice > span { max-width: var(--prose-width); }
 .selector.segmented { display: inline-flex; flex-wrap: nowrap; gap: 0; max-width: 100%; padding: 2px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
@@ -892,7 +894,16 @@ table.data-table {
 .summary-card dt { font-size: 12px; }
 .summary-card dd > span { font-size: 21px; }
 .summary-card dd small { color: var(--muted); font-size: 11px; line-height: 1.35; }
-@media (max-width: 760px) { .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .breadcrumb { flex-direction: column; align-items: flex-start; gap: 0; }
+  .comparison-panel .panel-heading { flex-direction: column; }
+}
+.sample-advisory { flex-wrap: wrap; }
+.sample-advisory-explanation { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
+.summary-provenance { margin-top: 6px; padding-top: 4px; }
+.summary-group-qualifier { color: var(--muted); font-size: 12px; }
 
 /* Analytical evidence: presentation only; each scroll region retains its own contents. */
 #recorrido .journey { gap: var(--space-5); }

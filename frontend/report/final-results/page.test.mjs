@@ -777,7 +777,8 @@ describe("evidenced position-opening headlines", () => {
       expect(tile.querySelector("dt").textContent).toBe(label);
       expect(tile.querySelector("dd > span").textContent).toBe(value === null ? "No documentado" : formatSpanishNumber(value));
       expect(tile.querySelector(".documented-count-qualifier").textContent).toBe(value === null ? reason : qualifier);
-      expect(tile.querySelector(".summary-source")?.textContent ?? null).toBe(source === null ? null : `Fuente: ${source}`);
+      const provenance = tile.closest(".primary-summary")?.querySelector("[data-summary-provenance-field='documented_operation_count'] .summary-source") || tile.querySelector(".summary-source");
+      expect(provenance?.textContent ?? null).toBe(source === null ? null : `Fuente: ${source}`);
       expect(tile.querySelector(".documented-deals")?.textContent ?? null).toBe(deals === null ? null : `${deals} deals`);
       return tile;
     };
@@ -816,7 +817,7 @@ describe("evidenced position-opening headlines", () => {
         const expected = kind === "historical" ? "métricas históricas documentadas"
           : kind === "archive" ? "archivo nativo verificado" : "resultados registrados de esta ejecución";
         expect(runMetricsProvenance(run, "selected-is").label).toBe(expected);
-        expect(host.querySelector(`${field} .summary-source`).textContent).toBe(`Fuente: ${runMetricsProvenance(run, "selected-is").label}`);
+        expect(host.querySelector("[data-summary-provenance-field='documented_operation_count'] .summary-source").textContent).toBe(`Fuente: ${runMetricsProvenance(run, "selected-is").label}`);
       });
     });
     it.each(["historical", "archive", "recorded"])("keeps the %s tile provenance aligned with its own results header", async (kind) => {
@@ -837,7 +838,7 @@ describe("evidenced position-opening headlines", () => {
         expect(heading.textContent).toBe(kind === "historical" ? "IS histórico documentado"
           : kind === "archive" ? "Resultados del archivo nativo verificado" : "Resultados registrados de esta ejecución");
         expect(runMetricsProvenance(run, "selected-is").label).toBe(headerSource);
-        expect(host.querySelector(`${field} .summary-source`).textContent).toBe(`Fuente: ${headerSource}`);
+        expect(host.querySelector("[data-summary-provenance-field='documented_operation_count'] .summary-source").textContent).toBe(`Fuente: ${headerSource}`);
       });
     });
     it("omits provenance and the archive header for an authenticated archive with the wrong role", async () => {
@@ -2253,8 +2254,8 @@ describe("evidenced position-opening headlines", () => {
       if (view) document.querySelector(`[data-view='${view}']`).click();
       return check(document);
     });
-    const source = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-source`);
-    const unit = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-unit`);
+    const source = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-source`) || scope.querySelector(`[data-summary-provenance-field='${field}'] .summary-source`);
+    const unit = (scope, field) => scope.querySelector(`[data-summary-field='${field}'] .summary-unit`) || scope.querySelector(`[data-summary-provenance-field='${field}'] .summary-unit`);
     const nativePayload = () => {
       const payload = structuredClone(capturedApiDto());
       for (const [key, role, id] of [["exploratory_is", "initial_is", 1], ["selected_model4_is", "selected_is", 2], ["final_oos", "final_oos", 3]]) {
@@ -2267,6 +2268,55 @@ describe("evidenced position-opening headlines", () => {
       payload.selected_is = payload.selected_model4_is;
       return payload;
     };
+
+    it("keeps per-card provenance in one shared disclosure and population qualifiers visible", () => open(nativePayload(), null, (document) => {
+      const scope = document.querySelector("#runview .result-view > .primary-summary");
+      const disclosure = scope.querySelector("details.summary-provenance");
+      expect(disclosure?.querySelector("summary").textContent).toBe("Procedencia de las cifras");
+      expect(disclosure.textContent).toContain("Fuente: detalle ampliado retenido");
+      expect(scope.querySelector("[data-summary-field='net_profit'] dd small").textContent).toBeTruthy();
+      expect(scope.querySelector("[data-summary-field='net_profit'] .summary-source")).toBeNull();
+    }));
+
+    it("puts every KPI unit and source in its labelled disclosure, keeping openings population visible", () => {
+      const payload = nativePayload();
+      return open(payload, null, (document) => {
+        const scope = document.querySelector("#runview .result-view > .primary-summary");
+        const disclosure = scope.querySelector(".summary-provenance");
+        const expected = {
+          net_profit: ["Unidad: USD", "Fuente: detalle ampliado retenido"],
+          profit_factor: ["Unidad: ×", "Fuente: detalle ampliado retenido"],
+          opened_operation_count: ["Unidad: operaciones", "Fuente: aperturas registradas de la ejecución"],
+          max_stagnation_days: ["Unidad: días", "Fuente: detalle ampliado retenido"],
+        };
+        for (const [field, texts] of Object.entries(expected)) {
+          const entry = disclosure.querySelector(`[data-summary-provenance-field='${field}']`);
+          expect(entry.textContent).toContain(scope.querySelector(`[data-summary-field='${field}'] dt`).textContent);
+          for (const text of texts) expect(entry.textContent).toContain(text);
+        }
+        expect(scope.querySelectorAll(".summary-cards .summary-unit, .summary-cards .summary-source")).toHaveLength(0);
+        expect(scope.querySelector("[data-summary-field='opened_operation_count']").textContent).toContain("Una por apertura de posición; los cierres parciales no suman.");
+      });
+    });
+
+    it("shares repeated table explanations but keeps a differing row explanation", async () => {
+      for (const different of [false, true]) {
+        const payload = nativePayload();
+        const snapshot = payload.final_oos.snapshot;
+        snapshot.groups = [];
+        snapshot.summary.values = ["max_drawdown", "max_drawdown_percent", "max_stagnation_days"].map((field, index) => ({ field, value: index + 1, status: "available", basis: different && index === 2 ? "signed_economics" : "balance_series", population: "not_applicable", unit: "days" }));
+        await open(payload, null, (document) => {
+          const group = document.querySelector("#runview .result-view > .summary-tables [data-summary-group='riesgo']");
+          expect(group.querySelector(".summary-group-qualifier").textContent).toBe("curva de balance realizado");
+          const rows = [...group.querySelectorAll("tbody tr")];
+          expect(rows).toHaveLength(3);
+          expect(rows[0].querySelector("td small")).toBeNull();
+          expect(rows[1].querySelector("td small")).toBeNull();
+          if (different) expect(rows[2].querySelector("td small").textContent).toBe("importe con signo del informe");
+          else expect(rows[2].querySelector("td small")).toBeNull();
+        });
+      }
+    });
 
     it("labels a retained snapshot summary and a published opening count with their own sources", () => open(nativePayload(), null, (document) => {
       const scope = document.querySelector("#runview .result-view > .primary-summary");
@@ -2291,6 +2341,8 @@ describe("evidenced position-opening headlines", () => {
       Object.assign(archive, { selected_is: run, selected_model4_is: run, historical_reported_is: { available: false } });
       await open(archive, "is", (document) => {
         const scope = document.querySelector("#runview .result-view > .primary-summary");
+        expect(scope.querySelector("[data-summary-provenance-field='documented_operation_count']").textContent).toContain("Fuente: archivo nativo verificado");
+        expect(scope.querySelector("[data-summary-field='documented_operation_count'] .summary-source")).toBeNull();
         expect(source(scope, "net_profit").dataset.source).toBe("archive");
         expect(source(scope, "net_profit").textContent).toBe("Fuente: archivo nativo verificado");
         expect(source(scope, "profit_factor").dataset.source).toBe("archive");

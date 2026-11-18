@@ -152,6 +152,15 @@ describe("native navigation and persisted appearance", () => {
 
 // Slice 2 unit D (T7, T8): the layout rules live in one marked block at the end of the
 // stylesheet, so each assertion reads the final cascade for its selector.
+describe("B2 execution and period layout", () => {
+  const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+  it("aligns execution cards intrinsically and keeps five period figures compact", () => {
+    expect(css).toMatch(/\.phase-grid\s*\{[^}]*align-items:\s*start/);
+    expect(css).toMatch(/\.comparison-metrics\s*\{[^}]*grid-template-columns:\s*repeat\(5,/);
+    expect(css).toMatch(/\.comparison-metrics\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+  });
+});
+
 describe("B1 catalogue composition", () => {
   const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
   const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");

@@ -1344,7 +1344,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     if (item.status !== "available" || !["net_profit", "gross_profit", "gross_loss", "expected_payoff", "average_win", "average_loss"].includes(item.field) || typeof item.value !== "number") return "neutral";
     return item.value > 0 ? "positive" : item.value < 0 ? "negative" : "neutral";
   };
-  const summaryRow = (item) => `<tr class="summary-table-row tone-${summaryTone(item)}" data-summary-table-field="${escape(item.field)}"><th scope="row">${escape(SUPPORT_LABELS[item.field] || summaryFieldLabel(item.field))}</th><td class="num${summaryDisplay(item) === "—" ? " cell-null" : summaryTone(item) === "neutral" ? "" : ` sign-${summaryTone(item)}`}"><strong>${summaryDisplay(item)}</strong><small>${escape(summaryQualifier(item))}</small></td></tr>`;
+  const summaryRow = (item, shared = []) => `<tr class="summary-table-row tone-${summaryTone(item)}" data-summary-table-field="${escape(item.field)}"><th scope="row">${escape(SUPPORT_LABELS[item.field] || summaryFieldLabel(item.field))}</th><td class="num${summaryDisplay(item) === "—" ? " cell-null" : summaryTone(item) === "neutral" ? "" : ` sign-${summaryTone(item)}`}"><strong>${summaryDisplay(item)}</strong>${shared.includes(summaryQualifier(item)) ? "" : `<small>${escape(summaryQualifier(item))}</small>`}</td></tr>`;
   const admittedGroups = (run, phase) => {
     const admission = snapshotAdmission(phase, run);
     if (admission.accepted) return admission.snapshot.groups || [];
@@ -1380,7 +1380,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   // Shared wording: the card tile and the catalogue table caption state the same qualifier.
   const documentedQualifier = "operaciones según MT5 · informe documentado";
-  function documentedOperationTile(run, phase, className = "summary-card tone-neutral documented-operations") {
+  function documentedOperationTile(run, phase, className = "summary-card tone-neutral documented-operations", includeSource = true) {
     // The report's count is distinct from lifecycle evidence. Never borrow another
     // population (significance, side breakdowns, or snapshot lifecycle counts).
     const value = run?.metrics?.total_trades;
@@ -1393,7 +1393,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const { source, label } = runMetricsProvenance(run, phase);
     const qualifier = available ? documentedQualifier
       : "No documentado: el informe no declara un conteo de operaciones.";
-    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${number(deals)} deals</small>` : ""}${source ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
+    return `<div class="${escape(className)}" data-summary-field="documented_operation_count"><dt>Operaciones documentadas</dt><dd><span>${available ? number(value) : "No documentado"}</span><small class="documented-count-qualifier">${escape(qualifier)}</small>${deals != null ? `<small class="documented-deals">${number(deals)} deals</small>` : ""}${source && includeSource ? `<small class="summary-source" data-source="${escape(source)}">Fuente: ${escape(label)}</small>` : ""}</dd></div>`;
   }
 
   function phaseTradeCount(run, phase) {
@@ -1404,6 +1404,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const { summary, source: summarySource } = admittedSummarySource(run, phase);
     if (!summary?.available) return "";
     const values = new Map((summary.values || []).map((item) => [item.field, item]));
+    const provenance = [];
     const cards = PRIMARY_SUMMARY_FIELDS.map(([field, label]) => {
       const item = field === "opened_operation_count" ? operationMetric(run, phase) : values.get(field);
       if (!item) return "";
@@ -1416,9 +1417,14 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // An undocumented opening count has no published source; a summary item always has its container's.
       const origin = field === "opened_operation_count" ? (item.status === "available" ? "openings" : null) : summarySource;
       const unit = summaryUnitLabel(item);
-      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small>${unit ? `<small class="summary-unit">Unidad: ${unit}</small>` : ""}${origin ? `<small class="summary-source" data-source="${origin}">Fuente: ${SUMMARY_SOURCE_LABELS[origin]}</small>` : ""}</dd></div>${field === "opened_operation_count" ? documentedOperationTile(run, phase) : ""}`;
+      provenance.push(`<li data-summary-provenance-field="${escape(field)}">${escape(label)}${unit ? ` · <span class="summary-unit">Unidad: ${unit}</span>` : ""}${origin ? ` · <span class="summary-source" data-source="${origin}">Fuente: ${SUMMARY_SOURCE_LABELS[origin]}</span>` : ""}</li>`);
+      if (field === "opened_operation_count") {
+        const documented = runMetricsProvenance(run, phase);
+        provenance.push(`<li data-summary-provenance-field="documented_operation_count">Operaciones documentadas${documented.source ? ` · <span class="summary-source" data-source="${escape(documented.source)}">Fuente: ${escape(documented.label)}</span>` : ""}</li>`);
+      }
+      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small></dd></div>${field === "opened_operation_count" ? documentedOperationTile(run, phase, "summary-card tone-neutral documented-operations", false) : ""}`;
     }).filter(Boolean).join("");
-    return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h${headingLevel}>Resumen principal · ${escape(title)}</h${headingLevel}></div><dl class="summary-cards">${cards}</dl></section>` : "";
+    return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h${headingLevel}>Resumen principal · ${escape(title)}</h${headingLevel}></div><dl class="summary-cards">${cards}</dl><details class="summary-provenance"><summary>Procedencia de las cifras</summary><ul>${provenance.join("")}</ul></details></section>` : "";
   }
 
   function summaryTablesHtml(run, phase, host) {
@@ -1432,9 +1438,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // Choose one evidenced source spelling per field, retaining its original identity and status.
       const rows = fields.map((field) => (Array.isArray(field) ? field : [field])
         .map((identifier) => metrics.get(identifier) || values.get(identifier)).find(Boolean))
-        .filter(Boolean).map(summaryRow);
+        .filter(Boolean);
       if (!rows.length) return "";
-      return `<section class="summary-table-group" data-summary-group="${key}" role="region" aria-label="${escapeText(`${host} · ${label}: métricas locales`)}" tabindex="0"><h3>${label}</h3><table class="data-table"><caption>${label}</caption><thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Valor</th></tr></thead><tbody>${rows.join("")}</tbody></table></section>`;
+      const counts = new Map();
+      rows.forEach((item) => { const qualifier = summaryQualifier(item); counts.set(qualifier, (counts.get(qualifier) || 0) + 1); });
+      const shared = [...counts].filter(([qualifier, count]) => qualifier && count > 1).map(([qualifier]) => qualifier);
+      return `<section class="summary-table-group" data-summary-group="${key}" role="region" aria-label="${escapeText(`${host} · ${label}: métricas locales`)}" tabindex="0"><h3>${label}</h3>${shared.map((qualifier) => `<p class="summary-group-qualifier">${escape(qualifier)}</p>`).join("")}<table class="data-table"><caption>${label}</caption><thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Valor</th></tr></thead><tbody>${rows.map((item) => summaryRow(item, shared)).join("")}</tbody></table></section>`;
     });
     return `<section class="summary-tables" aria-label="${escapeText(`Detalle resumido de métricas · ${host}`)}">${tables.filter(Boolean).join("")}</section>`;
   }
@@ -1579,7 +1588,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       no_in_sample_edge: "Sin ventaja en el in-sample",
       unavailable: "No disponible",
     }[advisory.status] || "No disponible";
-    return `<aside class="notice sample-advisory" role="note"><strong>Aviso previo de muestra OOS</strong><span>${escape(status)} · operaciones OOS esperadas ${escape(count(advisory.expected_oos_trades))} · necesarias ${escape(count(advisory.trades_needed))}</span><small>${escape(advisory.caveat || "")}</small></aside>`;
+    return `<aside class="notice sample-advisory" role="note"><strong>Aviso previo de muestra OOS</strong><span>${escape(status)} · operaciones OOS esperadas ${escape(count(advisory.expected_oos_trades))} · necesarias ${escape(count(advisory.trades_needed))}</span><p class="sample-advisory-explanation">${escape(advisory.caveat || "")}</p></aside>`;
   }
 
   function renderDetail(payload) {
@@ -1592,7 +1601,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const title = strategyTitle(payload.identity);
     disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
-      <header class="detail-head"><div><p class="kicker">Informe de estrategia · ${escape(sourceLabel(payload.source))}</p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(verdict)}</header>
+      <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><p class="detail-meta">${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</p></div>${badge(verdict)}</header>
       <div class="notice ${escape(verdict)}">${reason ? `<strong>Motivo registrado</strong><span>${escape(reason)}</span>` : '<span>Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span>'}</div>
       ${sampleAdvisory(payload.oos_sample_advisory)}
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
