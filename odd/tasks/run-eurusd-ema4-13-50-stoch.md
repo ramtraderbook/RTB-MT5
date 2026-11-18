@@ -53,10 +53,10 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 
 - T1 [S1-S7] Intent + plan approval — done (L2, L3).
 - T2 [S2,S6,S7] Author generic EA source + H1 mission preparation from csbb template; static checks; prior attempts — inline (worker returned no output 3 times).
-- T3 [S4,S7] Native profile capture + cost freeze for H1 — parent.
-- T4 [S1,S3,S5,S7] H1 unattended RUN + closure + publication once — parent.
-- T5 [S1,S5,S7] M15 library RUN of the exact published version + closure — parent.
-- T6 [S8] Cumulative table + final report — parent.
+- T3 [S4,S7] Native profile capture + cost freeze for H1 — done (L4).
+- T4 [S1,S3,S5,S7] H1 unattended RUN + closure + publication once — done (L4, L5).
+- T5 [S1,S5,S7] M15 library RUN of the exact published version + closure — done (L5).
+- T6 [S8] Cumulative table + final report — done (L5).
 
 ## Log
 
@@ -77,3 +77,17 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
 - L2 (user, 2026-11-18): "Aprobado tal cual" to the S6 interpretation and S7 plan. Engram obs 15427.
 - L3 (user, 2026-11-18): chose "Default 70, grilla {60,70,80} (recomendado)" after the parent reported the optimizer
   only builds symmetric grids around the default (60 +- 20 would include the invalid 40).
+- L4 (parent, 2026-11-18): H1 preparation: empty DB; prior attempts 0 registered / 0 measured; Doctor profile
+  60fb6f1f...dde3 captured 2026-11-18T19:52:23Z, spread 2 points, swaps -7.9/+0.8 points; frozen stress 0..3 points /
+  0..8.1 USD/lot/night (previously approved bound, stricter than the 3.95 half-swap recomputation announced; disclosed).
+  H1 RUN REJECTED at optimization (all_points_unprofitable, 9 points, min 30 trades); compile/static/smoke/semantic
+  (5 VERIFIED, 23875 records)/mint/IS passed. IS default (sl 40, exit 70): net -350.62, PF 0.74, 81 trades, DD 536.03
+  USD 5.30%, return/DD -0.654, stagnation 792.1 d, expectancy -4.33, win 46.91%, avg win 27.08 / loss -33.60,
+  final 9649.38. No Model4/OOS spent.
+- L5 (parent, 2026-11-18): Published once and qualified: v-d98bf8ea5b34460f79e03136aa413648, manifest
+  2202336027f7f5793d9190564ee785f9f9f0f1ed326dcb4d5491ecd4c5b41edd. M15 library RUN (profile captured 20:18:56Z,
+  spread 2, swaps -7.9/+0.8, same stress 0..3 / 8.1) linked exact version; semantic 5 VERIFIED, 95492 records;
+  optimization passed (selected sl_min_pips 30, exit_level 70); REJECTED at sensitivity: profitable neighbour fraction
+  0.0 < 0.8, median neighbour net -301.14 < 29.395, p25 -399.70 < 0. IS default: net -404.49, PF 0.88, 304 trades,
+  DD 1140.04 USD 10.92%, return/DD -0.355, stagnation 1131.7 d, expectancy -1.33, win 56.25%, avg win 17.57 / loss
+  -24.39, final 9595.51. No Model4/OOS spent. T4-T6 done.
