@@ -162,13 +162,25 @@ describe("optimization heatmap legend, values, axes and marker (T4)", () => {
     const host = mount([1, 2, 3, 1.5, 2, null]);
     const figures = host.querySelector('[data-grid-cell="2"] .cell-figures');
     expect(figures.textContent).toContain("Neto 10");
-    expect(figures.textContent).toContain("Puntuación 3 ×");
+    expect(figures.textContent).not.toContain("Puntuación 3 ×");
+    expect(cellText(host, 2)).toBe("3 ×");
+    expect(host.querySelector(".heatmap-legend").closest("details:not([open])")).not.toBeNull();
+    expect(host.querySelector(".heatmap-key").closest(".heatmap-wrap")).toBeNull();
     expect(host.querySelector('[data-grid-cell="5"] .cell-figures').textContent).not.toContain("Puntuación");
     expect(host.innerHTML).not.toMatch(/\sstyle=/);
     expect(css).toMatch(/@media \(max-width: 767px\)[^{]*\{[^}]*\.cell-figures\s*\{\s*display:\s*none/);
     // The evidence stays reachable for assistive technology when the text is hidden.
     expect(host.querySelector('[data-grid-cell="2"]').getAttribute("aria-label")).toMatch(/Neto 10.*Puntuación 3/);
     expect(cellText(host, 2)).toContain("3");
+  });
+  it("keeps the exact values on both axes", () => {
+    const host = document.createElement("div");
+    const input = pass([1, 2, 3, 1.5, 2, null]);
+    input.grid_points_json.value[0].params.InpSLAtrMult = 2.5999999999999996;
+    input.grid_points_json.value[0].params.InpMaPeriod = 24.999999999999996;
+    host.innerHTML = journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [input] }]);
+    expect([...host.querySelectorAll(".optimization-heatmap tbody th")].map(x => x.textContent)).toContain("2.5999999999999996");
+    expect([...host.querySelectorAll(".optimization-heatmap thead th")].map(x => x.textContent)).toContain("24.999999999999996");
   });
   it("titles both axes with the escaped parameter names", () => {
     const host = document.createElement("div");
@@ -181,6 +193,7 @@ describe("optimization heatmap legend, values, axes and marker (T4)", () => {
     expect(y.textContent).toContain("Stop · múltiplo de ATR");
     expect(x.textContent).toContain("Eje horizontal");
     expect(y.textContent).toContain("Eje vertical");
+    expect(host.querySelector(".optimization-heatmap thead th").textContent).not.toContain("Stop · múltiplo de ATR");
   });
   it("marks exactly the selected cell with a distinct outlined class", () => {
     const host = mount();

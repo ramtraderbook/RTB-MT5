@@ -117,7 +117,8 @@ describe("typed final report presentation", () => {
     const node = host(journeyPresentation([row]));
     const common = node.querySelector(".sensitivity-common");
     expect(common).not.toBeNull();
-    expect(common.closest("details")).toBeNull();
+    expect(common.matches("details:not([open])")).toBe(true);
+    common.open = true;
     expect(common.textContent).toContain("todos los puntos");
     expect([...common.querySelectorAll("[data-parameter]")].map((el) => el.dataset.parameter)).toEqual(["InpAtrPeriod", "mode", "contract"]);
     expect(common.querySelector('[data-parameter="InpAtrPeriod"]').textContent).toContain("ATR · período");
@@ -130,7 +131,7 @@ describe("typed final report presentation", () => {
       for (const key of ["stop", "target"]) {
         const cell = el.querySelector(`[data-parameter="${key}"]`);
         expect(cell.querySelector(".sensitivity-parameter-value").textContent).toBe(String(row.grid_points_json.value[i].params[key]));
-        expect(cell.closest("details")).toBeNull();
+        expect(cell.closest("details")).toBe(node.querySelector(".sensitivity-point-details"));
       }
       expect(fields.every((key) => el.querySelector(`[data-field="${key}"]`))).toBe(true);
       expect(el.querySelector('[data-field="offset"]').textContent).toBe(String(row.grid_points_json.value[i].offset));
@@ -155,11 +156,20 @@ describe("typed final report presentation", () => {
     row.grid_points_json.value.push({ ...row.grid_points_json.value[0] });
     expect(host(journeyPresentation([row])).querySelector(".sensitivity-common [data-parameter]")).toBeNull();
   });
-  it("keeps small sensitivity tables fully open with concise links and an always-visible legend", () => {
+  it("keeps sensitivity context visible and makes common configuration and point evidence separately expandable", () => {
     const row = densityRow();
     let node = host(journeyPresentation([row]));
     expect(node.querySelector(".sensitivity-table-scroll")).toBeNull();
     expect([...node.querySelectorAll(".sensitivity-link-status")].map((el) => el.textContent)).toEqual(["Vinculado", "Vinculado", "Vinculado"]);
+    const common = node.querySelector("details.sensitivity-common");
+    const points = node.querySelector("details.sensitivity-point-details");
+    expect(common?.open).toBe(false);
+    expect(points?.open).toBe(false);
+    expect(common.querySelector("summary").textContent).toContain("Configuración común");
+    expect(points.querySelector("summary").textContent).toContain("Detalle de puntos");
+    expect(common.querySelector(".parameter-map")).not.toBeNull();
+    expect(points.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(node.querySelector(".journey-visual").closest("details")).toBeNull();
     const legend = node.querySelector(".sensitivity-evidence-legend");
     expect(legend).not.toBeNull();
     expect(legend.closest("details")).toBeNull();
