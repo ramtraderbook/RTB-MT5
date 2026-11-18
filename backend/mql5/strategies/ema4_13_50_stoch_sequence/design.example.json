@@ -1,0 +1,238 @@
+{
+  "schema_version": 2,
+  "strategy_id": "ema4-13-50-stoch-sequence-rev1-example",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "EMA 4/13/50 + Stochastic sequence revision 1 arms on the fast EMA crossing the slow EMA, triggers when the mid EMA crosses the slow EMA within seq_window bars, and enters on the first tick of the next bar once the Stochastic %K rises out of the oversold zone above %D (mirror for shorts). SL is the farther of sl_min_pips and the slow EMA; breakeven at be_pips, then tighten-only trailing to the slow EMA. Stochastic reverse exit; reversal only on a full opposite setup. No TP. Maximum one position, USD 50 projected price-stop risk; costs and slippage are separate.",
+  "signals": {
+    "entry_description": "Fast/slow EMA cross, then mid/slow EMA cross, with Stochastic %K leaving the extreme zone on the side of %D.",
+    "exit_description": "SL, breakeven, slow-EMA trailing, or checked close on a reverse Stochastic cross beyond exit_level."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Evaluate closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Kernel sizing and checked trade operations."
+    }
+  ],
+  "parameters": [
+    {
+      "name": "sl_min_pips",
+      "type": "double",
+      "default": 40.0,
+      "minimum": 1.0,
+      "maximum": 300.0,
+      "step": 10.0,
+      "optimizable": true
+    },
+    {
+      "name": "exit_level",
+      "type": "double",
+      "default": 70.0,
+      "minimum": 51.0,
+      "maximum": 99.0,
+      "step": 1.0,
+      "optimizable": true
+    },
+    {
+      "name": "be_pips",
+      "type": "double",
+      "default": 50.0,
+      "minimum": 1.0,
+      "maximum": 300.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "ema_fast",
+      "type": "int",
+      "default": 4,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "ema_mid",
+      "type": "int",
+      "default": 13,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "ema_slow",
+      "type": "int",
+      "default": 50,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_k",
+      "type": "int",
+      "default": 12,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_d",
+      "type": "int",
+      "default": 9,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_slowing",
+      "type": "int",
+      "default": 5,
+      "minimum": 1,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "seq_window",
+      "type": "int",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "stoch_lookback",
+      "type": "int",
+      "default": 5,
+      "minimum": 2,
+      "maximum": 500,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "oversold",
+      "type": "double",
+      "default": 20.0,
+      "minimum": 0.0,
+      "maximum": 99.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "overbought",
+      "type": "double",
+      "default": 80.0,
+      "minimum": 1.0,
+      "maximum": 100.0,
+      "step": 1.0,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "Points are read as pips (10 points on 3/5-digit quotes).",
+    "The red Stochastic line is %K (main) and the dark-blue line is %D (signal).",
+    "The second EMA cross must occur on the arming bar or within seq_window bars; the setup stays pending until the Stochastic condition holds or the window expires.",
+    "Oversold/overbought departure means %K closed inside the zone within the last stoch_lookback bars.",
+    "The operator overrides the timeframe note; the source uses the chart timeframe.",
+    "exit_level default 70 centres the approved {60,80} variants on a symmetric grid {60,70,80} (user decision L3)."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "long-entry",
+      "given": "Complete long sequence with a flat book and valid risk.",
+      "expect": "long",
+      "conditions": {
+        "long_ready": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "long_ready": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "short-entry",
+      "given": "Complete short sequence with a flat book and valid risk.",
+      "expect": "short",
+      "conditions": {
+        "short_ready": 1,
+        "can_trade": 1,
+        "risk_ok": 1
+      },
+      "condition_scales": {
+        "short_ready": "unit_interval",
+        "can_trade": "unit_interval",
+        "risk_ok": "unit_interval"
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "kd-blocks-long",
+      "given": "EMA sequence and oversold departure hold but %K is not above %D.",
+      "expect": "no long",
+      "conditions": {
+        "long_kd_block": 1
+      },
+      "condition_scales": {
+        "long_kd_block": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "untriggered-blocks-long",
+      "given": "Fast EMA armed but the mid EMA has not crossed the slow EMA.",
+      "expect": "no long",
+      "conditions": {
+        "long_untriggered": 1
+      },
+      "condition_scales": {
+        "long_untriggered": "unit_interval"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "checked-exit",
+      "given": "A reverse Stochastic exit request produces checked flatness.",
+      "expect": "exit",
+      "conditions": {
+        "exit_requested": 1
+      },
+      "condition_scales": {
+        "exit_requested": "unit_interval"
+      },
+      "expected_exit": true
+    }
+  ]
+}
