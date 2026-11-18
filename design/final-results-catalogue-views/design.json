@@ -1,0 +1,21 @@
+{
+ "title": "Catálogo de resultados finales: vistas opcionales",
+ "brief": "Comparar las dos mejoras opcionales del catálogo de final-results.html con los 19 resultados reales: vista tabla y filtro por campaña",
+ "feature": "odd/tasks/final-results-visual-redesign.md",
+ "artboards": [
+  {
+   "file": "01-tabla-comparativa.html",
+   "title": "Vista tabla comparativa (recomendada)",
+   "tradeoff": "Compara las 19 estrategias de un vistazo y ordena por cualquier métrica; pierde las mini-curvas, que quedan en Tarjetas",
+   "width": 1440,
+   "height": 1100
+  },
+  {
+   "file": "02-filtro-campana.html",
+   "title": "Filtro por campaña",
+   "tradeoff": "Sin cambios de backend; poco útil hoy porque cada campaña tiene una sola evaluación",
+   "width": 1440,
+   "height": 900
+  }
+ ]
+}
