@@ -932,6 +932,29 @@ table.data-table {
 #recorrido .mc-ladder { padding: var(--space-3) var(--space-4); }
 #recorrido .ladder-readout { line-height: 1.6; }
 #recorrido .data-table-wrap { max-width: 100%; }
+#recorrido .mc-opening { grid-template-columns: minmax(0, 1fr); }
+#recorrido .percentile-summary, #recorrido .mc-ladders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+#recorrido .percentile-summary > div, #recorrido .mc-ladder { min-width: 0; }
+#recorrido .mc-ladders > .ladder-legend, #recorrido .mc-ladders > .mc-shared-coverage { grid-column: 1 / -1; margin: 0; }
+#recorrido .mc-ladder { margin: 0; }
+#recorrido .mc-ladder .ladder-label { font-size: 8px; }
+#recorrido .mc-level-legend { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+#recorrido .mc-facts-table { table-layout: fixed; width: 100%; }
+#recorrido .mc-facts-table th, #recorrido .mc-facts-table td { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#recorrido .mc-cost-context .data-table-wrap { max-height: none; overflow: visible; }
+#recorrido .mc-scroll-cue { display: none; }
+@media (max-width: 760px) {
+  #recorrido .percentile-summary, #recorrido .mc-ladders { grid-template-columns: minmax(0, 1fr); }
+  #recorrido .percentile-row[data-measure="drawdown"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #recorrido .percentile-row strong { white-space: nowrap; }
+  #recorrido .mc-ladder .ladder-label { font-size: 17px; }
+  #recorrido .mc-facts-table, #recorrido .mc-facts-table tbody, #recorrido .mc-facts-table tr, #recorrido .mc-facts-table th, #recorrido .mc-facts-table td { display: block; width: 100%; }
+  #recorrido .mc-facts-table thead { display: none; }
+  #recorrido .mc-facts-table tbody th { padding-bottom: 0; }
+  #recorrido .mc-scroll-cue { display: block; font-size: 12px; }
+  #recorrido .mc-distribution-table tr > :first-child { position: sticky; left: 0; z-index: 2; background: var(--surface); }
+  #recorrido .mc-distribution-table thead tr > :first-child { z-index: 3; }
+}
 
 /* Strategy and traceability: retain the existing evidence and provenance labels. */
 #como-opera .strategy-grid, #evidencia .evidence-grid { align-items: start; }

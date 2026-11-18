@@ -17,6 +17,28 @@ function gridPass() {
   }
   return { grid_points_json: field(points), grid_metrics_json: field(metrics), scores_json: field(scores), best_index: 20, best_score: 0.72, objective_name: "net_profit_over_max_drawdown", passed: true };
 }
+describe("Monte Carlo visual evidence", () => {
+  it("labels retained levels and keeps exceptional coverage and cost provenance", () => {
+    const metric = (name, defined) => ({ name, unit: "account_currency", original: 1, quantiles: [2, 3], worst_observed: 4, defined, evaluated: 10, unavailable: 10 - defined });
+    const row = { key: "monte_carlo", available: true, result_json: field({ n_simulations: 10, cost_stress: { declaration: { source: "Full source text", observed_at_utc: "2026-01-01", valid_from: "2026-01-01", valid_to: "2026-12-31" } } }), distribution: { status: "recorded", value: { capital: { amount: 100 }, levels: [50, 95], metrics: [metric("net_profit", 10), metric("max_drawdown", 10), metric("expectancy", 9)] } } };
+    const host = node(journeyPresentation([row]));
+    expect(host.querySelector(".mc-level-legend").textContent).toContain("50 %");
+    expect(host.querySelector(".mc-level-legend").textContent).toContain("95 %");
+    expect(host.querySelectorAll(".mc-ladder figcaption span")).toHaveLength(1);
+    expect(host.querySelector('.mc-ladder[data-metric="expectancy"] figcaption span').textContent).toBe("Simulaciones definidas / evaluadas: 9 / 10 · No disponibles: 1");
+    expect(host.querySelector(".mc-shared-coverage").textContent).toBe("Salvo donde se indique otra cobertura: Simulaciones definidas / evaluadas: 10 / 10 · No disponibles: 0");
+    expect(host.querySelector(".mc-cost-context details summary").textContent).toContain("Fuente");
+    expect(host.querySelector(".mc-cost-context details").textContent).toContain("Full source text");
+    expect(host.querySelector(".mc-cost-context").textContent).toContain("2026-12-31");
+    expect(host.querySelector(".mc-scroll-cue")).not.toBeNull();
+    const table = host.querySelector(".mc-distribution-table");
+    const note = host.querySelector(".mc-distribution-note");
+    expect(note?.textContent).toBe("Cada columna se resume por separado; una fila no es una simulación conjunta. «Peor observado» es el extremo de 10 simulaciones, no una garantía futura.");
+    expect(table.closest(".data-table-wrap").contains(note)).toBe(false);
+    expect(table.getAttribute("aria-describedby")).toBe(note.id);
+  });
+});
+
 describe("report refinement reader contracts", () => {
   it("renders all measured grid cells compactly, separating excluded scores from absent measurements", () => {
     const host = node(journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [gridPass()] }]));

@@ -589,7 +589,8 @@ describe("T4.4 the retained cost record in the journey is readable", () => {
     expect(items).toContain("future_limit_code");
     expect(pairs["Dato registrado sin etiqueta · future_field"]).toBe("kept");
     expect(node.querySelector("b")).toBeNull();
-    expect(pairs.Fuente).toBe("<b>hostil</b>");
+    expect(pairs.Fuente).toBe("Fuente<b>hostil</b>");
+    expect(node.querySelector(".mc-cost-context details").open).toBe(false);
   });
 });
 
@@ -923,10 +924,11 @@ describe("T5 Monte Carlo ladders and the shared table idiom", () => {
   });
 
   it("applies the idiom to the distribution table without touching its text", () => {
-    const table = mount().querySelector(".mc-distribution-table");
+    const node = mount();
+    const table = node.querySelector(".mc-distribution-table");
     expect(table.classList.contains("data-table")).toBe(true);
     expect(table.closest(".data-table-wrap")).not.toBeNull();
-    expect(table.querySelector("caption").textContent).toContain("Cada columna se resume por separado; una fila no es una simulación conjunta.");
+    expect(node.querySelector(`#${table.getAttribute("aria-describedby")}`).textContent).toContain("Cada columna se resume por separado; una fila no es una simulación conjunta.");
     expect(table.querySelector("tbody tr:nth-child(1) td").classList.contains("num")).toBe(true);
     expect(table.querySelector("tbody tr:nth-child(1) td:nth-child(4)").classList.contains("cell-null")).toBe(true);
   });
