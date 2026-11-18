@@ -910,6 +910,10 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const pageSize = 25;
   const state = { items: [], query: new URLSearchParams(location.search), total: 0, visibleDetailRoute: null };
   const byId = (id) => document.getElementById(id);
+  const viewKey = "rtb-final-results-view";
+  let catalogueView = "cards";
+  try { if (window.localStorage.getItem(viewKey) === "table") catalogueView = "table"; } catch { /* Storage is optional. */ }
+  let catalogueSort = null;
   const escape = (value) => {
     const node = document.createElement("span");
     node.textContent = value == null ? "No disponible" : String(value);
@@ -1068,11 +1072,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return cardHeadingIds.get(key);
   }
 
+  const detailLink = (item) => `?${new URLSearchParams({ ...Object.fromEntries(state.query), source: item.source?.id || "operational", candidate: item.candidate_id })}`;
+  const itemVerdict = (item) => item.oos_outcome?.positive_inconclusive === true ? "positive_inconclusive" : item.verdict;
+  const itemDate = (item) => item.completed_at_utc || item.recorded_at_utc || item.final_oos_recorded_at_utc;
+
   function card(item) {
     const metrics = item.metrics || {};
     const runDate = item.completed_at_utc || item.recorded_at_utc || item.final_oos_recorded_at_utc;
     const title = strategyTitle(item);
-    const detailHref = `?${new URLSearchParams({ ...Object.fromEntries(state.query), source: item.source?.id || "operational", candidate: item.candidate_id })}`;
+    const detailHref = detailLink(item);
     const currency = runCurrency(item);
     return `<article class="card" aria-labelledby="${cardHeadingId(item)}">
       <div class="card-head"><div class="card-identity"><p class="kicker card-eyebrow">${escape(item.symbol)} · ${escape(item.timeframe)}</p>
@@ -1085,6 +1093,62 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ${rawDisclosure("Identidad de la evaluación", { strategy_id: item.strategy_id, candidate_id: item.candidate_id, source: item.source })}
     </article>`;
   }
+
+  const tableColumns = [
+    ["strategy", "Estrategia", item => strategyTitle(item)],
+    ["asset", "Activo · TF", item => item.symbol && item.timeframe ? `${item.symbol}\u0000${item.timeframe}` : null],
+    ["verdict", "Veredicto", item => ({ approved: 3, positive_inconclusive: 2, POSITIVE_INCONCLUSIVE: 2, rejected: 1 })[itemVerdict(item)] ?? null],
+    ["net", "Beneficio neto OOS", item => item.metrics?.total_net_profit],
+    ["pf", "Factor de beneficio", item => item.metrics?.profit_factor],
+    ["ratio", "Beneficio / DD monetario máx.", item => item.metrics?.return_to_max_drawdown],
+    ["dd", "DD del evento de DD monetario máximo (%)", item => item.metrics?.max_drawdown_percent],
+    ["openings", "Aperturas con evidencia de ciclo", null],
+    ["trades", "Operaciones documentadas", item => Number.isSafeInteger(item.metrics?.total_trades) && item.metrics.total_trades >= 0 ? item.metrics.total_trades : null],
+    ["date", "Evaluada", item => { const value = itemDate(item); const time = Date.parse(value); return Number.isFinite(time) ? time : null; }],
+  ];
+  function renderTable() {
+    const host = byId("catalogue-table");
+    if (!state.items.length) { host.innerHTML = ""; return; }
+    const ordered = [...state.items];
+    if (catalogueSort) {
+      const column = tableColumns.find(([key]) => key === catalogueSort.key);
+      const value = (item) => { const result = column[2](item); return result == null || typeof result === "number" && !Number.isFinite(result) || result === "" ? null : result; };
+      ordered.sort((a, b) => {
+        const x = value(a), y = value(b);
+        if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+        const comparison = typeof x === "string" ? x.localeCompare(y, "es") : x < y ? -1 : x > y ? 1 : 0;
+        return comparison * (catalogueSort.direction === "ascending" ? 1 : -1);
+      });
+    }
+    const headers = tableColumns.map(([key, label, read]) => read ? `<th scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th scope="col">${label}</th>`).join("");
+    const rows = ordered.map(item => {
+      const m = item.metrics || {}, href = escape(detailLink(item)), title = escape(strategyTitle(item));
+      const count = Number.isSafeInteger(m.total_trades) && m.total_trades >= 0 ? number(m.total_trades) : "No documentado";
+      const cells = [escape(item.symbol) + " · " + escape(item.timeframe), badge(itemVerdict(item)), money(m.total_net_profit, runCurrency(item)), number(m.profit_factor), number(m.return_to_max_drawdown, " ×"), `${number(m.max_drawdown_percent, " %")}<small>${money(m.max_drawdown, runCurrency(item))}</small>`, openingDisplay(publishedOpening(item.opened_operations, "final_oos", item.candidate_id)), count, escape(humanDate(itemDate(item))), `<a href="${href}">Ver informe <span aria-hidden="true">↗</span></a>`];
+      const labels = [...tableColumns.slice(1).map(column => column[1]), "Informe"];
+      return `<tr><th scope="row"><a href="${href}">${title}</a><small>Fuente: ${escape(sourceLabel(item.source))}</small></th>${cells.map((cell, i) => `<td data-label="${labels[i]}">${cell}</td>`).join("")}</tr>`;
+    }).join("");
+    host.innerHTML = `<p class="catalogue-sort-note">Orden aplicado a las ${ordered.length} evaluaciones cargadas.</p><div class="catalogue-table-scroll" tabindex="0" role="region" aria-label="Tabla de resultados"><table class="catalogue-table"><caption>Métricas del OOS final registradas; los valores ausentes se ordenan al final.</caption><thead><tr>${headers}<th scope="col">Informe</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    host.querySelectorAll("[data-catalogue-sort]").forEach(button => button.addEventListener("click", () => {
+      const key = button.dataset.catalogueSort;
+      const direction = catalogueSort?.key === key ? catalogueSort.direction === "ascending" ? "descending" : "ascending" : ["asset", "strategy"].includes(key) ? "ascending" : "descending";
+      catalogueSort = { key, direction };
+      renderTable();
+      host.querySelector(`[data-catalogue-sort="${key}"]`)?.focus();
+    }));
+  }
+  function applyCatalogueView() {
+    byId("cards").hidden = catalogueView === "table" && state.items.length > 0;
+    byId("catalogue-table").hidden = catalogueView !== "table" || !state.items.length;
+    document.querySelectorAll("[data-catalogue-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.catalogueView === catalogueView)));
+    if (catalogueView === "table") renderTable();
+  }
+  document.querySelectorAll("[data-catalogue-view]").forEach(button => button.addEventListener("click", () => {
+    catalogueView = button.dataset.catalogueView;
+    try { window.localStorage.setItem(viewKey, catalogueView); } catch { /* Not remembered; the chosen view still applies now. */ }
+    applyCatalogueView();
+  }));
+  if (byId("cards") && byId("catalogue-table")) applyCatalogueView();
 
   function groupItems(items) {
     const grouped = new Map();
@@ -1161,6 +1225,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       counters(catalogue);
       restoreForm(catalogue.groups);
       if (append && previousCount) appendCards(state.items.slice(previousCount)); else renderCards();
+      applyCatalogueView();
     }).catch(() => {
       if (generation !== catalogueGeneration || !catalogueIsRequested()) return;
       setBusy("cards", false);

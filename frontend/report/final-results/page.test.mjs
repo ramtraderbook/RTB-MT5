@@ -757,7 +757,8 @@ describe("evidenced position-opening headlines", () => {
   it("removes the old opening label from every page template", () => {
     const source = readFileSync(`${finalResultsDirectory}page.js`, "utf8");
     expect(source).not.toContain("Operaciones abiertas");
-    expect(source.split("Aperturas con evidencia de ciclo")).toHaveLength(6);
+    // Six uses of the current label: the five page templates plus the catalogue table column.
+    expect(source.split("Aperturas con evidencia de ciclo")).toHaveLength(7);
   });
   describe("documented-operation tiles", () => {
     const label = "Operaciones documentadas";
@@ -1457,6 +1458,49 @@ describe("evidenced position-opening headlines", () => {
     metrics: { total_net_profit: 10 }, mini_series: { available: false } });
   const jsonResponse = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   const pagedCatalogue = (items, total) => ({ ...EMPTY_CATALOGUE, items, total, groups: [{ symbol: "EURUSD", timeframe: "H1" }, { symbol: "XAUUSD", timeframe: "H1" }], counters: { total, approved: total, rejected: 0 } });
+
+  it("switches to a persisted sortable table without changing catalogue evidence or URL", () => {
+    const items = [
+      { ...pagedItem("one", "XAUUSD", "Zulu"), verdict: "rejected", metrics: { total_net_profit: -5, total_trades: 3 } },
+      { ...pagedItem("two", "EURUSD", "Alpha"), verdict: "approved", metrics: { total_net_profit: 10, total_trades: 4 } },
+      { ...pagedItem("three", "EURUSD", "Beta"), verdict: "positive_inconclusive", metrics: { total_net_profit: 10 } },
+      { ...pagedItem("four", "GBPUSD", "Gamma"), verdict: null, metrics: {} },
+    ];
+    return withShell(() => vi.fn(() => Promise.resolve(jsonResponse(pagedCatalogue(items, 4)))), async (document, window) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(4));
+      const cards = [...document.querySelectorAll('.card')];
+      const hrefs = cards.map(c => c.querySelector('.card-link').getAttribute('href'));
+      const verdicts = cards.map(c => c.querySelector('.badge').textContent);
+      const url = window.location.href;
+      document.querySelector('[data-catalogue-view="table"]').click();
+      expect(window.location.href).toBe(url);
+      expect(window.localStorage.getItem('rtb-final-results-view')).toBe('table');
+      expect(document.querySelector('[data-catalogue-view="table"]').getAttribute('aria-pressed')).toBe('true');
+      const rows = () => [...document.querySelectorAll('.catalogue-table tbody tr')];
+      expect(rows().map(r => r.querySelector('a').getAttribute('href'))).toEqual(hrefs);
+      expect(rows().map(r => r.querySelector('.badge').textContent)).toEqual(verdicts);
+      expect(rows()[3].textContent).toContain('No disponible');
+      const sort = key => document.querySelector(`[data-catalogue-sort="${key}"]`).click();
+      const names = () => rows().map(r => r.querySelector('a').textContent);
+      sort('net'); expect(names()).toEqual(['Alpha', 'Beta', 'Zulu', 'Gamma']);
+      sort('net'); expect(names()).toEqual(['Zulu', 'Alpha', 'Beta', 'Gamma']);
+      sort('verdict'); expect(names()).toEqual(['Alpha', 'Beta', 'Zulu', 'Gamma']);
+      sort('verdict'); expect(names()).toEqual(['Zulu', 'Beta', 'Alpha', 'Gamma']);
+      sort('asset'); expect(names()).toEqual(['Alpha', 'Beta', 'Gamma', 'Zulu']);
+      // Headers reuse the cards' exact metric labels; the opening count is shown but not sortable.
+      const headers = [...document.querySelectorAll('.catalogue-table thead th')].map(th => th.textContent.trim());
+      for (const label of ['Beneficio / DD monetario máx.', 'DD del evento de DD monetario máximo (%)', 'Aperturas con evidencia de ciclo', 'Operaciones documentadas']) expect(headers).toContain(label);
+      expect(headers).not.toContain('DD máx. %');
+      expect([...document.querySelectorAll('.catalogue-table thead th')].find(th => th.textContent.trim() === 'Aperturas con evidencia de ciclo').querySelector('button')).toBeNull();
+      document.querySelector('[data-catalogue-view="cards"]').click();
+      expect(window.localStorage.getItem('rtb-final-results-view')).toBe('cards');
+      // A storage failure does not undo the chosen view; it only stops remembering it.
+      window.localStorage.setItem = () => { throw new Error('storage disabled'); };
+      document.querySelector('[data-catalogue-view="table"]').click();
+      expect(document.querySelector('[data-catalogue-view="table"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('#catalogue-table').hidden).toBe(false);
+    });
+  });
 
   it("distinguishes all four catalogue verdicts by class and text", () => {
     const cases = [["approved", "Aprobada para demo"], ["rejected", "Rechazada para demo"], ["positive_inconclusive", "Positivo no concluyente"], [null, "Veredicto no documentado"]];
@@ -2572,7 +2616,7 @@ describe("final-results visual DOM contracts", () => {
     // comparison table -- and only because its own labelled region scrolls it, so
     // the guard is asserted with that one rule removed and keeps its purpose for the
     // rest of the stylesheet. It is not evaded with different units.
-    const withoutLocalScroll = css.replace(/\.comparison-table\s*\{[^}]*\}/g, "");
+    const withoutLocalScroll = css.replace(/\.(?:comparison-table|catalogue-table)\s*\{[^}]*\}/g, "");
     expect(withoutLocalScroll).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
     expect(css).toMatch(/\.comparison-table\s*\{[^}]*min-width:\s*720px/);
     // The counters may not carry a negative offset: an empty counters block would
@@ -4608,7 +4652,7 @@ describe("descriptive selected-IS versus final-OOS comparison", () => {
     // horizontal overflow -- the same guard the existing stylesheet already carries.
     // The comparison table is the single exception, and only because its own labelled
     // region scrolls it: strip that rule and the guard still holds everywhere else.
-    expect(css.replace(/\.comparison-table\s*\{[^}]*\}/g, "")).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
+    expect(css.replace(/\.(?:comparison-table|catalogue-table)\s*\{[^}]*\}/g, "")).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
   });
 });
 

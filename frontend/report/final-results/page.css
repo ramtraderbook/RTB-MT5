@@ -1,3 +1,36 @@
+/* Catalogue table: the wide grid scrolls locally and stacks on narrow screens. */
+.catalogue-view-control { display: flex; justify-content: flex-end; margin: 8px 0; }
+.catalogue-view-control button { border-radius: 0; }
+.catalogue-view-control button:first-child { border-radius: 5px 0 0 5px; }
+.catalogue-view-control button:last-child { border-radius: 0 5px 5px 0; }
+.catalogue-view-control button[aria-pressed="true"] { background: var(--navy); color: var(--on-accent); }
+.catalogue-sort-note { color: var(--muted); font-size: 12px; }
+.catalogue-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); background: var(--paper); }
+.catalogue-table { width: 100%; min-width: 1200px; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.catalogue-table caption { text-align: left; padding: 12px; color: var(--muted); }
+.catalogue-table th, .catalogue-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.catalogue-table thead th { background: var(--surface); }
+.catalogue-table thead button { background: transparent; border: 0; padding: 0; text-align: left; }
+.catalogue-table th[aria-sort] button::after { content: " ↕"; }
+.catalogue-table th[aria-sort="ascending"] button::after { content: " ↑"; }
+.catalogue-table th[aria-sort="descending"] button::after { content: " ↓"; }
+.catalogue-table tbody th { min-width: 200px; overflow-wrap: anywhere; }
+.catalogue-table tbody th small { display: block; color: var(--muted); font-weight: normal; }
+.catalogue-table td small { display: block; color: var(--muted); }
+.catalogue-table a { color: var(--link); }
+@media (max-width: 759px) {
+  .catalogue-table { min-width: 0; }
+  /* Sorting stays available on narrow screens: the header row becomes a wrapping row of sort buttons. */
+  .catalogue-table thead, .catalogue-table thead tr { display: flex; flex-wrap: wrap; gap: 6px; }
+  .catalogue-table thead tr { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .catalogue-table thead th { display: block; padding: 0; border: 0; background: transparent; }
+  .catalogue-table thead button { min-height: 32px; padding: 4px 10px; border: 1px solid var(--control-line); border-radius: 999px; }
+  .catalogue-table, .catalogue-table tbody, .catalogue-table tr, .catalogue-table th, .catalogue-table td { display: block; }
+  .catalogue-table tr { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .catalogue-table th, .catalogue-table td { border: 0; padding: 3px 0; min-width: 0; overflow-wrap: anywhere; }
+  .catalogue-table td::before { content: attr(data-label) ": "; color: var(--muted); }
+}
+
 /* RTB financial surfaces: provenance and verdict are distinct from signed economics. */
 :root {
   color-scheme: dark;

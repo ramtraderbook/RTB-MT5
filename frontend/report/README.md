@@ -387,6 +387,7 @@ draft used `{n}` three times and the last two reached the page verbatim.
 Its 2026-11 redesign changed presentation only; the specification and evidence are in
 `odd/tasks/final-results-visual-redesign.md`.
 
+- **Catalogue views.** Cards are the default; the optional table uses the same loaded results, links and formatting. The view is stored locally, never in the API query. Column sorting is local to loaded results, stable on ties, and keeps unavailable values last in either direction; it does not change evidence or the catalogue's API order.
 - **Verdict badges.** `badge()` adds one of `verdict-approved`, `verdict-rejected`,
   `verdict-positive_inconclusive` or `verdict-undocumented`, so the four readings differ by
   text, outline and colour. The text still comes from `verdictText()` only.
