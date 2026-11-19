@@ -55,6 +55,9 @@ then EURUSD M15 reusing the exact published version. Goal: search for EDGE.
 - T5 [S1,S5,S7] M15 library RUN of the exact published version + closure — done (L7).
 - T6 [S8] Cumulative table + final report — done (L7).
 - T7 [S1-S8, L8] Nine H1/H4 library RUNs + closures + cumulative table — done (L9).
+- T8 [L11] Rev2 authored USDJPY H4 RUN + closure + cumulative table — done (L13).
+- T9 [L14] Rev2 USDJPY H1 library RUN + closure + cumulative table — done (L15).
+- T10 [L16] Rev3 authored USDJPY H4 RUN + publication + USDJPY H1 library RUN + closures — done (L18).
 
 ## Log
 
@@ -119,3 +122,60 @@ then EURUSD M15 reusing the exact published version. Goal: search for EDGE.
   push y merge". Parent recommendation: close. The USDJPY H4 OOS look is spent; tuning after seeing it would fit the
   holdout. Any further work must be a new pre-declared interpretation or an untouched period, not a result-driven
   tweak. Feature closed; record committed on main and pushed (no separate branch, so no merge needed).
+- L11 (user, 2026-11-19): "quiero intentar mejorar la estrategia segun los resultados anteriores, crear la V2 y RUN en
+  OOS en USDJPY 4h". Parent disclosed that the same OOS window is no longer clean for a revision derived after it.
+  User chose "Aprobada tal cual" for rev2 and "La misma, marcada como vista (Recomendado)" for the window.
+  Approved rev2 (from IS evidence of the 11 rev1 RUNs only): entry also requires senior main on the trade side of its
+  signal; SMA exit only when the close is beyond SMA by exit_buffer_atr x ATR14 (default 0.25, grid {0,0.25,0.50});
+  SL = sl_atr x ATR14 (default 2.0, grid {1.5,2.0,2.5}); near_band_atr fixed 0.10; rest unchanged. Any approval is a
+  hypothesis requiring demo on post-2026-08-30 data, not proven edge.
+- L12 (parent, 2026-11-19): mission 20261119-usdjpy-h4-double-macd-v2-001, authored_revision of v-2475b64f...
+  (manifest be3337cf...); source sha256 6f7f8e12232dd8dfed3c482c901ac3854473124133ea7a17674911a7aeaafa1c, magic
+  2026111903; strict static clean; grid 9 points validated (axis bounds 1.4..2.6 / 0..0.6); complexity 43.0.
+  Sensitivity: percent OAT 20% on both; exit_buffer_atr zero_anchor_span 0.05 added because a zero baseline otherwise
+  collapses that axis (verified offline: base 0 -> {0, 0.05}, bases 0.25/0.5 unchanged). Prep + runner launched (job-6).
+- L13 (parent, 2026-11-19): job-6 exit 0. Profile captured 11:31:34Z, spread 6, swaps +8.9/-22.1, frozen stress 8 points /
+  10.43 USD lot-night. Compile/static/smoke/semantic (5 VERIFIED, 5969 records)/mint/IS passed; optimization passed
+  (selected sl_atr 1.5, exit_buffer_atr 0.0); sensitivity passed; REJECTED walk-forward: max_fold_profit_share 0.8309 >
+  0.65. IS default (sl_atr 2.0, buffer 0.25): net +1043.65, PF 1.28, 138 trades, DD 827.84 USD 7.02%, return/DD 1.26,
+  stagnation 629.3 d, expectancy 7.56, win 28.99%, avg win 117.83 / loss -36.56, final 11043.65. No Model4/OOS spent.
+  Publication: first attempt refused PublicationContractError (authored revision group metadata conflicts: the
+  strategy_description is group metadata and must equal the parent's); no library write; evidence kept as *.attempt1.*.
+  Retry with the parent's group description: v-b8808e2b0a0c8990d330661d4e6c4999, manifest
+  7c6827b65d3b9e95619f1c8c757a0ca5290696a6d2f1d5a2d44d54508aa3d2b7, qualified after one granted Model1 smoke; primary
+  catalogue entry "Double MACD + SMA60" lists v-2475b64f (rev1) and v-b8808e2b (rev2) together. T8 done.
+- L14 (user, 2026-11-19): asked whether to change logic further or test V2 on 1H then try a V3 for 1h/4h. Parent
+  recommended no result-driven V3 (12 RUNs on the same data; profits concentrate in one fold, consistent with the
+  2022-2024 USDJPY trend). User chose "Correr la V2 en USDJPY H1 (Recomendado)"; if it fails, close the family.
+  Library RUN of exact v-b8808e2b on USDJPY H1, same windows (OOS marked seen), limits and cost method; factory
+  20261119-usdjpy-h4-double-macd-v2-001/preparation/prepare_multi_asset_runs.py; target
+  20261119-usdjpy-h1-double-macd-v2-001 (job-7).
+- L15 (parent, 2026-11-19): job-7 exit 0 after 3h10m. Profile 12:07:44Z, spread 6, swaps +8.9/-22.1, stress 8 / 10.43.
+  Linked v-b8808e2b. IS default (sl_atr 2.0, buffer 0.25): +4945.06, PF 1.35, 537 trades, DD 855.12 USD 6.30%,
+  return/DD 5.78, stagnation 326.3 d, expectancy 9.21, win 35.75%, avg win 99.92 / loss -39.46. Selected sl_atr 2.0,
+  exit_buffer_atr 0.0; walk-forward, sensitivity, Monte Carlo passed; Model4 revalidation PASS; final OOS Model4:
+  CANDIDATE_POSITIVE_INCONCLUSIVE (oos:positive-inconclusive): +938.95, PF 1.26, 120 trades, DD 1112.21 USD 10.30%,
+  return/DD 0.84, stagnation 143.3 d, win 29.17% vs breakeven 24.59%, 95% CI 21.03-37.30% includes breakeven; about 379
+  trades needed. Not approval, no package/export. OOS window was already seen by rev1 (L11). T9 done.
+- L16 (user, 2026-11-19): "elabora V3 segun lo aprendido en los Run anteriores y luego Run 1h y 4H USDJPY". Parent
+  repeated the overfitting caveat (third revision on the same data). User: "Aprobada tal cual" for rev3: rev2 without
+  exit_buffer_atr (both rev2 runs selected 0) - SMA exit as rev1; new SMA(60) slope filter (long only if SMA[1] >
+  SMA[1+slope_bars], short mirror; default 5; grid {3,5,7}); sl_atr grid {1.5,2.0,2.5}; senior-signal filter and the
+  rest unchanged. H4 authored (authored_revision of v-b8808e2b), publish once, then H1 exact-version library RUN; same
+  windows (OOS seen by rev1/rev2), limits, MC and cost method.
+- L17 (parent, 2026-11-19): mission 20261119-usdjpy-h4-double-macd-v3-001, source sha256
+  086ba3d8574e45420a68504b2672ce2ec91b235fe1c46876c7f35ea337210fc7, magic 2026111904, complexity 47.0; strict static
+  clean; deps resolve H4/H1; grid 9 points; sensitivity plans N=9 for corner/centre bases; publication metadata
+  validated. Chain preparation/run_v3_chain.sh launched (job-8); H1 target 20261119-usdjpy-h1-double-macd-v3-001.
+- L18 (parent, 2026-11-19): job-8 exit 0 after 4h03m, runner stderr empty. Profiles 16:07Z (H4, spread 7) and 16:40Z (H1,
+  spread 8), swaps +6.6/-16.4, stress 8 / 10.43. H4: selected sl_atr 2.0 slope_bars 3; sensitivity passed; REJECTED
+  walk-forward max_fold_profit_share 0.7227 > 0.65; IS default +1018.21 PF1.29 132tr DD773.85 6.59% win29.55%. Published
+  once and qualified: v-1d242acf40d7d389015fcabb95cd233b, manifest
+  c91ca330a7d44b0c076a4fa4666115357e4668c5b4b1722682589a4591bc51e0. H1 library RUN linked; selected sl_atr 2.0 slope 3;
+  WF/sensitivity/MC passed, Model4 revalidation PASS, final OOS CANDIDATE_POSITIVE_INCONCLUSIVE: +1068.41 PF1.32 111tr
+  DD987.44 9.12% win32.43% vs breakeven 26.69%, CI 23.72-41.14%, ~256 trades needed. IS default +5536.95 PF1.42 522tr
+  DD747.82 5.45% return/DD 7.40. No package/export. T10 done.
+- L19 (user, 2026-11-19): "con version te quedas par USDJPY, v1 v2 o v3?". Parent: V3 on H1 (v-1d242acf), none on H4;
+  best IS/OOS PF and fewest trades needed (~256), with the caveat that picking among versions by OOS is further
+  selection on seen data and none is approved; only post-2026-08-30 demo can confirm. User: "comir push y merge";
+  committed on main and pushed (no separate branch, no merge needed).
