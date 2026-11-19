@@ -105,3 +105,13 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   GBPUSD REJECTED optimization (IS -1409.08 PF0.70 346tr DD15.46% win47.98%); USDJPY REJECTED walk-forward
   (selected sl50/exit80; sensitivity passed; max_fold_profit_share 0.6955 > 0.65; IS default +532.52 PF1.14 292tr
   DD612.20 5.99% win54.45%). T7 done.
+- L8 (user, 2026-11-19): "USDJPY 30M, 1H". Parent: library RUNs of v-d98bf8ea... on USDJPY M30 and H1, same
+  IS/OOS/risk/MC/budgets and per-asset cost method; factory preparation/prepare_usdjpy_runs.py, chain
+  preparation/run_usdjpy_m30_h1.sh; targets 20261118-usdjpy-{m30,h1}-ema-stoch-seq-001.
+- T8 [S1-S8, L8] USDJPY M30/H1 library RUNs + closures + cumulative table — done (L9).
+- L9 (parent, 2026-11-19): USDJPY library RUNs finished, no technical errors, semantic 5 VERIFIED, no Model4/OOS.
+  Frozen stress 8 points / 10.43 USD per lot-night (native spread 9 / 8, swaps +8.9/-22.1). M30 REJECTED sensitivity
+  (selected sl50/exit80; fraction 0.5<0.8, median -48.39<85.82, p25 -130.01<0; IS default -184.91 PF0.92 146tr
+  DD448.65 4.41% win43.84%). H1 REJECTED walk-forward (selected sl40/exit80; sensitivity passed;
+  max_fold_profit_share 0.7137 > 0.65; IS default +591.14 PF1.42 90tr DD403.39 3.75% win44.44% return/DD 1.47
+  stagnation 671.2 d). T8 done.
