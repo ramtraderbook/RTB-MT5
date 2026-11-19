@@ -91,3 +91,17 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   0.0 < 0.8, median neighbour net -301.14 < 29.395, p25 -399.70 < 0. IS default: net -404.49, PF 0.88, 304 trades,
   DD 1140.04 USD 10.92%, return/DD -0.355, stagnation 1131.7 d, expectancy -1.33, win 56.25%, avg win 17.57 / loss
   -24.39, final 9595.51. No Model4/OOS spent. T4-T6 done.
+- L6 (user, 2026-11-18): "run XAUSD, XTIUSD, GBPUSD y USDJPY M15" (XAUSD read as XAUUSD). Parent: library RUNs of exact
+  version v-d98bf8ea5b34460f79e03136aa413648, same IS/OOS/risk/MC/budgets, fresh per-asset Doctor capture and the
+  operator-approved per-asset incremental cost method (bulldozer/csbb freeze_costs_asset), sequential chain
+  preparation/run_m15_assets.sh; targets 20261118-<asset>-m15-ema-stoch-seq-001. Disclosed: pip-based sl_min_pips/be_pips
+  use 1 pip = 1 point on 2-digit quotes (gold), so distances are not scaled across assets (S2 portability limit).
+- T7 [S1-S8, L6] Four-asset M15 library RUNs + closures + cumulative table — done (L7).
+- L7 (parent, 2026-11-19): Four M15 library RUNs of v-d98bf8ea... finished, no technical errors, all linked, semantic
+  5 VERIFIED each, no Model4/OOS spent. Frozen per-asset stress (spread pts / swap USD per lot-night): XAU 23/57.3
+  (native spread 41, swaps -55.1/+30.4), XTI 2.5/64.85 (5, +21.3/-36.9, Mon-Fri x1), GBP 4.5/3.9 (7, -3.9/-3.4),
+  JPY 8/10.43 (8, +8.9/-22.1). XAUUSD REJECTED optimization (IS -1153.87 PF0.73 328tr DD15.63% win7.62%);
+  XTIUSD REJECTED sensitivity (selected sl50/exit80; fraction 0.25<0.8; IS -898.77 PF0.85 308tr DD11.93% win35.71%);
+  GBPUSD REJECTED optimization (IS -1409.08 PF0.70 346tr DD15.46% win47.98%); USDJPY REJECTED walk-forward
+  (selected sl50/exit80; sensitivity passed; max_fold_profit_share 0.6955 > 0.65; IS default +532.52 PF1.14 292tr
+  DD612.20 5.99% win54.45%). T7 done.
