@@ -31,9 +31,12 @@ export interface PendingItem {
 }
 
 /** One final verdict a RUN reached, with its report link when a source serves it. */
+/** Approved first, then positive-inconclusive (neither approval nor rejection), then rejected. */
+const VERDICT_ORDER: Record<FinalVerdict["verdict"], number> = { approved: 0, positive_inconclusive: 1, rejected: 2 };
+
 export interface FinalVerdict {
   market: string;
-  verdict: "approved" | "rejected";
+  verdict: "approved" | "rejected" | "positive_inconclusive";
   candidateId: string | null;
   source: string | null;
 }
@@ -232,7 +235,7 @@ function buildGroup(members: string[], byId: Map<string, CatalogueSource[]>): St
         candidateId: run.candidate_id, source: run.final_results_source });
     }
   }
-  finals.sort((left, right) => (left.verdict === right.verdict ? 0 : left.verdict === "approved" ? -1 : 1)
+  finals.sort((left, right) => VERDICT_ORDER[left.verdict] - VERDICT_ORDER[right.verdict]
     || left.market.localeCompare(right.market));
   return {
     libraryStrategyId, aliases: ordered.slice(1).sort(), latestAtUtc: latestTimestamp(sources), head,

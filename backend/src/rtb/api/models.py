@@ -2198,7 +2198,7 @@ class StrategyLibraryRunResponse(BaseModel):
     candidate_id: StrictStr | None = None
     symbol: StrictStr | None = None
     timeframe: StrictStr | None = None
-    final_verdict: Literal["approved", "rejected"] | None = None
+    final_verdict: Literal["approved", "rejected", "positive_inconclusive"] | None = None
     final_results_source: StrictStr | None = None
 
 

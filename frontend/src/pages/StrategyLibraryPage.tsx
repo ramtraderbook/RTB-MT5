@@ -55,10 +55,18 @@ function matchesSearch(group: StrategyGroup, needle: string): boolean {
   return haystack.includes(needle.toLowerCase());
 }
 
+function verdictLabel(verdict: StrategyGroup["finals"][number]["verdict"]): string {
+  return verdict === "positive_inconclusive" ? "positive inconclusive" : verdict;
+}
+
 function verdictCount(group: StrategyGroup): string {
-  const approved = group.finals.filter((item) => item.verdict === "approved").length;
-  const rejected = group.finals.length - approved;
-  return [approved && `${approved} approved`, rejected && `${rejected} rejected`].filter(Boolean).join(" · ");
+  const count = (verdict: StrategyGroup["finals"][number]["verdict"]) =>
+    group.finals.filter((item) => item.verdict === verdict).length;
+  const approved = count("approved");
+  const inconclusive = count("positive_inconclusive");
+  const rejected = count("rejected");
+  return [approved && `${approved} approved`, inconclusive && `${inconclusive} positive inconclusive`,
+    rejected && `${rejected} rejected`].filter(Boolean).join(" · ");
 }
 
 function FinalVerdicts({ group }: { group: StrategyGroup }) {
@@ -66,7 +74,7 @@ function FinalVerdicts({ group }: { group: StrategyGroup }) {
   return <details className="library-finals">
     <summary>{verdictCount(group)}</summary>
     <ul>{group.finals.map((item, index) => {
-      const label = `${item.market} · ${item.verdict}`;
+      const label = `${item.market} · ${verdictLabel(item.verdict)}`;
       return <li key={`${item.source ?? "none"}:${item.candidateId ?? index}`}>
         {item.source !== null && item.candidateId !== null
           ? <a href={apiHref(finalResultsReportHref(item.source, item.candidateId))} target="_blank" rel="noreferrer">{label}</a>

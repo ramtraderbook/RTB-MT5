@@ -823,7 +823,7 @@ export interface StrategyLibraryRunResponse {
   candidate_id: string | null;
   symbol: string | null;
   timeframe: string | null;
-  final_verdict: "approved" | "rejected" | null;
+  final_verdict: "approved" | "rejected" | "positive_inconclusive" | null;
   final_results_source: string | null;
 }
 

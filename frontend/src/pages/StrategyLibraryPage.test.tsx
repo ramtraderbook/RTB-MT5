@@ -172,6 +172,24 @@ describe("StrategyLibraryPage", () => {
     ]);
   });
 
+  it("counts a positive-inconclusive final evaluation separately from approvals and rejections", async () => {
+    const strategy = strategyLibraryResponse({ runs: [
+      { campaign_id: "camp-a", candidate_id: "cand-a", symbol: "EURUSD", timeframe: "H4",
+        final_verdict: "rejected", final_results_source: null },
+      { campaign_id: "camp-b", candidate_id: "cand-b", symbol: "GBPUSD", timeframe: "H1",
+        final_verdict: "positive_inconclusive", final_results_source: null },
+    ] });
+    mockFetchByPath(catalogueRoutes({ strategies: [strategy], unavailable_origins: [], partial: false }));
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const table = await screen.findByRole("table", { name: "Strategy summary" });
+    const [row] = within(table).getAllByRole("row").slice(1);
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[5]).toHaveTextContent("1 positive inconclusive · 1 rejected");
+    expect(within(cells[5]).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "GBPUSD·H1 · positive inconclusive", "EURUSD·H4 · rejected",
+    ]);
+  });
+
   it("shows unknown RUN usage as a dash and lists a final verdict without a report source as text", async () => {
     const legacy = strategyLibraryResponse();
     const unlinked = strategyLibraryResponse({ library_strategy_id: "library-two", name: "Second", runs: [

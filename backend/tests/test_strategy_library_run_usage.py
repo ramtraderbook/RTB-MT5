@@ -201,3 +201,25 @@ def test_the_default_array_answer_also_carries_runs(tmp_path: Path) -> None:
     assert response.status_code == 200, response.text
     (group,) = [item for item in response.json() if item["library_strategy_id"] == _STRATEGY_ID]
     assert [run["campaign_id"] for run in group["runs"]] == [_CAMPAIGN_ID]
+
+
+@pytest.mark.parametrize("include_sources", [False, True])
+def test_a_positive_inconclusive_final_evaluation_is_listed_not_a_500(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, include_sources: bool
+) -> None:
+    """A v4 OOS ending in CANDIDATE_POSITIVE_INCONCLUSIVE is a completed final
+    evaluation; the catalogue must report it rather than fail the whole listing."""
+    env = _env_with_shared_root(tmp_path)
+    monkeypatch.setattr(run_usage, "get_final_evaluation",
+                        lambda conn, cid: _Final("positive_inconclusive"))
+
+    response = _client(env, tmp_path, None).get(
+        "/strategy-library" + ("?include_sources=true" if include_sources else "")
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    groups = body["strategies"] if include_sources else body
+    (group,) = [item for item in groups if item["library_strategy_id"] == _STRATEGY_ID]
+    (run,) = group["runs"]
+    assert run["final_verdict"] == "positive_inconclusive"

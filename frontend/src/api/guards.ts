@@ -745,7 +745,7 @@ const optionalNullable =
 
 const libraryRun: FieldCheck = (value) => matchesSpec(value, {
   campaign_id: nonEmptyStr, candidate_id: nullable(str), symbol: nullable(str), timeframe: nullable(str),
-  final_verdict: nullable((item) => item === "approved" || item === "rejected"),
+  final_verdict: nullable((item) => item === "approved" || item === "rejected" || item === "positive_inconclusive"),
   final_results_source: nullable(nonEmptyStr),
 });
 
