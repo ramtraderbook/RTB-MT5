@@ -1546,7 +1546,8 @@ bool RtbPending_Apply(const string kind, const string id, const string spec,
       bool buy, limit;
       if(StringSplit(ordinary_spec, ',', parts) != 7 ||
          !RtbPending_DecodeKind(parts[0], buy, limit) || !limit || deadline == 0 ||
-         RtbPending_rows[index].setup == 0 || ticket != RtbPending_rows[index].ticket)
+         RtbPending_rows[index].setup == 0 || deadline <= RtbPending_rows[index].setup / 1000 ||
+         deadline > 32535215999 || ticket != RtbPending_rows[index].ticket)
          return false;
       if(kind == "ARM_RESERVE")
         {
@@ -1937,9 +1938,9 @@ bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &req
                        ulong &setup, long &state, double &remaining,
                        const bool limit_proof = false)
   {
-   // STOP callers cannot authenticate LIMITs; only the explicit GTC placement
-   // proof may opt in, and never outside the tester-owned mode.
-   if(request.limit && (!limit_proof || !RtbPending_TesterLimitAllowed() || history || request.expiry != 0)) return false;
+   // STOP callers cannot authenticate LIMITs. Explicit LIMIT live proof may
+   // use initial GTC or an already journal-bound specified deadline.
+   if(request.limit && (!limit_proof || !RtbPending_TesterLimitAllowed() || history || request.expiry > 32535215999)) return false;
    if(RtbPending_Failed((ticket == 0), ctx, ticket, history, "ticket_zero", StringFormat("%I64u", ticket), "nonzero" /*OBS*/) || RtbPending_Failed(((history ? !HistoryOrderSelect(ticket) : !OrderSelect(ticket))), ctx, ticket, history, "order_select" /*OBS*/)) return false;
    long magic, type, time_type, expiry, filling, stamp, observed_ticket;
    double entry, sl, tp, initial, stoplimit;
@@ -1962,7 +1963,7 @@ bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &req
    string symbol;
    long expected_type = request.limit ? (request.buy ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT)
                                       : (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP);
-   long expected_time = request.limit ? ORDER_TIME_GTC : ORDER_TIME_SPECIFIED;
+   long expected_time = request.limit && request.expiry == 0 ? ORDER_TIME_GTC : ORDER_TIME_SPECIFIED;
    if(RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TICKET, observed_ticket)), ctx, ticket, history, "getter:ORDER_TICKET" /*OBS*/)
       || RtbPending_Failed(((ulong)observed_ticket != ticket), ctx, ticket, history, "ORDER_TICKET", StringFormat("%I64u", (ulong)observed_ticket), StringFormat("%I64u", ticket) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_MAGIC, magic)), ctx, ticket, history, "getter:ORDER_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, history, "ORDER_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
@@ -2381,9 +2382,130 @@ bool Trade_PlaceOwnLimit(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side
      }
    return true;
   }
+// Determine the ordinal from actual chart bars, never elapsed intervals. Only
+// fixed intraday periods with a defined duration are supported. Missing bars,
+// out-of-session timestamps or a missed fourth bar refuse rather than guess.
+bool RtbPending_LimitBar(const SStrategyContext &ctx, const ulong setup,
+                         int &ordinal, ulong &deadline)
+  {
+   ordinal = 0; deadline = 0;
+   if(ctx.symbol != _Symbol || ctx.tf != _Period ||
+      (ctx.tf != PERIOD_M1 && ctx.tf != PERIOD_M5 && ctx.tf != PERIOD_M15 &&
+       ctx.tf != PERIOD_M30 && ctx.tf != PERIOD_H1 && ctx.tf != PERIOD_H4) ||
+      !SeriesInfoInteger(ctx.symbol, ctx.tf, SERIES_SYNCHRONIZED) || setup == 0)
+      return false;
+   int seconds = PeriodSeconds(ctx.tf);
+   datetime now = TimeCurrent();
+   if(seconds <= 0 || now <= 0 || setup / 1000 > (ulong)now) return false;
+   int shift = iBarShift(ctx.symbol, ctx.tf, (datetime)(setup / 1000), false);
+   if(shift < 0 || shift > 3) return false;
+   datetime current = iTime(ctx.symbol, ctx.tf, 0);
+   datetime placed = iTime(ctx.symbol, ctx.tf, shift);
+   if(current <= 0 || placed <= 0 || (ulong)placed > setup / 1000 ||
+      setup / 1000 >= (ulong)placed + (ulong)seconds) return false;
+   ulong end = (ulong)current + (ulong)seconds;
+   if((ulong)now < (ulong)current || now >= end || end > 32535215999) return false;
+   datetime newer = current;
+   for(int i = 1; i <= shift; i++)
+     {
+      datetime older = iTime(ctx.symbol, ctx.tf, i);
+      if(older <= 0 || (ulong)older + (ulong)seconds > (ulong)newer) return false;
+      newer = older;
+     }
+   if(newer != placed || iTime(ctx.symbol, ctx.tf, 0) != current ||
+      !SeriesInfoInteger(ctx.symbol, ctx.tf, SERIES_SYNCHRONIZED)) return false;
+   ordinal = shift + 1;
+   deadline = end;
+   return true;
+  }
+
+bool RtbPending_ArmLimit(const SStrategyContext &ctx, const RtbPending_Row &row,
+                         const RtbPending_Request &request, const ulong ticket,
+                         const ulong deadline)
+  {
+   if(row.state != "LIVE" || row.deadline != 0 || deadline <= row.setup / 1000 ||
+      deadline > 32535215999 || (ulong)TimeCurrent() >= deadline ||
+      !RtbPending_LimitLive(ctx, request, ticket, row.setup)) return false;
+   string armed_spec = row.spec + "," + RtbPending_Decimal(deadline);
+   if(!RtbPending_Append("ARM_RESERVE", row.id, armed_spec, row.ticket))
+     {
+      Trade_Block(ctx, "reason=pending_limit_arm_reservation_failed");
+      return false;
+     }
+   // A changed/absent order after the reservation is uncertain; never send or retry.
+   if((ulong)TimeCurrent() >= deadline || !RtbPending_LimitLive(ctx, request, ticket, row.setup))
+     {
+      Trade_Block(ctx, "reason=pending_limit_arm_unconfirmed");
+      return false;
+     }
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   bool submitted = trade.OrderModify(ticket, request.entry, request.sl, request.tp,
+                                      ORDER_TIME_SPECIFIED, (datetime)deadline, 0.0);
+   RtbPending_Request armed = request;
+   armed.expiry = deadline;
+   if(!submitted || trade.ResultRetcode() != TRADE_RETCODE_DONE ||
+      trade.ResultDeal() != 0 || (ulong)TimeCurrent() >= deadline ||
+      !RtbPending_LimitLive(ctx, armed, ticket, row.setup) ||
+      (ulong)TimeCurrent() >= deadline)
+     {
+      Trade_Block(ctx, "reason=pending_limit_arm_unconfirmed");
+      return false;
+     }
+   if(!RtbPending_Append("ARM_ACK", row.id, armed_spec, row.ticket))
+     {
+      Trade_Block(ctx, "reason=pending_limit_arm_ack_failed");
+      return false;
+     }
+   return true;
+  }
+
 bool Trade_ServiceOwnLimits(const SStrategyContext &ctx)
   {
-   return false;
+   if(!RtbPending_TesterLimitAllowed()) return false;
+   if(g_trade_blocked || !RtbPending_Open(ctx) || !RtbPending_ClearToEnter())
+     {
+      Trade_Block(ctx, "reason=pending_limit_service_authority_failed");
+      return false;
+     }
+   for(int i = 0; i < RtbPending_active_count; i++)
+     {
+      RtbPending_Row row = RtbPending_rows[RtbPending_active[i]];
+      RtbPending_Request request;
+      ulong ticket, deadline;
+      int ordinal;
+      if(!RtbPending_DecodeSpec(row.spec, request))
+        {
+         Trade_Block(ctx, "reason=pending_limit_service_spec_failed");
+         return false;
+        }
+      if(!request.limit) continue;
+      if(row.state != "LIVE" || !RtbPending_Ulong(row.ticket, ticket) || ticket == 0 ||
+         !RtbPending_LimitBar(ctx, row.setup, ordinal, deadline))
+        {
+         Trade_Block(ctx, "reason=pending_limit_service_unconfirmed");
+         return false;
+        }
+      if(row.deadline != 0)
+        {
+         request.expiry = row.deadline;
+         if(ordinal != 4 || row.deadline != deadline || TimeCurrent() <= 0 ||
+            (ulong)TimeCurrent() >= row.deadline ||
+            !RtbPending_LimitLive(ctx, request, ticket, row.setup))
+           {
+            Trade_Block(ctx, "reason=pending_limit_service_unconfirmed");
+            return false;
+           }
+        }
+      else if(!RtbPending_LimitLive(ctx, request, ticket, row.setup) ||
+              (ordinal == 4 && !RtbPending_ArmLimit(ctx, row, request, ticket, deadline)))
+        {
+         Trade_Block(ctx, "reason=pending_limit_service_unconfirmed");
+         return false;
+        }
+     }
+   return true;
   }
 bool Trade_FinalizeOwnLimits(const SStrategyContext &ctx)
   {

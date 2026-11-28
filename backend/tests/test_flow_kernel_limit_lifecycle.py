@@ -28,13 +28,45 @@ def test_unacknowledged_arming_blocks_entries_and_completion():
     assert 'RtbPending_active_count != 0' in seal
 
 
-def test_limit_service_and_finalizer_remain_fail_closed():
-    for name in ("Trade_ServiceOwnLimits", "Trade_FinalizeOwnLimits"):
-        code = body(name)
-        assert 'return false;' in code
-        for forbidden in ('RtbPending_Open(', 'RtbPending_WriteLimitCompletion(',
-                          'BuyLimit(', 'SellLimit(', 'OrderModify('):
-            assert forbidden not in code
+def test_limit_finalizer_remains_fail_closed():
+    code = body("Trade_FinalizeOwnLimits")
+    assert 'return false;' in code
+    for forbidden in ('RtbPending_Open(', 'RtbPending_WriteLimitCompletion(',
+                      'BuyLimit(', 'SellLimit(', 'OrderModify('):
+        assert forbidden not in code
+
+
+def test_limit_bar_clock_uses_synchronized_exact_chart_bars():
+    code = body('RtbPending_LimitBar')
+    for token in ('SERIES_SYNCHRONIZED', '_Symbol', '_Period', 'iBarShift(',
+                  'iTime(', 'PeriodSeconds(', 'setup / 1000', 'shift + 1'):
+        assert token in code
+    assert 'shift > 3' in code
+    assert 'now >= end' in code
+    assert 'PERIOD_D1' not in code
+
+
+def test_arm_is_reserved_once_before_modify_and_ack_only_after_proof():
+    code = body('RtbPending_ArmLimit')
+    assert code.index('RtbPending_LimitLive(') < code.index('"ARM_RESERVE"')
+    assert code.index('"ARM_RESERVE"') < code.index('trade.OrderModify(')
+    assert code.count('trade.OrderModify(') == 1
+    readback = code.rindex('RtbPending_LimitLive(')
+    assert code.index('trade.OrderModify(') < readback < code.index('"ARM_ACK"')
+    for token in ('ORDER_TIME_SPECIFIED', 'TRADE_RETCODE_DONE', 'Trade_Block('):
+        assert token in code
+    assert 'deadline > 32535215999' in body('RtbPending_Apply')
+    assert 'deadline <= RtbPending_rows[index].setup / 1000' in body('RtbPending_Apply')
+
+
+def test_service_refuses_unproven_terminal_and_overdue_without_retry():
+    code = body('Trade_ServiceOwnLimits')
+    assert code.index('RtbPending_TesterLimitAllowed()') < code.index('RtbPending_Open(')
+    assert 'RtbPending_LimitBar(' in code and 'RtbPending_ArmLimit(' in code
+    assert 'row.state != "LIVE"' in code and 'row.deadline' in code
+    assert 'RtbPending_LimitLive(' in code
+    assert 'TimeCurrent()' in code and 'Trade_Block(' in code
+    assert 'RtbPending_WriteLimitCompletion(' not in code
 
 
 def test_limit_placement_is_gated_before_journal_and_reserves_before_dispatch():

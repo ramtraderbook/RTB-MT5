@@ -1,9 +1,10 @@
 // Feasibility probe only. Not an EA08 implementation or a broker test.
-#include <Trade/Trade.mqh>
+#include "../Include/RTB/TradeManagement.mqh"
 
 input bool InpDiagnosticMode = false;
 CTrade g_trade;
-ulong g_order = 0;
+SStrategyContext g_context;
+ulong g_order = 0, g_setup = 0;
 datetime g_last_bar = 0, g_placed = 0, g_deadline = 0;
 int g_seen = 0, g_phase = 0;
 uint g_retcode = 0;
@@ -13,6 +14,7 @@ int OnInit()
   {
    if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode) return INIT_FAILED;
    if(_Period != PERIOD_M15 && _Period != PERIOD_H1) return INIT_PARAMETERS_INCORRECT;
+   if(!Context_Init(g_context, 28081117, _Symbol, _Period, 1, false)) return INIT_FAILED;
    g_trade.SetExpertMagicNumber(28081117);
    g_trade.SetAsyncMode(false);
    g_trade.SetTypeFilling(ORDER_FILLING_RETURN);
@@ -46,6 +48,11 @@ void OnTick()
          || OrderGetInteger(ORDER_TYPE) != ORDER_TYPE_BUY_LIMIT
          || OrderGetInteger(ORDER_STATE) != ORDER_STATE_PLACED
          || OrderGetInteger(ORDER_TYPE_TIME) != ORDER_TIME_GTC) { g_phase = -2; return; }
+      g_setup = (ulong)OrderGetInteger(ORDER_TIME_SETUP_MSC);
+      int ordinal;
+      ulong end;
+      if(!RtbPending_LimitBar(g_context, g_setup, ordinal, end) || ordinal != 1 ||
+         end != (ulong)(bar + seconds)) { g_phase = -7; return; }
       g_placed = bar;
       g_seen = 1;
       g_phase = 1;
@@ -57,10 +64,14 @@ void OnTick()
       g_seen++;
       if(!OrderSelect(g_order) || OrderGetInteger(ORDER_TYPE_TIME) != ORDER_TIME_GTC)
         { g_phase = -3; return; }
+      int ordinal;
+      ulong end;
+      if(!RtbPending_LimitBar(g_context, g_setup, ordinal, end) || ordinal != g_seen ||
+         end != (ulong)(bar + seconds)) { g_phase = -7; return; }
       if(g_seen != 4) return;
       // Demand an actual gap before arming; four time buckets are not four bars.
       if(bar - g_placed <= 4 * seconds) { g_phase = -4; return; }
-      g_deadline = bar + seconds;
+      g_deadline = (datetime)end;
       const double entry = OrderGetDouble(ORDER_PRICE_OPEN);
       const bool changed = g_trade.OrderModify(g_order, entry, 0, 0, ORDER_TIME_SPECIFIED,
                                                g_deadline, 0);
@@ -75,6 +86,10 @@ void OnTick()
 
    if(g_phase == 2)
      {
+      int ordinal;
+      ulong end;
+      if(RtbPending_LimitBar(g_context, g_setup, ordinal, end) || ordinal != 0 || end != 0)
+        { g_phase = -8; return; }
       if(bar < g_deadline || OrderSelect(g_order) || !HistoryOrderSelect(g_order)
          || HistoryOrderGetInteger(g_order, ORDER_TYPE) != ORDER_TYPE_BUY_LIMIT
          || HistoryOrderGetInteger(g_order, ORDER_STATE) != ORDER_STATE_EXPIRED
