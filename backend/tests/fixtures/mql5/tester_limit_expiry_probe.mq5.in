@@ -1,0 +1,90 @@
+// Feasibility probe only. Not an EA08 implementation or a broker test.
+#include <Trade/Trade.mqh>
+
+input bool InpDiagnosticMode = false;
+CTrade g_trade;
+ulong g_order = 0;
+datetime g_last_bar = 0, g_placed = 0, g_deadline = 0;
+int g_seen = 0, g_phase = 0;
+uint g_retcode = 0;
+
+int OnInit()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode) return INIT_FAILED;
+   if(_Period != PERIOD_M15 && _Period != PERIOD_H1) return INIT_PARAMETERS_INCORRECT;
+   g_trade.SetExpertMagicNumber(28081117);
+   g_trade.SetAsyncMode(false);
+   g_trade.SetTypeFilling(ORDER_FILLING_RETURN);
+   return INIT_SUCCEEDED;
+  }
+
+void OnTick()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || g_phase < 0 || g_phase == 4) return;
+   const datetime bar = iTime(_Symbol, _Period, 0);
+   if(bar <= 0 || bar == g_last_bar) return;
+   g_last_bar = bar;
+   const int seconds = PeriodSeconds(_Period);
+   if(g_phase == 0)
+     {
+      MqlDateTime when;
+      if(!TimeToStruct(bar, when) || when.day_of_week != 5
+         || when.hour != 23 || when.min != (_Period == PERIOD_M15 ? 45 : 0)) return;
+      MqlTick quote;
+      const double lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      if(!SymbolInfoTick(_Symbol, quote) || lot <= 0.0) { g_phase = -1; return; }
+      // Place far from the observed quote so fills do not drive the experiment.
+      const double entry = NormalizeDouble(quote.ask - 0.02, _Digits);
+      const bool placed = g_trade.BuyLimit(lot, entry, _Symbol, 0, 0, ORDER_TIME_GTC);
+      g_retcode = g_trade.ResultRetcode();
+      g_order = g_trade.ResultOrder();
+      // The tester can return DONE; like the kernel, require selected live proof either way.
+      if(!placed || (g_retcode != TRADE_RETCODE_PLACED && g_retcode != TRADE_RETCODE_DONE)
+         || g_trade.ResultDeal() != 0 || g_order == 0 || !OrderSelect(g_order)
+         || OrderGetInteger(ORDER_TYPE) != ORDER_TYPE_BUY_LIMIT
+         || OrderGetInteger(ORDER_STATE) != ORDER_STATE_PLACED
+         || OrderGetInteger(ORDER_TYPE_TIME) != ORDER_TIME_GTC) { g_phase = -2; return; }
+      g_placed = bar;
+      g_seen = 1;
+      g_phase = 1;
+      return;
+     }
+
+   if(g_phase == 1)
+     {
+      g_seen++;
+      if(!OrderSelect(g_order) || OrderGetInteger(ORDER_TYPE_TIME) != ORDER_TIME_GTC)
+        { g_phase = -3; return; }
+      if(g_seen != 4) return;
+      // Demand an actual gap before arming; four time buckets are not four bars.
+      if(bar - g_placed <= 4 * seconds) { g_phase = -4; return; }
+      g_deadline = bar + seconds;
+      const double entry = OrderGetDouble(ORDER_PRICE_OPEN);
+      const bool changed = g_trade.OrderModify(g_order, entry, 0, 0, ORDER_TIME_SPECIFIED,
+                                               g_deadline, 0);
+      g_retcode = g_trade.ResultRetcode();
+      if(!changed || g_retcode != TRADE_RETCODE_DONE || !OrderSelect(g_order)
+         || OrderGetInteger(ORDER_TYPE_TIME) != ORDER_TIME_SPECIFIED
+         || OrderGetInteger(ORDER_TIME_EXPIRATION) != (long)g_deadline
+         || OrderGetDouble(ORDER_PRICE_OPEN) != entry) { g_phase = -5; return; }
+      g_phase = 2;
+      return;
+     }
+
+   if(g_phase == 2)
+     {
+      if(bar < g_deadline || OrderSelect(g_order) || !HistoryOrderSelect(g_order)
+         || HistoryOrderGetInteger(g_order, ORDER_TYPE) != ORDER_TYPE_BUY_LIMIT
+         || HistoryOrderGetInteger(g_order, ORDER_STATE) != ORDER_STATE_EXPIRED
+         || HistoryOrderGetInteger(g_order, ORDER_TIME_DONE) < (long)g_deadline)
+        { g_phase = -6; return; }
+      g_phase = 4;
+     }
+  }
+
+void OnDeinit(const int reason)
+  {
+   if(!MQLInfoInteger(MQL_TESTER)) return;
+   PrintFormat("RTB|@@VERSION@@|limit_expiry_probe|phase=%d;eligible=%d;placed=%I64d;deadline=%I64d;observed=%I64d;retcode=%u;end=1",
+               g_phase, g_seen, (long)g_placed, (long)g_deadline, (long)g_last_bar, g_retcode);
+  }
