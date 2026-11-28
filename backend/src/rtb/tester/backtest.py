@@ -285,13 +285,35 @@ _EXPERTS_SUBDIR = Path("MQL5") / "Experts"
 # the first place, so every EA `inputs=` value was silently ignored.
 _PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
 _PENDING_NAMESPACE_INPUT = "InpRTBPendingNamespace"
+_LIMIT_COMPLETION_INPUT = "InpRTBRequireLimitCompletion"
+
+
+def _checked_pending_inputs(inputs: object) -> dict[str, object] | None:
+    if inputs is None:
+        return None
+    # Validate the actual snapshot handed to the writer, including the pair
+    # iterables historically accepted by its dict() conversion.
+    try:
+        values = dict(inputs)
+    except (TypeError, ValueError) as exc:
+        raise BacktestError("invalid tester inputs") from exc
+    _reject_pending_namespace(values)
+    return values
 
 
 def _reject_pending_namespace(inputs: object) -> None:
-    if isinstance(inputs, Mapping) and any(key in inputs for key in (
+    # Authoring adapters call this before staging and preserve the caller's
+    # typed mapping; record-level dispatch checks the normalized snapshot.
+    if inputs is None:
+        return
+    if not isinstance(inputs, Mapping):
+        raise BacktestError("authoring tester inputs must be a mapping")
+    if any(key in inputs for key in (
         _PENDING_NAMESPACE_INPUT, "InpRTBPendingCommonRoot", "InpRTBPendingProfileSha256",
     )):
         raise BacktestError("caller attempted to substitute program-owned pending namespace")
+    if _LIMIT_COMPLETION_INPUT in inputs:
+        raise BacktestError("caller attempted to substitute program-owned LIMIT mode")
 
 
 def _bind_profile_pending_authority(profile: TesterExecutionProfile, kwargs: dict) -> None:
@@ -500,8 +522,9 @@ def execute_attested_backtest(
     consumed evidence creates an honest inconclusive receipt rather than
     inferring consumption from a stable cache pin.
     """
+    if "inputs" in kwargs:
+        kwargs["inputs"] = _checked_pending_inputs(kwargs["inputs"])
     inputs = kwargs.get("inputs", {})
-    _reject_pending_namespace(inputs)
     _bind_profile_pending_authority(profile, kwargs)
     pre = _pre_run_snapshot or dataset_probe("pre")
     pre_run_sha256, requested_parameters_json = _prepare_attested_request(
@@ -682,7 +705,8 @@ def execute_attested_diagnostic_backtest(
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Capture and bind the exact log append produced by one tester runner call."""
-    _reject_pending_namespace(kwargs.get("inputs"))
+    if "inputs" in kwargs:
+        kwargs["inputs"] = _checked_pending_inputs(kwargs["inputs"])
     if "profile" in kwargs:
         _bind_profile_pending_authority(kwargs["profile"], kwargs)
     runner = tester_runner or run_backtest
@@ -899,7 +923,8 @@ def run_attested_backtest(
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Own one attempt lifecycle around the ledger-free execution primitive."""
-    _reject_pending_namespace(kwargs.get("inputs"))
+    if "inputs" in kwargs:
+        kwargs["inputs"] = _checked_pending_inputs(kwargs["inputs"])
     _bind_profile_pending_authority(profile, kwargs)
     if decisive:
         profile.require_decisive()
@@ -1157,7 +1182,8 @@ def run_backtest(
     silent/partial success. An explicitly LIMIT-bearing dispatch sets
     `require_limit_completion=True`: a profile-derived pending journal is
     required before launch and its matching completion seal before copying
-    the report. Ordinary dispatches keep their existing report handling.
+    the report. Only those calls inject the program-owned LIMIT mode into
+    the tester inputs and namespace. Ordinary dispatches stay unchanged.
 
     `report_wait_seconds` (change `backtest-restart-safe-report`) is how
     long to keep waiting for that report AFTER the spawned process has
@@ -1195,7 +1221,7 @@ def run_backtest(
     for the `Expert=` relativization, report-location resolution, and
     absolute-path details.
     """
-    _reject_pending_namespace(inputs)
+    effective_inputs = _checked_pending_inputs(inputs) or {}
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
             "run_backtest() requires a guard.ApprovedTarget, got "
@@ -1271,12 +1297,13 @@ def run_backtest(
 
     # Keep ordinary caller inputs untouched. Every run needs the kernel's
     # namespace through the same existing ExpertParameters channel.
-    effective_inputs = dict(inputs or {})
     if pending_registry_authority is not None:
         effective_inputs.update({
             "InpRTBPendingCommonRoot": str(pending_registry_authority.root),
             "InpRTBPendingProfileSha256": pending_registry_authority.profile_sha256,
         })
+    if require_limit_completion:
+        effective_inputs[_LIMIT_COMPLETION_INPUT] = True
     profile_set_path: Path | None = None
     verify_limit_completion = None
     expert_parameters: str | None = None

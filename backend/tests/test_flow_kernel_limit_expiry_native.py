@@ -16,9 +16,10 @@ _TEMPLATE = Path(__file__).parent / "fixtures/mql5/tester_limit_expiry_probe.mq5
 
 
 @pytest.mark.real_terminal
+@pytest.mark.parametrize("model", (1, 4), ids=("model1", "model4"))
 @pytest.mark.parametrize(("period", "seconds"), (("M15", 900), ("H1", 3600)))
 def test_tester_can_arm_native_limit_expiry_in_the_fourth_observed_bar(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, period: str, seconds: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, period: str, seconds: int, model: int,
 ) -> None:
     if os.environ.get("RTB_LIMIT_EXPIRY_NATIVE_OPT_IN") != "1":
         pytest.skip("requires RTB_LIMIT_EXPIRY_NATIVE_OPT_IN=1 controlled tester authority")
@@ -47,6 +48,7 @@ def test_tester_can_arm_native_limit_expiry_in_the_fourth_observed_bar(
         return compile_ea(target, staged_source, cwd=tmp_path / "compile")
 
     def isolated_backtest(*args, **kwargs):
+        kwargs["model"] = model
         return run_backtest(*args, jobs_root=tmp_path / "tester-jobs", **kwargs)
 
     monkeypatch.setattr(adapters, "compile_ea", isolated_compile)
@@ -68,4 +70,4 @@ def test_tester_can_arm_native_limit_expiry_in_the_fourth_observed_bar(
     assert int(observed["deadline"]) - int(observed["placed"]) > 5 * seconds, observed
     assert int(observed["observed"]) >= int(observed["deadline"]), observed
     assert not (staging / "rtb-generation" / project.name).exists()
-    print(f"{period} native Model1 across a weekend: {observed}")
+    print(f"{period} with tester Model={model} requested, across a weekend: {observed}")

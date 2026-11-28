@@ -14,6 +14,7 @@ from rtb.tester.errors import BacktestError
 from rtb.tester.guard import ApprovedTarget
 
 KEY = "InpRTBPendingNamespace"
+LIMIT_KEY = "InpRTBRequireLimitCompletion"
 
 
 @pytest.fixture
@@ -61,6 +62,7 @@ def test_profile_custody_is_provisioned_before_send_and_never_reissued(run, tmp_
     authority = pending_registry.PendingRegistryAuthority.from_profile(profile)
     invoke, _, captured = run
     first = invoke(pending_registry_authority=authority)
+    assert LIMIT_KEY not in first
     assert first["InpRTBPendingCommonRoot"] == str(root)
     assert first["InpRTBPendingProfileSha256"] == profile.canonical_sha256()
     journal = root / "Files" / "RTBPending" / "v1" / first[KEY] / "journal"
@@ -70,6 +72,17 @@ def test_profile_custody_is_provisioned_before_send_and_never_reissued(run, tmp_
     assert len(captured) == 1
     second = invoke(pending_registry_authority=authority, cwd=tmp_path / "newjob")
     assert second[KEY] != first[KEY]
+
+
+@pytest.mark.parametrize("inputs", [{LIMIT_KEY: True}, {LIMIT_KEY: False}, {LIMIT_KEY: ""},
+                                    [(LIMIT_KEY, True)]])
+def test_caller_cannot_set_program_owned_limit_mode(run, tmp_path, inputs):
+    invoke, _, captured = run
+    message = "caller attempted to substitute program-owned LIMIT mode"
+    with pytest.raises(BacktestError, match=message):
+        invoke(inputs=inputs)
+    assert not captured
+    assert not (tmp_path / "job").exists()
 
 
 def test_limit_completion_request_requires_captured_custody_before_dispatch(run, tmp_path):
@@ -126,6 +139,7 @@ def test_required_limit_completion_is_proven_before_returning_a_report(
 
     def launch_with_completion(*args, **kwargs):
         launch(*args, **kwargs)
+        assert captured[-1][LIMIT_KEY] == "true"
         namespace = captured[-1][KEY]
         path = root / "Files" / "RTBPending" / "v1" / namespace
         journal = path / "journal"
@@ -158,6 +172,7 @@ def test_stable_namespace_and_unmodified_encoded_inputs(run):
     first = invoke(inputs=inputs)
     assert re.fullmatch("[0-9a-f]{64}", first[KEY])
     assert first == invoke(inputs=dict(reversed(list(inputs.items()))))
+    assert first == invoke(inputs=list(inputs.items()))
     assert first | {KEY: "ignored"} == {
         "Enabled": "true", "Amount": "1.230", "Text": "a=b", "None": "None", KEY: "ignored"
     }
@@ -196,15 +211,17 @@ def test_reserved_substitution_precedes_any_artifact(run, tmp_path, value):
     assert not captured
 
 
-def test_attested_substitution_precedes_probes_and_private_binary(tmp_path):
+@pytest.mark.parametrize(("inputs", "message"), [({KEY: ""}, "namespace"),
+                                                ([(LIMIT_KEY, True)], "LIMIT mode")])
+def test_attested_substitution_precedes_probes_and_private_binary(tmp_path, inputs, message):
     def forbidden(*args):
-        pytest.fail("reserved namespace reached a probe")
+        pytest.fail("reserved tester input reached a probe")
 
-    with pytest.raises(BacktestError, match="namespace"):
+    with pytest.raises(BacktestError, match=message):
         backtest.execute_attested_backtest(
             object(), tmp_path / "missing.ex5", profile=None, period="H1",
             from_date=date(2024, 1, 1), to_date=date(2024, 2, 1),
-            dataset_probe=forbidden, reservation_identity=None, inputs={KEY: ""},
+            dataset_probe=forbidden, reservation_identity=None, inputs=inputs,
         )
 
 
