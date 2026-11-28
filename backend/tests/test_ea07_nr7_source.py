@@ -5,6 +5,10 @@ from pathlib import Path
 import pytest
 
 from rtb.dependency_timeframes import timeframe_portable
+from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependency_plan
 
 SOURCE = Path(__file__).parents[1] / "mql5/strategies/nr7/strategy.mq5"
@@ -24,6 +28,37 @@ def test_chart_relative_observations(period):
     instrumented = instrument_mql_lifecycle(source, generation_input_sha256="a" * 64,
                                              dependencies=probes, run_timeframe=period)
     assert parse_mql_dependency_plan(instrumented, run_timeframe=period) == (probes, manifest)
+
+
+def test_stop_buffer_source_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert "input int stop_buffer_atr_x100 = 10;" in source
+    init = source.split("int OnInit()", 1)[1].split("void OnDeinit", 1)[0]
+    guard = ("if(stop_buffer_atr_x100 != 8 && stop_buffer_atr_x100 != 10 &&\n"
+             "      stop_buffer_atr_x100 != 12)\n      return INIT_PARAMETERS_INCORRECT;")
+    assert init.strip().startswith("{\n   " + guard)
+    assert "double stop_buffer = stop_buffer_atr_x100 / 100.0;" in source
+    assert ("double raw_sl = side == 1 ? bars[chosen].low - stop_buffer * atr[0] : "
+            "bars[chosen].high + stop_buffer * atr[0];") in source
+    assert 10 / 100.0 == 0.1
+    assert "Risk_LotForCashRisk(g_ctx, InpRiskPerTrade, distance / _Point)" in source
+
+
+def test_fixed_optimization_and_oat_grid_fixture():
+    # Grid behavior only; this is not the frozen campaign pipeline.
+    base = {"stop_buffer_atr_x100": 10, "other": 42}
+    optimization = generate_optimization_grid(base, OptimizationConfig(axes=()))
+    sensitivity = generate_perturbation_grid(
+        base,
+        SensitivityConfig(perturbations=(
+            ParameterPerturbation(name="stop_buffer_atr_x100", step=2, n_steps=1),
+        )),
+    )
+    assert [point.params for point in optimization] == [base]
+    assert [point.params for point in sensitivity] == [
+        {"stop_buffer_atr_x100": value, "other": 42} for value in (10, 8, 12)
+    ]
+    assert base == {"stop_buffer_atr_x100": 10, "other": 42}
 
 
 def test_oninit_chart_mode_dispatch():

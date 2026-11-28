@@ -22,6 +22,8 @@ input int InpMaxPositions = 1;
 input double InpRiskPerTrade = 0.0;
 input double InpFixedLot = 0.0;
 input bool InpDiagnosticMode = false;
+// Baseline 10; approved OAT alternatives 8 and 12.
+input int stop_buffer_atr_x100 = 10;
 
 SStrategyContext g_ctx;
 int g_atr = INVALID_HANDLE;
@@ -35,6 +37,9 @@ double g_rr = 0.0;
 
 int OnInit()
   {
+   if(stop_buffer_atr_x100 != 8 && stop_buffer_atr_x100 != 10 &&
+      stop_buffer_atr_x100 != 12)
+      return INIT_PARAMETERS_INCORRECT;
    if(InpMaxPositions != 1 || InpFixedLot != 0.0 ||
       !MathIsValidNumber(InpRiskPerTrade) || InpRiskPerTrade <= 0.0)
       return INIT_PARAMETERS_INCORRECT;
@@ -144,7 +149,8 @@ void OnTick()
    if(own != 0 || pending != 0 || Trade_IsBlocked()) return;
    double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    if(!MathIsValidNumber(tick_size) || tick_size <= 0.0) return;
-   double raw_sl = side == 1 ? bars[chosen].low - 0.1 * atr[0] : bars[chosen].high + 0.1 * atr[0];
+   double stop_buffer = stop_buffer_atr_x100 / 100.0;
+   double raw_sl = side == 1 ? bars[chosen].low - stop_buffer * atr[0] : bars[chosen].high + stop_buffer * atr[0];
    double sl = NormalizeDouble(MathRound(raw_sl / tick_size) * tick_size, _Digits);
    double entry = side == 1 ? tick.ask : tick.bid;
    double distance = side == 1 ? entry - sl : sl - entry;
