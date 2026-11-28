@@ -359,16 +359,28 @@ def _validated_authoring_deposit(deposit: float) -> float:
 class _LimitedAdapter[T]:
     """Explicit per-call policy; cloning never changes the captured native config."""
 
-    _run: Callable[[Path, AuthoringInputMap, TesterRunLimits], T]
+    _run: Callable[..., T]
     limits: TesterRunLimits = DEFAULT_TESTER_RUN_LIMITS
+    _has_pending_custody: bool = False
+    _requires_limit_completion: bool = False
 
     def __call__(self, ex5_path: Path, inputs: AuthoringInputMap) -> T:
+        if self._requires_limit_completion:
+            return self._run(ex5_path, inputs, self.limits, require_limit_completion=True)
         return self._run(ex5_path, inputs, self.limits)
 
     def with_limits(self, limits: TesterRunLimits) -> _LimitedAdapter[T]:
         if type(limits) is not TesterRunLimits:
             raise GenerationConfigError("limits must be a canonical TesterRunLimits value")
-        return _LimitedAdapter(self._run, limits)
+        return _LimitedAdapter(
+            self._run, limits, self._has_pending_custody, self._requires_limit_completion,
+        )
+
+    def with_limit_completion(self) -> _LimitedAdapter[T]:
+        """Arm the native report gate; the caller must authenticate the build first."""
+        if not self._has_pending_custody:
+            raise GenerationConfigError("LIMIT verification requires captured pending custody")
+        return _LimitedAdapter(self._run, self.limits, True, True)
 
 
 _SMOKE_LOG_LIMIT = 8 * 1024 * 1024
@@ -600,10 +612,11 @@ def make_real_smoke_fn(
     resolved_deposit = _validated_authoring_deposit(deposit)
 
     def _smoke(
-        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits
+        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits,
+        *, require_limit_completion: bool = False,
     ) -> SmokeReport:
         _reject_pending_namespace(inputs)
-        custody = {}
+        custody = {"require_limit_completion": True} if require_limit_completion else {}
         if limits.timeout_seconds != DEFAULT_TESTER_RUN_LIMITS.timeout_seconds:
             custody["timeout"] = limits.timeout_seconds
         if pending_registry_authority is not None:
@@ -649,7 +662,7 @@ def make_real_smoke_fn(
         return SmokeReport(passed=passed, trades=trades, messages=messages,
                            diagnostics=diagnostics)
 
-    return _LimitedAdapter(_smoke)
+    return _LimitedAdapter(_smoke, _has_pending_custody=pending_registry_authority is not None)
 
 
 # MT5 likely writes tester `Print()`/`PrintFormat()` output under
@@ -937,10 +950,11 @@ def make_real_diagnostic_fn(
     resolved_deposit = _validated_authoring_deposit(deposit)
 
     def _diagnostic(
-        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits
+        ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits,
+        *, require_limit_completion: bool = False,
     ) -> str:
         _reject_pending_namespace(inputs)
-        custody = {}
+        custody = {"require_limit_completion": True} if require_limit_completion else {}
         if limits.timeout_seconds != DEFAULT_TESTER_RUN_LIMITS.timeout_seconds:
             custody["timeout"] = limits.timeout_seconds
         if pending_registry_authority is not None:
@@ -1004,7 +1018,9 @@ def make_real_diagnostic_fn(
             "missing, stale or metadata-only output grants no evidence"
         )
 
-    return _LimitedAdapter(_diagnostic)
+    return _LimitedAdapter(
+        _diagnostic, _has_pending_custody=pending_registry_authority is not None,
+    )
 
 
 def _emit_operator_report(

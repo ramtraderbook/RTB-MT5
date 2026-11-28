@@ -1378,9 +1378,9 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
 
 
 class TestAuthoringCapital:
-    @pytest.mark.parametrize("with_root", [False, True])
+    @pytest.mark.parametrize(("with_root", "limit"), ((False, False), (True, False), (True, True)))
     def test_smoke_and_diagnostic_forward_an_explicit_deposit_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool,
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool, limit: bool,
     ) -> None:
         approved = _research_terminal_under(tmp_path)
         terminal_dir = Path(approved.path).parent
@@ -1405,6 +1405,9 @@ class TestAuthoringCapital:
         deposits: list[object] = []
 
         def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            assert ("require_limit_completion" in kwargs) is limit
+            if limit:
+                assert kwargs["require_limit_completion"] is True
             assert ("pending_registry_authority" in kwargs) is with_root
             if with_root:
                 assert kwargs["pending_registry_authority"] is custody["pending_registry_authority"]
@@ -1436,9 +1439,25 @@ class TestAuthoringCapital:
             to_date=date(2024, 1, 2), deposit=25_000.0, **custody,
         )
 
+        if limit:
+            smoke = smoke.with_limit_completion().with_limits(smoke.limits)
+            diagnostic = diagnostic.with_limits(diagnostic.limits).with_limit_completion()
         assert smoke(ex5_path, {}).passed is True
         assert diagnostic(ex5_path, {}) == "RTB|diagnostic evidence\n"
         assert deposits == [25_000.0, 25_000.0]
+
+    def test_adapters_cannot_arm_limit_without_captured_custody(self, tmp_path, monkeypatch):
+        approved = _research_terminal_under(tmp_path)
+        def unexpected_dispatch(*_args, **_kwargs):
+            pytest.fail("tester must not be called")
+
+        monkeypatch.setattr(adapters_module, "run_backtest", unexpected_dispatch)
+        options = dict(symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+                       to_date=date(2024, 1, 2))
+        for adapter in (make_real_smoke_fn(approved, min_trades=1, **options),
+                        make_real_diagnostic_fn(approved, **options)):
+            with pytest.raises(GenerationConfigError, match="LIMIT.*captured pending custody"):
+                adapter.with_limit_completion()
 
     @pytest.mark.parametrize("deposit", (0.0, -1.0, float("nan"), float("inf")))
     def test_invalid_deposit_is_refused_before_any_tester_call(
