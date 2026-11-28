@@ -62,7 +62,9 @@ bool ProbePendingKinds()
           RtbPending_DecodeKind("SELL_LIMIT", buy, limit) && !buy && limit &&
           RtbPending_DecodeKind("BUY_LIMIT", buy, limit) && buy && limit &&
           !RtbPending_DecodeKind("BUY_STOP", buy, limit) &&
-          !RtbPending_SpecValid(buy_limit) && !RtbPending_SpecValid(sell_limit);
+          !RtbPending_SpecValid(buy_limit) && !RtbPending_SpecValid(sell_limit) &&
+          RtbPending_LimitResultVolume(0, 0.01) && RtbPending_LimitResultVolume(0.01, 0.01) &&
+          !RtbPending_LimitResultVolume(0.005, 0.01);
   }
 
 int OnInit()

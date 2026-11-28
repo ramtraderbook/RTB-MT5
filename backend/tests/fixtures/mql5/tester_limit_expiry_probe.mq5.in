@@ -7,6 +7,7 @@ ulong g_order = 0;
 datetime g_last_bar = 0, g_placed = 0, g_deadline = 0;
 int g_seen = 0, g_phase = 0;
 uint g_retcode = 0;
+double g_place_result_volume = -1;
 
 int OnInit()
   {
@@ -37,6 +38,7 @@ void OnTick()
       const double entry = NormalizeDouble(quote.ask - 0.02, _Digits);
       const bool placed = g_trade.BuyLimit(lot, entry, _Symbol, 0, 0, ORDER_TIME_GTC);
       g_retcode = g_trade.ResultRetcode();
+      g_place_result_volume = g_trade.ResultVolume();
       g_order = g_trade.ResultOrder();
       // The tester can return DONE; like the kernel, require selected live proof either way.
       if(!placed || (g_retcode != TRADE_RETCODE_PLACED && g_retcode != TRADE_RETCODE_DONE)
@@ -85,6 +87,7 @@ void OnTick()
 void OnDeinit(const int reason)
   {
    if(!MQLInfoInteger(MQL_TESTER)) return;
-   PrintFormat("RTB|@@VERSION@@|limit_expiry_probe|phase=%d;eligible=%d;placed=%I64d;deadline=%I64d;observed=%I64d;retcode=%u;end=1",
-               g_phase, g_seen, (long)g_placed, (long)g_deadline, (long)g_last_bar, g_retcode);
+   PrintFormat("RTB|@@VERSION@@|limit_expiry_probe|phase=%d;eligible=%d;placed=%I64d;deadline=%I64d;observed=%I64d;retcode=%u;placement_result_volume=%.17g;end=1",
+               g_phase, g_seen, (long)g_placed, (long)g_deadline, (long)g_last_bar, g_retcode,
+               g_place_result_volume);
   }

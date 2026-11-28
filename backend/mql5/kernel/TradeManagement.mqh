@@ -1934,10 +1934,12 @@ bool RtbPending_SamePrice(const double observed, const double requested, const d
 // PRICE IDENTITY END
 bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &request,
                        const ulong ticket, const ulong saved_setup, const bool history,
-                       ulong &setup, long &state, double &remaining)
+                       ulong &setup, long &state, double &remaining,
+                       const bool limit_proof = false)
   {
-   // The STOP authenticator does not confer authority over a LIMIT row.
-   if(request.limit) return false;
+   // STOP callers cannot authenticate LIMITs; only the explicit GTC placement
+   // proof may opt in, and never outside the tester-owned mode.
+   if(request.limit && (!limit_proof || !RtbPending_TesterLimitAllowed() || history || request.expiry != 0)) return false;
    if(RtbPending_Failed((ticket == 0), ctx, ticket, history, "ticket_zero", StringFormat("%I64u", ticket), "nonzero" /*OBS*/) || RtbPending_Failed(((history ? !HistoryOrderSelect(ticket) : !OrderSelect(ticket))), ctx, ticket, history, "order_select" /*OBS*/)) return false;
    long magic, type, time_type, expiry, filling, stamp, observed_ticket;
    double entry, sl, tp, initial, stoplimit;
@@ -1958,13 +1960,16 @@ bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &req
      }
    // TICK METADATA OBSERVER END
    string symbol;
+   long expected_type = request.limit ? (request.buy ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT)
+                                      : (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP);
+   long expected_time = request.limit ? ORDER_TIME_GTC : ORDER_TIME_SPECIFIED;
    if(RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TICKET, observed_ticket)), ctx, ticket, history, "getter:ORDER_TICKET" /*OBS*/)
       || RtbPending_Failed(((ulong)observed_ticket != ticket), ctx, ticket, history, "ORDER_TICKET", StringFormat("%I64u", (ulong)observed_ticket), StringFormat("%I64u", ticket) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_MAGIC, magic)), ctx, ticket, history, "getter:ORDER_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, history, "ORDER_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
       || RtbPending_Failed((!RtbPending_String(ticket, history, ORDER_SYMBOL, symbol)), ctx, ticket, history, "getter:ORDER_SYMBOL" /*OBS*/) || RtbPending_Failed((symbol != ctx.symbol), ctx, ticket, history, "ORDER_SYMBOL", symbol, ctx.symbol /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE, type)), ctx, ticket, history, "getter:ORDER_TYPE" /*OBS*/)
-      || RtbPending_Failed((type != (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)), ctx, ticket, history, "ORDER_TYPE", StringFormat("%I64d", type), StringFormat("%d", request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP) /*OBS*/)
-      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_TIME, time_type)), ctx, ticket, history, "getter:ORDER_TYPE_TIME" /*OBS*/) || RtbPending_Failed((time_type != ORDER_TIME_SPECIFIED), ctx, ticket, history, "ORDER_TYPE_TIME", StringFormat("%I64d", time_type), StringFormat("%d", ORDER_TIME_SPECIFIED) /*OBS*/)
+      || RtbPending_Failed((type != expected_type), ctx, ticket, history, "ORDER_TYPE", StringFormat("%I64d", type), StringFormat("%I64d", expected_type) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_TIME, time_type)), ctx, ticket, history, "getter:ORDER_TYPE_TIME" /*OBS*/) || RtbPending_Failed((time_type != expected_time), ctx, ticket, history, "ORDER_TYPE_TIME", StringFormat("%I64d", time_type), StringFormat("%I64d", expected_time) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_EXPIRATION, expiry)), ctx, ticket, history, "getter:ORDER_TIME_EXPIRATION" /*OBS*/) || RtbPending_Failed(((ulong)expiry != request.expiry), ctx, ticket, history, "ORDER_TIME_EXPIRATION", StringFormat("%I64u", (ulong)expiry), StringFormat("%I64u", request.expiry) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_FILLING, filling)), ctx, ticket, history, "getter:ORDER_TYPE_FILLING" /*OBS*/) || RtbPending_Failed((filling != ORDER_FILLING_RETURN), ctx, ticket, history, "ORDER_TYPE_FILLING", StringFormat("%I64d", filling), StringFormat("%d", ORDER_FILLING_RETURN) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_SETUP_MSC, stamp)), ctx, ticket, history, "getter:ORDER_TIME_SETUP_MSC" /*OBS*/) || RtbPending_Failed((stamp <= 0), ctx, ticket, history, "setup_positive", StringFormat("%I64d", stamp), ">0" /*OBS*/)
@@ -2025,6 +2030,22 @@ bool RtbPending_Deals(const SStrategyContext &ctx, const RtbPending_Request &req
    int observed_total = HistoryDealsTotal();
 // OBSERVER END
    return !RtbPending_Failed((!(total == observed_total)), ctx, ticket, true, "deals_total_changed", StringFormat("%d", observed_total), StringFormat("%d", total) /*OBS*/);
+  }
+
+// Placement proof only: no terminal settlement or late-fill inference.
+bool RtbPending_LimitLive(const SStrategyContext &ctx, const RtbPending_Request &request,
+                          const ulong ticket, const ulong expected_setup)
+  {
+   if(!request.limit || expected_setup == 0 || !RtbPending_TesterLimitAllowed()) return false;
+   ulong setup;
+   long state;
+   double remaining, executed;
+   if(!RtbPending_Order(ctx, request, ticket, expected_setup, false, setup, state, remaining, true)
+      || state != ORDER_STATE_PLACED || remaining != request.volume
+      || !RtbPending_Deals(ctx, request, ticket, setup, executed) || executed != 0.0)
+      return false;
+   return RtbPending_Order(ctx, request, ticket, expected_setup, false, setup, state, remaining, true)
+          && state == ORDER_STATE_PLACED && remaining == request.volume;
   }
 
 ENUM_TRADE_PENDING_STATUS RtbPending_Observe(const SStrategyContext &ctx,
@@ -2198,7 +2219,8 @@ bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Reque
    MqlTick quote;
    datetime now = TimeCurrent();
    if(AccountInfoString(ACCOUNT_CURRENCY) != "USD" || now <= 0
-      || request.expiry <= (ulong)now || request.expiry > 32535215999
+      || (request.limit ? request.expiry != 0 :
+          (request.expiry <= (ulong)now || request.expiry > 32535215999))
       || !MathIsValidNumber(request.cash_risk) || request.cash_risk <= 0.0
       || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick)
       || !SymbolInfoDouble(ctx.symbol, SYMBOL_POINT, point) || !MathIsValidNumber(point) || point <= 0.0
@@ -2207,10 +2229,12 @@ bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Reque
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_MODE, mode)
       || (mode != SYMBOL_TRADE_MODE_FULL && mode != (request.buy ? SYMBOL_TRADE_MODE_LONGONLY : SYMBOL_TRADE_MODE_SHORTONLY))
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_ORDER_MODE, permissions)
-      || (permissions & SYMBOL_ORDER_STOP) == 0 || (permissions & SYMBOL_ORDER_SL) == 0
+      || (permissions & (request.limit ? SYMBOL_ORDER_LIMIT : SYMBOL_ORDER_STOP)) == 0
+      || (permissions & SYMBOL_ORDER_SL) == 0
       || (request.tp != 0.0 && (permissions & SYMBOL_ORDER_TP) == 0)
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_EXPIRATION_MODE, expiration)
       || (expiration & SYMBOL_EXPIRATION_SPECIFIED) == 0
+      || (request.limit && (expiration & SYMBOL_EXPIRATION_GTC) == 0)
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_STOPS_LEVEL, stops) || stops < 0
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_FREEZE_LEVEL, freeze) || freeze < 0
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_EXEMODE, execution)
@@ -2223,7 +2247,8 @@ bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Reque
       || !SymbolInfoTick(ctx.symbol, quote) || !MathIsValidNumber(quote.ask) || !MathIsValidNumber(quote.bid)
       || quote.bid <= 0.0 || quote.ask < quote.bid) return false;
    double direction = request.buy ? 1.0 : -1.0;
-   double distance = direction * (request.entry - (request.buy ? quote.ask : quote.bid));
+   double distance = (request.limit ? -direction : direction) *
+                     (request.entry - (request.buy ? quote.ask : quote.bid));
    double protection = direction * (request.entry - request.sl);
    double reward = direction * (request.tp - request.entry);
    double stop_distance = stops * point, freeze_distance = freeze * point;
@@ -2265,11 +2290,13 @@ public:
    virtual bool OrderSend(const MqlTradeRequest &request, MqlTradeResult &result)
      {
       if(sent || request.action != TRADE_ACTION_PENDING
-         || request.type != (expected.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)
+         || request.type != (expected.limit ? (expected.buy ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT)
+                                             : (expected.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP))
          || request.symbol != expected_symbol || request.magic != expected_magic
          || request.volume != expected.volume || request.price != expected.entry
          || request.sl != expected.sl || request.tp != expected.tp || request.stoplimit != 0.0
-         || request.type_time != ORDER_TIME_SPECIFIED || (ulong)request.expiration != expected.expiry
+         || request.type_time != (expected.limit ? ORDER_TIME_GTC : ORDER_TIME_SPECIFIED)
+         || (ulong)request.expiration != expected.expiry
          || request.position != 0 || request.position_by != 0 || request.order != 0) return false;
       MqlTradeRequest effective = request;
       effective.type_filling = ORDER_FILLING_RETURN;
@@ -2279,14 +2306,80 @@ public:
      }
   };
 
-// LIMIT execution remains unavailable until broker facts and final lifecycle are
-// implemented and verified. These ABI stubs perform no I/O or dispatch.
+// No positive value may be supplied externally. Later lifecycle work must
+// replace this closed gate with its own verified service-ready authority.
+bool RtbPending_LimitServiceReady()
+  {
+   return false;
+  }
+bool RtbPending_LimitResultVolume(const double observed, const double requested)
+  {
+   // A pending acceptance may report the admitted quantity, not a fill.
+   // The caller still requires no deal, full live readback and zero matched executions.
+   return MathIsValidNumber(observed) && MathIsValidNumber(requested) && requested > 0.0 &&
+          (observed == 0.0 || observed == requested);
+  }
 bool Trade_PlaceOwnLimit(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side,
                          const double entry, const double sl, const double tp,
                          const double volume, const string intent_id,
                          const double cash_risk_ceiling)
   {
-   return false;
+   if(!RtbPending_TesterLimitAllowed() || !RtbPending_LimitServiceReady()) return false;
+   if(side != ORDER_TYPE_BUY_LIMIT && side != ORDER_TYPE_SELL_LIMIT) return false;
+   RtbPending_Request request;
+   request.buy = side == ORDER_TYPE_BUY_LIMIT; request.limit = true;
+   request.entry = entry; request.sl = sl; request.tp = tp;
+   request.volume = volume; request.expiry = 0; request.cash_risk = cash_risk_ceiling;
+   string id;
+   if(!RtbPending_Open(ctx))
+     {
+      Trade_Block(ctx, "reason=pending_authority_failed");
+      return false;
+     }
+   if(!RtbPending_Id(intent_id, id) || RtbPending_Find(id) >= 0 ||
+      !RtbPending_Admission(ctx) || !RtbPending_ValidRequest(ctx, request)) return false;
+   if(!RtbPending_Reserve(ctx, intent_id, request))
+     {
+      Trade_Block(ctx, "reason=pending_reservation_failed");
+      return false;
+     }
+   RtbPending_Trade trade;
+   trade.expected = request; trade.expected_symbol = ctx.symbol; trade.expected_magic = (ulong)ctx.magic;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   trade.SetTypeFilling(ORDER_FILLING_RETURN);
+   datetime before_send = TimeCurrent();
+   bool submitted;
+   if(request.buy)
+      submitted = trade.BuyLimit(volume, entry, ctx.symbol, sl, tp, ORDER_TIME_GTC, 0);
+   else
+      submitted = trade.SellLimit(volume, entry, ctx.symbol, sl, tp, ORDER_TIME_GTC, 0);
+   uint retcode = trade.ResultRetcode();
+   ulong ticket = trade.ResultOrder(), setup = 0;
+   long state;
+   double remaining;
+   bool proven = submitted && trade.sent && trade.RequestTypeFilling() == ORDER_FILLING_RETURN
+       && (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE)
+       && trade.ResultDeal() == 0 && RtbPending_LimitResultVolume(trade.ResultVolume(), volume)
+       && RtbPending_Order(ctx, request, ticket, 0, false, setup, state, remaining, true)
+       && state == ORDER_STATE_PLACED && remaining == volume
+       && before_send > 0 && setup / 1000 >= (ulong)before_send
+       && setup / 1000 <= (ulong)TimeCurrent()
+       && RtbPending_LimitLive(ctx, request, ticket, setup);
+   if(!proven)
+     {
+      RtbPending_Settle(ctx, intent_id, request, "UNCERTAIN", 0);
+      Trade_Block(ctx, "reason=pending_limit_place_unconfirmed");
+      return false;
+     }
+   string spec = RtbPending_Spec(request), ticket_text = RtbPending_Decimal(ticket);
+   if(!RtbPending_Append("BIND", id, spec + "," + RtbPending_Decimal(setup), ticket_text)
+      || !RtbPending_Settle(ctx, intent_id, request, "LIVE", ticket))
+     {
+      Trade_Block(ctx, "reason=pending_limit_live_ack_failed");
+      return false;
+     }
+   return true;
   }
 bool Trade_ServiceOwnLimits(const SStrategyContext &ctx)
   {
