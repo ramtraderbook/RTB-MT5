@@ -3262,6 +3262,18 @@ def run_static_checks(
     findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))
+    # Keep the new ABI closed until source-bound dispatch ensures every run
+    # requires the proof. Bare references, including aliases, also refuse.
+    for match in re.finditer(
+        r"\b(?:Trade_PlaceOwnLimit|Trade_ServiceOwnLimits|Trade_FinalizeOwnLimits"
+        r"|InpRTBRequireLimitCompletion)\b", code_view,
+    ):
+        findings.append(StaticFinding(
+            code=StaticCheckCode.TRADE_BYPASS,
+            severity=StaticSeverity.FAIL,
+            message="LIMIT completion authority is not yet available to generated source",
+            line=_line_of(code_view, match.start()),
+        ))
     # Reserve the entire internal namespace, including future helpers/types and
     # bare global writes. Existing macro-shape/token-paste bans prevent assembly
     # of a hidden identifier without spelling it in this lexical view.

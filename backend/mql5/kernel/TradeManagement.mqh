@@ -1281,6 +1281,8 @@ struct RtbPending_Row
    string state;
    string ticket;
    ulong setup;
+   // LIMIT deadline is separate from the immutable initial GTC request.
+   ulong deadline;
    int active_slot;
   };
 struct RtbPending_Request
@@ -1475,13 +1477,17 @@ bool RtbPending_Apply(const string kind, const string id, const string spec,
      }
    string ordinary_spec = spec;
    ulong setup = 0;
-   if(kind == "BIND")
+   ulong deadline = 0;
+   if(kind == "BIND" || kind == "ARM_RESERVE" || kind == "ARM_ACK")
      {
       int split = -1;
       for(int i = 0; i < StringLen(spec); i++)
          if(StringGetCharacter(spec, i) == ',') split = i;
-      if(split < 0 || !RtbPending_Ulong(StringSubstr(spec, split+1), setup) || setup == 0)
+      ulong suffix;
+      if(split < 0 || !RtbPending_Ulong(StringSubstr(spec, split+1), suffix) || suffix == 0)
          return false;
+      if(kind == "BIND") setup = suffix;
+      else deadline = suffix;
       ordinary_spec = StringSubstr(spec, 0, split);
      }
    if(RtbPending_context == "" || !RtbPending_Hex(id, 128) || !RtbPending_SpecValid(ordinary_spec))
@@ -1511,6 +1517,7 @@ bool RtbPending_Apply(const string kind, const string id, const string spec,
          RtbPending_rows[index].state = kind;
          RtbPending_rows[index].ticket = ticket;
          RtbPending_rows[index].setup = 0;
+         RtbPending_rows[index].deadline = 0;
          RtbPending_rows[index].active_slot = -1;
          int slot = RtbPending_Slot(id);
          if(slot < 0) return false;
@@ -1533,6 +1540,35 @@ bool RtbPending_Apply(const string kind, const string id, const string spec,
       return true;
      }
    string prior = RtbPending_rows[index].state;
+   if(kind == "ARM_RESERVE" || kind == "ARM_ACK")
+     {
+      string parts[];
+      bool buy, limit;
+      if(StringSplit(ordinary_spec, ',', parts) != 7 ||
+         !RtbPending_DecodeKind(parts[0], buy, limit) || !limit || deadline == 0 ||
+         RtbPending_rows[index].setup == 0 || ticket != RtbPending_rows[index].ticket)
+         return false;
+      if(kind == "ARM_RESERVE")
+        {
+         if(prior != "LIVE" || RtbPending_rows[index].deadline != 0) return false;
+         if(commit)
+           {
+            RtbPending_rows[index].deadline = deadline;
+            RtbPending_rows[index].state = "ARM_RESERVE";
+            RtbPending_unsettled++;
+           }
+        }
+      else
+        {
+         if(prior != "ARM_RESERVE" || RtbPending_rows[index].deadline != deadline) return false;
+         if(commit)
+           {
+            RtbPending_rows[index].state = "LIVE";
+            RtbPending_unsettled--;
+           }
+        }
+      return true;
+     }
    bool allowed = false;
    if(prior == "RESERVE")
       allowed = (kind == "LIVE" && number > 0 &&
@@ -1545,10 +1581,12 @@ bool RtbPending_Apply(const string kind, const string id, const string spec,
    if(prior == "CANCEL_RESERVE")
       allowed = ticket == RtbPending_rows[index].ticket &&
                 (kind == "CANCELED" || kind == "FILLED" || kind == "EXPIRED" || kind == "UNCERTAIN");
+   if(prior == "ARM_RESERVE")
+      allowed = ticket == RtbPending_rows[index].ticket && kind == "UNCERTAIN";
    if(!allowed) return false;
    if(commit)
      {
-      bool old_unsettled = prior == "RESERVE" || prior == "CANCEL_RESERVE" || prior == "UNCERTAIN";
+      bool old_unsettled = prior == "RESERVE" || prior == "CANCEL_RESERVE" || prior == "ARM_RESERVE" || prior == "UNCERTAIN";
       bool new_unsettled = kind == "CANCEL_RESERVE" || kind == "UNCERTAIN";
       RtbPending_unsettled += (new_unsettled ? 1 : 0) - (old_unsettled ? 1 : 0);
       if(prior == "RESERVE" && kind == "LIVE")
@@ -2240,6 +2278,24 @@ public:
       return CTrade::OrderSend(effective, result);
      }
   };
+
+// LIMIT execution remains unavailable until broker facts and final lifecycle are
+// implemented and verified. These ABI stubs perform no I/O or dispatch.
+bool Trade_PlaceOwnLimit(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side,
+                         const double entry, const double sl, const double tp,
+                         const double volume, const string intent_id,
+                         const double cash_risk_ceiling)
+  {
+   return false;
+  }
+bool Trade_ServiceOwnLimits(const SStrategyContext &ctx)
+  {
+   return false;
+  }
+bool Trade_FinalizeOwnLimits(const SStrategyContext &ctx)
+  {
+   return false;
+  }
 
 // Initial price-stop risk only, using existing approximate sizing. Slippage,
 // gaps/fees/swap and concurrent actors prevent any exact realized-loss guarantee.
