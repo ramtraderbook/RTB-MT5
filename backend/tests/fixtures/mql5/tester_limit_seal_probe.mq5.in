@@ -2,6 +2,7 @@
 #include "../Include/RTB/TradeManagement.mqh"
 input bool InpDiagnosticMode = false;
 bool g_wire_ok = false, g_invalid_ok = false, g_refusal_ok = false, g_publish_ok = false;
+bool g_kinds_ok = false;
 
 bool PutByte(const string path, const int value)
   {
@@ -33,6 +34,37 @@ bool ProbeNoReplace()
           FileMove(staged, 0, fresh, 0) && !FileIsExist(staged) && HasByte(fresh, 65);
   }
 
+bool ProbePendingKinds()
+  {
+   RtbPending_Request request, readback;
+   request.buy = true;
+   request.limit = false;
+   request.entry = 1;
+   request.sl = 0.5;
+   request.tp = 0;
+   request.volume = 1;
+   request.cash_risk = 50;
+   request.expiry = 1700010000;
+   const string buy_stop = RtbPending_Spec(request);
+   request.buy = false;
+   const string sell_stop = RtbPending_Spec(request);
+   request.limit = true;
+   request.expiry = 0;
+   const string sell_limit = RtbPending_Spec(request);
+   request.buy = true;
+   const string buy_limit = RtbPending_Spec(request);
+   bool buy, limit;
+   return buy_stop == "BUY,1,0.5,0,1,1700010000,50" &&
+          sell_stop == "SELL,1,0.5,0,1,1700010000,50" &&
+          buy_limit == "BUY_LIMIT,1,0.5,0,1,0,50" && sell_limit == "SELL_LIMIT,1,0.5,0,1,0,50" &&
+          RtbPending_DecodeSpec(buy_stop, readback) && readback.buy && !readback.limit &&
+          RtbPending_DecodeSpec(sell_stop, readback) && !readback.buy && !readback.limit &&
+          RtbPending_DecodeKind("SELL_LIMIT", buy, limit) && !buy && limit &&
+          RtbPending_DecodeKind("BUY_LIMIT", buy, limit) && buy && limit &&
+          !RtbPending_DecodeKind("BUY_STOP", buy, limit) &&
+          !RtbPending_SpecValid(buy_limit) && !RtbPending_SpecValid(sell_limit);
+  }
+
 int OnInit()
   {
    if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode) return INIT_FAILED;
@@ -48,6 +80,7 @@ int OnInit()
    g_refusal_ok = Context_Init(ctx, 28081118, _Symbol, _Period, 1, false) &&
                   !RtbPending_WriteLimitCompletion(ctx) && !RtbPending_started;
    g_publish_ok = ProbeNoReplace();
+   g_kinds_ok = ProbePendingKinds();
    return INIT_SUCCEEDED;
   }
 
@@ -56,6 +89,6 @@ void OnTick() {}
 void OnDeinit(const int reason)
   {
    if(!MQLInfoInteger(MQL_TESTER)) return;
-   PrintFormat("RTB|@@VERSION@@|limit_seal_probe|wire=%d;invalid=%d;refused=%d;publish=%d;end=1",
-               g_wire_ok, g_invalid_ok, g_refusal_ok, g_publish_ok);
+   PrintFormat("RTB|@@VERSION@@|limit_seal_probe|wire=%d;invalid=%d;refused=%d;publish=%d;kinds=%d;end=1",
+               g_wire_ok, g_invalid_ok, g_refusal_ok, g_publish_ok, g_kinds_ok);
   }

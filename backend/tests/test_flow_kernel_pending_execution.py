@@ -51,6 +51,17 @@ def test_cancel_reservation_precedes_one_delete_and_checked_terminal_proof():
     assert "g_trade_blocked" not in code  # known safe cancellation stays available
 
 
+def test_pending_journal_preserves_stop_tags_and_refuses_dormant_limit_tags():
+    decode = body("RtbPending_DecodeKind")
+    assert all(f'"{tag}"' in decode for tag in ("BUY", "SELL", "BUY_LIMIT", "SELL_LIMIT"))
+    wire = body("RtbPending_Spec")
+    assert 'request.limit ? "BUY_LIMIT" : "BUY"' in wire
+    assert 'request.limit ? "SELL_LIMIT" : "SELL"' in wire
+    assert "limit && !RtbPending_TesterLimitAllowed()" in body("RtbPending_SpecValid")
+    assert "request.limit = false" in body("Trade_PlaceOwnStop")
+    assert "request.limit" in body("Trade_CancelOwnStop")
+
+
 def test_limit_seal_writer_refuses_before_io_without_tester_and_complete_journal():
     code = body("RtbPending_WriteLimitCompletion")
     first_io = code.index("RtbPending_Open(")

@@ -96,4 +96,6 @@ def test_kernel_limit_seal_wire_matches_python_sha256_and_refuses_when_unarmed(
         event="limit_seal_probe", substitutions={"SCOPE": scope, "PROFILE": profile,
                                                 "DIGEST": hashlib.sha256(wire).hexdigest()},
     )
-    assert observed == {"wire": "1", "invalid": "1", "refused": "1", "publish": "1"}
+    assert observed == {
+        "wire": "1", "invalid": "1", "refused": "1", "publish": "1", "kinds": "1",
+    }
