@@ -184,14 +184,20 @@ def _native_pending_authority():
 
 
 @pytest.mark.real_terminal
-@pytest.mark.parametrize(("buy", "seal"), ((True, True), (False, True), (True, False)))
+@pytest.mark.parametrize(
+    ("period", "model", "buy", "seal"),
+    (("M15", 1, True, True), ("M15", 1, False, True), ("M15", 1, True, False),
+     ("H1", 4, True, True), ("H1", 4, False, True)),
+    ids=("m15-buy", "m15-sell", "m15-no-seal", "h1-buy", "h1-sell"),
+)
 def test_native_limit_lifecycle_with_provisioned_report_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, buy: bool, seal: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, period: str, model: int,
+    buy: bool, seal: bool,
 ) -> None:
     from rtb.tester.pending_registry import PendingRegistryRefusal
 
     authority = _native_pending_authority()
-    kwargs = dict(name="tester_limit_lifecycle_probe", period="M15", model=1,
+    kwargs = dict(name="tester_limit_lifecycle_probe", period=period, model=model,
                   event="limit_lifecycle_probe", pending_authority=authority,
                   probe_inputs={"InpProbeBuy": buy, "InpProbeSeal": seal})
     if seal:
