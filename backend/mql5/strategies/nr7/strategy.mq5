@@ -123,8 +123,19 @@ void OnTick()
       if(!MathIsValidNumber(atr[a]) || atr[a] == EMPTY_VALUE || atr[a] < 0.0) return;
       sum += atr[a];
      }
-   if(!MathIsValidNumber(sum) || atr[0] > 2.0 * (sum / 100.0) ||
-      !MathIsValidNumber(ema[0]) || !MathIsValidNumber(ema[5]) ||
+   if(!MathIsValidNumber(sum)) return;
+   if(atr[0] > 2.0 * (sum / 100.0))
+     {
+      if(InpDiagnosticMode && MathIsValidNumber(ema[0]) && MathIsValidNumber(ema[5]) &&
+         ema[0] != EMPTY_VALUE && ema[5] != EMPTY_VALUE && ema[0] > 0.0 && ema[5] > 0.0)
+        {
+         int own = 0, pending = 0;
+         if(Trade_ReadOwnBook(g_ctx, own, pending))
+            Signal_Log(g_ctx, "SIGNAL_EVAL", StringFormat("bar_time=%s;shift=1;signal=none;own_count=%d;max_positions=%d;lot=0;volatile=1", TimeToString(bars[0].time, TIME_DATE | TIME_SECONDS), own, InpMaxPositions));
+        }
+      return;
+     }
+   if(!MathIsValidNumber(ema[0]) || !MathIsValidNumber(ema[5]) ||
       ema[0] == EMPTY_VALUE || ema[5] == EMPTY_VALUE ||
       ema[0] <= 0.0 || ema[5] <= 0.0) return;
 
@@ -160,7 +171,8 @@ void OnTick()
       (side == -1 && (sl <= tick.ask || tp >= tick.bid))) return;
    double lot = Risk_LotForCashRisk(g_ctx, InpRiskPerTrade, distance / _Point);
    if(!MathIsValidNumber(lot) || lot <= 0.0) return;
-   Signal_Log(g_ctx, "SIGNAL_EVAL", StringFormat("bar_time=%s;shift=1;signal=%s;own_count=%d;max_positions=%d;lot=%.8f;candidate=%d", TimeToString(bars[0].time, TIME_DATE | TIME_SECONDS), side == 1 ? "long" : "short", own, InpMaxPositions, lot, chosen));
+   if(InpDiagnosticMode)
+      Signal_Log(g_ctx, "SIGNAL_EVAL", StringFormat("bar_time=%s;shift=1;signal=%s;own_count=%d;max_positions=%d;lot=%.8f;candidate=%d;close_above_high=%d;close_below_low=%d;ema_rising=%d;ema_falling=%d;volatile=0", TimeToString(bars[0].time, TIME_DATE | TIME_SECONDS), side == 1 ? "long" : "short", own, InpMaxPositions, lot, chosen, bars[0].close > bars[chosen].high, bars[0].close < bars[chosen].low, ema[0] > ema[5], ema[0] < ema[5]));
    if(side == 1)
      {
       const ENUM_TRADE_MARKET_RESULT result = Trade_OpenLongChecked(g_ctx, lot, sl, tp);

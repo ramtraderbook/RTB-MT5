@@ -20,8 +20,9 @@ S5: “si continua por dios!!!” approves: “probar el margen del stop en `0,0
 
 ## Tasks
 - T1 [done] — S1–S3 — H1 2R/6 added to the same EA; M15/H4/D1 preserved — worktree + independent verification — `66b94633`.
-- T4 [in progress] — S1, S3, S5 — Declare the exact approved stop-buffer axis; verify that sensitivity alone uses the alternatives and baseline/OOS remains 0.10 — worktree + independent verification — commit pending.
-- T2 [pending] — S2–S5 — Prepare and validate distinct campaign declarations, prior-attempt check, holdout, cost evidence, profile, and admission — parent/native — commit pending only where there is a versioned deliverable.
+- T4 [blocked: independent verifier timed out] — S1, S3, S5 — Bounded stop-buffer input and offline baseline/OAT grid checks implemented, `9dfe0ac0`; independent result unavailable. Campaign-level isolation of alternatives is T2.
+- T5 [in progress] — S1–S5 — Supply diagnostic evidence for the already-approved positive and volatility-refusal cases, without any signal/execution change — worktree + independent verification — commit pending.
+- T2 [pending] — S2–S5 — Prepare and validate distinct campaign declarations, prior-attempt check, holdout, cost evidence, profile, and admission — parent/native — M15 profile capture outstanding; commit pending only for versioned deliverables.
 - T3 [pending] — S2–S5 — Dispatch each admissible isolated RUN under its frozen limits and report retained evidence; no unauthorized reruns — parent/native — operational evidence, no run-data commit.
 
 ## Log
@@ -76,3 +77,7 @@ L7 — T1 verified: H1 `2R/6`; reversing the new H1 branch and revision comment 
 L8 — Parent commit `66b94633` on `research/ea07-nr7-eurusd`, not pushed. Proposed, not approved: use the ATR stop buffer alone as a real pre-OOS sensitivity axis, with baseline `0.10 × ATR` and one lower/upper test at `0.08 × ATR` and `0.12 × ATR`. No optimization or final OOS variation, and no other strategy change. Keep the fixed baseline if proposed axis is refused, with no canonical RUN dispatched.
 
 L9 — Operator: “si continua por dios!!!” approved L8’s exact sensitivity proposal; it did not change the previously approved baseline, windows, risk or limits.
+
+L10 — Coverage-only read verified zero structural prior/measured matches for M15, H1, H4 in the canonical `research.db` using the exact named integer parameter and closed-bar/cash-risk capability shape (mode=ro, query_only). This is not full OOS exposure evidence. T4 wrote only the source/test contract: accepted 8/10/12, baseline 10, fixed grid one point, OAT 10/8/12 in a fixture. RED 1 failed/8 passed; GREEN 10; adjacent checks 20 and Ruff clean on the parent rerun. Commit `9dfe0ac0`, not pushed. The first independent attempt required a committed candidate; the attempt on that candidate timed out in its tool run and returned no verification. No MT5 or campaign dispatched. T2 preparation continues independently.
+
+L11 — T2 independent preparation: validated distinct `20261128-eurusd-{m15,h1,h4}-nr7-001` profile-only declarations and seven program-derived coverage windows per timeframe. Startup script initially failed due to an unused nonexistent import; removing it resolved the failure before any files were written. Reused only declared broker/clock inputs and the IS-contained validation slice from the authorized EURUSD precedent; removed the prior cost observation and pinned P90 and the exact authorized sensitivity. Job `job-2` launched the sanctioned Doctor profile-only command on the new M15 isolated path under `research_01`; it does not create a campaign or dispatch a strategy backtest. H1/H4 captures must not overlap it on the same terminal. The committed source emits records only after an entry direction and lacks distinguishing diagnostic predicates; T5 will expose actual condition readings/no-trade data without changing any decision or inputs.

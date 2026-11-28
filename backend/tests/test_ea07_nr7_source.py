@@ -111,6 +111,23 @@ def test_startup_observation_and_recoverable_clock_source_contract():
     assert tick.count("g_fault = true") == 2
 
 
+def test_diagnostic_observations_are_evidence_only():
+    source = SOURCE.read_text(encoding="utf-8")
+    tick = source.split("void OnTick()", 1)[1]
+    volatile = tick.split("if(atr[0] > 2.0 * (sum / 100.0))", 1)[1].split("int side =", 1)[0]
+    assert "if(InpDiagnosticMode &&" in volatile
+    assert "Trade_ReadOwnBook(g_ctx, own, pending)" in volatile
+    assert "signal=none;own_count=%d;max_positions=%d;lot=0;volatile=1" in volatile
+    assert "g_fault" not in volatile
+    assert "      return;\n     }" in volatile
+    for condition in ("bars[0].close > bars[chosen].high", "bars[0].close < bars[chosen].low",
+                      "ema[0] > ema[5]", "ema[0] < ema[5]"):
+        assert condition in tick.split("Signal_Log(g_ctx, \"SIGNAL_EVAL\"")[-1]
+    assert "close_above_high=%d;close_below_low=%d;ema_rising=%d;ema_falling=%d;volatile=0" in tick
+    assert tick.index("double lot = Risk_LotForCashRisk") < tick.rindex("Signal_Log(g_ctx")
+    assert tick.rindex("Signal_Log(g_ctx") < tick.index("Trade_OpenLongChecked")
+
+
 def test_indicator_missing_and_warmup_source_contract():
     source = SOURCE.read_text(encoding="utf-8")
     period = re.search(r"iATR\(_Symbol, _Period, (\d+)\)", source)
