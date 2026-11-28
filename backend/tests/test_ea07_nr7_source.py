@@ -1,0 +1,94 @@
+"""EA07 source portability contract; not native execution evidence."""
+import re
+from pathlib import Path
+
+import pytest
+
+from rtb.dependency_timeframes import timeframe_portable
+from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependency_plan
+
+SOURCE = Path(__file__).parents[1] / "mql5/strategies/nr7/strategy.mq5"
+
+
+@pytest.mark.parametrize("period", ["M15", "H1", "H4", "D1"])
+def test_chart_relative_observations(period):
+    source = SOURCE.read_text(encoding="utf-8")
+    assert timeframe_portable(source)
+    probes, manifest = parse_mql_dependency_plan(source, run_timeframe=period)
+    assert {(p.indicator, p.timeframe, p.handle, p.buffer, p.shift) for p in probes} == {
+        ("atr", "PERIOD_" + period, "g_atr", 0, 1),
+        ("ema", "PERIOD_" + period, "g_ema", 0, 1),
+        ("ema_prev", "PERIOD_" + period, "g_ema", 0, 6),
+    }
+    assert set(manifest) == {("atr", period, 100), ("ema", period, 56), ("ema_prev", period, 56)}
+    instrumented = instrument_mql_lifecycle(source, generation_input_sha256="a" * 64,
+                                             dependencies=probes, run_timeframe=period)
+    assert parse_mql_dependency_plan(instrumented, run_timeframe=period) == (probes, manifest)
+
+
+def test_oninit_chart_mode_dispatch():
+    source = SOURCE.read_text(encoding="utf-8")
+    init = source.split("int OnInit()", 1)[1].split("void OnDeinit", 1)[0]
+    dispatch = re.search(
+        r"if\(_Period == PERIOD_M15\).*?else return INIT_PARAMETERS_INCORRECT;",
+        init,
+        re.DOTALL,
+    )
+    assert dispatch is not None
+    branches = re.findall(
+        r"(?:if|else if)\(_Period == PERIOD_(\w+)\)\s*"
+        r"\{\s*g_cooldown = (\d+);\s*g_rr = ([\d.]+);\s*\}",
+        dispatch.group(),
+    )
+    assert branches == [
+        ("M15", "10", "1.5"),
+        ("H1", "6", "2.0"),
+        ("H4", "6", "2.0"),
+        ("D1", "4", "2.0"),
+    ]
+    assert init.index(dispatch.group()) < init.index("Context_Init(")
+
+
+def test_fill_anchor_and_cooldown_source_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    assignments = re.findall(r"\bg_entry_bar\s*=\s*([^;]+);", source)
+    assert assignments == ["0", "current", "current"]
+    assert source.count("if(result == TRADE_MARKET_FILLED) g_entry_bar = current;") == 2
+    assert "if(g_entry_bar != 0)" in source
+    assert "history[g_cooldown - 1].time <= g_entry_bar" in source
+
+
+def test_startup_observation_and_recoverable_clock_source_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    init = source.split("int OnInit()", 1)[1].split("void OnDeinit", 1)[0]
+    tick = source.split("void OnTick()", 1)[1]
+    assert "CopyRates(_Symbol, _Period, 0, 1, clock) == 1" in init
+    assert "g_seen_bar = clock[0].time" in init
+    assert "g_clock_synced = true" in init
+    assert "{ g_clock_synced = false; return; }" in tick
+    assert "if(!g_clock_synced)" in tick
+    assert "if(current > g_seen_bar) g_seen_bar = current;" in tick
+    assert "if(current <= g_seen_bar) return;" in tick
+    assert tick.index("g_seen_bar = current; // Consume") < tick.index(
+        "if(!Context_IsNewBar(g_ctx)) return;"
+    )
+    assert "if(!Trade_ReadOwnBook(g_ctx, own, pending)) return;" in tick
+    assert tick.count("g_fault = true") == 2
+
+
+def test_indicator_missing_and_warmup_source_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    period = re.search(r"iATR\(_Symbol, _Period, (\d+)\)", source)
+    window = re.search(r"CopyBuffer\(g_atr, 0, (\d+), (\d+), atr\)", source)
+    minimum = re.search(r"BarsCalculated\(g_atr\) < (\d+)", source)
+    assert period is not None and window is not None and minimum is not None
+    shift, count = map(int, window.groups())
+    # The oldest slot needs a predecessor close for its first true range.
+    assert int(minimum[1]) == shift + count + int(period[1])
+    assert "BarsCalculated(g_ema) < 56" in source
+    assert "atr[a] == EMPTY_VALUE" in source
+    assert "atr[a] < 0.0" in source
+    assert "atr[a] <= 0.0" not in source
+    assert "ema[0] == EMPTY_VALUE" in source
+    assert "ema[5] == EMPTY_VALUE" in source
+    assert "atr[0] > 2.0 * (sum / 100.0)" in source
