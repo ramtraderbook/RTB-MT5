@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -18,7 +19,35 @@ _FIXTURES = Path(__file__).parent / "fixtures/mql5"
 _KERNEL = _ROOT / "backend/mql5/kernel"
 
 
-def _run_probe(tmp_path, monkeypatch, *, name, period, model, event, substitutions=None):
+def _private_probe_jobs(path: Path) -> Path:
+    """Create only the test's new scratch directory with protected custody."""
+    import pywintypes
+    import win32api
+    import win32file
+    import win32security
+
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32security.TOKEN_QUERY,
+    )
+    try:
+        sid = win32security.ConvertSidToStringSid(
+            win32security.GetTokenInformation(token, win32security.TokenUser)[0],
+        )
+    finally:
+        token.Close()
+    sddl = f"O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    parse_descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor
+    attributes.SECURITY_DESCRIPTOR = parse_descriptor(sddl, win32security.SDDL_REVISION_1)
+    path = path.parent.resolve(strict=True) / path.name
+    win32file.CreateDirectory(str(path), attributes)
+    return path
+
+
+def _run_probe(
+    tmp_path, monkeypatch, *, name, period, model, event, substitutions=None,
+    pending_authority=None, probe_inputs=None,
+):
     if os.environ.get("RTB_LIMIT_EXPIRY_NATIVE_OPT_IN") != "1":
         pytest.skip("requires RTB_LIMIT_EXPIRY_NATIVE_OPT_IN=1 controlled tester authority")
 
@@ -28,6 +57,7 @@ def _run_probe(tmp_path, monkeypatch, *, name, period, model, event, substitutio
     from rtb.tester.backtest import run_backtest
     from rtb.tester.compile import compile_ea
     from rtb.tester.guard import approve
+    from rtb.tester.pending_registry import PendingRegistryRefusal
 
     default_registry = _ROOT / "config/terminals.yaml"
     registry = Path(os.environ.get("RTB_LIMIT_EXPIRY_TEST_REGISTRY", default_registry))
@@ -49,9 +79,44 @@ def _run_probe(tmp_path, monkeypatch, *, name, period, model, event, substitutio
     def isolated_compile(target, staged_source):
         return compile_ea(target, staged_source, cwd=tmp_path / "compile")
 
+    jobs_root = tmp_path / "tester-jobs"
+    if pending_authority is not None:
+        jobs_root = _private_probe_jobs(jobs_root)
+
     def isolated_backtest(*args, **kwargs):
         kwargs["model"] = model
-        return run_backtest(*args, jobs_root=tmp_path / "tester-jobs", **kwargs)
+        if pending_authority is None:
+            return run_backtest(*args, jobs_root=jobs_root, **kwargs)
+        kwargs["pending_registry_authority"] = pending_authority
+        kwargs["require_limit_completion"] = True
+        before = adapters._smoke_log_snapshot(approved)
+        staged = args[1].relative_to(Path(approved.path).parent / "MQL5")
+        marker = ntpath.normcase(ntpath.normpath(str(staged)))
+        try:
+            return run_backtest(*args, jobs_root=jobs_root, **kwargs)
+        except PendingRegistryRefusal as exc:
+            # Preserve attributable test diagnostic evidence even on the intended
+            # no-report path; do not weaken or replace the failure.
+            payloads, events, starts = [], [], 0
+            try:
+                for path, snapshot in (before or {}).items():
+                    delta = adapters.diagnostic_log_text_for_this_run(path, snapshot)
+                    if delta is not None:
+                        selected, starts = adapters._select_agent_payloads(
+                            delta, marker, starts, require_finish=True,
+                        )
+                        payloads.extend(selected)
+                records = parse_diagnostic_log("\n".join(payloads), expected_kernel_version=version)
+                for record in records:
+                    if record.event in {"pending_predicate", "trade_bracket_blocked",
+                                        "limit_lifecycle_probe", "pending_limit_arm_result"}:
+                        events.append((record.event, dict(record.fields)))
+            except (TypeError, ValueError) as diagnostic_error:
+                name = type(diagnostic_error).__name__
+                exc.add_note(f"native fixture diagnostics unavailable: {name}")
+            else:
+                exc.add_note(f"native fixture events: {events[:20]}")
+            raise
 
     monkeypatch.setattr(adapters, "compile_ea", isolated_compile)
     monkeypatch.setattr(adapters, "run_backtest", isolated_backtest)
@@ -59,7 +124,7 @@ def _run_probe(tmp_path, monkeypatch, *, name, period, model, event, substitutio
     smoke = adapters.make_real_smoke_fn(
         approved, symbol="EURUSD", period=period, from_date=date(2021, 1, 8),
         to_date=date(2021, 1, 12), min_trades=1, deposit=10_000.0,
-    )(binary, {"InpDiagnosticMode": True})
+    )(binary, {"InpDiagnosticMode": True, **(probe_inputs or {})})
     assert smoke.trades == 0 and not smoke.passed
     assert smoke.diagnostics is not None
     document = json.loads(Path(smoke.diagnostics["artifact_path"]).read_text(encoding="utf-8"))
@@ -99,3 +164,56 @@ def test_kernel_limit_seal_wire_matches_python_sha256_and_refuses_when_unarmed(
     assert observed == {
         "wire": "1", "invalid": "1", "refused": "1", "publish": "1", "kinds": "1",
     }
+
+
+def _native_pending_authority():
+    if os.environ.get("RTB_LIMIT_EXPIRY_NATIVE_OPT_IN") != "1":
+        pytest.skip("requires RTB_LIMIT_EXPIRY_NATIVE_OPT_IN=1 controlled tester authority")
+    path = os.environ.get("RTB_LIMIT_CAPTURED_PROFILE_READBACK")
+    if not path:
+        pytest.skip("requires captured pending-root profile readback")
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+    from rtb.tester.profile import TesterExecutionProfile
+
+    readback = json.loads(Path(path).read_text(encoding="utf-8"))
+    profile = TesterExecutionProfile.from_json(json.dumps(readback["runtime_profile"]))
+    assert profile.terminal_id == "research_01" and profile.symbol == "EURUSD"
+    authority = PendingRegistryAuthority.from_profile(profile)
+    assert authority is not None
+    return authority
+
+
+@pytest.mark.real_terminal
+@pytest.mark.parametrize(("buy", "seal"), ((True, True), (False, True), (True, False)))
+def test_native_limit_lifecycle_with_provisioned_report_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, buy: bool, seal: bool,
+) -> None:
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    authority = _native_pending_authority()
+    kwargs = dict(name="tester_limit_lifecycle_probe", period="M15", model=1,
+                  event="limit_lifecycle_probe", pending_authority=authority,
+                  probe_inputs={"InpProbeBuy": buy, "InpProbeSeal": seal})
+    if seal:
+        observed = _run_probe(tmp_path, monkeypatch, **kwargs)
+        assert observed == {"phase": "3", "buy": "1" if buy else "0"}
+    else:
+        with pytest.raises(PendingRegistryRefusal) as caught:
+            _run_probe(tmp_path, monkeypatch, **kwargs)
+        assert str(caught.value) == "LIMIT completion proof missing or unreadable"
+        jobs = tmp_path / "tester-jobs"
+        assert not list(jobs.glob("*/report.htm"))
+        issued, = jobs.glob("*/pending-registry-issued.json")
+        binding = json.loads(issued.read_text(encoding="ascii"))
+        namespace = binding["namespace"]
+        assert re.fullmatch("[0-9a-f]{64}", namespace)
+        assert binding["profile_sha256"] == authority.profile_sha256
+        directory = authority.root / "Files" / "RTBPending" / "v1" / namespace
+        genesis, *lines = (directory / "journal").read_text(encoding="ascii").splitlines()
+        assert genesis == f"RTB_PENDING_V1|{namespace}|{authority.profile_sha256}"
+        rows = [line.split("|") for line in lines]
+        assert [row[1] for row in rows] == [
+            "CTX", "RESERVE", "BIND", "LIVE", "ARM_RESERVE", "ARM_ACK", "EXPIRED",
+        ]
+        assert rows[-2][4] == rows[-1][4] and int(rows[-1][4]) > 0
+        assert not (directory / "limit-completion").exists()

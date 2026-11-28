@@ -2,7 +2,34 @@
 
 These source checks are not native compilation or broker execution evidence.
 """
+from tests.test_flow_kernel_pending_execution import KERNEL as _KERNEL
 from tests.test_flow_kernel_pending_execution import body
+
+
+def test_limit_arm_preserves_return_at_the_final_sdk_modify_boundary():
+    code = body("RtbPending_ArmLimit")
+    assert "RtbPending_LimitModify trade;" in code
+    assert "trade.RequestTypeFilling() != ORDER_FILLING_RETURN" in code
+    source = _KERNEL.read_text(encoding="utf-8")
+    adapter = source.split("class RtbPending_LimitModify", 1)[1].split("\n  };", 1)[0]
+    assert "request.action != TRADE_ACTION_MODIFY" in adapter
+    assert "request.order != expected_ticket" in adapter
+    assert "ZeroMemory(effective);" in adapter and "effective = request" not in adapter
+    for field in ("type", "deviation", "comment"):
+        assert f"request.{field} " not in adapter
+        assert f"effective.{field} =" not in adapter
+    assert adapter.count("CTrade::OrderSend(") == 1
+    assert adapter.index("effective.type_filling = ORDER_FILLING_RETURN") < adapter.index(
+        "CTrade::OrderSend(effective, result)",
+    )
+
+
+def test_limit_history_refuses_deals_after_its_terminal_timestamp():
+    history = body("RtbPending_LimitHistory")
+    assert "setup, executed, (ulong)done" in history
+    deals = body("RtbPending_Deals")
+    assert "RtbPending_LimitTerminalStamp((ulong)stamp, terminal_msc)" in deals
+    assert "stamp <= terminal_msc" in body("RtbPending_LimitTerminalStamp")
 
 
 def test_arming_records_bind_deadline_to_live_limit_ticket_without_rewriting_spec():
@@ -28,12 +55,38 @@ def test_unacknowledged_arming_blocks_entries_and_completion():
     assert 'RtbPending_active_count != 0' in seal
 
 
-def test_limit_finalizer_remains_fail_closed():
+def test_finalizer_authenticates_before_publishing_seal():
     code = body("Trade_FinalizeOwnLimits")
-    assert 'return false;' in code
-    for forbidden in ('RtbPending_Open(', 'RtbPending_WriteLimitCompletion(',
-                      'BuyLimit(', 'SellLimit(', 'OrderModify('):
-        assert forbidden not in code
+    assert code.index('RtbPending_TesterLimitAllowed()') < code.index('RtbPending_Open(')
+    assert 'RtbPending_service_ready' in code
+    assert 'RtbPending_LimitHistory(' in code
+    assert code.index('RtbPending_LimitHistory(') < code.index('RtbPending_WriteLimitCompletion(')
+    assert 'RtbPending_active_count' in code and 'RtbPending_unsettled' in code
+    assert 'g_trade_blocked' in code
+
+
+def test_terminal_proof_requires_expiry_or_full_timely_fills():
+    code = body('RtbPending_LimitHistory')
+    for token in ('ORDER_STATE_EXPIRED', 'ORDER_STATE_FILLED', 'ORDER_TIME_DONE_MSC',
+                  'row.deadline', 'RtbPending_Deals(', 'request.volume', 'OrderSelect('):
+        assert token in code
+    assert 'ORDER_STATE_CANCELED' not in code
+    assert 'RtbPending_LimitDealTime(' in body('RtbPending_Deals')
+    clock = body('RtbPending_LimitDealTime')
+    for token in ('iBarShift(', 'iTime(', 'SERIES_SYNCHRONIZED', 'deadline', 'stamp'):
+        assert token in clock
+    assert 'stamp >= deadline * 1000' in clock
+
+
+def test_service_reconciles_history_before_current_bar_and_requires_context():
+    code = body('Trade_ServiceOwnLimits')
+    assert code.index('RtbPending_LimitContext(') < code.index('RtbPending_service_ready = true')
+    assert code.index('RtbPending_LimitHistory(') < code.index('RtbPending_LimitBar(')
+    assert 'RtbPending_Append(' in code
+    assert 'RtbPending_LimitContext(' in body('Trade_PlaceOwnLimit')
+    arm = body('RtbPending_ArmLimit')
+    before_dispatch = arm[:arm.index('trade.OrderModify(')]
+    assert before_dispatch.rindex('TimeCurrent()') > before_dispatch.rindex('RtbPending_LimitLive(')
 
 
 def test_limit_bar_clock_uses_synchronized_exact_chart_bars():
@@ -71,7 +124,7 @@ def test_service_refuses_unproven_terminal_and_overdue_without_retry():
 
 def test_limit_placement_is_gated_before_journal_and_reserves_before_dispatch():
     code = body("Trade_PlaceOwnLimit")
-    assert body("RtbPending_LimitServiceReady").strip() == 'return false;'
+    assert 'RtbPending_service_ready' in body("RtbPending_LimitServiceReady")
     assert code.index('RtbPending_TesterLimitAllowed()') < code.index('RtbPending_Open(')
     assert code.index('RtbPending_LimitServiceReady()') < code.index('RtbPending_Open(')
     assert code.index('RtbPending_Reserve(') < code.index('trade.BuyLimit(')

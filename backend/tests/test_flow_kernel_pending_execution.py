@@ -161,8 +161,8 @@ def test_native_proof_and_sdk_adapter_contracts():
 
 def test_final_sdk_send_is_closed_single_synchronous_return_with_snapshot():
     source = KERNEL.read_text()
-    adapter = source[source.index("class RtbPending_Trade"):
-                     source.index("// Initial price-stop risk")]
+    start = source.index("class RtbPending_Trade")
+    adapter = source[start:source.index("\n  };", start)]
     assert adapter.count("CTrade::OrderSend(") == 1
     signature = "virtual bool OrderSend(const MqlTradeRequest &request, MqlTradeResult &result)"
     assert signature in adapter
