@@ -42,6 +42,8 @@ from rtb.flow.errors import (
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, scaffold_project
 from rtb.flow.models import (
     AcceptanceExample,
+    CapabilityDefinition,
+    CapabilityTier,
     Direction,
     EvaluationTiming,
     ExecutionSettings,
@@ -207,6 +209,20 @@ def _design(*, strategy_id: str = "verify-design-01") -> StrategyDesign:
             ),
         ),
     )
+
+
+@pytest.mark.parametrize("operation", [verify_smoke, verify_semantic])
+def test_declared_limit_refuses_dispatch_until_runner_is_bound(monkeypatch, operation):
+    design = _design().model_copy(update={"required_capabilities": (
+        CapabilityDefinition(name="tester_limit_4_observed_bars", tier=CapabilityTier.AUDITED,
+                             rationale="requires a bound completion proof"),
+    )})
+    monkeypatch.setattr(verification_module, "_load_design", lambda *args: (None, design))
+    workspace = VerificationWorkspace(
+        conn=None, workspace_root=Path("unused"), kernel_root=Path("unused"),
+    )
+    with pytest.raises(VerificationError, match="LIMIT.*receipt"):
+        operation(workspace, None, design_id="design-limit-01")
 
 
 def _structured_design(*, strategy_id: str = "verify-structured-design-01") -> StrategyDesign:
@@ -510,6 +526,68 @@ class TestAuthoringInputMap:
 
 
 class TestVerifyCompile:
+    def test_limit_compile_receipt_binds_authored_source_and_exact_binary(self, conn, tmp_path):
+        from hashlib import sha256
+
+        from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY, bind_limit_requirement
+
+        design = _design(strategy_id="limit-compile-01").model_copy(update={
+            "required_capabilities": (CapabilityDefinition(
+                name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+            ),),
+        })
+        design_id = "design-limit-compile-01"
+        source = (
+            "void OnTick() { Trade_ServiceOwnLimits(ctx); Trade_PlaceOwnLimit(ctx); }\n"
+            "double OnTester() { Trade_FinalizeOwnLimits(ctx); return 0.0; }\n"
+        )
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+        result = verify_compile(_verification_workspace(conn, tmp_path), _make_deps(),
+                                design_id=design_id)
+        assert result["ok"] is True and result["diagnostics"] == []
+        binary = Path(result["ex5_path"])
+        raw = binary.with_suffix(".mq5").read_bytes()
+        expected = bind_limit_requirement(design, raw)
+        assert expected is not None
+        root = binary.parent.parent
+        with pytest.raises(StaleCompiledArtifactError, match="required schema"):
+            verification_module._read_compile_receipt(root, design_id, design.strategy_id)
+        receipt = verification_module._read_compile_receipt(
+            root, design_id, design.strategy_id, require_limit=True,
+        )
+        assert receipt["schema_version"] == 2
+        assert receipt["limit_design_sha256"] == expected.design_sha256
+        assert receipt["source_sha256"] == expected.source_sha256
+        assert receipt["ex5_sha256"] == sha256(binary.read_bytes()).hexdigest()
+
+    @pytest.mark.parametrize("baked", (False, True))
+    def test_limit_compile_refuses_missing_or_baked_lifecycle_before_compiler(
+        self, conn, tmp_path, baked,
+    ):
+        from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+
+        design = _design(strategy_id="limit-missing-role-01").model_copy(update={
+            "required_capabilities": (CapabilityDefinition(
+                name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+            ),),
+        })
+        design_id = "design-limit-missing-role-01"
+        source = _GOOD_SOURCE
+        if baked:
+            source += (
+                '\ninput string InpAttestationAttemptId = "";\n'
+                "void LimitRoles() { Trade_ServiceOwnLimits(ctx); "
+                "Trade_PlaceOwnLimit(ctx); Trade_FinalizeOwnLimits(ctx); }\n"
+            )
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+        workspace = _verification_workspace(conn, tmp_path)
+        reason = "authored source, not baked" if baked else "needs all lifecycle identifiers"
+        with pytest.raises(VerificationError, match=reason):
+            verify_compile(workspace, None, design_id=design_id)
+        root = workspace.workspace_root / design_id
+        assert not list(root.rglob("*.ex5"))
+        assert not verification_module._receipt_path(root).exists()
+
     def test_fake_compile_writes_ex5_and_returns_ok_true(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
@@ -523,7 +601,12 @@ class TestVerifyCompile:
         assert result["ok"] is True
         assert result["status"] == "ok"
         assert result["diagnostics"] == []
-        assert Path(result["ex5_path"]).is_file()
+        binary = Path(result["ex5_path"])
+        assert binary.is_file()
+        receipt = verification_module._read_compile_receipt(
+            binary.parent.parent, "design-vc-happy-01", design.strategy_id,
+        )
+        assert receipt["schema_version"] == 1 and "limit_design_sha256" not in receipt
 
     def test_compile_error_yields_ok_false_with_diagnostics(
         self, conn: sqlite3.Connection, tmp_path: Path

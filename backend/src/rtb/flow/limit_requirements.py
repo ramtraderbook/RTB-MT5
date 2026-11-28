@@ -82,6 +82,9 @@ def bind_limit_requirement(
         if roles:
             raise ValueError("LIMIT lifecycle requires explicit capability")
         return None
+    if any(name.startswith(("InpAttestation", "RTBAttestation", "RTBUserOn"))
+           for name in identifiers):
+        raise ValueError("tester LIMIT compile requires authored source, not baked source")
     if roles != _ROLES:
         raise ValueError("tester LIMIT requirement needs all lifecycle identifiers")
     return LimitSourceEvidence(_design_digest(design), hashlib.sha256(source).hexdigest())

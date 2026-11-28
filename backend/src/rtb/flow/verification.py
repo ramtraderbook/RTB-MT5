@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
-from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
+from rtb.campaign.manifest import _MAX_EA_SOURCE_SIZE_BYTES, hash_ea_source, validate_code_sha256
 from rtb.dependency_timeframes import has_relative_declarations
 from rtb.flow.deps import (
     AuthoringInputMap,
@@ -95,6 +95,11 @@ from rtb.flow.generation import (
     _kernel_hashes,
     _verify_kernel_integrity,
     observer_input_kinds,
+)
+from rtb.flow.limit_requirements import (
+    TESTER_LIMIT_CAPABILITY,
+    LimitSourceEvidence,
+    bind_limit_requirement,
 )
 from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import PositionSizingMode, StrategyDesign
@@ -806,20 +811,22 @@ def _stale_receipt(message: str) -> StaleCompiledArtifactError:
 
 
 def _write_compile_receipt(
-    design_root: Path, design_id: str, strategy_id: str, source_sha256: str, ex5_sha256: str
+    design_root: Path, design_id: str, strategy_id: str, source_sha256: str, ex5_sha256: str,
+    *, limit_source: LimitSourceEvidence | None = None,
 ) -> None:
     receipt = _receipt_path(design_root)
-    payload = json.dumps(
-        {
-            "design_id": design_id,
-            "ex5_sha256": ex5_sha256,
-            "schema_version": 1,
-            "source_sha256": source_sha256,
-            "strategy_id": strategy_id,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ) + chr(10)
+    document: dict[str, object] = {
+        "design_id": design_id,
+        "ex5_sha256": ex5_sha256,
+        "schema_version": 1,
+        "source_sha256": source_sha256,
+        "strategy_id": strategy_id,
+    }
+    if limit_source is not None:
+        if limit_source.source_sha256 != source_sha256:
+            raise _stale_receipt("LIMIT source preflight does not match the compiled source")
+        document.update(schema_version=2, limit_design_sha256=limit_source.design_sha256)
+    payload = json.dumps(document, sort_keys=True, separators=(",", ":")) + chr(10)
     receipt_directory_fd = _open_receipt_directory(receipt.parent)
     temporary_name = f".{receipt.name}.{uuid.uuid4().hex}.tmp"
     if receipt_directory_fd is None:
@@ -936,20 +943,25 @@ def _assert_receipt_directory_identity(
         raise OSError(f"receipt directory {receipt_directory} changed during receipt publication")
 
 
-def _read_compile_receipt(design_root: Path, design_id: str, strategy_id: str) -> dict[str, object]:
+def _read_compile_receipt(
+    design_root: Path, design_id: str, strategy_id: str, *, require_limit: bool = False,
+) -> dict[str, object]:
     try:
         value = json.loads(_receipt_path(design_root).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise _stale_receipt("trusted compile receipt is missing or malformed") from exc
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    extra = {"limit_design_sha256"} if require_limit else set()
     if (
         not isinstance(value, dict)
-        or set(value) != _RECEIPT_FIELDS
-        or value.get("schema_version") != 1
+        or set(value) != _RECEIPT_FIELDS | extra
+        or version != (2 if require_limit else 1)
+        or (require_limit and type(version) is not int)
         or value.get("design_id") != design_id
         or value.get("strategy_id") != strategy_id
         or any(
             not isinstance(value.get(key), str) or re.fullmatch(r"[0-9a-f]{64}", value[key]) is None
-            for key in ("source_sha256", "ex5_sha256")
+            for key in ("source_sha256", "ex5_sha256", *extra)
         )
     ):
         raise _stale_receipt(
@@ -1134,6 +1146,15 @@ def _hash_ex5(path: str | Path) -> str:
     return code_sha256
 
 
+def _refuse_unbound_limit(design: StrategyDesign) -> None:
+    """Keep LIMIT verification closed until built receipts and dispatch are bound."""
+    if any(cap.name == TESTER_LIMIT_CAPABILITY for cap in design.required_capabilities):
+        raise VerificationError(
+            "LIMIT verification requires a source-bound build receipt and mandatory "
+            "completion dispatch; this path is not yet available"
+        )
+
+
 def verify_compile(
     workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
 ) -> dict[str, object]:
@@ -1209,6 +1230,18 @@ def verify_compile(
     # text, and `freeze_and_mint` -- which only checks receipt-matches-
     # current -- would accept that pairing as sound.
     pre_compile_source_sha256 = hash_ea_source(mq5_path)
+    limit_source = None
+    if any(cap.name == TESTER_LIMIT_CAPABILITY for cap in design.required_capabilities):
+        with mq5_path.open("rb") as source:
+            raw = source.read(_MAX_EA_SOURCE_SIZE_BYTES + 1)
+        if len(raw) > _MAX_EA_SOURCE_SIZE_BYTES:
+            raise VerificationError("LIMIT authored source exceeds the compile byte bound")
+        try:
+            limit_source = bind_limit_requirement(design, raw)
+        except ValueError as exc:
+            raise VerificationError(f"LIMIT compile preflight refused: {exc}") from exc
+        if limit_source is None or limit_source.source_sha256 != pre_compile_source_sha256:
+            raise _stale_receipt("LIMIT authored source changed during compile preflight")
 
     try:
         produced_ex5_path = deps.compile_fn(mq5_path)
@@ -1239,7 +1272,8 @@ def verify_compile(
             "compile receipt. Run compile_project again."
         )
     _write_compile_receipt(
-        design_root, design_id, design.strategy_id, pre_compile_source_sha256, _hash_ex5(ex5_path)
+        design_root, design_id, design.strategy_id, pre_compile_source_sha256, _hash_ex5(ex5_path),
+        limit_source=limit_source,
     )
 
     return {
@@ -1376,6 +1410,7 @@ def verify_smoke(
     if type(diagnostic) is not bool:
         raise ValueError("diagnostic must be a boolean")
     record, design = _load_design(workspace.conn, design_id)
+    _refuse_unbound_limit(design)
     # Resolved BEFORE the run when an evidence sink is present: a design whose
     # campaign row cannot be read must fail before a backtest is spent, not
     # after. `KeyError` is converted because the MCP adapter maps that type to
@@ -1572,6 +1607,7 @@ def verify_semantic(
     propagates unchanged; the MCP adapter maps it to a structured error
     result. Returns the `SemanticEvaluation` verdict as data."""
     _record, design = _load_design(workspace.conn, design_id)
+    _refuse_unbound_limit(design)
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
