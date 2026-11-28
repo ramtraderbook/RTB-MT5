@@ -2283,6 +2283,33 @@ class StrategyLibraryCatalogueResponse(BaseModel):
     partial: bool
 
 
+class StrategyLibraryCatalogueVersionIdentityResponse(BaseModel):
+    """Immutable list identity only; technical qualification requires a separate read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: StrictStr
+    library_strategy_id: StrictStr
+    created_at_utc: StrictStr
+    manifest_sha256: StrictStr
+    source_sha256: StrictStr
+
+
+class StrategyLibraryCatalogueEntryResponse(StrategyLibraryStrategyResponse):
+    versions: list[StrategyLibraryCatalogueVersionIdentityResponse]
+
+
+class StrategyLibraryCatalogueSummaryResponse(StrategyLibraryCatalogueResponse):
+    strategies: list[StrategyLibraryCatalogueEntryResponse]
+
+
+class StrategyLibraryVersionQualificationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: StrictStr
+    qualified: StrictBool
+
+
 class StrategyLibraryEvidenceResponse(BaseModel):
     """One observed native check, exactly as it was persisted."""
 

@@ -191,6 +191,7 @@ from rtb.strategy_library.service import (
 from rtb.strategy_library.source_resolution import (
     ResolvedVersionSource,
     SourceResolutionRefusedError,
+    _columns,
     local_version_qualification,
     resolve_version_source,
 )
@@ -814,7 +815,7 @@ class LibraryStrategyView:
     versions: tuple[LibraryVersionView, ...]
     pending_registrations: tuple[LibraryPendingView, ...]
 
-    def to_document(self) -> dict[str, object]:
+    def to_document(self, *, summary: bool = False) -> dict[str, object]:
         return {
             "created_at_utc": self.created_at_utc,
             "description": self.description,
@@ -823,7 +824,13 @@ class LibraryStrategyView:
             "pending_registrations": [
                 item.to_document() for item in self.pending_registrations
             ],
-            "versions": [item.to_document() for item in self.versions],
+            "versions": ([{
+                "version_id": item.version_id, "library_strategy_id": item.library_strategy_id,
+                "created_at_utc": item.created_at_utc, "manifest_sha256": item.manifest_sha256,
+                "source_sha256": item.source_sha256,
+            } for item in self.versions] if summary else [
+                item.to_document() for item in self.versions
+            ]),
         }
 
 
@@ -1042,7 +1049,7 @@ class StrategyLibraryPreviewService:
 
     # -- library projections ----------------------------------------------
 
-    def list_library(self) -> tuple[LibraryStrategyView, ...]:
+    def list_library(self, *, summary: bool = False) -> tuple[LibraryStrategyView, ...]:
         """Every library strategy, including the ones that are only pending.
 
         A pending registration is written BEFORE any version exists and does
@@ -1068,11 +1075,12 @@ class StrategyLibraryPreviewService:
         versions_by_strategy: dict[str, tuple[LibraryVersionView, ...]] = {}
         for record in strategies:
             versions_by_strategy[record.library_strategy_id] = tuple(
-                self._version_view(item)
+                self._build_version_view(item, None, ()) if summary else self._version_view(item)
                 for item in self._repository.list_versions(record.library_strategy_id)
             )
         if self._durable is not None:
-            strategies += self._discover_durable(versions_by_strategy)
+            strategies += (self._discover_durable_summary(versions_by_strategy) if summary
+                           else self._discover_durable(versions_by_strategy))
         pending_by_strategy: dict[str, list[LibraryPendingView]] = {}
         for item in pending:
             pending_by_strategy.setdefault(item.library_strategy_id, []).append(
@@ -1099,6 +1107,19 @@ class StrategyLibraryPreviewService:
                 )
             )
         return tuple(views)
+
+    def version_qualified(self, version_id: str, *, library_strategy_id: str) -> bool:
+        """Inspect only the named version, without projecting other strategies."""
+        try:
+            source = resolve_version_source(
+                self._conn, version_id, repository=self._repository,
+                publication=self._publication, durable=self._durable, inspect=True,
+            )
+        except SourceResolutionRefusedError as exc:
+            raise StrategyLibraryPreviewRefusedError(str(exc)) from exc
+        if source is None or source.version.library_strategy_id != library_strategy_id:
+            raise StrategyLibraryPreviewNotFoundError("version is not registered for this strategy")
+        return bool(not source.pending and source.qualification and source.qualification.qualified)
 
     def get_version(
         self, version_id: str, *, library_strategy_id: str | None = None
@@ -1183,6 +1204,52 @@ class StrategyLibraryPreviewService:
         """One version view from ONE resolved source (pending: no current qualification)."""
         return self._build_version_view(
             source.version, None if source.pending else source.qualification, source.evidence)
+
+    def _discover_durable_summary(
+        self, versions_by_strategy: dict[str, tuple[LibraryVersionView, ...]]
+    ) -> list[LibraryStrategyRecord]:
+        """Read durable immutable identity only. Never derive or advertise eligibility."""
+        from rtb.strategy_library.authority import DurableAuthorityError
+
+        local_ids = frozenset(
+            view.version_id
+            for views in versions_by_strategy.values()
+            for view in views
+            if self._conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM strategy_library_technical_evidence "
+                "WHERE version_id = ?)", (view.version_id,),
+            ).fetchone()[0]
+        )
+        try:
+            identities = self._durable.catalogue_identities(exclude_version_ids=local_ids)
+        except (DurableAuthorityError, OSError) as exc:
+            raise StrategyLibraryPreviewRefusedError(
+                f"durable catalogue identity cannot be verified ({type(exc).__name__})"
+            ) from exc
+        added: dict[str, LibraryStrategyRecord] = {}
+        for strategy, version in sorted(identities, key=lambda pair: (
+            pair[1].created_at_utc, pair[1].version_id,
+        )):
+            local = self._repository.get_version(version.version_id)
+            identifier = strategy.library_strategy_id
+            local_strategy = self._repository.get_strategy(identifier)
+            if (
+                (local is not None and _columns(local) != _columns(version))
+                or (local_strategy is not None and _columns(local_strategy) != _columns(strategy))
+            ):
+                raise StrategyLibraryPreviewRefusedError(
+                    "local and durable catalogue identities disagree"
+                )
+            if local is not None:
+                continue  # The signed identity agrees with the installed metadata.
+            if identifier not in versions_by_strategy:
+                added[identifier] = strategy
+            versions_by_strategy[identifier] = versions_by_strategy.get(identifier, ()) + (
+                self._build_version_view(version, None, ()),
+            )
+        return sorted(added.values(), key=lambda item: (
+            item.created_at_utc, item.library_strategy_id,
+        ))
 
     def _discover_durable(
         self, versions_by_strategy: dict[str, tuple[LibraryVersionView, ...]]

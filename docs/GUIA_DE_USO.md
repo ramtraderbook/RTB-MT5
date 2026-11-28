@@ -596,6 +596,12 @@ El catálogo de `/strategies` reúne el origen primario y los catálogos externo
 registrados, cada uno consultado en modo de solo lectura. No se copian filas entre
 bases de datos ni se ejecutan migraciones sobre ellas.
 
+El listado inicial carga las identidades, mercados, corridas y veredictos de demo
+con `GET /strategy-library/summary`. No verifica la calificación técnica de cada
+versión por anticipado. Al abrir una EA, la página consulta la calificación de sus
+versiones en el origen correspondiente. El listado completo de la API y los
+expedientes de versión mantienen sus contratos anteriores.
+
 La página muestra **una tarjeta por estrategia de biblioteca**, aunque varios
 catálogos (el primario y la base aislada de cada RUN) contengan la misma versión.
 Una versión con el mismo identificador, manifiesto y fuente se muestra una sola vez

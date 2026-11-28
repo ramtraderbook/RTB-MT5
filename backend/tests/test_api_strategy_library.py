@@ -274,7 +274,9 @@ class TestTheCatalogIsHonest:
         assert library_paths
         assert {
             "/strategy-library": ["get"],
+            "/strategy-library/summary": ["get"],
             "/strategy-library/{library_strategy_id}/versions/{version_id}": ["get"],
+            "/strategy-library/{library_strategy_id}/versions/{version_id}/qualification": ["get"],
             "/strategy-library/{library_strategy_id}/versions/{version_id}/export.zip": ["get"],
             "/strategy-library/{library_strategy_id}/versions/{version_id}/reuse-preview": [
                 "get"
@@ -414,8 +416,6 @@ class TestTheCatalogueFederatesARegisteredOrigin:
     copied, merged, ATTACHed or migrated to serve it.
     """
 
-    def test_an_external_published_and_pending_strategy_become_visible(
-        self, shared_catalogue: tuple[_Env, TestClient, Path]
     @pytest.mark.parametrize("stale", [True, False], ids=["replaced-db", "read-budget"])
     def test_catalogue_budgets_database_reads_not_stale_references(
         self,
@@ -520,6 +520,8 @@ class TestTheCatalogueFederatesARegisteredOrigin:
         assert (actual.status_code, actual.content) == (expected.status_code, expected.content)
         assert path.read_bytes() == content
 
+    def test_an_external_published_and_pending_strategy_become_visible(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
     ) -> None:
         primary, client, shared_root = shared_catalogue
         external = _external_catalogue(primary.tmp_path, shared_root)

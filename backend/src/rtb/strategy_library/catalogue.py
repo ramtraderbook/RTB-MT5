@@ -174,6 +174,7 @@ def project_catalogue(
     kernel_root: str | Path,
     durable_authority=None,
     final_results_source_for: Callable[[tuple[int, int]], str | None] | None = None,
+    summary: bool = False,
 ) -> StrategyCatalogueProjection:
     """The catalogue: the primary database's groups, then every readable origin's.
 
@@ -207,7 +208,7 @@ def project_catalogue(
     kernels = Path(os.path.abspath(str(kernel_root)))
     primary_identity = _primary_identity(conn)
     primary_source = _resolve_source(final_results_source_for, primary_identity)
-    first = _primary_group(conn, root, kernels, durable_authority)
+    first = _primary_group(conn, root, kernels, durable_authority, summary=summary)
     groups = [CatalogueOriginGroup(None, _with_runs(conn, first.strategies, primary_source))]
     unavailable: list[CatalogueOriginUnavailable] = []
     keys, registry_fault = _enumerate_origins(root)
@@ -230,19 +231,20 @@ def project_catalogue(
                 ), primary_source),
             )
             continue
-        try:
         # Unusable references and the primary must not spend an external read.
         if database_reads == MAX_ORIGIN_REFERENCES:
             registry_fault = registry_fault or _REGISTRY_LIMIT
             continue
         database_reads += 1
+        try:
             with open_origin(
                 artifact_root=root, kernel_root=kernels, origin_key=key
             ) as session:
-                views = session.preview().list_library()
+                service = session.preview()
+                views = service.list_library(summary=True) if summary else service.list_library()
                 documents = _source_documents(
                     session.connection, root, key,
-                    tuple(view.to_document() for view in views), unavailable,
+                    tuple(view.to_document(summary=summary) for view in views), unavailable,
                 )
                 documents = _with_runs(
                     session.connection, documents,
@@ -270,10 +272,10 @@ def project_catalogue(
                 strategies=documents,
             )
         )
-    return StrategyCatalogueProjection(
-        groups=tuple(groups),
     if registry_fault is not None:
         unavailable.append(CatalogueOriginUnavailable(None, registry_fault))
+    return StrategyCatalogueProjection(
+        groups=tuple(groups),
         unavailable=tuple(unavailable),
         partial=bool(unavailable),
     )
@@ -350,7 +352,8 @@ def _source_documents(conn, root, key, documents, unavailable):
 
 
 def _primary_group(
-    conn: sqlite3.Connection, artifact_root: Path, kernel_root: Path, durable_authority=None
+    conn: sqlite3.Connection, artifact_root: Path, kernel_root: Path, durable_authority=None,
+    *, summary: bool = False,
 ) -> CatalogueOriginGroup:
     """The primary database's own groups, through the existing read-only projection."""
     from rtb.strategy_library.preview import StrategyLibraryPreviewService
@@ -359,7 +362,8 @@ def _primary_group(
         conn, artifact_root=artifact_root, kernel_root=kernel_root,
         durable_authority=durable_authority,
     )
+    views = service.list_library(summary=True) if summary else service.list_library()
     return CatalogueOriginGroup(
         origin_key=None,
-        strategies=tuple(view.to_document() for view in service.list_library()),
+        strategies=tuple(view.to_document(summary=summary) for view in views),
     )

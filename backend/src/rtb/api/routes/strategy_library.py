@@ -88,9 +88,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from rtb.api.deps import ApiSettings, get_settings
 from rtb.api.models import (
     StrategyLibraryCatalogueResponse,
+    StrategyLibraryCatalogueSummaryResponse,
     StrategyLibraryReusePreviewResponse,
     StrategyLibraryStrategyResponse,
     StrategyLibraryVersionDetailResponse,
+    StrategyLibraryVersionQualificationResponse,
 )
 from rtb.storage.errors import StorageError
 from rtb.storage.schema import latest_version
@@ -416,6 +418,20 @@ def list_strategy_library(
     after its origin database is gone. `name` is an EXACT, case-sensitive filter
     returning every matching strategy as a candidate; nothing is selected.
     """
+    document = _library_document(settings, conn)
+    if name is not None:
+        document["strategies"] = [
+            group for group in document["strategies"] if group["name"] == name
+        ]
+    if include_sources:
+        return StrategyLibraryCatalogueResponse.model_validate(document)
+    return [
+        StrategyLibraryStrategyResponse.model_validate(group)
+        for group in document["strategies"]
+    ]
+
+
+def _library_document(settings: ApiSettings, conn: sqlite3.Connection, *, summary=False):
     module = _preview_module()
     catalogue = _catalogue_module()
     artifact_root = module.default_library_artifact_root(settings.generation_root)
@@ -429,6 +445,7 @@ def list_strategy_library(
             kernel_root=module.default_kernel_root(),
             durable_authority=DurableVersionAuthority(artifact_root),
             final_results_source_for=_final_results_source_resolver(report_sources),
+            summary=summary,
         )
     except StorageError as exc:
         # A PRIMARY failure is this surface's own failure; origin faults are
@@ -436,16 +453,55 @@ def list_strategy_library(
         raise _translate(exc) from exc
     document = projection.to_document()
     _keep_servable_report_links(document, report_sources)
-    if name is not None:
-        document["strategies"] = [
-            group for group in document["strategies"] if group["name"] == name
-        ]
-    if include_sources:
-        return StrategyLibraryCatalogueResponse.model_validate(document)
-    return [
-        StrategyLibraryStrategyResponse.model_validate(group)
-        for group in document["strategies"]
-    ]
+    return document
+
+
+@router.get("/strategy-library/summary", response_model=StrategyLibraryCatalogueSummaryResponse)
+def list_strategy_library_summary(
+    settings: ApiSettings = Depends(get_settings),
+    conn: sqlite3.Connection = Depends(get_library_conn),
+) -> StrategyLibraryCatalogueSummaryResponse:
+    """Catalogue identities, source coverage and RUN verdicts without technical qualification."""
+    return StrategyLibraryCatalogueSummaryResponse.model_validate(
+        _library_document(settings, conn, summary=True)
+    )
+
+
+@router.get(
+    "/strategy-library/{library_strategy_id}/versions/{version_id}/qualification",
+    response_model=StrategyLibraryVersionQualificationResponse,
+)
+def get_strategy_library_version_qualification(
+    library_strategy_id: str,
+    version_id: str,
+    settings: ApiSettings = Depends(get_settings),
+    conn: sqlite3.Connection = Depends(get_library_conn),
+    origin_key: str | None = Query(default=None, pattern=_ORIGIN_KEY_PATTERN),
+) -> StrategyLibraryVersionQualificationResponse:
+    """Read the current technical qualification of exactly one version in its named source."""
+    if origin_key is None:
+        try:
+            qualified = _preview_service(settings, conn).version_qualified(
+                version_id, library_strategy_id=library_strategy_id,
+            )
+        except StorageError as exc:
+            raise _translate(exc) from exc
+    else:
+        catalogue = _catalogue_module()
+        module = _preview_module()
+        try:
+            with catalogue.open_origin(
+                artifact_root=module.default_library_artifact_root(settings.generation_root),
+                kernel_root=module.default_kernel_root(), origin_key=origin_key,
+            ) as session:
+                qualified = session.preview().version_qualified(
+                    version_id, library_strategy_id=library_strategy_id,
+                )
+        except catalogue.CatalogueOriginError as exc:
+            raise _origin_unavailable(exc) from exc
+        except StorageError as exc:
+            raise _origin_lookup_failure(exc) from exc
+    return StrategyLibraryVersionQualificationResponse(version_id=version_id, qualified=qualified)
 
 
 @router.get(

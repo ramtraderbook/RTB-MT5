@@ -657,17 +657,19 @@ class DurableVersionAuthority:
 
     # -- reads ----------------------------------------------------------------
 
-    def _latest(self, version_id: str, signer) -> dict[str, Any] | None:
-        """The verified newest commit of `version_id`, or `None` when none exists."""
+    def _latest(
+        self, version_id: str, signer, *, identity_names: tuple[str, ...] | None = None,
+    ) -> dict[str, Any] | None:
+        """Verify the commit chain; an identity listing neither reads nor returns evidence."""
         sequences = []
         try:
-            for name in self._commits.names():
+            for name in self._commits.names() if identity_names is None else identity_names:
                 match = _COMMIT_NAME.match(name)
                 if match and match["version"] == version_id:
                     sequences.append(int(match["sequence"]))
         except StorageError as exc:
             raise DurableAuthorityError(f"the authority commits cannot be listed: {exc}") from exc
-        heads = self._heads(version_id, signer)
+        heads = self._heads(version_id, signer, names=identity_names)
         if not sequences:
             if heads:
                 raise DurableAuthorityError(
@@ -698,6 +700,18 @@ class DurableVersionAuthority:
             if _payload_sha256(identity) != commit.get("identity_sha256"):
                 raise DurableAuthorityError(
                     f"commit {sequence} names a version identity it does not hold")
+            if identity_names is not None:
+                snapshot_ref = commit.get("snapshot_sha256")
+                if (identity.get("version_id") != version_id
+                        or not isinstance(snapshot_ref, str)
+                        or not _SHA256.fullmatch(snapshot_ref)):
+                    raise DurableAuthorityError(f"commit {sequence} has invalid identity bindings")
+                previous = {"commit_sha256": _sha256(data),
+                            "identity_sha256": commit["identity_sha256"], "identity": identity}
+                if sequence in heads and heads[sequence] != previous["commit_sha256"]:
+                    raise DurableAuthorityError(
+                        f"version {version_id!r} head names another commit {sequence}")
+                continue
             snapshot = self._object(commit["snapshot_sha256"], signer, kind=_SNAPSHOT_KIND,
                                     what="evidence snapshot")
             if (identity.get("version_id") != version_id
@@ -850,7 +864,9 @@ class DurableVersionAuthority:
 
     # -- head marker (lower bound) --------------------------------------------
 
-    def _heads(self, version_id: str, signer) -> dict[int, str]:
+    def _heads(
+        self, version_id: str, signer, *, names: tuple[str, ...] | None = None,
+    ) -> dict[int, str]:
         """Every verified head record of `version_id`: sequence -> commit digest.
 
         Head records are WRITE-ONCE, one per commit (`<version_id>.head.<seq>.json`),
@@ -859,10 +875,11 @@ class DurableVersionAuthority:
         the head back under a newer commit.
         """
         heads: dict[int, str] = {}
-        try:
-            names = self._commits.names()
-        except StorageError as exc:
-            raise DurableAuthorityError(f"the head records cannot be listed: {exc}") from exc
+        if names is None:
+            try:
+                names = self._commits.names()
+            except StorageError as exc:
+                raise DurableAuthorityError(f"the head records cannot be listed: {exc}") from exc
         for name in names:
             match = _HEAD_NAME.match(name)
             if not match or match["version"] != version_id:
@@ -974,6 +991,28 @@ class DurableVersionAuthority:
 
     # -- read-only enumeration (T3b) --------------------------------------------
 
+    def catalogue_identities(
+        self, *, exclude_version_ids: frozenset[str] = frozenset(),
+    ) -> tuple[tuple[LibraryStrategyRecord, LibraryVersionRecord], ...]:
+        """Read signed committed identities without validating qualification or source availability.
+
+        The commit/head bindings and identity digests still have to verify. This
+        projection gives no evidence, qualification, provenance use or launch authority.
+        """
+        names = self._listed_names()
+        ids = tuple(version_id for version_id in self._version_ids_from_names(names)
+                    if version_id not in exclude_version_ids)
+        if not ids:
+            return ()
+        signer = self._signer(required=False)
+        identities = []
+        for version_id in ids:
+            latest = self._latest(version_id, signer, identity_names=names)
+            if latest is None:
+                raise DurableAuthorityError(f"version {version_id!r} has no durable commit")
+            identities.append(_decode_identity(version_id, latest["identity"]))
+        return tuple(identities)
+
     def version_ids(self) -> tuple[str, ...]:
         """Every version id ANY durable record names, sorted; nothing is verified here.
 
@@ -989,12 +1028,18 @@ class DurableVersionAuthority:
         intent) refuses the enumeration instead of silently dropping out. Only an
         exclusive create's private temporary file is skipped.
         """
+        return self._version_ids_from_names(self._listed_names())
+
+    def _listed_names(self) -> tuple[str, ...]:
         try:
-            names = self._record_names()
+            return self._record_names()
         except (StorageError, OSError) as exc:
             raise DurableAuthorityError(
                 f"the durable authority records cannot be listed ({type(exc).__name__})"
             ) from exc
+
+    @staticmethod
+    def _version_ids_from_names(names: tuple[str, ...]) -> tuple[str, ...]:
         found: set[str] = set()
         for name in names:
             if _PRIVATE_TEMPORARY.match(name):
@@ -1104,33 +1149,14 @@ def _revision_from_identity(identity, strategy, version):
         ) from exc
 
 
-def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any]):
-    """Parse one identity + snapshot with the origin's readers and qualify it.
-
-    The ONE decoding path: `retain()` runs it over the proposed batch before any
-    write and `load()` over the committed one, so nothing can be committed that
-    a later load would refuse. Every evidence context must carry the native
-    subject (`_CONTEXT_FACTS` matching its own row, plus a complete smoke
-    subject); a context missing them is refused, never read as "no smoke".
-    """
-    from rtb.strategy_library.service import (
-        _smoke_subject_from_context,
-        native_smoke_check_from_rows,
-        qualification_from_evidence,
-    )
-
+def _decode_identity(
+    version_id: str, identity: Mapping[str, Any],
+) -> tuple[LibraryStrategyRecord, LibraryVersionRecord]:
     try:
         strategy = _strategy_record(tuple(identity["strategy"]))
         version = _version_record(tuple(identity["version"]))
-        evidence = tuple(_evidence_record(tuple(row)) for row in rows["technical_evidence"])
-        smoke = tuple(_smoke_receipt_record(tuple(row))
-                      for row in rows["native_smoke_receipts"])
-        attestations = tuple(_attestation_record(tuple(row))
-                             for row in rows["semantic_attestations"])
     except (StorageError, TypeError, ValueError, KeyError) as exc:
-        raise DurableAuthorityError(
-            f"version {version_id!r} records are malformed: {exc}"
-        ) from exc
+        raise DurableAuthorityError(f"version {version_id!r} records are malformed: {exc}") from exc
     if (version.version_id != version_id
             or version.provenance_sha256 != identity.get("provenance_sha256")
             or _payload_sha256(identity.get("provenance")) != version.provenance_sha256
@@ -1139,6 +1165,29 @@ def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any
         raise DurableAuthorityError(
             f"version {version_id!r} identity does not match its own pinned digests")
     _revision_from_identity(identity, strategy, version)
+    return strategy, version
+
+
+def _decode(version_id: str, identity: Mapping[str, Any], rows: Mapping[str, Any]):
+    """Parse one identity + snapshot with the origin's readers and qualify it.
+
+    Retention and full load both require each evidence row's native subject.
+    The identity-only catalogue never calls this evidence decoder.
+    """
+    from rtb.strategy_library.service import (
+        _smoke_subject_from_context,
+        native_smoke_check_from_rows,
+        qualification_from_evidence,
+    )
+
+    strategy, version = _decode_identity(version_id, identity)
+    try:
+        evidence = tuple(_evidence_record(tuple(row)) for row in rows["technical_evidence"])
+        smoke = tuple(_smoke_receipt_record(tuple(row)) for row in rows["native_smoke_receipts"])
+        attestations = tuple(_attestation_record(tuple(row))
+                             for row in rows["semantic_attestations"])
+    except (StorageError, TypeError, ValueError, KeyError) as exc:
+        raise DurableAuthorityError(f"version {version_id!r} records are malformed: {exc}") from exc
     for record in evidence:
         context = json.loads(record.context_json)
         if (any(context.get(name) != getattr(record, name) for name in _CONTEXT_FACTS)
