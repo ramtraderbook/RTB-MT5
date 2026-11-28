@@ -1,5 +1,7 @@
 """Program-owned pending namespace at the fake tester boundary; no MT5 execution."""
+import hashlib
 import re
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -49,8 +51,6 @@ def run(tmp_path, monkeypatch):
 
 
 def test_profile_custody_is_provisioned_before_send_and_never_reissued(run, tmp_path, monkeypatch):
-    from dataclasses import replace
-
     from rtb.tester import pending_registry
     from tests.test_professional_evidence import _profile
 
@@ -70,6 +70,86 @@ def test_profile_custody_is_provisioned_before_send_and_never_reissued(run, tmp_
     assert len(captured) == 1
     second = invoke(pending_registry_authority=authority, cwd=tmp_path / "newjob")
     assert second[KEY] != first[KEY]
+
+
+def test_limit_completion_request_requires_captured_custody_before_dispatch(run, tmp_path):
+    invoke, _, captured = run
+    with pytest.raises(BacktestError, match="LIMIT completion requires captured pending custody"):
+        invoke(require_limit_completion=True)
+    assert not captured
+    assert not (tmp_path / "job").exists()
+
+
+def test_limit_refuses_byte_identical_journal_replacement_before_dispatch(
+    run, tmp_path, monkeypatch,
+):
+    from rtb.tester import pending_registry
+    from tests.test_professional_evidence import _profile
+
+    root = tmp_path / "common"
+    (root / "Files").mkdir(parents=True)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
+    profile = replace(_profile(), commondata_path=str(root))
+    authority = pending_registry.PendingRegistryAuthority.from_profile(profile)
+    exclusive = pending_registry._exclusive
+
+    def replace_journal(path, payload):
+        identity = exclusive(path, payload)
+        if path.name == "journal":
+            replacement = path.with_name("replacement")
+            replacement.write_bytes(payload)
+            replacement.replace(path)
+        return identity
+
+    monkeypatch.setattr(pending_registry, "_exclusive", replace_journal)
+    invoke, _, captured = run
+    with pytest.raises(BacktestError, match="LIMIT completion proof custody changed"):
+        invoke(require_limit_completion=True, pending_registry_authority=authority)
+    assert not captured
+    assert not (tmp_path / "job" / "report.htm").exists()
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "foreign", "duplicate", "journal-changed"])
+def test_required_limit_completion_is_proven_before_returning_a_report(
+    run, tmp_path, monkeypatch, fault,
+):
+    from rtb.tester import pending_registry
+    from tests.test_professional_evidence import _profile
+
+    root = tmp_path / "common"
+    (root / "Files").mkdir(parents=True)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
+    profile = replace(_profile(), commondata_path=str(root))
+    authority = pending_registry.PendingRegistryAuthority.from_profile(profile)
+    invoke, _, captured = run
+    launch = backtest.process.launch
+
+    def launch_with_completion(*args, **kwargs):
+        launch(*args, **kwargs)
+        namespace = captured[-1][KEY]
+        path = root / "Files" / "RTBPending" / "v1" / namespace
+        journal = path / "journal"
+        proof_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+        proof_namespace = "f" * 64 if fault == "foreign" else namespace
+        proof = (f"RTB_LIMIT_COMPLETE_V1|{proof_namespace}|{profile.canonical_sha256()}|"
+                 f"{proof_digest}\r\n").encode("ascii")
+        if fault != "missing":
+            (path / "limit-completion").write_bytes(proof * (2 if fault == "duplicate" else 1))
+        if fault == "journal-changed":
+            with journal.open("ab") as stream:
+                stream.write(b"unexpected\r\n")
+
+    monkeypatch.setattr(backtest.process, "launch", launch_with_completion)
+    try:
+        if fault is None:
+            invoke(require_limit_completion=True, pending_registry_authority=authority)
+        else:
+            with pytest.raises(BacktestError, match="LIMIT completion proof"):
+                invoke(require_limit_completion=True, pending_registry_authority=authority)
+    finally:
+        assert len(captured) == 1
+        report = tmp_path / "job" / "report.htm"
+        assert report.is_file() is (fault is None)
 
 
 def test_stable_namespace_and_unmodified_encoded_inputs(run):

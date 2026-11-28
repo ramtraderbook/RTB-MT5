@@ -1136,6 +1136,7 @@ def run_backtest(
     portable: bool = True,
     report_wait_seconds: float = DEFAULT_REPORT_WAIT_SECONDS,
     pending_registry_authority: PendingRegistryAuthority | None = None,
+    require_limit_completion: bool = False,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -1153,7 +1154,10 @@ def run_backtest(
     (fails BEFORE any process is spawned); the run times out; the run
     exits non-zero; or the run completes and no report file appears at
     `<terminal_dir>/<name>.htm` within `report_wait_seconds` — never a
-    silent/partial success.
+    silent/partial success. An explicitly LIMIT-bearing dispatch sets
+    `require_limit_completion=True`: a profile-derived pending journal is
+    required before launch and its matching completion seal before copying
+    the report. Ordinary dispatches keep their existing report handling.
 
     `report_wait_seconds` (change `backtest-restart-safe-report`) is how
     long to keep waiting for that report AFTER the spawned process has
@@ -1208,6 +1212,10 @@ def run_backtest(
     # naming a different boundary has already been refused.
     research_prefix = resolve_research_prefix(approved, research_prefix)
 
+    if type(require_limit_completion) is not bool:
+        raise PendingRegistryRefusal("LIMIT completion flag must be boolean")
+    if require_limit_completion and pending_registry_authority is None:
+        raise PendingRegistryRefusal("LIMIT completion requires captured pending custody")
     if pending_registry_authority is not None:
         if not isinstance(pending_registry_authority, PendingRegistryAuthority):
             raise PendingRegistryRefusal("pending authority must be profile-derived")
@@ -1270,6 +1278,7 @@ def run_backtest(
             "InpRTBPendingProfileSha256": pending_registry_authority.profile_sha256,
         })
     profile_set_path: Path | None = None
+    verify_limit_completion = None
     expert_parameters: str | None = None
     set_basename = f"rtb_{uuid.uuid4().hex[:8]}"
     profiles_tester_dir = terminal_dir / _PROFILES_TESTER_SUBDIR
@@ -1329,7 +1338,12 @@ def run_backtest(
                     profile_set_path, config=config, job_dir=job_dir, ex5_path=ex5_path,
                 )
                 if pending_registry_authority is not None:
-                    pending_registry_authority.provision(namespace, job_dir)
+                    if require_limit_completion:
+                        verify_limit_completion = (
+                            pending_registry_authority.arm_limit_completion(namespace, job_dir)
+                        )
+                    else:
+                        pending_registry_authority.provision(namespace, job_dir)
         except (ConfigError, ValueError) as exc:
             # F5: `BacktestConfig(...)`/`write_tester_ini()`/
             # `write_ea_set_file()` can raise `ConfigError` (CRLF/injection,
@@ -1446,6 +1460,10 @@ def run_backtest(
                 "failure, not a silent success."
             )
 
+        if require_limit_completion:
+            if verify_limit_completion is None:
+                raise PendingRegistryRefusal("LIMIT completion proof was not armed at dispatch")
+            verify_limit_completion()
         report_path = job_dir / _REPORT_FILENAME
         try:
             shutil.copyfile(produced_report, report_path)

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -115,7 +116,7 @@ def _identity(
     return info.st_dev, info.st_ino, info.st_nlink
 
 
-def _exclusive(path: Path, payload: bytes) -> None:
+def _exclusive(path: Path, payload: bytes) -> tuple[int, int, int]:
     # Exclusive creation is the authority, not an exists() check. A failed write
     # retains the partial object as consumed/uncertain. Never unlink on failure.
     with path.open("xb") as stream:
@@ -129,6 +130,7 @@ def _exclusive(path: Path, payload: bytes) -> None:
         raise PendingRegistryRefusal("pending independent readback disagrees")
     if _identity(path, directory=False) != before:
         raise PendingRegistryRefusal("pending identity changed during readback")
+    return before
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -182,6 +184,19 @@ class PendingRegistryAuthority:
             raise PendingRegistryRefusal("captured pending root disappeared") from exc
 
     def provision(self, namespace: str, job_dir: Path) -> Path:
+        journal, _ = self._provision(namespace, job_dir, limit=False)
+        return journal
+
+    def arm_limit_completion(self, namespace: str, job_dir: Path) -> Callable[[], None]:
+        """Issue and arm a completion verifier against the same journal identity."""
+        _, verify = self._provision(namespace, job_dir, limit=True)
+        if verify is None:
+            raise PendingRegistryRefusal("LIMIT completion proof was not armed")
+        return verify
+
+    def _provision(
+        self, namespace: str, job_dir: Path, *, limit: bool,
+    ) -> tuple[Path, Callable[[], None] | None]:
         """Issue one EMPTY journal, externally anchored to its existing job.
 
         Namespace already binds exact emitted program/ordinary inputs, effective
@@ -231,7 +246,7 @@ class PendingRegistryAuthority:
             for path, identity in existing.items():
                 if _identity(path, directory=True) != identity:
                     raise PendingRegistryRefusal("pending subtree changed before genesis")
-            _exclusive(journal, header)
+            journal_identity = _exclusive(journal, header)
             self.recheck()
             for path, identity in existing.items():
                 if _identity(path, directory=True) != identity:
@@ -242,8 +257,72 @@ class PendingRegistryAuthority:
                     or _identity(receipt, directory=False) != receipt_identity):
                 raise PendingRegistryRefusal("external pending receipt changed")
             self.recheck()
-            return journal
+            verify = self._capture_limit_completion(
+                namespace, journal, journal_identity, existing,
+            ) if limit else None
+            return journal, verify
         except (OSError, ValueError) as exc:
             raise PendingRegistryRefusal(
                 "pending issuance refused; partial state is consumed",
             ) from exc
+
+    def _capture_limit_completion(
+        self, namespace: str, journal: Path, journal_identity: tuple[int, int, int],
+        directories: dict[Path, tuple[int, int, int]],
+    ) -> Callable[[], None]:
+        """Bind the report guard to this provisioned journal before dispatch.
+
+        A completion seal is a cooperative statement of the audited kernel,
+        not a signature or protection against trusted same-user actors.
+        """
+        marker = journal.with_name("limit-completion")
+        header = f"RTB_PENDING_V1|{namespace}|{self.profile_sha256}\r\n".encode("ascii")
+        prefix = f"RTB_LIMIT_COMPLETE_V1|{namespace}|{self.profile_sha256}|".encode("ascii")
+        proof_size = len(prefix) + 64 + 2
+
+        def recheck() -> None:
+            self.recheck()
+            if (any(_identity(path, directory=True) != identity
+                    for path, identity in directories.items())
+                    or _identity(journal, directory=False) != journal_identity):
+                raise PendingRegistryRefusal("LIMIT completion proof custody changed")
+
+        recheck()
+        with journal.open("rb") as stream:
+            if stream.read(len(header) + 1) != header:
+                raise PendingRegistryRefusal("LIMIT completion proof requires empty genesis")
+        if marker.exists() or marker.is_symlink():
+            raise PendingRegistryRefusal("LIMIT completion proof exists before dispatch")
+        recheck()
+
+        def validate() -> None:
+            try:
+                recheck()
+                marker_identity = _identity(marker, directory=False)
+                with marker.open("rb") as stream:
+                    proof = stream.read(proof_size + 1)
+                digest = hashlib.sha256()
+                remaining = (128 * 1024 * 1024) - len(header)
+                with journal.open("rb") as stream:
+                    if stream.read(len(header)) != header:
+                        raise PendingRegistryRefusal("LIMIT completion proof has foreign genesis")
+                    digest.update(header)
+                    while block := stream.read(min(1024 * 1024, remaining + 1)):
+                        remaining -= len(block)
+                        if remaining < 0:
+                            raise PendingRegistryRefusal(
+                                "LIMIT completion proof journal exceeds bound"
+                            )
+                        digest.update(block)
+                recheck()
+                if (_identity(marker, directory=False) != marker_identity
+                        or proof != prefix + digest.hexdigest().encode("ascii") + b"\r\n"):
+                    raise PendingRegistryRefusal(
+                        "LIMIT completion proof does not match the final journal"
+                    )
+            except OSError as exc:
+                raise PendingRegistryRefusal(
+                    "LIMIT completion proof missing or unreadable"
+                ) from exc
+
+        return validate
