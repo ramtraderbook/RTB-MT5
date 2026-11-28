@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rtb.strategy_library.catalogue_origins import (
+    _REGISTRY_LIMIT,
     MAX_ORIGIN_REFERENCES,
     CatalogueOriginError,
     CatalogueOriginSession,
@@ -210,8 +211,7 @@ def project_catalogue(
     groups = [CatalogueOriginGroup(None, _with_runs(conn, first.strategies, primary_source))]
     unavailable: list[CatalogueOriginUnavailable] = []
     keys, registry_fault = _enumerate_origins(root)
-    if registry_fault is not None:
-        unavailable.append(CatalogueOriginUnavailable(None, registry_fault))
+    database_reads = 0
     for key in keys:
         try:
             registration = resolve_origin(artifact_root=root, origin_key=key)
@@ -231,6 +231,11 @@ def project_catalogue(
             )
             continue
         try:
+        # Unusable references and the primary must not spend an external read.
+        if database_reads == MAX_ORIGIN_REFERENCES:
+            registry_fault = registry_fault or _REGISTRY_LIMIT
+            continue
+        database_reads += 1
             with open_origin(
                 artifact_root=root, kernel_root=kernels, origin_key=key
             ) as session:
@@ -267,6 +272,8 @@ def project_catalogue(
         )
     return StrategyCatalogueProjection(
         groups=tuple(groups),
+    if registry_fault is not None:
+        unavailable.append(CatalogueOriginUnavailable(None, registry_fault))
         unavailable=tuple(unavailable),
         partial=bool(unavailable),
     )

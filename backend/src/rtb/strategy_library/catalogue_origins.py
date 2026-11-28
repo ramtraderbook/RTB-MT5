@@ -40,12 +40,10 @@ from rtb.strategy_library.origins import (
 )
 
 MAX_ORIGIN_REFERENCES = 256
-"""How many origin references one projection follows.
+"""Maximum external database reads, after verifying the origin references."""
 
-An internal budget, not a policy: past it the registry is reported
-`origin_registry_limit_exceeded` with `partial=True`, because a catalogue that
-silently dropped the extra references would look complete while hiding them.
-"""
+_MAX_REGISTRY_ENTRIES = 4096
+"""Separate bound on directory discovery, including non-descriptor entries."""
 
 _DESCRIPTOR_SUFFIX = ".json"
 """The filename suffix `origins.register_origin()` writes, and the only one read.
@@ -166,7 +164,8 @@ def resolve_origin(*, artifact_root: str | Path, origin_key: str) -> OriginRegis
     try:
         canonical = _canonical_database_path(Path(stored_path))
         device, file_index = _identity(Path(canonical))
-    except OriginRegistrationError as exc:
+    except (OriginRegistrationError, ValueError) as exc:
+        # The filesystem rejects malformed path strings before it can stat them.
         raise CatalogueOriginError(
             _REFERENCE_UNUSABLE, "the origin database is not a regular single-link file"
         ) from exc
@@ -335,7 +334,9 @@ def _enumerate_origins(root: Path) -> tuple[tuple[str, ...], str | None]:
     keys: list[str] = []
     try:
         with os.scandir(directory) as entries:
-            for entry in entries:
+            for index, entry in enumerate(entries):
+                if index == _MAX_REGISTRY_ENTRIES:
+                    return tuple(sorted(keys)), _REGISTRY_LIMIT
                 name = entry.name
                 if not name.endswith(_DESCRIPTOR_SUFFIX):
                     continue
@@ -343,11 +344,6 @@ def _enumerate_origins(root: Path) -> tuple[tuple[str, ...], str | None]:
                 if not _is_origin_key(candidate):
                     continue
                 keys.append(candidate)
-                if len(keys) > MAX_ORIGIN_REFERENCES:
-                    return (
-                        tuple(sorted(keys)[:MAX_ORIGIN_REFERENCES]),
-                        _REGISTRY_LIMIT,
-                    )
     except OSError:
         return (), _REGISTRY_UNREADABLE
     return tuple(sorted(keys)), None

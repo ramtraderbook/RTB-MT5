@@ -31,9 +31,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -414,6 +416,110 @@ class TestTheCatalogueFederatesARegisteredOrigin:
 
     def test_an_external_published_and_pending_strategy_become_visible(
         self, shared_catalogue: tuple[_Env, TestClient, Path]
+    @pytest.mark.parametrize("stale", [True, False], ids=["replaced-db", "read-budget"])
+    def test_catalogue_budgets_database_reads_not_stale_references(
+        self,
+        shared_catalogue: tuple[_Env, TestClient, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        stale: bool,
+    ) -> None:
+        from rtb.strategy_library import catalogue, catalogue_origins, run_usage
+        from tests.test_strategy_library_run_usage import _Final
+
+        primary, client, shared_root = shared_catalogue
+        first = register_origin(conn=primary.conn, artifact_root=shared_root)
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        last = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert first is not None and last is not None
+        # A registry reference to a different physical file still at the same path
+        # must be reported, but must not spend the external database-read budget.
+        path = primary.tmp_path / "previous.db"
+        predecessor = sqlite3.connect(path)
+        before = register_origin(conn=predecessor, artifact_root=shared_root)
+        predecessor.close()
+        assert before is not None
+        if stale:
+            path.rename(path.with_suffix(".original"))
+            sqlite3.connect(path).close()
+
+        keys = [before.origin_key, first.origin_key, last.origin_key]
+        real_scandir = os.scandir
+
+        def scandir(directory):
+            entries = real_scandir(directory)
+            if directory != last.descriptor_path.parent:
+                return entries
+            with entries:
+                by_key = {entry.name: entry for entry in entries}
+            return nullcontext([by_key[f"{key}.json"] for key in keys])
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        monkeypatch.setattr(catalogue_origins, "MAX_ORIGIN_REFERENCES", 1)
+        monkeypatch.setattr(catalogue, "MAX_ORIGIN_REFERENCES", 1)
+        external_path = external.tmp_path / "research.db"
+        monkeypatch.setattr(
+            run_usage,
+            "get_final_evaluation",
+            lambda conn, _: _Final("rejected")
+            if Path(conn.execute("PRAGMA database_list").fetchone()[2]) == external_path
+            else None,
+        )
+        artifacts = {p: p.read_bytes() for p in (path, external_path, last.descriptor_path)}
+
+        response = client.get("/strategy-library?include_sources=true")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["partial"] is True
+        assert [row["origin_key"] for row in body["strategies"] if row["origin_key"] is None] == [
+            None
+        ]
+        recent = [row for row in body["strategies"] if row["origin_key"] == last.origin_key]
+        if stale:
+            (strategy,) = recent
+            assert strategy["versions"][0]["version_id"] == external.version_id
+            assert [run["final_verdict"] for run in strategy["runs"]] == ["rejected"]
+            assert body["unavailable_origins"] == [
+                {"origin_key": before.origin_key, "reason": "origin_reference_unusable"}
+            ]
+        else:
+            assert len(recent) == int(last.origin_key < before.origin_key)
+            expected = [{"origin_key": None, "reason": "origin_registry_limit_exceeded"}]
+            if not recent:
+                expected.insert(0, {
+                    "origin_key": before.origin_key, "reason": "origin_schema_unusable",
+                })
+            assert body["unavailable_origins"] == expected
+        assert all(path.read_bytes() == content for path, content in artifacts.items())
+
+    def test_an_invalid_registered_path_is_isolated_from_both_gets(
+        self, shared_catalogue: tuple[_Env, TestClient, Path],
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        dossier = f"/strategy-library/{_STRATEGY_ID}/versions/{primary.version_id}"
+        expected = client.get(dossier)
+        assert expected.status_code == 200
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert registration is not None
+        path = registration.descriptor_path
+        descriptor = json.loads(path.read_bytes())
+        descriptor["database_path"] += "\x00"
+        content = json.dumps(descriptor).encode("utf-8")
+        path.write_bytes(content)
+
+        response = client.get("/strategy-library?include_sources=true")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["partial"] is True
+        assert [row["origin_key"] for row in body["strategies"]] == [None]
+        assert body["unavailable_origins"] == [
+            {"origin_key": registration.origin_key, "reason": "origin_reference_unusable"}
+        ]
+        actual = client.get(dossier)
+        assert (actual.status_code, actual.content) == (expected.status_code, expected.content)
+        assert path.read_bytes() == content
+
     ) -> None:
         primary, client, shared_root = shared_catalogue
         external = _external_catalogue(primary.tmp_path, shared_root)
