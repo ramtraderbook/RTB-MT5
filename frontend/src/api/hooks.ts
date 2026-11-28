@@ -12,7 +12,7 @@ import { getAuditResults } from "./audits";
 import { getCandidate, getCandidateDossier, getMonteCarloVisualization } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
-import { getStrategyLibrary, getStrategyLibraryVersion } from "./strategyLibrary";
+import { getStrategyCatalogueSummary, getStrategyLibrary, getStrategyLibraryVersion } from "./strategyLibrary";
 import {
   getFinalResult,
   getFinalResultSourceDetail,
@@ -35,7 +35,6 @@ import type {
   FinalResultDetailResponse,
   FinalResultListResponse,
   FinalResultReportResponse,
-  StrategyLibraryCatalogueResponse,
   StrategyLibraryStrategyResponse,
   StrategyLibraryVersionDetailResponse,
 } from "./types";
@@ -190,9 +189,9 @@ function useLibraryFocusRevision(): number {
   return revision;
 }
 
-export function useStrategyCatalogue(refreshKey = 0): ApiState<StrategyLibraryCatalogueResponse> {
+export function useStrategyCatalogue(refreshKey = 0) {
   const focusRevision = useLibraryFocusRevision();
-  return useApi(() => getStrategyLibrary({ includeSources: true }), [refreshKey, focusRevision]);
+  return useApi(getStrategyCatalogueSummary, [refreshKey, focusRevision]);
 }
 
 export function useStrategyLibraryVersion(

@@ -12,12 +12,50 @@ const SECOND_ORIGIN = "fedcba9876543210".repeat(4);
  * canonical opt-in. The page must be driven the same way whichever it uses. */
 function catalogueRoutes(body: unknown) {
   return {
+    "/api/strategy-library/summary": { status: 404, body: { detail: "Not Found" } },
     "/api/strategy-library": { status: 200, body },
     "/api/strategy-library?include_sources=true": { status: 200, body },
   };
 }
 
 describe("StrategyLibraryPage", () => {
+  it("renders saved verdicts first and qualifies only the EA the operator opens", async () => {
+    const turtle = strategyLibraryResponse({ runs: [{
+      campaign_id: "recent-turtle", candidate_id: "recent-turtle-candidate", symbol: "XAUUSD",
+      timeframe: "H1", final_verdict: "rejected", final_results_source: "source-1",
+    }] });
+    const other = strategyLibraryResponse({ library_strategy_id: "library-other", name: "Other" });
+    other.versions[0] = { ...other.versions[0], library_strategy_id: "library-other",
+      version_id: "version-other", source_sha256: "different-source" };
+    const summary = [turtle, other].map((strategy) => ({
+      ...strategy, origin_key: strategy.origin_key ?? null,
+      versions: strategy.versions.map(({ version_id, library_strategy_id, created_at_utc,
+        manifest_sha256, source_sha256 }) => ({ version_id, library_strategy_id, created_at_utc,
+        manifest_sha256, source_sha256 })),
+    }));
+    const qualification = "/api/strategy-library/library-turtle/versions/version-1/qualification";
+    mockFetchByPath({
+      "/api/strategy-library/summary": { status: 200, body: {
+        strategies: summary, unavailable_origins: [], partial: false,
+      } },
+      [qualification]: { status: 200, body: { version_id: "version-1", qualified: true } },
+    });
+    render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
+    const turtleButton = await screen.findByRole("button", { name: "Turtle" });
+    expect(screen.getByText("1 rejected")).toBeInTheDocument();
+    expect(screen.queryByText("technically qualified for compatibility preview")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining("/api/strategy-library/summary"),
+    ]);
+
+    fireEvent.click(turtleButton);
+    expect(await screen.findByText("technically qualified for compatibility preview")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Version version-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Other" })).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining("/api/strategy-library/summary"), expect.stringContaining(qualification),
+    ]);
+  });
   it("shows an authored draft and its source workspace without implying publication", async () => {
     const folder = "C:\\Research\\draft-001";
     const draft = strategyLibraryResponse({
@@ -49,7 +87,7 @@ describe("StrategyLibraryPage", () => {
     fireEvent.focus(window);
     expect(await screen.findByRole("heading", { name: "Registered while away" })).toBeInTheDocument();
     const reads = vi.mocked(fetch).mock.calls.length;
-    expect(reads).toBe(3);
+    expect(reads).toBe(6); // Each refresh tries the summary, then falls back on the legacy 404.
     view.unmount();
     await act(async () => { fireEvent.focus(window); });
     expect(vi.mocked(fetch).mock.calls).toHaveLength(reads);
@@ -421,7 +459,7 @@ describe("StrategyLibraryPage", () => {
 
   it("localizes a server error", async () => {
     const unavailable = { status: 503, body: { detail: "private" } };
-    mockFetchByPath({ "/api/strategy-library": unavailable, "/api/strategy-library?include_sources=true": unavailable });
+    mockFetchByPath({ "/api/strategy-library/summary": unavailable });
     render(<MemoryRouter><StrategyLibraryPage /></MemoryRouter>);
     expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
     expect(screen.queryByText("private")).not.toBeInTheDocument();

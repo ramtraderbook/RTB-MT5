@@ -3,12 +3,14 @@ import {
   hasStrategyLibraryEvaluationLinkIdentityMismatch,
   isArrayOf,
   isStrategyLibraryCatalogueBody,
+  isStrategyLibraryCatalogueSummary,
   isStrategyLibraryReusePreviewResponse,
   isStrategyLibraryStrategyResponse,
   isStrategyLibraryVersionDetailResponse,
 } from "./guards";
 import type {
   StrategyLibraryCatalogueResponse,
+  StrategyLibraryCatalogueSummary,
   StrategyLibraryReusePreviewRequest,
   StrategyLibraryReusePreviewResponse,
   StrategyLibraryStrategyResponse,
@@ -97,6 +99,33 @@ export async function getStrategyLibrary(
   );
   if (result.kind !== "ok") return result;
   return { kind: "ok", data: normaliseCatalogue(result.data) };
+}
+
+export async function getStrategyCatalogueSummary(): Promise<ApiResult<{
+  catalogue: StrategyLibraryCatalogueSummary;
+  deferred: boolean;
+}>> {
+  const result = await apiFetch("/strategy-library/summary", undefined, isStrategyLibraryCatalogueSummary);
+  if (result.kind === "ok") return { kind: "ok", data: { catalogue: result.data, deferred: true } };
+  if (result.kind !== "notFound") return result;
+  // Rolling upgrade: only an older server without the summary route uses the legacy list.
+  const legacy = await getStrategyLibrary({ includeSources: true });
+  return legacy.kind === "ok" ? { kind: "ok", data: { catalogue: legacy.data, deferred: false } } : legacy;
+}
+
+export function getStrategyLibraryQualification(
+  strategyId: string, versionId: string, originKey: string | null,
+): Promise<ApiResult<{ version_id: string; qualified: boolean }>> {
+  const query = new URLSearchParams();
+  addOriginKey(query, originKey);
+  type Qualification = { version_id: string; qualified: boolean };
+  return apiFetch(
+    `/strategy-library/${encodeURIComponent(strategyId)}/versions/${encodeURIComponent(versionId)}/qualification${querySuffix(query)}`,
+    undefined,
+    (value): value is Qualification => typeof value === "object" && value !== null
+      && "version_id" in value && value.version_id === versionId
+      && "qualified" in value && typeof value.qualified === "boolean",
+  );
 }
 
 export async function getStrategyLibraryVersion(
