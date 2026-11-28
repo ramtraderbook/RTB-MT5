@@ -1,0 +1,61 @@
+// Compiles the actual kernel; exercises wire bytes, not shared-file custody.
+#include "../Include/RTB/TradeManagement.mqh"
+input bool InpDiagnosticMode = false;
+bool g_wire_ok = false, g_invalid_ok = false, g_refusal_ok = false, g_publish_ok = false;
+
+bool PutByte(const string path, const int value)
+  {
+   if(FileIsExist(path)) return false;
+   const int handle = FileOpen(path, FILE_WRITE | FILE_BIN);
+   if(handle == INVALID_HANDLE) return false;
+   const bool ok = FileWriteInteger(handle, value, CHAR_VALUE) == 1;
+   FileClose(handle);
+   return ok;
+  }
+
+bool HasByte(const string path, const int value)
+  {
+   const int handle = FileOpen(path, FILE_READ | FILE_BIN);
+   if(handle == INVALID_HANDLE) return false;
+   const bool ok = FileSize(handle) == 1 && FileReadInteger(handle, CHAR_VALUE) == value;
+   FileClose(handle);
+   return ok;
+  }
+
+bool ProbeNoReplace()
+  {
+   // Agent-local sandbox only. Each invocation has a distinct program namespace.
+   if(StringLen(InpRTBPendingNamespace) != 64) return false;
+   const string base = "rtb-seal-probe-" + InpRTBPendingNamespace;
+   const string staged = base + ".stage", existing = base + ".exists", fresh = base + ".new";
+   return PutByte(staged, 65) && PutByte(existing, 66) &&
+          !FileMove(staged, 0, existing, 0) && HasByte(existing, 66) && HasByte(staged, 65) &&
+          FileMove(staged, 0, fresh, 0) && !FileIsExist(staged) && HasByte(fresh, 65);
+  }
+
+int OnInit()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode) return INIT_FAILED;
+   const string scope = "@@SCOPE@@", profile = "@@PROFILE@@";
+   string data = "RTB_PENDING_V1|" + scope + "|" + profile + "\r\n";
+   uchar bytes[];
+   StringToCharArray(data, bytes, 0, StringLen(data), CP_UTF8);
+   string wire;
+   g_wire_ok = RtbPending_CompletionWire(bytes, scope, profile, wire) &&
+               wire == "RTB_LIMIT_COMPLETE_V1|" + scope + "|" + profile + "|@@DIGEST@@\r\n";
+   g_invalid_ok = !RtbPending_CompletionWire(bytes, scope + "0", profile, wire) && wire == "";
+   SStrategyContext ctx;
+   g_refusal_ok = Context_Init(ctx, 28081118, _Symbol, _Period, 1, false) &&
+                  !RtbPending_WriteLimitCompletion(ctx) && !RtbPending_started;
+   g_publish_ok = ProbeNoReplace();
+   return INIT_SUCCEEDED;
+  }
+
+void OnTick() {}
+
+void OnDeinit(const int reason)
+  {
+   if(!MQLInfoInteger(MQL_TESTER)) return;
+   PrintFormat("RTB|@@VERSION@@|limit_seal_probe|wire=%d;invalid=%d;refused=%d;publish=%d;end=1",
+               g_wire_ok, g_invalid_ok, g_refusal_ok, g_publish_ok);
+  }

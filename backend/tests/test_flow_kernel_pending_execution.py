@@ -51,6 +51,24 @@ def test_cancel_reservation_precedes_one_delete_and_checked_terminal_proof():
     assert "g_trade_blocked" not in code  # known safe cancellation stays available
 
 
+def test_limit_seal_writer_refuses_before_io_without_tester_and_complete_journal():
+    code = body("RtbPending_WriteLimitCompletion")
+    first_io = code.index("RtbPending_Open(")
+    for predicate in ("MQLInfoInteger(MQL_TESTER)", "InpRTBRequireLimitCompletion"):
+        assert code.index(predicate) < first_io
+    marker_open = code.index("FileOpen(")
+    for predicate in ("RtbPending_active_count != 0", "RtbPending_unsettled != 0",
+                      "g_trade_blocked", "RtbPending_CompletionWire(", "FileIsExist("):
+        assert code.index(predicate) < marker_open
+    assert code.index("FileWriteArray(") < code.index("FileFlush(")
+    assert code.index("FileFlush(") < code.index("FileReadArray(seal,")
+    assert code.index("FileReadArray(seal,") < code.index("FileClose(seal)")
+    publish = code.index("FileMove(staged, FILE_COMMON, path, FILE_COMMON)")
+    assert code.index("FileClose(seal)") < publish
+    assert "FileOpen(staged," in code and "FileOpen(path," not in code
+    assert "FILE_REWRITE" not in code and "FileDelete(" not in code
+
+
 @pytest.mark.parametrize("wrapper", ["OpenLong", "OpenShort", "OpenLongPostFillBracket"])
 def test_market_entry_uses_shared_checked_admission(wrapper):
     assert "RtbPending_Admission(ctx)" in body(f"Trade_{wrapper}")

@@ -155,6 +155,8 @@ input string InpRTBPendingNamespace = "";
 // externally provisioned genesis before FILE_COMMON access grants authority.
 input string InpRTBPendingCommonRoot = "";
 input string InpRTBPendingProfileSha256 = "";
+// Only an admitted tester dispatch grants authority to seal a LIMIT lifecycle.
+input bool InpRTBRequireLimitCompletion = false;
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

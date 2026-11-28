@@ -1657,6 +1657,76 @@ bool RtbPending_Open(const SStrategyContext &ctx)
    if(RtbPending_context != context) return RtbPending_Fail();
    return true;
   }
+// This wire is matched against the exact final journal by the Python report
+// boundary. A digest binds bytes; it is not a signature or lifecycle proof.
+bool RtbPending_CompletionWire(const uchar &journal[], const string scope,
+                               const string profile, string &wire)
+  {
+   wire = "";
+   if(ArraySize(journal) == 0 || ArraySize(journal) > RtbPending_MAX_BYTES ||
+      StringLen(scope) != 64 || !RtbPending_Hex(scope, 64) ||
+      StringLen(profile) != 64 || !RtbPending_Hex(profile, 64)) return false;
+   uchar key[], digest[];
+   if(CryptEncode(CRYPT_HASH_SHA256, journal, key, digest) != 32 ||
+      ArraySize(digest) != 32) return false;
+   string hex = "";
+   for(int i = 0; i < 32; i++) hex += StringFormat("%02x", (uint)digest[i]);
+   wire = "RTB_LIMIT_COMPLETE_V1|" + scope + "|" + profile + "|" + hex + "\r\n";
+   return true;
+  }
+
+// Internal, not an order-status query. The final lifecycle hook must positively
+// authenticate the intended states before calling this once; do not emit a
+// seal from a user callback or before final reconciliation.
+bool RtbPending_WriteLimitCompletion(const SStrategyContext &ctx)
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpRTBRequireLimitCompletion) return false;
+   if(!RtbPending_started || g_trade_blocked || RtbPending_active_count != 0 ||
+      RtbPending_unsettled != 0 || !RtbPending_Open(ctx)) return false;
+
+   const int length = (int)RtbPending_offset; // Size() in Open checked the bound.
+   uchar journal[];
+   ResetLastError();
+   if(!FileSeek(RtbPending_handle, 0, SEEK_SET) || GetLastError() != 0 ||
+      FileReadArray(RtbPending_handle, journal, 0, length) != (uint)length ||
+      GetLastError() != 0 || ArraySize(journal) != length || !RtbPending_Size())
+      return RtbPending_Fail();
+
+   string wire;
+   if(!RtbPending_CompletionWire(journal, InpRTBPendingNamespace,
+                                InpRTBPendingProfileSha256, wire)) return RtbPending_Fail();
+   const int size = StringLen(wire);
+   uchar bytes[];
+   if(StringToCharArray(wire, bytes, 0, WHOLE_ARRAY, CP_UTF8) != size + 1)
+      return RtbPending_Fail();
+
+   const string path = "RTBPending/v1/" + InpRTBPendingNamespace + "/limit-completion";
+   const string staged = path + ".stage";
+   if(FileIsExist(path, FILE_COMMON) || FileIsExist(staged, FILE_COMMON)) return RtbPending_Fail();
+   ResetLastError();
+   const int seal = FileOpen(staged, FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(seal == INVALID_HANDLE) return RtbPending_Fail();
+   bool written = GetLastError() == 0 && FileSize(seal) == 0 && GetLastError() == 0
+               && FileWriteArray(seal, bytes, 0, size) == (uint)size && GetLastError() == 0;
+   if(written)
+     {
+      FileFlush(seal);
+      written = GetLastError() == 0 && FileSize(seal) == (ulong)size && GetLastError() == 0
+             && FileSeek(seal, 0, SEEK_SET) && GetLastError() == 0;
+     }
+   uchar observed[];
+   if(written)
+      written = FileReadArray(seal, observed, 0, size) == (uint)size && GetLastError() == 0
+             && CharArrayToString(observed, 0, size, CP_UTF8) == wire;
+   ResetLastError();
+   FileClose(seal);
+   if(!written || GetLastError() != 0 || !RtbPending_Size()) return RtbPending_Fail();
+   // The read-back staging file has no authority. Publish as the final action,
+   // with native no-replace semantics; never clean up or retry failed bytes.
+   if(!FileMove(staged, FILE_COMMON, path, FILE_COMMON)) return RtbPending_Fail();
+   return true;
+  }
+
 bool RtbPending_Gate(const SStrategyContext &ctx)
   {
    return RtbPending_Open(ctx) && RtbPending_ClearToEnter();
