@@ -19,6 +19,8 @@ import contextlib
 import os
 import sqlite3
 import stat
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +55,10 @@ lives in the same directory, so a non-conforming NAME is not a reference and is
 skipped. A `<64hex>.json` name of the WRONG TYPE is not skipped: it is resolved
 and refused, so a substitution attempt is visible instead of absent.
 """
+
+_SCHEMA_CACHE_LIMIT = 256
+_SCHEMA_CACHE: OrderedDict[tuple, None] = OrderedDict()
+_SCHEMA_CACHE_LOCK = threading.Lock()
 
 _BUSY_TIMEOUT_SECONDS = 1.0
 """A bounded wait for the origin's own lock. A catalogue read must not hang a GET."""
@@ -240,13 +246,77 @@ def open_origin(
     registration = resolve_origin(artifact_root=artifact_root, origin_key=origin_key)
     expected = (registration.device, registration.file_index)
     with _read_only_connection(registration.database_path, expected) as connection:
-        require_library_tables(connection, detail=detail)
+        _require_cached_library_tables(connection, registration.database_path, detail=detail)
         yield CatalogueOriginSession(
             origin_key=origin_key,
             connection=connection,
             artifact_root=Path(os.path.abspath(str(artifact_root))),
             kernel_root=Path(os.path.abspath(str(kernel_root))),
         )
+
+
+def _schema_fingerprint(database_path: str, *, detail: bool) -> tuple | None:
+    """Fingerprint SQLite data files; an uninspectable file disables reuse.
+
+    The shared-memory WAL index is rebuilt from the database and WAL and may
+    change during read-only opens; it cannot change persisted data by itself.
+    """
+    files = []
+    try:
+        for suffix in ("", "-wal", "-journal"):
+            try:
+                info = os.lstat(database_path + suffix)
+            except FileNotFoundError:
+                if not suffix:
+                    return None
+                files.append(None)
+                continue
+            if _is_link_like(info) or not stat.S_ISREG(info.st_mode):
+                return None
+            files.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                          info.st_ctime_ns, info.st_mode))
+    except OSError:
+        return None
+    return (database_path, detail, _table_requirements(detail=detail), tuple(files))
+
+
+def _require_cached_library_tables(
+    conn: sqlite3.Connection, database_path: str, *, detail: bool
+) -> None:
+    """Reuse stable successful schema checks; never retain SQLite connections.
+
+    Reference verification, opening and read-only transactions still run per request;
+    their connection and projection costs remain. File metadata is cooperative change
+    detection, not protection against an adversary restoring timestamps between checks.
+    """
+    before = _schema_fingerprint(database_path, detail=detail)
+    # Establish SQLite's transaction snapshot between matching filesystem checks.
+    # A transaction begun but not yet read has no snapshot to validate against.
+    try:
+        schema_version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    except sqlite3.Error as exc:
+        # Same refusal the uncached schema check reports for an unreadable schema.
+        raise CatalogueOriginError(
+            _SCHEMA_UNUSABLE, f"the source schema could not be read: {exc}"
+        ) from exc
+    if before != _schema_fingerprint(database_path, detail=detail):
+        before = None
+    # WAL frames may precede commit publication: identical file metadata can
+    # correspond to different SQLite snapshots, so bind reuse to the schema cookie.
+    cache_key = (before, schema_version) if before is not None else None
+    if cache_key is not None:
+        with _SCHEMA_CACHE_LOCK:
+            if cache_key in _SCHEMA_CACHE:
+                _SCHEMA_CACHE.move_to_end(cache_key)
+                return
+    require_library_tables(conn, detail=detail)
+    if before is None or _schema_fingerprint(database_path, detail=detail) != before:
+        return
+    with _SCHEMA_CACHE_LOCK:
+        _SCHEMA_CACHE[cache_key] = None
+        _SCHEMA_CACHE.move_to_end(cache_key)
+        while len(_SCHEMA_CACHE) > _SCHEMA_CACHE_LIMIT:
+            _SCHEMA_CACHE.popitem(last=False)
 
 
 def require_library_tables(conn: sqlite3.Connection, *, detail: bool = False) -> None:
