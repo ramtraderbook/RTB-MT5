@@ -1,0 +1,148 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261129-eurusd-m15-ea09-failbreak-ea-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "EA09 failbreak V0, closed bars of the attached chart. BUY: among the ReturnBars (3) bars before the signal bar, take the most recent bar j whose close is strictly below the lowest low of the LookbackBars (32) bars before j, with no close strictly above that level between j and the signal bar, and the signal close strictly above it. SELL mirrors with highs. No trade when both sides qualify or Wilder ADX(14) of the signal bar is at least AdxThreshold (25), the V0 TRENDING proxy; no volatility veto. Enter at market on the first tick of the next bar. Stop at the extreme from j through the signal bar plus AtrPad (0.15) x ATR(14), rounded outward to the tick; target RewardRisk (1.8) x the entry-to-stop distance; no other exit. One own position; skip CooldownBars (8) signal bars after the bar whose entry fill was confirmed, within this instance only. Volume rounds down so projected price-stop risk is at most USD 50 before costs; skip if the minimum lot exceeds it.",
+  "signals": {
+    "entry_description": "Failed N-bar breakout within the last 1-3 bars whose closed signal bar returns strictly inside the range, outside ADX(14) >= 25 trend.",
+    "exit_description": "Stop beyond the breakout segment extreme plus 0.15 ATR(14); take profit at 1.8R; no other exit."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "ADX(14) >= 25 is the V0 operational proxy for the source's TRENDING regime."
+  ],
+  "parameters": [
+    {
+      "name": "LookbackBars",
+      "type": "int",
+      "default": 32,
+      "minimum": 24,
+      "maximum": 40,
+      "step": 2,
+      "optimizable": true
+    },
+    {
+      "name": "ReturnBars",
+      "type": "int",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 3,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "RewardRisk",
+      "type": "double",
+      "default": 1.8,
+      "minimum": 1.0,
+      "maximum": 3.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "CooldownBars",
+      "type": "int",
+      "default": 8,
+      "minimum": 0,
+      "maximum": 20,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "AtrPad",
+      "type": "double",
+      "default": 0.15,
+      "minimum": 0.0,
+      "maximum": 0.5,
+      "step": 0.05,
+      "optimizable": false
+    },
+    {
+      "name": "AdxThreshold",
+      "type": "double",
+      "default": 25.0,
+      "minimum": 15.0,
+      "maximum": 40.0,
+      "step": 1.0,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "failbreak-long",
+      "given": "Flat, no cooldown, a downside failed breakout only, ADX below the threshold.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "trend": 0,
+        "flat": 1,
+        "cool": 0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "failbreak-short",
+      "given": "Flat, no cooldown, an upside failed breakout only, ADX below the threshold.",
+      "expect": "short",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "trend": 0,
+        "flat": 1,
+        "cool": 0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "trend-blocks-long",
+      "given": "A downside failed breakout while ADX is at or above the threshold.",
+      "expect": "no trade",
+      "conditions": {
+        "raw_buy": 1,
+        "trend": 1
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "trend-blocks-short",
+      "given": "An upside failed breakout while ADX is at or above the threshold.",
+      "expect": "no trade",
+      "conditions": {
+        "raw_sell": 1,
+        "trend": 1
+      },
+      "expected_short_signal": false
+    }
+  ]
+}
