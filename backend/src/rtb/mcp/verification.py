@@ -114,6 +114,7 @@ from rtb.flow.verification import (
     _read_compile_receipt,
     _requires_limit_verification,
     _resolve_artifact_paths,
+    _verify_baked_limit_generation,
     freeze_and_mint,
     verify_compile,
     verify_semantic,
@@ -367,16 +368,30 @@ def _reserve_mission_model1_dispatch(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         ctx.workspace.workspace_root, design_id, design.strategy_id
     )
-    limit_verification = (
-        operation in {"run_smoke", "run_semantic"} and _requires_limit_verification(design)
-    )
-    receipt = _read_compile_receipt(
-        design_root, design_id, design.strategy_id, require_limit=limit_verification,
-    )
-    source_sha256 = hash_ea_source(mq5_path)
-    ex5_sha256 = _hash_ex5(ex5_path)
-    if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
-        raise ValueError("trusted compile receipt does not match the current source and binary")
+    require_limit = _requires_limit_verification(design)
+    if require_limit and operation == "freeze_and_mint":
+        from rtb.storage.generation_attempts import GenerationAttemptRepository
+
+        generations = GenerationAttemptRepository(ctx.workspace.conn)
+        attempt = generations.latest(design_id)
+        candidate_key = arguments.get("candidate_id")
+        if not isinstance(candidate_key, str) or attempt is None:
+            raise ValueError("LIMIT mint reservation lacks its baked generation identity")
+        _, source_sha256, ex5_sha256 = _verify_baked_limit_generation(
+            generations, design, design_id=design_id, candidate_id=candidate_key,
+            attempt_id=attempt.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+            design_root=design_root,
+        )
+    else:
+        receipt = _read_compile_receipt(
+            design_root, design_id, design.strategy_id, require_limit=(
+                require_limit and operation in {"run_smoke", "run_semantic"}
+            ),
+        )
+        source_sha256 = hash_ea_source(mq5_path)
+        ex5_sha256 = _hash_ex5(ex5_path)
+        if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
+            raise ValueError("trusted compile receipt does not match the current source and binary")
     intent = hashlib.sha256(
         json.dumps(
             {
@@ -433,7 +448,8 @@ def _with_mission_model1_reservation(
 
     if operation == "run_smoke" and type(deps.smoke_fn) is _LimitedAdapter:
         return replace(deps, smoke_fn=deps.smoke_fn.with_before_run(reserve))
-    if operation == "run_semantic" and type(deps.diagnostic_backtest_fn) is _LimitedAdapter:
+    if (operation in {"run_semantic", "freeze_and_mint"}
+            and type(deps.diagnostic_backtest_fn) is _LimitedAdapter):
         return replace(
             deps, diagnostic_backtest_fn=deps.diagnostic_backtest_fn.with_before_run(reserve),
         )

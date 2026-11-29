@@ -93,12 +93,14 @@ from rtb.flow.generation import (
     GenerationOutcomeKind,
     GenerationResult,
     _kernel_hashes,
+    _observer_input_kinds,
     _verify_kernel_integrity,
     observer_input_kinds,
 )
 from rtb.flow.limit_requirements import (
     TESTER_LIMIT_CAPABILITY,
     LimitSourceEvidence,
+    bind_baked_limit_source,
     bind_limit_lifecycle,
     bind_limit_requirement,
 )
@@ -464,26 +466,58 @@ def _ensure_mcp_generation_authority(
     now_utc: str,
 ) -> tuple[str, str]:
     """Bridge MCP-authored bytes into the audited generation-attempt lifecycle."""
+    require_limit = _requires_limit_verification(design)
     repository = GenerationAttemptRepository(workspace.conn)
     try:
         selected = repository.selected(candidate_id)
     except ValueError:
         selected = None
     if selected is not None:
+        if require_limit:
+            authored, _, _ = _verify_baked_limit_generation(
+                repository, design, design_id=design_id, candidate_id=candidate_id,
+                attempt_id=selected.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+                design_root=design_root,
+            )
+            return selected.attempt_id, authored
         if repository.code_sha256(selected.attempt_id) != _hash_ex5(ex5_path):
             raise StaleCompiledArtifactError("selected generation authority disagrees with MCP EX5")
         plan = json.loads(selected.seed.plan_json if selected.seed else "{}")
         return selected.attempt_id, str(plan["authored_source"])
 
     latest = repository.latest(design_id)
-    if latest is not None and latest.candidate_key == candidate_id and latest.state == "SUCCEEDED":
+    if (
+        latest is not None and latest.candidate_key == candidate_id and latest.state == "SUCCEEDED"
+        and (not require_limit or not _authored_receipt_present(design_root))
+    ):
+        if require_limit:
+            authored, _, _ = _verify_baked_limit_generation(
+                repository, design, design_id=design_id, candidate_id=candidate_id,
+                attempt_id=latest.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+                design_root=design_root,
+            )
+            return latest.attempt_id, authored
         if repository.code_sha256(latest.attempt_id) != _hash_ex5(ex5_path):
             raise StaleCompiledArtifactError(
                 "successful MCP generation authority disagrees with EX5"
             )
         plan = json.loads(repository.seed(latest.attempt_id).plan_json)
         return latest.attempt_id, str(plan["authored_source"])
-    authored_source = mq5_path.read_text(encoding="utf-8")
+    limit_raw: bytes | None = None
+    limit_evidence: dict[str, object] = {}
+    if require_limit:
+        kernel_root = Path(workspace.kernel_root)
+        _verify_kernel_integrity(design_root, kernel_root, _kernel_hashes(kernel_root))
+        _adapter, receipt, limit_raw = _select_limit_adapter(
+            design_root, design_id, design, mq5_path, ex5_path, deps.diagnostic_backtest_fn,
+        )
+        if not _run_limit_verification_static_checks(limit_raw, design).passed:
+            raise VerificationError("LIMIT generation refused by the authored static checks")
+        raw_text = limit_raw.decode("utf-8")
+        authored_source = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        limit_evidence = {"limit_authored_receipt": receipt, "limit_authored_raw": raw_text}
+    else:
+        authored_source = mq5_path.read_text(encoding="utf-8")
     relative_plan = None
     if has_relative_declarations(authored_source):
         # Refuse new relative contracts before aborting/allocating authority.
@@ -521,10 +555,20 @@ def _ensure_mcp_generation_authority(
     instrumented = instrument_mql_lifecycle(
         authored_source,
         generation_input_sha256=generation_input,
-        inputs=observer_input_kinds(design, authored_source),
+        inputs=(
+            _observer_input_kinds(design, static_passed=True) if require_limit
+            else observer_input_kinds(design, authored_source)
+        ),
         dependencies=probes,
         **({"run_timeframe": design.market.timeframe} if relative_plan else {}),
     )
+    instrumented_bytes = instrumented.encode("utf-8")
+    if limit_raw is not None:
+        bind_baked_limit_source(
+            design, limit_raw, instrumented_bytes, generation_input_sha256=generation_input,
+        )
+        if mq5_path.read_bytes() != limit_raw:
+            raise _stale_receipt("LIMIT authored source drifted before instrumentation")
     seed = repository.append_seed(
         attempt_id=attempt.attempt_id,
         source_text=instrumented,
@@ -534,19 +578,39 @@ def _ensure_mcp_generation_authority(
                 "authored_source_sha256": hashlib.sha256(authored_source.encode()).hexdigest(),
                 "dependencies": manifest,
                 "generation_input_sha256": generation_input,
+                **limit_evidence,
             },
             sort_keys=True,
             separators=(",", ":"),
         ),
         recorded_at_utc=now_utc,
     )
-    mq5_path.write_bytes(instrumented.encode("utf-8"))
-    compiled = verify_compile(workspace, deps, design_id=design_id)
-    if compiled.get("ok") is not True:
-        repository.finish_non_success(
-            attempt_id=attempt.attempt_id, state="FAILED", recorded_at_utc=now_utc
-        )
-        raise CompiledArtifactMissingError("instrumented MCP generation did not compile")
+    if require_limit:
+        _receipt_path(design_root).unlink(missing_ok=True)
+    mq5_path.write_bytes(instrumented_bytes)
+    if require_limit:
+        # The baked bytes have no authored receipt. The selected attempt will
+        # authenticate this distinct build through the immutable seed and code rows.
+        if hash_ea_source(mq5_path) != seed.source_sha256:
+            raise _stale_receipt("LIMIT baked source differs from the retained generation seed")
+        try:
+            _compile_checked_product(deps, mq5_path, ex5_path, design_root, seed.source_sha256)
+        except CompileLaunchError:
+            raise
+        except CompileError as exc:
+            repository.finish_non_success(
+                attempt_id=attempt.attempt_id, state="FAILED", recorded_at_utc=now_utc,
+            )
+            raise CompiledArtifactMissingError(
+                "instrumented LIMIT generation did not compile"
+            ) from exc
+    else:
+        compiled = verify_compile(workspace, deps, design_id=design_id)
+        if compiled.get("ok") is not True:
+            repository.finish_non_success(
+                attempt_id=attempt.attempt_id, state="FAILED", recorded_at_utc=now_utc
+            )
+            raise CompiledArtifactMissingError("instrumented MCP generation did not compile")
     ex5_sha256 = _hash_ex5(ex5_path)
     repository.append_code_authority(
         attempt_id=attempt.attempt_id,
@@ -951,6 +1015,12 @@ def _read_compile_receipt(
         value = json.loads(_receipt_path(design_root).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise _stale_receipt("trusted compile receipt is missing or malformed") from exc
+    return _validate_compile_receipt(value, design_id, strategy_id, require_limit=require_limit)
+
+
+def _validate_compile_receipt(
+    value: object, design_id: str, strategy_id: str, *, require_limit: bool,
+) -> dict[str, object]:
     version = value.get("schema_version") if isinstance(value, dict) else None
     extra = {"limit_design_sha256"} if require_limit else set()
     if (
@@ -969,6 +1039,60 @@ def _read_compile_receipt(
             "trusted compile receipt does not match the required schema or identity"
         )
     return value
+
+
+def _authored_receipt_present(design_root: Path) -> bool:
+    receipt = _receipt_path(design_root)
+    return receipt.exists() or _is_symlink_or_junction(receipt)
+
+
+def _verify_baked_limit_generation(
+    repository: GenerationAttemptRepository, design: StrategyDesign, *,
+    design_id: str, candidate_id: str, attempt_id: str, mq5_path: Path,
+    ex5_path: Path, design_root: Path,
+) -> tuple[str, str, str]:
+    """Verify a completed program-owned bake, including its retained authored v2 proof."""
+    try:
+        attempt = repository.get(attempt_id)
+        if (attempt is None or attempt.state != "SUCCEEDED" or attempt.design_id != design_id
+                or attempt.candidate_key != candidate_id):
+            raise ValueError("the successful bake does not bind the requested candidate")
+        for path in (mq5_path, ex5_path):
+            if _is_symlink_or_junction(path) or not path.is_file():
+                raise ValueError("missing or aliased baked artifact")
+            _check_no_symlink_ancestor(path, base=design_root, error_type=WorkspacePathError)
+        seed = repository.seed(attempt_id)
+        baked_bytes = seed.source_text.encode("utf-8")
+        with mq5_path.open("rb") as source:
+            if source.read(len(baked_bytes) + 1) != baked_bytes:
+                raise ValueError("baked workspace source differs from the retained generation seed")
+        ex5_sha256 = repository.code_sha256_for_seed(attempt_id)
+        if _hash_ex5(ex5_path) != ex5_sha256:
+            raise ValueError("baked workspace EX5 differs from the retained code authority")
+        plan = json.loads(seed.plan_json)
+        if not isinstance(plan, dict) or (
+            plan.get("generation_input_sha256") != attempt.generation_input_sha256
+            or not isinstance(raw := plan.get("limit_authored_raw"), str)
+        ):
+            raise ValueError("missing retained LIMIT authorship provenance")
+        authored = raw.replace("\r\n", "\n").replace("\r", "\n")
+        if (plan.get("authored_source") != authored
+                or plan.get("authored_source_sha256")
+                != hashlib.sha256(authored.encode("utf-8")).hexdigest()):
+            raise ValueError("retained authored source differs from the observer input")
+        receipt = _validate_compile_receipt(
+            plan.get("limit_authored_receipt"), design_id, design.strategy_id, require_limit=True,
+        )
+        evidence = bind_baked_limit_source(
+            design, raw.encode("utf-8"), baked_bytes,
+            generation_input_sha256=attempt.generation_input_sha256,
+        )
+        if (evidence.source_sha256 != receipt["source_sha256"]
+                or evidence.design_sha256 != receipt["limit_design_sha256"]):
+            raise ValueError("retained authored v2 receipt disagrees with its source and design")
+    except (TypeError, ValueError, OSError, StaleCompiledArtifactError) as exc:
+        raise _stale_receipt(f"baked LIMIT generation cannot be verified: {exc}") from exc
+    return authored, seed.source_sha256, ex5_sha256
 
 
 def _require_native_limit_adapter(adapter: object):
@@ -1304,12 +1428,31 @@ def verify_compile(
             raise _stale_receipt("LIMIT authored source changed during compile preflight")
 
     try:
-        produced_ex5_path = deps.compile_fn(mq5_path)
+        produced_ex5_path = _compile_checked_product(
+            deps, mq5_path, ex5_path, design_root, pre_compile_source_sha256,
+        )
     except CompileLaunchError:
         raise
     except CompileError as exc:
         return {"status": "ok_false", "ok": False, "ex5_path": None, "diagnostics": [str(exc)]}
+    _write_compile_receipt(
+        design_root, design_id, design.strategy_id, pre_compile_source_sha256, _hash_ex5(ex5_path),
+        limit_source=limit_source,
+    )
+    return {
+        "status": "ok",
+        "ok": True,
+        "ex5_path": str(produced_ex5_path),
+        "diagnostics": [],
+    }
 
+
+def _compile_checked_product(
+    deps: VerificationDeps, mq5_path: Path, ex5_path: Path, design_root: Path,
+    pre_compile_source_sha256: str,
+) -> Path:
+    """Run the configured compiler and authenticate its product, without choosing a receipt."""
+    produced_ex5_path = deps.compile_fn(mq5_path)
     if (
         Path(produced_ex5_path) != ex5_path
         or _is_symlink_or_junction(ex5_path)
@@ -1331,17 +1474,7 @@ def verify_compile(
             "artifact corresponds to neither state with certainty -- refusing to write a "
             "compile receipt. Run compile_project again."
         )
-    _write_compile_receipt(
-        design_root, design_id, design.strategy_id, pre_compile_source_sha256, _hash_ex5(ex5_path),
-        limit_source=limit_source,
-    )
-
-    return {
-        "status": "ok",
-        "ok": True,
-        "ex5_path": str(produced_ex5_path),
-        "diagnostics": [],
-    }
+    return produced_ex5_path
 
 
 def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[str, object]:
@@ -1830,6 +1963,7 @@ def freeze_and_mint(
             f"{record!r}); freeze_and_mint refuses to mint"
         )
     design = StrategyDesign.model_validate_json(record.design_json)
+    require_limit = _requires_limit_verification(design)
 
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
@@ -1862,14 +1996,31 @@ def freeze_and_mint(
         )
     _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
 
-    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
-    current_source_sha256 = hash_ea_source(mq5_path)
-    current_ex5_sha256 = _hash_ex5(ex5_path)
-    if (
-        receipt["source_sha256"] != current_source_sha256
-        or receipt["ex5_sha256"] != current_ex5_sha256
-    ):
-        raise _stale_receipt("trusted compile receipt no longer matches current source and binary")
+    generation_repo = GenerationAttemptRepository(workspace.conn)
+    latest = generation_repo.latest(design_id) if require_limit else None
+    resume_baked = (
+        latest is not None and latest.candidate_key == candidate_id and latest.state == "SUCCEEDED"
+        and not _authored_receipt_present(design_root)
+    )
+    if resume_baked:
+        _, current_source_sha256, current_ex5_sha256 = _verify_baked_limit_generation(
+            generation_repo, design, design_id=design_id, candidate_id=candidate_id,
+            attempt_id=latest.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+            design_root=design_root,
+        )
+    else:
+        receipt = _read_compile_receipt(
+            design_root, design_id, design.strategy_id, require_limit=require_limit,
+        )
+        current_source_sha256 = hash_ea_source(mq5_path)
+        current_ex5_sha256 = _hash_ex5(ex5_path)
+        if (
+            receipt["source_sha256"] != current_source_sha256
+            or receipt["ex5_sha256"] != current_ex5_sha256
+        ):
+            raise _stale_receipt(
+                "trusted compile receipt no longer matches current source and binary"
+            )
 
     try:
         campaign = CampaignRepository(workspace.conn).get(campaign_id)
@@ -1880,7 +2031,15 @@ def freeze_and_mint(
         ) from exc
     authority_attempt_id: str | None = None
     authority_authored_source: str | None = None
-    if ExecutionProfileRepository(workspace.conn).project_for_campaign(campaign.id).profile_id:
+    profile = ExecutionProfileRepository(workspace.conn).project_for_campaign(campaign.id)
+    profile_id = profile.profile_id
+    if require_limit:
+        _require_native_limit_adapter(deps.diagnostic_backtest_fn)
+        if not profile_id or record.campaign_id != campaign.id:
+            raise VerificationError(
+                "LIMIT mint requires the design's captured professional profile"
+            )
+    if profile_id:
         authority_attempt_id, authority_authored_source = _ensure_mcp_generation_authority(
             workspace,
             deps,
@@ -1892,14 +2051,23 @@ def freeze_and_mint(
             design_root=design_root,
             now_utc=now_utc,
         )
-        receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
-        current_source_sha256 = hash_ea_source(mq5_path)
-        current_ex5_sha256 = _hash_ex5(ex5_path)
-        if (
-            receipt["source_sha256"] != current_source_sha256
-            or receipt["ex5_sha256"] != current_ex5_sha256
-        ):
-            raise _stale_receipt("generation-authority compile receipt is not current")
+        if require_limit:
+            authority_authored_source, current_source_sha256, current_ex5_sha256 = (
+                _verify_baked_limit_generation(
+                    generation_repo, design, design_id=design_id, candidate_id=candidate_id,
+                    attempt_id=authority_attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+                    design_root=design_root,
+                )
+            )
+        else:
+            receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+            current_source_sha256 = hash_ea_source(mq5_path)
+            current_ex5_sha256 = _hash_ex5(ex5_path)
+            if (
+                receipt["source_sha256"] != current_source_sha256
+                or receipt["ex5_sha256"] != current_ex5_sha256
+            ):
+                raise _stale_receipt("generation-authority compile receipt is not current")
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -1940,10 +2108,11 @@ def freeze_and_mint(
             "that are not the ones this receipt and binary attest to"
         )
     source = authority_authored_source or source_bytes.decode("utf-8")
-    static_report = run_static_checks(
-        source,
-        design,
-        require_dependency_declarations=authority_authored_source is not None,
+    static_report = (
+        _run_limit_verification_static_checks(source.encode("utf-8"), design)
+        if require_limit else run_static_checks(
+            source, design, require_dependency_declarations=authority_authored_source is not None,
+        )
     )
     if not static_report.passed:
         return {
@@ -1963,10 +2132,12 @@ def freeze_and_mint(
     # Authoritative SEMANTIC re-run -- a FRESH diagnostic-mode backtest,
     # never trusts a prior `verify_semantic` tool call.
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
-    raw_log = deps.diagnostic_backtest_fn(
-        ex5_path,
-        build_authoring_input_map(design, diagnostic=True),
-    )
+    diagnostic_fn = deps.diagnostic_backtest_fn
+    if require_limit:
+        diagnostic_fn = _require_native_limit_adapter(diagnostic_fn).with_limit_completion(
+            current_ex5_sha256,
+        )
+    raw_log = diagnostic_fn(ex5_path, build_authoring_input_map(design, diagnostic=True))
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
     evaluation = evaluate_semantics(design, signal_evals)

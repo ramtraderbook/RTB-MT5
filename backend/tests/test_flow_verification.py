@@ -697,6 +697,130 @@ def test_premint_limit_verification_requires_an_armed_exact_build(
     assert verify_static(workspace, design_id=design_id)["passed"] is False
 
 
+def test_limit_generation_bakes_from_retained_authored_v2_without_reusing_its_receipt(
+    conn, tmp_path,
+):
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    design, authored, _baked = _ea08_baked_case("H1")
+    design_id = "design-ea08-bake-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=authored.decode("utf-8"))
+    workspace = _verification_workspace(conn, tmp_path)
+    tester = _LimitedAdapter(lambda *_args, **_kwargs: pytest.fail("no testing in the bake"),
+                             _pending_custody_recheck=lambda: None)
+    deps = _make_deps(diagnostic_fn=tester)
+    result = verify_compile(workspace, deps, design_id=design_id)
+    expert = Path(result["ex5_path"])
+    source = expert.with_suffix(".mq5")
+    project = expert.parent.parent
+    raw = source.read_bytes()
+    v2 = verification_module._read_compile_receipt(
+        project, design_id, design.strategy_id, require_limit=True,
+    )
+    attempt, _ = verification_module._ensure_mcp_generation_authority(
+        workspace, deps, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+        design=design, mq5_path=source, ex5_path=expert, design_root=project,
+        now_utc="2026-11-29T00:00:00Z",
+    )
+    repo = GenerationAttemptRepository(conn)
+    assert repo.get(attempt).state == "SUCCEEDED"
+    seed = repo.seed(attempt)
+    plan = json.loads(seed.plan_json)
+    assert plan["limit_authored_receipt"] == v2
+    assert plan["limit_authored_raw"].encode("utf-8") == raw
+    assert source.read_bytes() == seed.source_text.encode("utf-8")
+    assert repo.code_sha256_for_seed(attempt) == verification_module._hash_ex5(expert)
+    assert not verification_module._receipt_path(project).exists()
+    verified = verification_module._verify_baked_limit_generation(
+        repo, design, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+        attempt_id=attempt, mq5_path=source, ex5_path=expert, design_root=project,
+    )
+    assert verified == (plan["authored_source"], seed.source_sha256,
+                        verification_module._hash_ex5(expert))
+    expert.write_bytes(b"different binary")
+    with pytest.raises(VerificationError, match="baked LIMIT"):
+        verification_module._verify_baked_limit_generation(
+            repo, design, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+            attempt_id=attempt, mq5_path=source, ex5_path=expert, design_root=project,
+        )
+
+
+@pytest.mark.parametrize("sealed", (False, True))
+def test_limit_mint_requires_sealed_diagnostic_of_the_baked_build(
+    conn, tmp_path, monkeypatch, sealed,
+):
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    blueprint, authored, _ = _ea08_baked_case("H1")
+    data = blueprint.model_dump(mode="json")
+    data["acceptance_examples"] = [{
+        "example_id": "ex-pin", "given": "Eligible bullish pin", "expect": "Long signal",
+        "conditions": {"pin": 1.0}, "expected_long_signal": True,
+    }]
+    design = StrategyDesign.model_validate(data)
+    design_id = "design-ea08-mint-01"
+    candidate_id = "candidate-ea08-mint-01"
+    campaign = _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                                    source=authored.decode("utf-8"))
+    monkeypatch.setattr(verification_module.ExecutionProfileRepository, "project_for_campaign",
+                        lambda *_args: SimpleNamespace(profile_id=1))
+    workspace = _verification_workspace(conn, tmp_path)
+    tested = []
+
+    def compile_fn(source):
+        binary = source.with_suffix(".ex5")
+        binary.write_bytes(b"compiled:" + sha256(source.read_bytes()).digest())
+        return binary
+
+    def execute(expert, inputs, limits, **policy):
+        assert b"RTBUserOnTick" in expert.with_suffix(".mq5").read_bytes()
+        assert policy == {"require_limit_completion": True,
+                          "expected_ex5_sha256": sha256(expert.read_bytes()).hexdigest()}
+        tested.append(policy)
+        if not sealed:
+            raise PendingRegistryRefusal("LIMIT completion proof missing")
+        return _verifying_diagnostic_log().replace("fast_ma=1.2345;", "pin=1;")
+
+    deps = _make_deps(compile_fn=compile_fn, diagnostic_fn=_LimitedAdapter(
+        execute, _pending_custody_recheck=lambda: None,
+    ))
+    first = verify_compile(workspace, deps, design_id=design_id)
+    authored_digest = sha256(Path(first["ex5_path"]).read_bytes()).hexdigest()
+    kwargs = dict(design_id=design_id, campaign_id=campaign.campaign_id,
+                  candidate_id=candidate_id, generation=1, complexity_score=1.0,
+                  now_utc="2020-02-02T00:00:00Z", usage_fn=_usage_fn)
+    if not sealed:
+        with pytest.raises(PendingRegistryRefusal, match="completion proof"):
+            freeze_and_mint(workspace, deps, **kwargs)
+        assert StrategyDesignRepository(conn).get(design_id).status == "DRAFTED"
+        with pytest.raises(ValueError, match="no selected"):
+            GenerationAttemptRepository(conn).selected(candidate_id)
+        # A newly compiled authored revision is not the rejected baked build.
+        source = Path(first["ex5_path"]).with_suffix(".mq5")
+        source.write_bytes(authored + b"\n// Revised authored draft\n")
+        verify_compile(workspace, deps, design_id=design_id)
+        sealed = True
+        expected_calls = 2
+    else:
+        expected_calls = 1
+    result = freeze_and_mint(workspace, deps, **kwargs)
+    assert result["status"] == "minted"
+    assert result["code_sha256"] != authored_digest
+    repo = GenerationAttemptRepository(conn)
+    selected = repo.selected(candidate_id)
+    assert repo.code_sha256_for_seed(selected.attempt_id) == result["code_sha256"]
+    assert len(tested) == expected_calls
+
+
 class TestVerifyCompile:
     def test_limit_compile_receipt_binds_authored_source_and_exact_binary(self, conn, tmp_path):
         from hashlib import sha256
