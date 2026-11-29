@@ -1,5 +1,6 @@
 """HTTP coverage for successful origin schema-validation reuse."""
 
+import os
 import sqlite3
 
 import pytest
@@ -39,6 +40,35 @@ def test_unchanged_origin_reuses_validation_and_preserves_bytes(origin, monkeypa
     assert first.status_code == second.status_code == 200
     assert first.content == second.content
     assert calls == [False]
+
+
+def test_wal_index_changes_reuse_validation_but_wal_writes_invalidate(origin, monkeypatch):
+    client, external, registration = origin
+    assert external.conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    calls = []
+    real = catalogue_origins.require_library_tables
+
+    def counted(conn, *, detail=False):
+        calls.append(detail)
+        return real(conn, detail=detail)
+
+    monkeypatch.setattr(catalogue_origins, "require_library_tables", counted)
+    first = client.get('/strategy-library?include_sources=true')
+    shm = external.tmp_path / 'research.db-shm'
+    info = shm.stat()
+    os.utime(shm, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    second = client.get('/strategy-library?include_sources=true')
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    assert calls == [False]
+
+    _register_pending_in(external, pending_id='pending-wal', library_strategy_id='strategy-wal')
+    third = client.get('/strategy-library?include_sources=true')
+    assert third.status_code == 200
+    assert any(item['library_strategy_id'] == 'strategy-wal'
+               and item['origin_key'] == registration.origin_key
+               for item in third.json()['strategies'])
+    assert calls == [False, False]
 
 
 def test_changed_database_revalidates_and_shows_new_row(origin, monkeypatch):

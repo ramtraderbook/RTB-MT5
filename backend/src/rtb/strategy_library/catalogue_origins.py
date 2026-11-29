@@ -256,10 +256,14 @@ def open_origin(
 
 
 def _schema_fingerprint(database_path: str, *, detail: bool) -> tuple | None:
-    """Fingerprint all SQLite files; an uninspectable file disables reuse."""
+    """Fingerprint SQLite data files; an uninspectable file disables reuse.
+
+    The shared-memory WAL index is rebuilt from the database and WAL and may
+    change during read-only opens; it cannot change persisted data by itself.
+    """
     files = []
     try:
-        for suffix in ("", "-wal", "-shm", "-journal"):
+        for suffix in ("", "-wal", "-journal"):
             try:
                 info = os.lstat(database_path + suffix)
             except FileNotFoundError:
