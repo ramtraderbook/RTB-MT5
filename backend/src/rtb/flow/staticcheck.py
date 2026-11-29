@@ -3247,6 +3247,32 @@ def run_static_checks(
     normalization: each source line still ends in exactly one `\\n`, and
     every character-for-character substitution never shifts a byte
     offset."""
+    return _run_static_checks(
+        source, design, require_dependency_declarations=require_dependency_declarations,
+        allow_limit_roles=False,
+    )
+
+
+def _run_limit_verification_static_checks(
+    source: bytes, design: StrategyDesign,
+) -> StaticCheckReport:
+    """Check the authored LIMIT verification lane; never grant dispatch or mint."""
+    from rtb.flow.limit_requirements import bind_limit_lifecycle
+
+    bind_limit_lifecycle(design, source)
+    return _run_static_checks(
+        source.decode("utf-8"), design, require_dependency_declarations=True,
+        allow_limit_roles=True,
+    )
+
+
+def _run_static_checks(
+    source: str,
+    design: StrategyDesign,
+    *,
+    require_dependency_declarations: bool,
+    allow_limit_roles: bool,
+) -> StaticCheckReport:
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     code_view, comment_free_view, final_state = _tokenize(source)
     code_view, comment_free_view, whitespace_hits = _normalize_directive_whitespace(
@@ -3262,12 +3288,14 @@ def run_static_checks(
     findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))
-    # Keep the new ABI closed until source-bound dispatch ensures every run
-    # requires the proof. Bare references, including aliases, also refuse.
-    for match in re.finditer(
+    # Only the separately bound authored verification lane can inspect the
+    # three checked roles. The program input and all internals remain banned.
+    prohibited_limit_names = (
+        r"\bInpRTBRequireLimitCompletion\b" if allow_limit_roles else
         r"\b(?:Trade_PlaceOwnLimit|Trade_ServiceOwnLimits|Trade_FinalizeOwnLimits"
-        r"|InpRTBRequireLimitCompletion)\b", code_view,
-    ):
+        r"|InpRTBRequireLimitCompletion)\b"
+    )
+    for match in re.finditer(prohibited_limit_names, code_view):
         findings.append(StaticFinding(
             code=StaticCheckCode.TRADE_BYPASS,
             severity=StaticSeverity.FAIL,

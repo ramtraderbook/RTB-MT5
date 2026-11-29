@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rtb.flow import limit_requirements
+from rtb.flow import limit_requirements, staticcheck
 from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY, bind_limit_requirement
 from rtb.flow.models import CapabilityDefinition, CapabilityTier
 from rtb.flow.staticcheck import StaticCheckCode, run_static_checks
@@ -87,6 +87,20 @@ def test_limit_lifecycle_binding_keeps_static_admission_closed():
     assert evidence.matches(_REQUIRED, source)
     report = run_static_checks(source.decode("utf-8"), _REQUIRED)
     assert any("LIMIT completion" in finding.message for finding in report.findings)
+
+
+def test_limit_verification_static_path_preserves_every_non_lifecycle_finding():
+    source = _LAYOUT.replace(
+        b"if(!Context_IsNewBar(ctx))", b"RtbPending_Open(ctx);\n    if(!Context_IsNewBar(ctx))",
+    )
+    normal = run_static_checks(source.decode("utf-8"), _REQUIRED)
+    guarded = staticcheck._run_limit_verification_static_checks(source, _REQUIRED)
+    assert guarded.findings == tuple(
+        finding for finding in normal.findings
+        if "LIMIT completion authority" not in finding.message
+    )
+    assert not normal.passed and not guarded.passed
+    assert any("pending journal internals" in finding.message for finding in guarded.findings)
 
 
 @pytest.mark.parametrize("old,new", [
