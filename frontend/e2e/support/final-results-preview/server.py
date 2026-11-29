@@ -11,7 +11,10 @@ ASSETS = ROOT / "frontend/report/final-results"
 FIXTURE = ROOT / "backend/tests/fixtures/historical_metrics/captured-api-dto.json"
 SOURCE = {"id": "controlled-xauusd", "label": "Controlled XAUUSD fixture"}
 DETAIL = "/final-results-report/sources/controlled-xauusd/20260805-xauusd-h4-macd-rsi-c001"
-CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
 
 
 def catalogue(dto):
@@ -25,7 +28,9 @@ def catalogue(dto):
     for key in ("display_name", "strategy_id", "strategy_summary", "design_id"):
         if key in identity:
             item[key] = identity[key]
-    counters = {key: int(dto["verdict"] == key) for key in ("approved", "rejected", "positive_inconclusive")}
+    counters = {
+        key: int(dto["verdict"] == key) for key in ("approved", "rejected", "positive_inconclusive")
+    }
     counters["total"] = 1
     return {"items": [item], "total": 1, "counters": counters,
             "groups": [{"symbol": item["symbol"], "timeframe": item["timeframe"], "count": 1}],
@@ -44,7 +49,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def json_response(self, status, value):
-        self.send_data(status, json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        self.send_data(
+            status, json.dumps(value, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
 
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
@@ -61,8 +69,12 @@ class Handler(BaseHTTPRequestHandler):
             asset = ASSETS / name
         else:
             return self.json_response(404, {"error": "not found"})
-        types = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html"}
-        if asset.suffix not in types or not asset.is_file() or asset.resolve().parent != ASSETS.resolve():
+        types = {
+            ".js": "text/javascript", ".mjs": "text/javascript",
+            ".css": "text/css", ".html": "text/html",
+        }
+        if (asset.suffix not in types or not asset.is_file()
+                or asset.resolve().parent != ASSETS.resolve()):
             return self.json_response(404, {"error": "not found"})
         self.send_data(200, asset.read_bytes(), types[asset.suffix] + "; charset=utf-8")
 

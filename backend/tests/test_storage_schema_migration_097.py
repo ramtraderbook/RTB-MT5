@@ -14,7 +14,7 @@ import sqlite3
 import pytest
 
 from rtb.storage import db
-from rtb.storage.schema import apply_migrations, latest_version
+from rtb.storage.schema import apply_migrations
 
 _NEW = "CANDIDATE_POSITIVE_INCONCLUSIVE"
 
@@ -93,13 +93,12 @@ def _upgraded_from_96() -> tuple[sqlite3.Connection, dict, list, list]:
     ).fetchall())
     rows = conn.execute("SELECT rowid,* FROM candidates").fetchall()
     children = _children(conn)
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=97)
     return conn, objects, rows, children
 
 
 def test_upgrade_widens_only_the_candidates_check() -> None:
     conn, objects_before, rows_before, children_before = _upgraded_from_96()
-    assert latest_version() == 97
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 97
     assert conn.execute("SELECT rowid,* FROM candidates").fetchall() == rows_before
     objects_after = dict(conn.execute(

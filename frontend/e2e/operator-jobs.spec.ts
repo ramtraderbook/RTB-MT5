@@ -40,7 +40,16 @@ for (const width of [320, 390, 768, 1440]) {
     await expect(page.getByRole("heading", { name: "Operator jobs", exact: true })).toBeVisible();
     const results = page.getByRole("region", { name: "Operator job results" });
     await expect(results).toBeVisible();
-    await expect(page.getByRole("region", { name: "Outcome summary" }).getByRole("listitem")).toHaveCount(7);
+    await expect(page.getByRole("region", { name: "Outcome summary" }).getByRole("listitem")).toHaveText([
+      "Execution jobs: 3",
+      "Verified database-local OOS evaluations: 1",
+      "OOS passed: 1 (100%)",
+      "OOS failed: 0 (0%)",
+      "Positivo no concluyente: no disponible",
+      "Unknown jobs: 2",
+      "Distinct candidates: 1",
+      "Structural family fingerprints: 1; advisory only, not independent economic strategies.",
+    ]);
     await expect(page.getByText("Execution jobs: 3", { exact: true })).toBeVisible();
     await expect(results.getByRole("rowheader", { name: /^job-001-/ })).toBeVisible();
     await expect(results.getByRole("link", { name: candidateId }).first()).toHaveAttribute("href", `/candidates/${candidateId}`);
