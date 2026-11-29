@@ -293,7 +293,7 @@ def _require_cached_library_tables(
     # Establish SQLite's transaction snapshot between matching filesystem checks.
     # A transaction begun but not yet read has no snapshot to validate against.
     try:
-        conn.execute("PRAGMA schema_version").fetchone()
+        schema_version = conn.execute("PRAGMA schema_version").fetchone()[0]
     except sqlite3.Error as exc:
         # Same refusal the uncached schema check reports for an unreadable schema.
         raise CatalogueOriginError(
@@ -301,17 +301,20 @@ def _require_cached_library_tables(
         ) from exc
     if before != _schema_fingerprint(database_path, detail=detail):
         before = None
-    if before is not None:
+    # WAL frames may precede commit publication: identical file metadata can
+    # correspond to different SQLite snapshots, so bind reuse to the schema cookie.
+    cache_key = (before, schema_version) if before is not None else None
+    if cache_key is not None:
         with _SCHEMA_CACHE_LOCK:
-            if before in _SCHEMA_CACHE:
-                _SCHEMA_CACHE.move_to_end(before)
+            if cache_key in _SCHEMA_CACHE:
+                _SCHEMA_CACHE.move_to_end(cache_key)
                 return
     require_library_tables(conn, detail=detail)
     if before is None or _schema_fingerprint(database_path, detail=detail) != before:
         return
     with _SCHEMA_CACHE_LOCK:
-        _SCHEMA_CACHE[before] = None
-        _SCHEMA_CACHE.move_to_end(before)
+        _SCHEMA_CACHE[cache_key] = None
+        _SCHEMA_CACHE.move_to_end(cache_key)
         while len(_SCHEMA_CACHE) > _SCHEMA_CACHE_LIMIT:
             _SCHEMA_CACHE.popitem(last=False)
 

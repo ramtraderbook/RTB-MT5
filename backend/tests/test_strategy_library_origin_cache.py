@@ -71,6 +71,33 @@ def test_wal_index_changes_reuse_validation_but_wal_writes_invalidate(origin, mo
     assert calls == [False, False]
 
 
+def test_same_fingerprint_different_schema_snapshot_is_revalidated(origin, monkeypatch):
+    _, external, _ = origin
+    assert external.conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    path = str(external.tmp_path / "research.db")
+    old_reader = sqlite3.connect(path)
+    new_reader = sqlite3.connect(path)
+    try:
+        old_reader.execute("BEGIN")
+        old_cookie = old_reader.execute("PRAGMA schema_version").fetchone()[0]
+        with sqlite3.connect(path) as writer:
+            writer.execute("DROP TABLE strategy_library_strategies")
+        new_reader.execute("BEGIN")
+        new_cookie = new_reader.execute("PRAGMA schema_version").fetchone()[0]
+        assert old_cookie != new_cookie
+        fingerprint = catalogue_origins._schema_fingerprint(path, detail=False)
+        assert fingerprint is not None
+        monkeypatch.setattr(catalogue_origins, "_schema_fingerprint", lambda *a, **kw: fingerprint)
+
+        catalogue_origins._require_cached_library_tables(old_reader, path, detail=False)
+        with pytest.raises(catalogue_origins.CatalogueOriginError) as error:
+            catalogue_origins._require_cached_library_tables(new_reader, path, detail=False)
+        assert error.value.reason == "origin_schema_unusable"
+    finally:
+        old_reader.close()
+        new_reader.close()
+
+
 def test_changed_database_revalidates_and_shows_new_row(origin, monkeypatch):
     client, external, registration = origin
     calls = []
