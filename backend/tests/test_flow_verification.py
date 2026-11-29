@@ -525,6 +525,77 @@ class TestAuthoringInputMap:
         }
 
 
+_LIMIT_LIFECYCLE = """
+SStrategyContext ctx;
+int OnInit() { if(!MQLInfoInteger(MQL_TESTER)) return INIT_FAILED; return INIT_SUCCEEDED; }
+void OnTick() {
+    if(!Trade_ServiceOwnLimits(ctx)) return;
+    if(!Trade_PlaceOwnLimit(ctx, side, entry, sl, tp, lots, intent, cash)) return;
+}
+double OnTester() { return Trade_FinalizeOwnLimits(ctx) ? 1.0 : 0.0; }
+"""
+
+
+def test_limit_v2_bound_adapter_selection_and_substitution(conn, tmp_path):
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+
+    design = _design(strategy_id="limit-selection-01").model_copy(update={
+        "required_capabilities": (CapabilityDefinition(
+            name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+        ),),
+    })
+    design_id = "design-limit-selection-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=_LIMIT_LIFECYCLE)
+    workspace = _verification_workspace(conn, tmp_path)
+    result = verify_compile(workspace, _make_deps(), design_id=design_id)
+    binary = Path(result["ex5_path"])
+    source_path = binary.with_suffix(".mq5")
+    root = binary.parent.parent
+    calls = []
+    adapter = _LimitedAdapter(
+        lambda *args, **kwargs: calls.append(kwargs), _has_pending_custody=True
+    )
+
+    def select(*, candidate=design, candidate_adapter=adapter):
+        return verification_module._select_limit_adapter(
+            root, design_id, candidate, source_path, binary, candidate_adapter
+        )
+
+    selected = select()
+    selected(binary, {})
+    assert calls == [{"require_limit_completion": True}]
+    assert adapter._requires_limit_completion is False
+    with pytest.raises(VerificationError):
+        select(candidate_adapter=lambda *a: None)
+    with pytest.raises(VerificationError):
+        select(candidate_adapter=_LimitedAdapter(lambda *a: None))
+    changed_design = design.model_copy(update={"behavior": "different"})
+    with pytest.raises(VerificationError):
+        select(candidate=changed_design)
+    receipt_path = verification_module._receipt_path(root)
+    receipt_bytes = receipt_path.read_bytes()
+    receipt_path.write_text('{}', encoding='utf-8')
+    with pytest.raises(VerificationError):
+        select()
+    receipt_path.write_bytes(receipt_bytes)
+    original_source = source_path.read_bytes()
+    source_path.write_bytes(original_source + b'\n')
+    with pytest.raises(VerificationError):
+        select()
+    source_path.write_bytes(original_source)
+    binary.write_bytes(b"different binary")
+    with pytest.raises(VerificationError):
+        select()
+    source_path.write_text(_LIMIT_LIFECYCLE.replace("void OnTick() {", "void OnTick() { log();"),
+                           encoding="utf-8")
+    verify_compile(workspace, _make_deps(), design_id=design_id)
+    with pytest.raises(VerificationError, match="lifecycle"):
+        select()
+    assert len(calls) == 1
+
+
 class TestVerifyCompile:
     def test_limit_compile_receipt_binds_authored_source_and_exact_binary(self, conn, tmp_path):
         from hashlib import sha256

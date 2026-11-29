@@ -99,6 +99,7 @@ from rtb.flow.generation import (
 from rtb.flow.limit_requirements import (
     TESTER_LIMIT_CAPABILITY,
     LimitSourceEvidence,
+    bind_limit_lifecycle,
     bind_limit_requirement,
 )
 from rtb.flow.minting import mint_generated_candidate
@@ -968,6 +969,48 @@ def _read_compile_receipt(
             "trusted compile receipt does not match the required schema or identity"
         )
     return value
+
+
+def _select_limit_adapter(
+    design_root: Path, design_id: str, design: StrategyDesign,
+    mq5_path: Path, ex5_path: Path, adapter: object,
+):
+    """Prepare a v2-bound adapter with the verified authored lifecycle layout.
+
+    This private helper is not wired to a dispatch path. Ordinary static
+    validity, kernel integrity and authority to execute are separate.
+    """
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.errors import GenerationConfigError
+
+    if type(adapter) is not _LimitedAdapter:
+        raise VerificationError("LIMIT verification requires the native adapter")
+    if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
+        raise _stale_receipt("LIMIT source is missing or aliased")
+    if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
+        raise _stale_receipt("LIMIT binary is missing or aliased")
+    _check_no_symlink_ancestor(mq5_path, base=design_root, error_type=WorkspacePathError)
+    _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
+    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id, require_limit=True)
+    with mq5_path.open("rb") as source:
+        raw = source.read(_MAX_EA_SOURCE_SIZE_BYTES + 1)
+    if len(raw) > _MAX_EA_SOURCE_SIZE_BYTES:
+        raise _stale_receipt("LIMIT source exceeds the compile byte bound")
+    try:
+        evidence = bind_limit_lifecycle(design, raw)
+    except (TypeError, ValueError) as exc:
+        raise _stale_receipt("LIMIT source lifecycle preflight failed") from exc
+    if (
+        evidence.design_sha256 != receipt["limit_design_sha256"]
+        or evidence.source_sha256 != receipt["source_sha256"]
+        or hash_ea_source(mq5_path) != receipt["source_sha256"]
+        or _hash_ex5(ex5_path) != receipt["ex5_sha256"]
+    ):
+        raise _stale_receipt("LIMIT receipt does not match the current design and artifacts")
+    try:
+        return adapter.with_limit_completion()
+    except GenerationConfigError as exc:
+        raise VerificationError("LIMIT verification requires captured pending custody") from exc
 
 
 def _require_fresh_receipt(

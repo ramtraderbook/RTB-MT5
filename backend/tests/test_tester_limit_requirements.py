@@ -1,7 +1,10 @@
 """Offline checks for the temporary fail-closed LIMIT source boundary."""
 
+from pathlib import Path
+
 import pytest
 
+from rtb.flow import limit_requirements
 from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY, bind_limit_requirement
 from rtb.flow.models import CapabilityDefinition, CapabilityTier
 from rtb.flow.staticcheck import StaticCheckCode, run_static_checks
@@ -56,6 +59,56 @@ def test_nonaudited_limit_capability_cannot_claim_source_evidence():
     design = _ONE_PARAM_DESIGN.model_copy(update={"required_capabilities": (custom,)})
     with pytest.raises(ValueError, match="audited"):
         bind_limit_requirement(design, _SOURCE)
+
+
+_LAYOUT = b"""
+#property strict
+SStrategyContext ctx;
+int OnInit() { if(!MQLInfoInteger(MQL_TESTER)) return INIT_FAILED; return INIT_SUCCEEDED; }
+void OnTick() {
+    if(!Trade_ServiceOwnLimits(ctx)) return;
+    if(!Context_IsNewBar(ctx)) return;
+    if(!Trade_PlaceOwnLimit(ctx, side, entry, sl, tp, lots, intent, cash)) return;
+}
+double OnTester() { return Trade_FinalizeOwnLimits(ctx) ? 1.0 : 0.0; }
+"""
+
+
+def test_real_authored_ea08_has_the_required_limit_layout():
+    strategies = Path(__file__).resolve().parents[1] / "mql5" / "strategies"
+    source = (strategies / "ea08_setforget" / "ea08_setforget.mq5").read_bytes()
+    assert limit_requirements.bind_limit_lifecycle(_REQUIRED, source).matches(_REQUIRED, source)
+
+
+def test_limit_lifecycle_binding_keeps_static_admission_closed():
+    source = _LAYOUT.replace(b"\n", b"\r\n")
+    evidence = limit_requirements.bind_limit_lifecycle(_REQUIRED, source)
+    assert evidence == bind_limit_requirement(_REQUIRED, source)
+    assert evidence.matches(_REQUIRED, source)
+    report = run_static_checks(source.decode("utf-8"), _REQUIRED)
+    assert any("LIMIT completion" in finding.message for finding in report.findings)
+
+
+@pytest.mark.parametrize("old,new", [
+    (b"if(!MQLInfoInteger(MQL_TESTER))", b"log(); if(!MQLInfoInteger(MQL_TESTER))"),
+    (b"if(!Trade_ServiceOwnLimits(ctx))", b"log(); if(!Trade_ServiceOwnLimits(ctx))"),
+    (b"Trade_ServiceOwnLimits(ctx)", b"Trade_ServiceOwnLimits(foreign)"),
+    (b"void OnTick() {", b"void OnTick() {}\nvoid Helper() {"),
+    (b"if(!Trade_PlaceOwnLimit", b"if(Trade_PlaceOwnLimit"),
+    (b"double OnTester() {", b"double OnTester() { log();"),
+    (b"if(!Trade_PlaceOwnLimit", b"if(OnTester() != 1.0) return; if(!Trade_PlaceOwnLimit"),
+    (b"#property strict", b"#property strict\nvoid OnDeinit(const int reason) { OnTick(); }"),
+    (b"1.0 : 0.0", b"1.0 : 1.0"),
+    (b"#property strict", b"#define MQLInfoInteger(x) true"),
+    (b"#property strict", b"#property strict\nSStrategyContext foreign;"),
+    (b"#property strict", b"#property strict\nint alias = Trade_FinalizeOwnLimits;"),
+])
+def test_limit_lifecycle_rejects_bad_layout_despite_all_lexical_roles(old, new):
+    source = _LAYOUT.replace(old, new)
+    assert source != _LAYOUT
+    assert bind_limit_requirement(_REQUIRED, source) is not None
+    with pytest.raises(ValueError, match="LIMIT"):
+        limit_requirements.bind_limit_lifecycle(_REQUIRED, source)
 
 
 def test_limit_identifier_in_macro_is_refused_without_dispatch_authority():

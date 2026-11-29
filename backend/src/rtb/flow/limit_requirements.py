@@ -2,7 +2,8 @@
 
 This lexical preflight records exact UTF-8 source bytes and the complete typed
 design. It does not prove call placement, a compiled binary, or a completed
-LIMIT lifecycle. The independent static source refusal remains in force.
+LIMIT lifecycle. The separate lifecycle binder checks the authored handler
+layout, but remains preflight only. Ordinary static source refusal is unchanged.
 """
 from __future__ import annotations
 
@@ -88,3 +89,75 @@ def bind_limit_requirement(
     if roles != _ROLES:
         raise ValueError("tester LIMIT requirement needs all lifecycle identifiers")
     return LimitSourceEvidence(_design_digest(design), hashlib.sha256(source).hexdigest())
+
+
+_LIMIT_DIRECTIVE = re.compile(
+    r'[ \t]*#[ \t]*(?:property[ \t]+strict'
+    r'|include[ \t]+"\.\./Include/RTB/[A-Za-z_][A-Za-z_0-9]*\.mqh")[ \t]*'
+)
+_BRACES = re.compile(r"[{}]")
+
+
+def _at_file_scope(code: str, index: int) -> bool:
+    return code.count("{", 0, index) == code.count("}", 0, index)
+
+
+def _handler_body(code: str, kind: str, name: str) -> str:
+    matches = list(re.finditer(rf"\b{kind}\s+{name}\s*\(\s*\)\s*\{{", code))
+    if len(matches) != 1 or not _at_file_scope(code, matches[0].start()):
+        raise ValueError(f"LIMIT requires one file-scope {name} handler")
+    start = matches[0].end()
+    depth = 1
+    for brace in _BRACES.finditer(code, start):
+        depth += 1 if brace[0] == "{" else -1
+        if not depth:
+            return code[start:brace.start()]
+    raise ValueError(f"LIMIT handler {name} has no closing brace")
+
+
+def bind_limit_lifecycle(design: StrategyDesign, source: bytes) -> LimitSourceEvidence:
+    """Bind the closed authored LIMIT layout, without admitting any execution.
+
+    This deliberately accepts direct call sites only. The separate ordinary
+    static rules (including audited includes) and the compiler must still hold.
+    """
+    evidence = bind_limit_requirement(design, source)
+    if evidence is None:
+        raise ValueError("LIMIT lifecycle needs an explicit audited declaration")
+    text = source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    code, comment_free, _ = mql_code_views(text)
+    if re.search(r"\\[ \t]*\n", code) or any(
+        "#" in line and _LIMIT_DIRECTIVE.fullmatch(directive) is None
+        for line, directive in zip(code.split("\n"), comment_free.split("\n"), strict=True)
+    ):
+        raise ValueError("LIMIT lifecycle refuses source preprocessing other than audited includes")
+    identifiers = _IDENTIFIERS.findall(code)
+    if any(identifiers.count(role) != 1 for role in _ROLES):
+        raise ValueError("LIMIT lifecycle requires exactly one direct use of every role")
+    if any(identifiers.count(handler) != 1 for handler in ("OnInit", "OnTick", "OnTester")):
+        raise ValueError("LIMIT lifecycle handlers may only be invoked by the tester")
+    context = re.search(r"\bSStrategyContext\s+([A-Za-z_][A-Za-z_0-9]*)\s*;", code)
+    if (
+        identifiers.count("SStrategyContext") != 1 or context is None
+        or not _at_file_scope(code, context.start())
+    ):
+        raise ValueError("LIMIT lifecycle requires a single file-scope context")
+    ctx = re.escape(context[1])
+    on_init = _handler_body(code, "int", "OnInit").lstrip()
+    if not re.match(r"if\s*\(\s*!\s*MQLInfoInteger\s*\(\s*MQL_TESTER\s*\)\s*\)"
+                    r"\s*return\s+INIT_FAILED\s*;", on_init):
+        raise ValueError("LIMIT tester-only refusal must be the first OnInit statement")
+    on_tick = _handler_body(code, "void", "OnTick").lstrip()
+    if not re.match(rf"if\s*\(\s*!\s*Trade_ServiceOwnLimits\s*\(\s*{ctx}\s*\)\s*\)"
+                    r"\s*return\s*;", on_tick):
+        raise ValueError("LIMIT checked service must be the first OnTick statement")
+    # side, entry, stop, target, volume, intent and cash ceiling follow context.
+    args = r"(?:\s*,\s*[A-Za-z_][A-Za-z_0-9]*){7}"
+    if not re.search(rf"\bif\s*\(\s*!\s*Trade_PlaceOwnLimit\s*\(\s*{ctx}{args}\s*\)\s*\)"
+                     r"\s*return\s*;", on_tick):
+        raise ValueError("LIMIT placement requires a direct checked OnTick call")
+    on_tester = _handler_body(code, "double", "OnTester").strip()
+    if not re.fullmatch(rf"return\s+Trade_FinalizeOwnLimits\s*\(\s*{ctx}\s*\)"
+                        r"\s*\?\s*1\.0\s*:\s*0\.0\s*;", on_tester):
+        raise ValueError("LIMIT must finalize the same context directly from OnTester")
+    return evidence
