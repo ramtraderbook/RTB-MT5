@@ -91,6 +91,38 @@ def bind_limit_requirement(
     return LimitSourceEvidence(_design_digest(design), hashlib.sha256(source).hexdigest())
 
 
+def bind_baked_limit_source(
+    design: StrategyDesign, authored_source: bytes, baked_source: bytes, *,
+    generation_input_sha256: str,
+) -> LimitSourceEvidence:
+    """Reproduce the observer build, without granting build or execution authority.
+
+    Authored identity hashes raw bytes. As with universal-newline file reads,
+    CRLF and bare CR become LF before instrumentation; baked UTF-8 bytes must
+    match the resulting output exactly, without further newline normalization.
+    """
+    from rtb.flow.generation import _observer_input_kinds
+    from rtb.flow.staticcheck import _run_limit_verification_static_checks
+    from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependency_plan
+
+    evidence = bind_limit_lifecycle(design, authored_source)
+    report = _run_limit_verification_static_checks(authored_source, design)
+    if not report.passed:
+        raise ValueError("LIMIT authored source fails private static checks")
+    if not isinstance(baked_source, bytes):
+        raise TypeError("baked source must be UTF-8 bytes")
+    source = authored_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    probes, _ = parse_mql_dependency_plan(source, run_timeframe=design.market.timeframe)
+    expected = instrument_mql_lifecycle(
+        source, generation_input_sha256=generation_input_sha256,
+        inputs=_observer_input_kinds(design, static_passed=True), dependencies=probes,
+        run_timeframe=design.market.timeframe,
+    ).encode("utf-8")
+    if baked_source != expected:
+        raise ValueError("LIMIT baked source differs from canonical instrumentation")
+    return evidence
+
+
 _LIMIT_DIRECTIVE = re.compile(
     r'[ \t]*#[ \t]*(?:property[ \t]+strict'
     r'|include[ \t]+"\.\./Include/RTB/[A-Za-z_][A-Za-z_0-9]*\.mqh")[ \t]*'

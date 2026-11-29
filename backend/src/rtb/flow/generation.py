@@ -1574,6 +1574,11 @@ def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
     declare: the blocking static check still returns its structured rejection,
     and any dispatch authority naming an unobserved input is refused.
     """
+    return _observer_input_kinds(design, static_passed=run_static_checks(source, design).passed)
+
+
+def _observer_input_kinds(design: StrategyDesign, *, static_passed: bool) -> dict[str, str]:
+    """Build observer kinds after the caller has applied its own static lane."""
     from rtb.tester.attestation import KERNEL_INPUT_TYPES
 
     kinds = {
@@ -1582,6 +1587,6 @@ def observer_input_kinds(design: StrategyDesign, source: str) -> dict[str, str]:
         )
         for parameter in design.parameters
     }
-    if not run_static_checks(source, design).passed:
+    if not static_passed:
         return kinds
     return {**kinds, **KERNEL_INPUT_TYPES}

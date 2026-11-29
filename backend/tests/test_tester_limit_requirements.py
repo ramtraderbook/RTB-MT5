@@ -6,7 +6,7 @@ import pytest
 
 from rtb.flow import limit_requirements, staticcheck
 from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY, bind_limit_requirement
-from rtb.flow.models import CapabilityDefinition, CapabilityTier
+from rtb.flow.models import CapabilityDefinition, CapabilityTier, StrategyDesign
 from rtb.flow.staticcheck import StaticCheckCode, run_static_checks
 from tests.test_flow_staticcheck import _ONE_PARAM_DESIGN
 
@@ -123,6 +123,53 @@ def test_limit_lifecycle_rejects_bad_layout_despite_all_lexical_roles(old, new):
     assert bind_limit_requirement(_REQUIRED, source) is not None
     with pytest.raises(ValueError, match="LIMIT"):
         limit_requirements.bind_limit_lifecycle(_REQUIRED, source)
+
+
+@pytest.mark.parametrize("timeframe", ["M15", "H1"])
+def test_baked_preflight_exact_real_source_and_static_boundary(timeframe):
+    from rtb.tester.attestation import (
+        KERNEL_INPUT_TYPES,
+        instrument_mql_lifecycle,
+        parse_mql_dependency_plan,
+    )
+
+    design = StrategyDesign.model_validate({
+        "schema_version": 1, "assumptions": [], "strategy_id": "ea08-setforget-r1",
+        "market": {"symbol": "EURUSD", "timeframe": timeframe},
+        "declared_directions": ["long", "short"], "behavior": "Closed-bar rejection.",
+        "signals": {"entry_description": "Pin", "exit_description": "Stop"},
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50.0, "min_lot": 0.01},
+        "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+        "required_capabilities": [{"name": TESTER_LIMIT_CAPABILITY, "tier": "audited",
+                                   "rationale": "Tester only"}],
+        "parameters": [{"name": "AtrPeriod", "type": "int", "default": 14,
+                        "minimum": 12, "maximum": 16, "step": 2, "optimizable": True}],
+        "acceptance_examples": [{"example_id": "ex-1", "given": "Pin", "expect": "Limit"}],
+    })
+    path = Path(__file__).resolve().parents[1] / "mql5/strategies/ea08_setforget/ea08_setforget.mq5"
+    raw = path.read_bytes()
+    source = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    probes, _ = parse_mql_dependency_plan(source, run_timeframe=timeframe)
+    baked = instrument_mql_lifecycle(
+        source, generation_input_sha256="a" * 64,
+        inputs={"AtrPeriod": "int", **KERNEL_INPUT_TYPES}, dependencies=probes,
+        run_timeframe=timeframe,
+    ).encode("utf-8")
+    bind = limit_requirements.bind_baked_limit_source
+    assert bind(design, raw, baked, generation_input_sha256="a" * 64) == (
+        bind_limit_requirement(design, raw)
+    )
+    for altered in (baked + b"\n", baked.replace(b"RTBUserOnTick", b"RTBUserOnTock", 1)):
+        with pytest.raises(ValueError):
+            bind(design, raw, altered, generation_input_sha256="a" * 64)
+    with pytest.raises(ValueError):
+        bind(design, raw, baked, generation_input_sha256="b" * 64)
+    bad = raw.replace(
+        b"if(Context_IsNewBar(ctx))", b"RtbPending_Open(ctx); if(Context_IsNewBar(ctx))",
+    )
+    with pytest.raises(ValueError):
+        bind(design, bad, baked, generation_input_sha256="a" * 64)
+    assert not run_static_checks(source, design).passed
 
 
 def test_limit_identifier_in_macro_is_refused_without_dispatch_authority():
