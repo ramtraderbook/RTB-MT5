@@ -105,6 +105,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -246,11 +247,22 @@ def _names(directory: Path) -> tuple[str, ...]:
         return tuple(sorted(entry.name for entry in entries))
 
 
+def _still_readable(path: Path) -> None:
+    # Open (never read) so a revoked read permission refuses a hit like a full load would.
+    os.close(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)))
+
+
 def _unchanged(dependencies: dict[Path, tuple], directory: Path,
                names: tuple[str, ...]) -> bool:
     try:
-        return _names(directory) == names and all(
-            _stamp(path) == stamp for path, stamp in dependencies.items())
+        if _names(directory) != names:
+            return False
+        for path, stamp in dependencies.items():
+            if _stamp(path) != stamp:
+                return False
+            if not stat.S_ISDIR(stamp[5]):
+                _still_readable(path)
+        return True
     except OSError:
         return False
 

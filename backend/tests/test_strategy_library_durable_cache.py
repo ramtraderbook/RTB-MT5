@@ -139,3 +139,48 @@ def test_synthetic_cold_and_warm_timing(tmp_path):
     warm = time.perf_counter() - started
     assert first == second
     print(f"synthetic single version: cold={cold:.6f}s warm={warm:.6f}s")
+
+
+def test_head_read_permission_revocation_refuses_warm_pass(tmp_path):
+    win32security = pytest.importorskip("win32security")
+    import ntsecuritycon
+    import win32api
+    import win32con
+
+    conn, _, version = a._committed(tmp_path)
+    loader = a._authority(tmp_path)
+    target = a._head_file(tmp_path)
+    flags = win32security.DACL_SECURITY_INFORMATION
+
+    def set_dacl(dacl):
+        win32security.SetNamedSecurityInfo(
+            str(target), win32security.SE_FILE_OBJECT, flags, None, None, dacl, None
+        )
+
+    try:
+        assert a._state(loader.load(version)) == "passed"
+        old = win32security.GetNamedSecurityInfo(
+            str(target), win32security.SE_FILE_OBJECT, flags
+        ).GetSecurityDescriptorDacl()
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+        )
+        sid, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+        denied = win32security.ACL()
+        denied.AddAccessDeniedAce(
+            win32security.ACL_REVISION_DS, ntsecuritycon.FILE_READ_DATA, sid
+        )
+        denied.AddAccessAllowedAce(
+            win32security.ACL_REVISION_DS, ntsecuritycon.FILE_ALL_ACCESS, sid
+        )
+        set_dacl(denied)
+        try:
+            target.stat()
+            with pytest.raises(PermissionError):
+                target.read_bytes()
+            with pytest.raises(DurableAuthorityError, match="head record 1 cannot be read"):
+                loader.load(version)
+        finally:
+            set_dacl(old)
+    finally:
+        conn.close()
