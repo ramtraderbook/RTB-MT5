@@ -256,8 +256,10 @@ def test_real_profile_900_reaches_every_ordinary_m1_dispatch(conn, tmp_path: Pat
     )
 
 
-@pytest.mark.parametrize("value", [300, 900])
-def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, value) -> None:
+@pytest.mark.parametrize(("value", "limit_pin"), ((300, None), (900, None), (900, "b" * 64)))
+def test_exploratory_boundary_uses_loaded_m1_timeout(
+    tmp_path, monkeypatch, value, limit_pin,
+) -> None:
     from types import SimpleNamespace
 
     from rtb.orchestrator.__main__ import _make_professional_boundary
@@ -273,7 +275,12 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
 
     from rtb.tester.process import ProcessTimeoutError
 
-    def timed_out_backtest(*_args, timeout=300.0, **_kwargs):
+    def timed_out_backtest(*_args, timeout=300.0, **kwargs):
+        assert ("expected_limit_ex5_sha256" in kwargs) is (limit_pin is not None)
+        assert ("require_limit_completion" in kwargs) is (limit_pin is not None)
+        if limit_pin is not None:
+            assert kwargs["expected_limit_ex5_sha256"] == limit_pin
+            assert kwargs["require_limit_completion"] is True
         captured["reported_timeout"] = timeout
         raise ProcessTimeoutError(f"terminal timed out after {timeout}s")
 
@@ -289,11 +296,17 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(tmp_path, monkeypatch, valu
     monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
     monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
     profile = SimpleNamespace(symbol="EURUSD", canonical_sha256=lambda: "c" * 64)
+    if limit_pin is not None:
+        monkeypatch.setattr(
+            "rtb.tester.backtest._bind_profile_pending_authority",
+            lambda _profile, kwargs: kwargs.update(pending_registry_authority=object()),
+        )
     with pytest.raises(ProcessTimeoutError) as failure:
         boundary.execute_exploratory(
             approved=object(), artifacts=SimpleNamespace(
                 code_sha256="b" * 64, jobs_cwd=str(tmp_path),
                 ex5_path=tmp_path / "x.ex5", period="H1",
+                verified_limit_ex5_sha256=limit_pin,
             ), candidate=SimpleNamespace(candidate_id="candidate"), parameters={},
             dispatch=SimpleNamespace(dispatch_id="e" * 64, plan_sha256="f" * 64),
             generation=SimpleNamespace(attempt_id="a" * 64), professional_profile=profile,

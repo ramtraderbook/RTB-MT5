@@ -5043,3 +5043,28 @@ class TestAutomaticCatalogueOriginRegistration:
             assert _origin_descriptors(service) == []
         finally:
             conn.close()
+
+
+
+def test_post_mint_build_proof_pins_receipt_bytes_or_the_selected_limit_bake():
+    """A minted LIMIT bake has no authored receipt; its grant pins the selected
+    generation instead of hashing an absent receipt (native grant refusal 2026-11-29)."""
+    import hashlib
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rtb.strategy_library.post_mint_validation import _build_proof_sha256
+
+    native = SimpleNamespace(generation_attempt_id="attempt-1",
+                             instrumented_source_sha256="a" * 64, ex5_sha256="b" * 64)
+    assert _build_proof_sha256(b"{}", native) == hashlib.sha256(b"{}").hexdigest()
+    pinned = _build_proof_sha256(None, native)
+    assert len(pinned) == 64 and pinned == _build_proof_sha256(None, native)
+    assert pinned != _build_proof_sha256(None, SimpleNamespace(
+        generation_attempt_id="attempt-1", instrumented_source_sha256="a" * 64,
+        ex5_sha256="c" * 64))
+    with pytest.raises(ValueError, match="selected generation"):
+        _build_proof_sha256(None, SimpleNamespace(
+            generation_attempt_id=None, instrumented_source_sha256="a" * 64,
+            ex5_sha256="b" * 64))

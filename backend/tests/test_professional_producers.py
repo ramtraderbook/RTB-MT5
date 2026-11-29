@@ -1423,9 +1423,9 @@ def test_professional_boundary_preflight_failure_does_not_reserve_or_run_tester(
     assert events == []
 
 
+@pytest.mark.parametrize("limit_pin", (None, "b" * 64))
 def test_professional_boundary_reserves_immediately_before_owned_tester(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_pin: str | None,
 ) -> None:
     source = tmp_path / "candidate.mq5"
     source.write_text("// instrumented", encoding="utf-8")
@@ -1436,9 +1436,21 @@ def test_professional_boundary_reserves_immediately_before_owned_tester(
     monkeypatch.setattr(
         "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile", lambda _p: object(),
     )
-    monkeypatch.setattr(
-        "rtb.tester.backtest.run_backtest", lambda *_a, **_k: events.append("tester") or source,
-    )
+    def run_owned(*_args, **kwargs):
+        assert ("expected_limit_ex5_sha256" in kwargs) is (limit_pin is not None)
+        assert ("require_limit_completion" in kwargs) is (limit_pin is not None)
+        if limit_pin is not None:
+            assert kwargs["expected_limit_ex5_sha256"] == limit_pin
+            assert kwargs["require_limit_completion"] is True
+        events.append("tester")
+        return source
+
+    monkeypatch.setattr("rtb.tester.backtest.run_backtest", run_owned)
+    if limit_pin is not None:
+        monkeypatch.setattr(
+            "rtb.tester.backtest._bind_profile_pending_authority",
+            lambda _profile, kwargs: kwargs.update(pending_registry_authority=object()),
+        )
 
     def execute(*_args, **kwargs):
         kwargs["tester_runner"]()
@@ -1446,7 +1458,8 @@ def test_professional_boundary_reserves_immediately_before_owned_tester(
 
     monkeypatch.setattr("rtb.orchestrator.producers.execute_attested_diagnostic_backtest", execute)
     profile = SimpleNamespace(require_professional_decisive=lambda: None, symbol="EURUSD", model=4)
-    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path),
+                                verified_limit_ex5_sha256=limit_pin)
     reservation = SimpleNamespace(
         canonical_sha256=lambda: "a" * 64,
         requested_period="M1", requested_parameters_json="{}",

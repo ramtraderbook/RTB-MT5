@@ -107,6 +107,12 @@ def drive_candidate(
                 stage_candidate_artifacts(approved=approved, artifacts=artifacts)
             )
         )
+        if tester_deps_fn is not None:
+            # The CLI dependency factory can write the causal binding before
+            # entering the driver, so verify this staged LIMIT build first.
+            from rtb.orchestrator.limit_dispatch import verify_limit_dispatch_admission
+
+            verify_limit_dispatch_admission(conn, approved, candidate, staged)
         strategy = (
             resolve_identity_fn(drive)
             if resolve_identity_fn is not None

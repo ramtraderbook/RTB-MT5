@@ -146,7 +146,10 @@
 // 1.17.0 -- optional checked ordinary market entries distinguish proven NO_MONEY
 // rejection from authenticated fills and latched uncertainty. Legacy entry,
 // close and tightening contracts stay unchanged; old workspace pins stay intact.
-#define RTB_KERNEL_VERSION "1.17.0"
+// 1.17.1 -- tester finalization can settle the last LIVE LIMIT as CANCELED from
+// exact terminal no-fill history. The empty book and journal-bound seal remain
+// mandatory; no broker request and no change to previously minted copies.
+#define RTB_KERNEL_VERSION "1.17.1"
 
 // Program-owned tester scope, never generated during EA initialization.
 // Empty means no pending registry authority; lifecycle support is separate.
@@ -155,6 +158,8 @@ input string InpRTBPendingNamespace = "";
 // externally provisioned genesis before FILE_COMMON access grants authority.
 input string InpRTBPendingCommonRoot = "";
 input string InpRTBPendingProfileSha256 = "";
+// Only an admitted tester dispatch grants authority to seal a LIMIT lifecycle.
+input bool InpRTBRequireLimitCompletion = false;
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

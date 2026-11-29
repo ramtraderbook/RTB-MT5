@@ -5514,6 +5514,12 @@ def run_candidate_pipeline(
             divergence_incident_id=latest_divergence.id,
         )
 
+    from rtb.orchestrator.limit_dispatch import install_limit_dispatch
+
+    artifacts, deps = install_limit_dispatch(conn, approved, candidate, artifacts, deps)
+    if artifacts.verified_limit_ex5_sha256 is not None:
+        # A technical uncertainty cannot be hidden by replaying a whole stage.
+        retry_policy = dataclasses.replace(retry_policy, max_attempts=1)
     binding = StrategyBinding(
         strategy_id=strategy.strategy_id,
         version=strategy.version,
