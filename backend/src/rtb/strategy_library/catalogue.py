@@ -230,12 +230,12 @@ def project_catalogue(
                 ), primary_source),
             )
             continue
-        try:
         # Unusable references and the primary must not spend an external read.
         if database_reads == MAX_ORIGIN_REFERENCES:
             registry_fault = registry_fault or _REGISTRY_LIMIT
             continue
         database_reads += 1
+        try:
             with open_origin(
                 artifact_root=root, kernel_root=kernels, origin_key=key
             ) as session:
@@ -270,10 +270,10 @@ def project_catalogue(
                 strategies=documents,
             )
         )
-    return StrategyCatalogueProjection(
-        groups=tuple(groups),
     if registry_fault is not None:
         unavailable.append(CatalogueOriginUnavailable(None, registry_fault))
+    return StrategyCatalogueProjection(
+        groups=tuple(groups),
         unavailable=tuple(unavailable),
         partial=bool(unavailable),
     )
