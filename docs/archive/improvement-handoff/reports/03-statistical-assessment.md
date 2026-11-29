@@ -6,7 +6,7 @@ Step 03 is complete for its bounded characterization-only scope. It adds no prod
 
 The Step 03 focused gates are green. The full backend suite is not: one test-only source scanner already fails on immutable base `8cf086a0` because it mistakes Step 01's nested preview statuses for top-level MCP outcomes. That separately attributed repository-gate limitation is recorded below rather than hidden or repaired inside this unit.
 
-**Base/HEAD/CWD:** `8cf086a0230178a5aaaa654dedcb909dbfc47d61`; `main`; `C:/Users/Administrator/Desktop/RTB-MT5`. The implementation candidate adds only two test-only files and this report. Final tree identity is frozen after this self-referential report.
+**Base/HEAD/CWD:** `8cf086a0230178a5aaaa654dedcb909dbfc47d61`; `main`; `<REPO>`. The implementation candidate adds only two test-only files and this report. Final tree identity is frozen after this self-referential report.
 
 ## Ownership and prerequisite
 
@@ -114,7 +114,7 @@ Global exposure gates, historical trial-result storage, threshold relaxation, OO
 
 ## Verification evidence
 
-Commands ran from `C:/Users/Administrator/Desktop/RTB-MT5` in the locked environment.
+Commands ran from `<REPO>` in the locked environment.
 
 ### Current correction verification
 

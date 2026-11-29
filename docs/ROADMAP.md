@@ -437,7 +437,7 @@ holds a long and a short at once; optimization sweeps / job queue /
 walk-forward are later phases.
 
 **The hedging ACCOUNT half of that is now satisfied (2026-07-27).**
-`research_01` and `darwinex_demo` both authorize demo login 3000105144,
+`research_01` and `darwinex_demo` both authorize demo login 12345678,
 which reports `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING` (2) — confirmed live
 through `detect_account_mode()`, which returned `AccountMode.HEDGING`
 against the real terminal. So the blocker was never the account: it is
@@ -2483,7 +2483,7 @@ the HTTP probes kept only as evidence that they are wired.
   cannot be lost or silently edited the same way.
 - **System B real-terminal validation — DONE (2026-07-27).** The
   `audit_readonly` MCP path was exercised against the real
-  `C:/MT5/Darwinex-Demo` terminal (portable, demo login 3000105144). The
+  `C:/MT5/Broker-Demo` terminal (portable, demo login 12345678). The
   served toolset was exactly `read_account` / `read_history` /
   `read_market` — no trade surface, no authoring surface — confirming
   the safety invariant structurally against a live terminal rather than

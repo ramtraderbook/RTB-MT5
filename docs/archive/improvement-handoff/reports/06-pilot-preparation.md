@@ -4,7 +4,7 @@
 
 **Scope:** documentation-only correction of the Step 06 runtime protocol and future observation contract. No runtime action is authorized. Step 06 stops here; do not begin Step 07 without its explicit numbered prompt.
 
-**CWD / prerequisite:** `C:/Users/Administrator/Desktop/RTB-MT5`. `HEAD` and `origin/HEAD` were verified as `322202bb440f1460cb1c37fbd175a3fc22f651ae`. Step 05 remains ready with human disposition **A**: bounded heuristics are retained and no production method change is made.
+**CWD / prerequisite:** `<REPO>`. `HEAD` and `origin/HEAD` were verified as `322202bb440f1460cb1c37fbd175a3fc22f651ae`. Step 05 remains ready with human disposition **A**: bounded heuristics are retained and no production method change is made.
 
 ## Initial verifier result and corrected blockers
 
@@ -36,7 +36,7 @@ No command was run to inspect help, execute a template, initialize/open a databa
 
 ## Local documentation verification record
 
-All commands below run in `C:/Users/Administrator/Desktop/RTB-MT5` and are limited to static source/markdown inspection:
+All commands below run in `<REPO>` and are limited to static source/markdown inspection:
 
 | Exact command | Result |
 |---|---|

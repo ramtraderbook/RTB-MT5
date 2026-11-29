@@ -213,7 +213,7 @@
   },
   "resources": {
     "broker_server": {
-      "proposed": "Darwinex-Demo",
+      "proposed": "Broker-Demo",
       "verified": true
     },
     "terminal": {
@@ -289,7 +289,7 @@
     "real_tick_admission_policy": "real-ticks-only",
     "reference_coverage": {
       "symbol": "EURUSD",
-      "broker_server": "Darwinex-Demo",
+      "broker_server": "Broker-Demo",
       "terminal": "Research-01",
       "build": 6182,
       "coverage_start": "2018-01-01",
@@ -576,20 +576,20 @@
     "oos_results": 0,
     "replacement_admission": {
       "authorized": true,
-      "required_workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002/20260915-eurusd-h1-rsi2-meanrev-002",
+      "required_workspace_root": "<REPO>/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002/20260915-eurusd-h1-rsi2-meanrev-002",
       "required_idempotency_key": "pilot-20260915-eurusd-h1-rsi2-meanrev-002-drive-002",
       "reason": "native recovery route rejects predecessor state refused; a fresh POST is a distinct replacement intent",
       "evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/15-refused-workspace-root.json",
       "authorization_source": "explicit user selection authorize_workspace_replacement",
       "status": "CONSUMED_REFUSED_PRE_DISPATCH",
       "replacement_job_id": "93484a8ee04549b0af2499e2dbbbdc00",
-      "correct_orchestrator_workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
+      "correct_orchestrator_workspace_root": "<REPO>/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
       "postmortem_evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/23-second-refusal-workspace-root-contract.json"
     },
     "final_admission": {
       "authorized": true,
       "authorization_source": "explicit user selection authorize_final_workspace_post",
-      "workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
+      "workspace_root": "<REPO>/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
       "idempotency_key": "pilot-20260915-eurusd-h1-rsi2-meanrev-002-drive-003",
       "dry_compose_evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/24-final-workspace-dry-compose.json",
       "further_replacement_authorized": false,

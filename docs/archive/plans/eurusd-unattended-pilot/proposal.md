@@ -53,12 +53,12 @@ Before creation, fix OOS spend, profile/config, `oos_promotion_policy=profession
 | Execution identity | Proposed value / status |
 |---|---|
 | Broker symbol | EURUSD; fresh attestation required |
-| Terminal/build/server | Research-01 / 6182 / Darwinex-Demo; reference only |
+| Terminal/build/server | Research-01 / 6182 / Broker-Demo; reference only |
 | Profile | `null`; future path must be directly under `config/` and SHA-256 frozen |
 | Dataset | `real-ticks-only`; frozen terminal/build/symbol coverage and tick identity required |
 | Costs | Commission, spread, slippage, deposit/currency, and broker settings are unresolved and must freeze |
 
-`docs/DATA-COVERAGE.md` is reference-only: EURUSD / Darwinex-Demo / Research-01 / build 6182, coverage 2018-01-01 through 2026-09-08 and viable start 2020-02-06T00:00:00Z. Fresh broker/terminal/build coverage, dataset identity, prior exposure, and warm-up evidence govern. Attempt memory is read-only coverage/family memory and cannot prove complete OOS exposure.
+`docs/DATA-COVERAGE.md` is reference-only: EURUSD / Broker-Demo / Research-01 / build 6182, coverage 2018-01-01 through 2026-09-08 and viable start 2020-02-06T00:00:00Z. Fresh broker/terminal/build coverage, dataset identity, prior exposure, and warm-up evidence govern. Attempt memory is read-only coverage/family memory and cannot prove complete OOS exposure.
 
 ## Windows and profile mapping
 

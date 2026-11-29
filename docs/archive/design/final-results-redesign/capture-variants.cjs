@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, '../..');
 const { chromium } = require(path.join(root, 'frontend/node_modules/playwright'));
 const targets = require(path.join(root, '.odd-baseline/before/targets.json'));
 const baseline = require(path.join(root, '.odd-baseline/before/semantic.json'));
-const executablePath = 'C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium_headless_shell-1254\\chrome-headless-shell-win64\\chrome-headless-shell.exe';
+const executablePath = '<USER_HOME>\\AppData\\Local\\ms-playwright\\chromium_headless_shell-1254\\chrome-headless-shell-win64\\chrome-headless-shell.exe';
 async function settle(page) { await page.waitForLoadState('networkidle').catch(() => {}); await page.waitForTimeout(800); }
 async function semantic(page) { return page.evaluate(() => ({
   text: document.querySelector('main')?.innerText ?? document.body.innerText,

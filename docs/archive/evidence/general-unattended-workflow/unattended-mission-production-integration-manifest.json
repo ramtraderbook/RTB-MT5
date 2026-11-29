@@ -1,8 +1,8 @@
 {
   "schema": "rtb.delivery-candidate-manifest/v1",
   "generated_at_utc": "2026-09-17T22:15:11Z",
-  "repository_root": "C:/Users/Administrator/Desktop/RTB-MT5-mission-integration",
-  "git_common_dir": "C:/Users/Administrator/Desktop/RTB-MT5/.git",
+  "repository_root": "<REPO>-mission-integration",
+  "git_common_dir": "<REPO>/.git",
   "baseline_commit": "5af6f68f75b647e3590a2b053e912cbe070ce4f9",
   "head_commit": "5af6f68f75b647e3590a2b053e912cbe070ce4f9",
   "origin_main": "5af6f68f75b647e3590a2b053e912cbe070ce4f9",

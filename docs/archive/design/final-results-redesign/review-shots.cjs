@@ -4,9 +4,9 @@
 // otherwise the page served by 5183 is captured as is.
 // Usage: node review-shots.cjs <outDir>
 const fs = require("fs"), path = require("path");
-const { chromium } = require("C:/Users/Administrator/Desktop/RTB-MT5-final-results/frontend/node_modules/playwright");
+const { chromium } = require("<REPO>-final-results/frontend/node_modules/playwright");
 const out = process.argv[2];
-const BASELINE = process.env.RTB_FR_BASELINE || "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before";
+const BASELINE = process.env.RTB_FR_BASELINE || "<REPO>/.odd-baseline/before";
 const targets = JSON.parse(fs.readFileSync(path.join(BASELINE, "targets.json"), "utf8"));
 const ASSETS = process.env.RTB_FR_ASSETS ? path.resolve(process.env.RTB_FR_ASSETS) : null;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
@@ -23,7 +23,7 @@ async function route(context) {
 const SECTIONS = [["resultado", "#resultado"], ["ejecuciones", "#ejecuciones"], ["como-opera", "#como-opera"], ["recorrido", "#recorrido"], ["evidencia", "#evidencia"]];
 (async () => {
   fs.mkdirSync(out, { recursive: true });
-  const b = await chromium.launch({ executablePath: process.env.RTB_FR_CHROMIUM || "C:/Users/Administrator/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe" });
+  const b = await chromium.launch({ executablePath: process.env.RTB_FR_CHROMIUM || "<USER_HOME>/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe" });
   const list = [];
   const shoot = async (p, sel, name) => {
     const loc = p.locator(sel).first();

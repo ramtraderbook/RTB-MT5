@@ -2,8 +2,8 @@
 backend/src/rtb/storage/__init__.py text eol=lf
 backend/src/rtb/storage/schema.py text eol=lf
 backend/tests/test_storage_db_resilience.py text eol=lf
-docs/evidence/general-unattended-workflow/candidate-manifest.json binary
-docs/evidence/general-unattended-workflow/verification-evidence.json binary
+docs/archive/evidence/general-unattended-workflow/candidate-manifest.json binary
+docs/archive/evidence/general-unattended-workflow/verification-evidence.json binary
 # Captured report archives are byte-exact fixtures: keep them verbatim on
 # checkout and never normalize their line endings.
 backend/tests/fixtures/historical_metrics/actual-reports/reports/20260805-xauusd-h4-macd-rsi-c001/in-sample-20260805-035944.html -text

@@ -21,7 +21,7 @@ This correction is awaiting scoped re-judgment of exactly `JD-A-001` and `JD-B-0
 
 The fix corrects the orientation of retry guidance from the actual terminal failure after prior transient failures. It does not alter persistence, schema, API, UI, gates, OOS authority, financial verdicts, or historical replay. Existing ownership, pause, watchdog, and recovery mechanisms were exercised through isolated fixtures; they were not extended or measured as an integrated production reliability path.
 
-**Working tree/CWD:** `main`; `C:/Users/Administrator/Desktop/RTB-MT5`. Before Judgment Day correction, the six-file code/test diff was `+85/-69 = 154`; after preserving positional compatibility and adding its focused regression, the final approved code/test diff is `+103/-69 = 172`. Both are historical measurements of their respective candidate trees and remain within the 400-line unit budget; this report is separate.
+**Working tree/CWD:** `main`; `<REPO>`. Before Judgment Day correction, the six-file code/test diff was `+85/-69 = 154`; after preserving positional compatibility and adding its focused regression, the final approved code/test diff is `+103/-69 = 172`. Both are historical measurements of their respective candidate trees and remain within the 400-line unit budget; this report is separate.
 
 ## Implemented shared-root fix
 
@@ -62,7 +62,7 @@ Concrete durations are fixture/configuration values only, not production reliabi
 
 ## Pre-review verification and historical evidence
 
-All recorded commands used `C:/Users/Administrator/Desktop/RTB-MT5` and the locked environment. The current final affected suites passed: `173 passed in 28.50s`. The exact report-cited isolated selector passed: `16 passed, 1 warning in 6.88s` (Starlette/httpx deprecation). Ruff over all six changed code/test files passed, and tracked `git diff --check` is clean.
+All recorded commands used `<REPO>` and the locked environment. The current final affected suites passed: `173 passed in 28.50s`. The exact report-cited isolated selector passed: `16 passed, 1 warning in 6.88s` (Starlette/httpx deprecation). Ruff over all six changed code/test files passed, and tracked `git diff --check` is clean.
 
 The verifier found a stale `models.py` attempts-contract claim. Its correction was documentation-only; it did not reveal or change behavioral failure. That pre-Judgment-Day candidate measured `+85/-69`; the final approved `+103/-69` code/test measurement additionally includes the positional-compatibility correction and focused regression recorded below.
 

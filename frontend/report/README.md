@@ -432,7 +432,7 @@ machine:
 - a running API with Vite on `http://localhost:5183`;
 - a baseline captured beforehand (`targets.json` and `semantic.json`, untracked): set
   `RTB_FR_BASELINE` to its directory, or keep the default
-  `C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before/`.
+  `<REPO>/.odd-baseline/before/`.
 
 A requested asset that is not in the served directory answers 404; it is never fetched from the
 live API. `compose-comparison.cjs` takes the before/after labels and the data note as arguments.

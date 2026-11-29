@@ -2,7 +2,7 @@
 
 ## Status: ready
 
-**Current bounded scope/base/HEAD/CWD:** persisted OOS interpretation only; implementation candidate tree `26d45cc2a44f50bc776d2f48003fde5ca6e30da5`; published base/HEAD `9b29d872`; `C:/Users/Administrator/Desktop/RTB-MT5`. Historical slice status and evidence below are preserved as recorded.
+**Current bounded scope/base/HEAD/CWD:** persisted OOS interpretation only; implementation candidate tree `26d45cc2a44f50bc776d2f48003fde5ca6e30da5`; published base/HEAD `9b29d872`; `<REPO>`. Historical slice status and evidence below are preserved as recorded.
 
 ## Historical Slice 2A — inputs and predecessor
 
@@ -24,7 +24,7 @@ No migration, ledger, reconciliation, production DB operation, MT5/audit/retry/O
 
 ### Historical Slice 2A pre-Judgment verification
 
-Executed from `C:/Users/Administrator/Desktop/RTB-MT5` against base and HEAD `e5a553680f68644c6fd39fa247d254a9b79573fe` before this passive report-only normalization.
+Executed from `<REPO>` against base and HEAD `e5a553680f68644c6fd39fa247d254a9b79573fe` before this passive report-only normalization.
 
 ```text
 ./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py backend/tests/test_operator_job_observability.py backend/tests/test_operator_job_diagnostics.py backend/tests/test_operator_job_progress.py backend/tests/test_operator_job_recovery.py backend/tests/test_operator_job_watchdog.py backend/tests/test_one_session_research_flow.py backend/tests/test_api_projections.py backend/tests/test_api_operator_workflow.py backend/tests/test_api_read.py backend/tests/test_permissions.py
@@ -64,7 +64,7 @@ Same-prompt Step 02 resume requires a separately designed shared launcher/eviden
 
 ## Slice 2B-a — immutable operator-job OOS binding
 
-**Status: partial.** Base/HEAD/CWD: `04d44799e7cf9e6bd6ad8cf13795248b75511c77`; `C:/Users/Administrator/Desktop/RTB-MT5`. Migration 066 adds `operator_job_oos_bindings`, an append-only normalized relation from one running supervised `drive` job to the exact campaign, candidate, and `oos_results` row. Existing data is not backfilled. `record_oos_result()` inserts it inside its existing transaction after the OOS row and before the candidate transition. Direct CLI writes no relation; incomplete or unauthenticated attribution aborts the transaction. OOS pass remains `OUT_OF_SAMPLE_PASSED`, never approval.
+**Status: partial.** Base/HEAD/CWD: `04d44799e7cf9e6bd6ad8cf13795248b75511c77`; `<REPO>`. Migration 066 adds `operator_job_oos_bindings`, an append-only normalized relation from one running supervised `drive` job to the exact campaign, candidate, and `oos_results` row. Existing data is not backfilled. `record_oos_result()` inserts it inside its existing transaction after the OOS row and before the candidate transition. Direct CLI writes no relation; incomplete or unauthenticated attribution aborts the transaction. OOS pass remains `OUT_OF_SAMPLE_PASSED`, never approval.
 
 The relation uses immutable relational identity, not a caller hash. Database guards require a running drive and matching public campaign/candidate subjects; Python reuses `claim_attribution_from_environment()` and owner authentication. Exact replay is idempotent; a conflicting identity is refused.
 
@@ -102,7 +102,7 @@ Observed: `All checks passed!`
 The invalid initial RED above was not reused. A verifier extracted base `04d44799` into `/tmp/rtb-step2b-red-kt97cg`, applied only `backend/tests/test_storage_schema_migration_066.py`, and ran:
 
 ```text
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_066.py
+<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_066.py
 ```
 
 Observed on base production code: exit 1 with `sqlite3.OperationalError: no such table: operator_job_oos_bindings`. This is the intended behavior-first RED; the disposable workspace was removed. Against the current candidate, the verifier executed the GREEN and migration commands shown above and observed `47 passed in 10.87s` and `5 passed in 4.97s`, respectively. It additionally executed:
@@ -138,7 +138,7 @@ Observed: `All checks passed!` `git diff --check` passed with only the existing 
 
 ## Slice 2B-b — bound OOS outcome projection
 
-**Status: partial.** Base/HEAD/CWD: `be9705623d0820912afb52be7bbb814cd35ad0d1`; `C:/Users/Administrator/Desktop/RTB-MT5`.
+**Status: partial.** Base/HEAD/CWD: `be9705623d0820912afb52be7bbb814cd35ad0d1`; `<REPO>`.
 
 This slice consumes only immutable `operator_job_oos_bindings` and its exact joined `oos_results.passed` value. A supervised `drive` job with one consistent binding reports `research: oos_passed` or `oos_failed`, `stage: out_of_sample`, and `reason: bound_oos_result`. Execution remains a separate raw job-state classification.
 

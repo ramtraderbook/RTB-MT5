@@ -26,7 +26,7 @@ La comparación se hace contra las barras M1 disponibles. Que una barra M1 esté
 
 | Campo | Valor |
 |---|---|
-| Broker / Servidor | `Darwinex-Demo` |
+| Broker / Servidor | `Broker-Demo` |
 | Terminal | `Research-01` |
 | Build | `6182` |
 | `maxbars` | `5000000` |
@@ -72,7 +72,7 @@ La declaración de campaña debe fijar `real_tick_admission_policy` en `real-tic
 
 ### Estado actual
 
-**No auditado por año.** Broker `Darwinex-Demo`, el único servidor con datos de ticks en esta máquina. Sólo se observó que los archivos `.tkc` locales comienzan en 2019-08 y que una campaña anterior utilizó `2020-02-06T00:00:00Z` como inicio.
+**No auditado por año.** Broker `Broker-Demo`, el único servidor con datos de ticks en esta máquina. Sólo se observó que los archivos `.tkc` locales comienzan en 2019-08 y que una campaña anterior utilizó `2020-02-06T00:00:00Z` como inicio.
 
 Eso no alcanza para publicar una tabla anual, identificar el último hueco ni afirmar una fecha de inicio viable actual. Antes de crear una nueva campaña GBPJPY con `real-ticks-only`, ejecutá una medición específica y agregala con el mismo nivel de procedencia usado para EURUSD.
 

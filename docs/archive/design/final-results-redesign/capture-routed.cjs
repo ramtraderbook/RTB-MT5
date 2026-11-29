@@ -10,8 +10,8 @@ const pageDir = path.join(root, "frontend", "report", "final-results");
 const { chromium } = require(path.join(root, "frontend", "node_modules", "playwright"));
 // Machine-specific defaults, overridable: RTB_FR_CHROMIUM (browser executable) and
 // RTB_FR_BASELINE (directory holding the baseline targets.json and semantic.json).
-const EXE = process.env.RTB_FR_CHROMIUM || "C:/Users/Administrator/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe";
-const BASELINE = process.env.RTB_FR_BASELINE || "C:/Users/Administrator/Desktop/RTB-MT5/.odd-baseline/before";
+const EXE = process.env.RTB_FR_CHROMIUM || "<USER_HOME>/AppData/Local/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-win64/chrome-headless-shell.exe";
+const BASELINE = process.env.RTB_FR_BASELINE || "<REPO>/.odd-baseline/before";
 const BASE = "http://localhost:5183/api/reports/final-results.html";
 const WIDTHS = [320, 390, 768, 1024, 1440, 1920];
 const SHOT_WIDTHS = [390, 1440];

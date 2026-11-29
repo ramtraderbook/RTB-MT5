@@ -6,7 +6,7 @@
 
 **Scope:** decision preparation and this report only. No production, test, formula, gate, threshold, algorithm, policy, persistence, API, UI, or OOS evidence changed.
 
-**CWD/working tree:** `C:/Users/Administrator/Desktop/RTB-MT5`; Step 04 is published on `main` as `50744d03`, while this Step 05 report remains its separate local delivery unit. RDD is disabled/unmanaged; no ordinary review receipt is asserted.
+**CWD/working tree:** `<REPO>`; Step 04 is published on `main` as `50744d03`, while this Step 05 report remains its separate local delivery unit. RDD is disabled/unmanaged; no ordinary review receipt is asserted.
 
 ## Inputs and prerequisite evidence
 
