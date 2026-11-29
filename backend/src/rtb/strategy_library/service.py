@@ -3137,15 +3137,34 @@ def verify_reuse_dispatch_provenance(
         raise ProvenanceMismatchError(
             f"target design {design_id!r} has an invalid frozen declaration"
         ) from exc
-    instrumented_sha, ex5_sha, receipt, design_root, mq5_path = (
-        StrategyLibraryPublicationService._resolve_artifacts(
-            record, design=design, workspace_root=workspace_root
+    if _requires_limit_verification(design):
+        # A minted LIMIT target has no authored receipt: its selected generation's
+        # seed and code authority are the build witness, exactly as at publication.
+        try:
+            mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+                workspace_root, design_id, design.strategy_id,
+            )
+            generations = GenerationAttemptRepository(conn)
+            selected = generations.selected(candidate_id)
+            if selected is None:
+                raise ValueError("no selected generation for the target candidate")
+            _, instrumented_sha, ex5_sha = _verify_baked_limit_generation(
+                generations, design, design_id=design_id, candidate_id=candidate_id,
+                attempt_id=selected.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+                design_root=design_root,
+            )
+        except (FlowError, ValueError, OSError) as exc:
+            raise ProvenanceUnavailableError(f"baked LIMIT proof unavailable: {exc}") from exc
+    else:
+        instrumented_sha, ex5_sha, receipt, design_root, mq5_path = (
+            StrategyLibraryPublicationService._resolve_artifacts(
+                record, design=design, workspace_root=workspace_root
+            )
         )
-    )
-    if receipt["source_sha256"] != instrumented_sha or receipt["ex5_sha256"] != ex5_sha:
-        raise ProvenanceMismatchError(
-            "the target workspace compile receipt does not match its current source and EX5"
-        )
+        if receipt["source_sha256"] != instrumented_sha or receipt["ex5_sha256"] != ex5_sha:
+            raise ProvenanceMismatchError(
+                "the target workspace compile receipt does not match its current source and EX5"
+            )
     if record.code_sha256 != ex5_sha:
         raise ProvenanceMismatchError(
             "the target workspace EX5 digest differs from the candidate's native code digest"
