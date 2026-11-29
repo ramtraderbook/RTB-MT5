@@ -16,7 +16,7 @@
 - Original target: `846b2f5d810920a0be00ca9a4b550ec39d97e128`.
 - Frozen audit: 111 paths, scope SHA256 `c989771c4dabad43046e6f99c4a4c24421bd8d392936da97a74a7fde2e6695f8`.
 - Authorization/plan: Engram #11413/#11414; workload decision #11417, fresh continuation `msg_65eff89b8d19`.
-- Selected Pi session: `01a11dc8-1f55-7579-9bea-9d62cd299b6e`.
+- Selected Pi session: `<session-id>`.
 - Task/dispatch: `task_667792c4fb65` / `ctx_b74e9f9bd255`. Prior dispatch `ctx_6d7905177ccd` settled failed; never resume its lifecycle.
 - Branch: `fix/initial-authoring-certified-resume`.
 - Correction round 1; original root judges own scoped re-judgment and final independent verification.
@@ -177,7 +177,7 @@ publication. Every "nothing published yet", "no issue", "T7 remains PENDING" and
 statement in them is historical rather than operative; the actual published outcome is appended at the end
 of this file.
 
-- Dispatch `task_c98489f45455` / `ctx_80fdbd31ca18`, same Pi session `01a11dc8-1f55-7579-9bea-9d62cd299b6e`.
+- Dispatch `task_c98489f45455` / `ctx_80fdbd31ca18`, same Pi session `<session-id>`.
 - Final scoped blind rejudgment 2 of 2 (Engram #11436): both fresh judges returned empty findings and explicitly closed JD001 and JD002 on immutable `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` versus `846b2f5d810920a0be00ca9a4b550ec39d97e128`. Four historical INFO items remain untouched; this is not full-phase or trading approval.
 - Later explicit user authority supersedes historical no-network/no-publication restrictions for configured GitHub account access to `ramtraderbook/RTB-MT5` only: scoped issue creation/approval, sequential preserved-history PR integration and local main sync. Approved size exceptions apply only to 438-, 486- and 455-line PRs, never the aggregate change.
 - Authorized edits: this tracker and `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/delivery/**`. Production, tests and configuration remain frozen. No installs, dependency updates, mutating normalizers, new judges, RDD switch changes, live MT5/compiler/OOS/trading, operational database access or destructive Git.

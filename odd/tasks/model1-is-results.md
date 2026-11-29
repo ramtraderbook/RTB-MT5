@@ -2192,7 +2192,7 @@ This is the same delegated-direct Pi ODD feature, not SDD, a new feature, a fift
 ## Identity and history authority
 
 - Active task: `odd/tasks/model1-is-results.md`.
-- Own project/session: `rtb-mt5` / `01a0f021-bfac-74b8-adb9-4fc82f30a231`.
+- Own project/session: `rtb-mt5` / `<session-id>`.
 - Same full Engram mirror: observation **9803**, topic `odd/model1-is-results/tasks`. Never borrow/register Root's ambiguous memory identity.
 - Root: `<REPO>`.
 - S2: `<USER_HOME>/AppData/Local/Temp/2/rtb-is-results-odd-u2-fpnuk60y`.

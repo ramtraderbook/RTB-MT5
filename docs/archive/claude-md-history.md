@@ -16,7 +16,7 @@ The single specification is [Monte Carlo robustness](odd/tasks/monte-carlo-robus
 The verified feature was fast-forwarded into main and both remote branches were
 confirmed at f8c85071 on 2026-10-24. The user authorized the origin Git HTTPS channel,
 branch publication and main integration. Unrelated local package/lock edits remain
-byte-identical and uncommitted. Exact PI session 01a16948-e795-72f8-9758-ff085cf9d542
+byte-identical and uncommitted. Exact PI session <session-id>
 implemented the feature; the coordinator owns delivery. Post-merge whole-drive smoke:
 2 passed. Delivery documentation followed in e05a331e.
 On 2026-10-24 the user separately authorized restarting only API port 8010 and

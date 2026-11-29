@@ -1,5 +1,5 @@
 # Puria v1 library reuse — XAUUSD H1
-Operational RUN, not application maintenance; owner session 01a18254-15c8-7781-a3fc-b50f21c78028.
+Operational RUN, not application maintenance; owner session <session-id>.
 Delivery: isolated empty database and evaluation linked to the existing library version; canonical Doctor/shared runner, no EA reauthoring or duplicate library entry.
 
 ## Specs

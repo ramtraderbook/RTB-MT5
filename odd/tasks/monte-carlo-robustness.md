@@ -61,7 +61,7 @@ Definitions (L55): use levels50/60/70/80/90/92/95/97/98/99 plus worst. Percent u
 > "aprobado: 1. Preparo un único documento en el repositorio con alcance, decisiones pendientes, tareas y pruebas necesarias. Sin una montaña de documentación."
 > "Primero responde mi pregunta y luego crea el doc."
 
-L6 authorized implementation/results/UI/runtime verification through PI session `01a16948-e795-72f8-9758-ff085cf9d542`. Parent owns planning/scope/git/independent checks; PI owns bounded implementation. No implied numeric settings, compatibility choice or substitute agent. T1 was read-only. Before dispatch define exact edit surfaces/checks. No active DB mutation, service restart, live tester, publication, push or merge without separate authority.
+L6 authorized implementation/results/UI/runtime verification through PI session `<session-id>`. Parent owns planning/scope/git/independent checks; PI owns bounded implementation. No implied numeric settings, compatibility choice or substitute agent. T1 was read-only. Before dispatch define exact edit surfaces/checks. No active DB mutation, service restart, live tester, publication, push or merge without separate authority.
 
 ### S6 — Prepare automatically within previously approved authority
 > "los costos por activo: los defines tu investigando en la red/web (es aceptable pasarle este enunciado el LLM que correa el pipeline???"
@@ -195,7 +195,7 @@ Readback, relative links, whitespace, HEAD/branch and Specs/Tasks/Log ordering v
 
 vamos con: 2. Coordino la sesión exacta de PI que me indiques, con trabajo aislado para no interferir con otras tareas.
 3. Verifico lo entregado, incluidos resultados, interfaz y tiempos, y actualizo el documento con lo comprobado y lo pendiente.
-Tu eres el orquestador, coordina todo con la sesion de PI: 01a16948-e795-72f8-9758-ff085cf9d542.
+Tu eres el orquestador, coordina todo con la sesion de PI: <session-id>.
 Es decir aplica todas las mejoras o cambios del que convesamos sobre el modulo de montecarlo
 
 ### L7 ? Recovery, 2026-10-23
@@ -322,7 +322,7 @@ Initial starts failed stale-handle/agent-recognition checks; seven tasks remaine
 
 User (verbatim):
 
-continua, la sesion donde esta el worker, explorer, verify es:  01a16948-e795-72f8-9758-ff085cf9d542.
+continua, la sesion donde esta el worker, explorer, verify es:  <session-id>.
 
 Live identity confirmed. worker-start refused recognition; documented manual dispatch delivered exact preamble once. Task_fdf730561452/ctx_791814618d07 completed mapping; retained. Structured task authority preserved; user owns process. No restart/config change.
 
@@ -562,7 +562,7 @@ Authorizes only API8010 restart and saved-index refresh; no recalculation/newRUN
 
 The second quote accepts the final four-item correction proposal: ruin application, retained account currency, capital provenance, and actual approval-rule description, with tests and document/CLAUDE.md updates through the exact PI session. Current independent PI (assigned GPT-6.1-sol/Opus5.5) and native Codex (Astra high/xhigh) ledgers contain no severe findings; three current warning topics plus the earlier parent-verified dossier discrepancy motivate this explicitly approved follow-up, not an automatic Judgment Day correction round. Raw reports/probes remain in external `mc-judgment-dual-eqou0d2u`; no previous audit result was erased.
 
-At dispatch preparation, isolated worktree is clean at `66883dac7fe2de093e47a40cee057eb334fd24be`. Map: `correction-map-report.md`, Orca task `task_452bf6e5a0cf`, exact PI session `01a16948-e795-72f8-9758-ff085cf9d542`. Parent verified the old fallback also lacks pinned-rule evidence and selects neutral reference wording within the approved fourth fix. Reuse existing view/copy/field helpers; no engine, serialization or stored distribution format change. Forecast about330-420 authored lines; existing feature-branch-chain strategy remains, no new PR or remote publication authority. One coherent correction unit keeps tests/docs with behavior; line target is advisory, not an omission/splitting rule. Risk3 requires one independent verifier after writer checks. Native RDD remains OFF.
+At dispatch preparation, isolated worktree is clean at `66883dac7fe2de093e47a40cee057eb334fd24be`. Map: `correction-map-report.md`, Orca task `task_452bf6e5a0cf`, exact PI session `<session-id>`. Parent verified the old fallback also lacks pinned-rule evidence and selects neutral reference wording within the approved fourth fix. Reuse existing view/copy/field helpers; no engine, serialization or stored distribution format change. Forecast about330-420 authored lines; existing feature-branch-chain strategy remains, no new PR or remote publication authority. One coherent correction unit keeps tests/docs with behavior; line target is advisory, not an omission/splitting rule. Risk3 requires one independent verifier after writer checks. Native RDD remains OFF.
 
 Full Engram observation12915 exactly matched the task file before S8/T8 was added. Subsequent memory writes fail because multiple runtime sessions match and no authoritative root session identity is available; the full updated mirror is pending, not claimed saved. Parent owns git. This follow-up authorizes no API restart, report-index refresh, live database access, broker execution, new RUN or further model/profile changes. Existing main package/lock edits and all untracked work remain untouched.
 

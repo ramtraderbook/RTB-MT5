@@ -1,5 +1,5 @@
 # Puria v1 — unattended EURUSD H1 RUN
-Operational mission, not application maintenance. Owner: session 01a18254-15c8-7781-a3fc-b50f21c78028.
+Operational mission, not application maintenance. Owner: session <session-id>.
 Delivery: isolated operational evidence; no application commits, publishing or trading. Checks: canonical profile capture, authoring verification and shared unattended runner.
 
 ## Specs

@@ -5,7 +5,7 @@ Checks: focused pytest, frontend Vitest tests, fresh API import boundary, differ
 
 ## Specs
 - S1 — User: "Is debe tener los mismos campos con valor que OOS." Acceptance: for the reported operational GBPJPY candidate, all 20 evidenced lower-table OOS fields have own-IS values: profitability 9, risk 5, operations/duration 6. Compare like-for-like definitions, including gross closing deals versus net paired slices. Do not replace missing evidence with zeros or OOS values. Preserve existing OOS behavior and source identity.
-- S2 — User: "orquesta los arreglos con la sesion de PI (gentle-shell):  01a16150-e600-763d-b8a4-554df953d41a". Implementation owner is that exact PI session; coordinator owns routing and acceptance verification. Test the authenticated archive and rejected evidence paths without weakening admission.
+- S2 — User: "orquesta los arreglos con la sesion de PI (gentle-shell):  <session-id>". Implementation owner is that exact PI session; coordinator owns routing and acceptance verification. Test the authenticated archive and rejected evidence paths without weakening admission.
 - S3 — User: "trabaja en un worktree el cual al finalizar y con mi autorizacion lo vamos a mergear/pushear a main/master". All source changes stay in this worktree. Push, PR creation, merge, main edits and production runtime replacement remain unauthorized until the user approves delivery.
 - Scope context — Earlier user: "Estos errores, son generales para todos las estrategias que alcanzan aprobado a demo o rechazado!!". The fix must not depend on approval verdict or a hard-coded candidate. Genuinely absent/ambiguous source data must remain explicit; report any such case that prevents the requested parity.
 
@@ -18,11 +18,11 @@ Checks: focused pytest, frontend Vitest tests, fresh API import boundary, differ
 ## Log
 ### L1 — User request, 2026-10-21
 > Is debe tener los mismos campos con valor que OOS.
-> orquesta los arreglos con la sesion de PI (gentle-shell):  01a16150-e600-763d-b8a4-554df953d41a
+> orquesta los arreglos con la sesion de PI (gentle-shell):  <session-id>
 > trabaja en un worktree el cual al finalizar y con mi autorizacion lo vamos a mergear/pushear a main/master
 
 ### L2 — Isolation and mapping, 2026-10-22 UTC
-Created this worktree from main12054034 without changing primary. Orca run `run_cd42ef4cf67c`; exact PI session confirmed in terminal `term_10358084-0ff5-4949-8409-844456b11f2c`. The initial command quoting failure was local parsing only; task inventory proved no dispatch before the corrected invocation. Mapping succeeded, retained and acknowledged.
+Created this worktree from main12054034 without changing primary. Orca run `run_cd42ef4cf67c`; exact PI session confirmed in terminal `term_<session-id>`. The initial command quoting failure was local parsing only; task inventory proved no dispatch before the corrected invocation. Mapping succeeded, retained and acknowledged.
 
 Live comparison: IS10 rows/7 populated, historical OOS20/20. Scalar mapper intentionally drops extended fields. Selected IS has no persisted winner-revalidation backtest association, but a valid receipt-bound native archive: attempt `2b42d4081de856a1778dfa57efbb47cd870c81648f967b4dbaaed3d6b9668b27`, report SHA `a12d92a39874775f58802c46012d796458fd6b09187d4b05639fa5c892dc685a`. PI verified actual bytes and parsed244 deals/244 orders/122 closes. Existing analyzer yielded valid pairing with zero ambiguous deals and sufficient own-IS information for all20 metrics. This is projection loss, not absent original data.
 

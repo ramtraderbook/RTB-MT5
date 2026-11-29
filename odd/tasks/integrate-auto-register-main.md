@@ -6,7 +6,7 @@ Integrate the existing feature branch into `main` under the operator's explicit 
 
 - Destination: `https://github.com/ramtraderbook/RTB-MT5.git`.
 - Branches: `feat/auto-register-final-results` and `main`, never `master`.
-- Authentication: existing Git Credential Manager identity `ramtraderbook` only.
+- Authentication: existing Git Credential Manager identity of the repository owner only.
 - No force, history rewrite, branch deletion, indiscriminate staging, cleanup or discard.
 - No MT5, campaigns, backtests, OOS, trading, or repeated native verification of identical files. RDD remains disabled/unmanaged.
 - Fresh base: `5b573f052c6cdd6ab190567f09de51a9b552c41c`; feature: `ab7d02079b9961889d22d55137350436f8a769d7`.
