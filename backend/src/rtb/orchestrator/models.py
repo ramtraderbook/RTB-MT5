@@ -357,7 +357,8 @@ class CandidateArtifacts:
     like `approved: ApprovedTarget`, the driver never invents it, only
     forwards it. `None` at a `GENERATED` entry is a caller binding
     error (`InputBindingError`, fail-closed); at every OTHER entry
-    state, `ex5_path` alone is used and `mq5_path` is simply unused."""
+    state, the ordinary path does not need `mq5_path`. A declared tester LIMIT
+    design instead verifies the selected baked source and EX5 at every entry."""
 
     ex5_path: Path
     symbol: str

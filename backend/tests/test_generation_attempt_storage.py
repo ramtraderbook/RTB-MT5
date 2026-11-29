@@ -72,7 +72,7 @@ def test_success_and_selection_require_exact_seed_code_and_ex5(tmp_path) -> None
 @pytest.mark.parametrize("fault", (
     None, "authored-hash", "baked-content", "staged-source", "staged-ex5", "unselected",
 ))
-def test_selected_limit_build_requires_the_complete_bound_generation(tmp_path, fault):
+def test_selected_limit_build_requires_the_complete_bound_generation(tmp_path, monkeypatch, fault):
     from rtb.orchestrator import limit_dispatch
     from tests.test_tester_limit_requirements import _ea08_baked_case
 
@@ -113,9 +113,72 @@ def test_selected_limit_build_requires_the_complete_bound_generation(tmp_path, f
     )
     if fault is None:
         assert limit_dispatch.verify_selected_limit_build(repo, design, **args) == digest
+        _exercise_limit_driver_binding(
+            _conn, monkeypatch, tmp_path, candidate, design, baked, ex5.read_bytes(), digest,
+        )
     else:
         with pytest.raises(ValueError):
             limit_dispatch.verify_selected_limit_build(repo, design, **args)
+
+
+def _exercise_limit_driver_binding(conn, monkeypatch, tmp_path, key, design, baked, code, digest):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from rtb.orchestrator.errors import InputBindingError
+    from rtb.orchestrator.limit_dispatch import install_limit_dispatch
+    from rtb.orchestrator.models import CandidateArtifacts, TesterDeps
+    from rtb.storage.campaigns import ExecutionProfileRepository
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+
+    terminal = tmp_path / "Research-01"
+    expert = terminal / "MQL5" / "Experts" / "candidate.ex5"
+    expert.parent.mkdir(parents=True)
+    expert.write_bytes(code)
+    source = expert.with_suffix(".mq5")
+    source.write_bytes(baked)
+    started = []
+    custody = SimpleNamespace(recheck=lambda: started.append("custody"))
+    monkeypatch.setattr(PendingRegistryAuthority, "from_profile", lambda _profile: custody)
+    monkeypatch.setattr(ExecutionProfileRepository, "project_for_campaign",
+                        lambda *_args: SimpleNamespace(profile_id=1))
+    profile = SimpleNamespace(terminal_id="research_01", symbol="EURUSD",
+                              require_professional_decisive=lambda: None)
+    monkeypatch.setattr(ExecutionProfileRepository, "runtime_projection",
+                        lambda *_args: SimpleNamespace(runtime_profile=profile))
+    design_row = SimpleNamespace(campaign_id=1, design_id="design",
+                                 design_json=design.model_dump_json())
+    monkeypatch.setattr(StrategyDesignRepository, "get_by_candidate", lambda *_args: design_row)
+    target = SimpleNamespace(path=str(terminal / "terminal64.exe"), terminal_id="research_01")
+    candidate = SimpleNamespace(id=1, candidate_id=key, campaign_id=1, code_sha256=digest)
+    artifacts = CandidateArtifacts(expert, "EURUSD", "H1", digest, mq5_path=source,
+                                   design_id="design")
+    deps = TesterDeps(run_backtest_fn=lambda *args, **kwargs: started.append((args, kwargs)))
+
+    bound, wired = install_limit_dispatch(conn, target, candidate, artifacts, deps)
+    assert bound.verified_limit_ex5_sha256 == digest
+    assert artifacts.verified_limit_ex5_sha256 is None
+    wired.run_backtest_fn(target, expert, model=1)
+    assert started == ["custody", ((target, expert), {
+        "model": 1, "pending_registry_authority": custody, "require_limit_completion": True,
+        "expected_limit_ex5_sha256": digest,
+    })]
+    job = tmp_path / "jobs" / "smoke"
+    wired.run_backtest_fn(target, expert, model=1, cwd=job)
+    wired.run_backtest_fn(target, expert, model=1, cwd=job)
+    first, second = (entry[1]["cwd"] for entry in started[2:])
+    assert first != second and job not in (first, second)
+    assert first.parent == second.parent == job.parent
+    profile.terminal_id = "research_02"
+    with pytest.raises(InputBindingError, match="terminal"):
+        install_limit_dispatch(conn, target, candidate, artifacts, deps)
+    with pytest.raises(InputBindingError, match="program-owned"):
+        wired.run_backtest_fn(target, expert, require_limit_completion=False)
+    with pytest.raises(InputBindingError, match="program-owned"):
+        install_limit_dispatch(conn, target, candidate,
+                               replace(artifacts, verified_limit_ex5_sha256=digest), deps)
+    assert len(started) == 4
 
 
 def test_missing_foreign_or_drifted_authority_never_succeeds(tmp_path) -> None:

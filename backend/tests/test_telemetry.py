@@ -140,6 +140,37 @@ def test_drive_candidate_emits_typed_refusal_without_raw_failure(tmp_path: Path)
     assert "token" not in sink.events[0].to_json()
 
 
+def test_drive_preflights_limit_before_the_deferred_cli_factory(tmp_path, monkeypatch):
+    from rtb.orchestrator import limit_dispatch
+    from rtb.orchestrator.errors import InputBindingError
+
+    staged = object()
+    candidate = SimpleNamespace(candidate_id="candidate-limit")
+    approved = object()
+    drive = SimpleNamespace(candidate=candidate, campaign=SimpleNamespace(campaign_id="campaign"),
+                            approved=approved, design_id="design", workspace_root=tmp_path)
+    ran = []
+
+    def refuse(conn, target, subject, artifacts):
+        assert target is approved and subject is candidate and artifacts is staged
+        ran.append("preflight")
+        raise InputBindingError("LIMIT staged binary drift")
+
+    def late_step(*_args):
+        pytest.fail("identity resolution or the write-capable factory ran before LIMIT preflight")
+
+    monkeypatch.setattr(limit_dispatch, "verify_limit_dispatch_admission", refuse)
+    with pytest.raises(InputBindingError, match="staged binary drift"):
+        drive_candidate(
+            object(), drive,
+            compose_artifacts_fn=lambda _: staged,
+            compose_usage_fn=lambda _: SimpleNamespace(optimization_passes=0),
+            stage_fn=lambda _stack, _drive, artifact: artifact,
+            resolve_identity_fn=late_step, tester_deps_fn=late_step,
+        )
+    assert ran == ["preflight"]
+
+
 def test_operator_job_event_uses_persisted_attribution_without_process_details() -> None:
     job = OperatorJob(
         id="job-1",
