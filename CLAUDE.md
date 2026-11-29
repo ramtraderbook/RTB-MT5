@@ -96,7 +96,13 @@ at an unintended database.
 
 The research MCP launcher requires a campaign, symbol, period, evidence dates,
 minimum trades and staging root from flags or the binding. Explicit flags win;
-audit-readonly mode does not read the research binding. Evidence dates must be
+`--no-active-binding` ignores the file for a self-contained invocation.
+Audit-readonly mode never reads the research binding and refuses research-only
+flags passed explicitly. Research mode connects to MT5 lazily; invoking a
+research read tool attaches MT5 and can leave a terminal running, which the
+tester launch guard then refuses as foreign for smoke, semantic, mint or
+backtest work. Close only the specific research terminal the readiness panel
+identifies; never kill every `terminal64.exe`. Evidence dates must be
 disjoint from the campaign's OOS window. The driver requires its config and
 tick source on every invocation. A false OOS confirmation permits eligible
 pre-OOS work and pauses before the holdout.
@@ -115,7 +121,11 @@ both services, inspect status, restart one service, or bind a campaign:
 Before starting the API, the launcher attempts the isolated-database upgrade
 from the configured final-results sources, using verified backups and work
 copies; the operational database is excluded. Failed or unsafe upgrades are
-reported and skipped. It never kills an unrelated process by port.
+reported and skipped. The same command then deletes automatic
+`isolated-upgrade-<stamp>` backup runs whose stamp is older than 15 days, never
+a run that still holds the only copy of an original; do not rely on older
+automatic backups surviving a restart. It never kills an unrelated process by
+port.
 
 `config/active-research.json` is the per-machine next-start binding. Bind
 explicitly; campaign creation does not activate it. The CLI derives the values
@@ -126,8 +136,12 @@ retains its previous authority. HTTP binding updates the next-start file.
 ## Package map
 
 Paths below are relative to `backend/src/rtb/`. The API must never import
-`rtb.tester` or `rtb.reporting`; serve generated files instead. Explicitly
-marked no-rtb leaves must not import `rtb`.
+`rtb.tester`, `rtb.mcp`, `rtb.permissions` or `rtb.reporting`; serve generated
+files instead. The tester boundary is checked at runtime too, so a transitive
+import (for example through an eager package `__init__`) also fails
+`backend/tests/test_permissions.py`; move shared helpers into a leaf module
+instead of deferring the import. Explicitly marked no-rtb leaves must not
+import `rtb`.
 
 | Package | Responsibility |
 |---|---|
@@ -221,6 +235,14 @@ OOS-spend authorization, pins and budgets declared in advance; continue within
 that frozen authority and stop on a native gate, fault, limit, missing decision
 or user-selected checkpoint. Never silently switch modes.
 
+The mode maps onto write-once creation controls; naming the mode alone installs
+nothing. Accompanied campaigns opt into screening (`screening_opt_in=true`) and
+confirm OOS spending on each drive. Unattended campaigns are created with
+`screening_opt_in=false`, a recorded OOS-spend authorization, a pipeline that
+declares `funnel-v1`, and every other pin fixed; verify the persisted
+`funnel-v1` pin right after creation. `screening_opt_in` is immutable: a campaign
+created without it can never be opted in, and recovery is a new campaign.
+
 The four operator decisions are:
 
 1. A write-once robustness pin, including the campaign's optimization axes.
@@ -233,15 +255,22 @@ corresponding prior decision. The fingerprint is coarse, not proof of identical
 strategies. Confirm OOS authority before any drive that may reach the holdout.
 
 Choose public identifiers as `YYYYMMDD-<symbol>-<period>-<idea>-<nnn>`, using
-the creation date and ASCII. The production creation gates enforce this on
-campaign IDs at HTTP creation, design IDs at MCP registration and candidate
-IDs at MCP minting; historical identifiers remain unchanged.
+the creation date and ASCII. The production creation gates (campaign IDs at
+HTTP creation, design IDs at MCP registration, candidate IDs at MCP minting)
+enforce only part of this: a real, plausible `YYYYMMDD` prefix followed by
+lowercase ASCII letters, digits and hyphens (`rtb/identifiers.py`). They do not
+check today's date, symbol, period or the numeric suffix, so follow the full
+convention yourself; identifiers are write-once and historical ones stay
+unchanged.
 
 OOS is past data, not future incubation. Reserve a clean historical holdout
 before exploring, including diagnostics. Consult
 [docs/DATA-COVERAGE.md](docs/DATA-COVERAGE.md) for the actual instrument,
 broker, terminal and build; measure missing coverage before campaign creation.
-Stop if the declared geometry cannot be supported by available history.
+In accompanied mode, present the measured viable start date and wait before
+creating anything; in unattended mode adopt the derived date and report it in
+the closure. In both modes stop if the declared geometry cannot be supported by
+available history.
 Isolated campaign databases start empty: assert zero campaigns before creating
 one. Query prior-attempt coverage separately read-only; never seed the database
 with another campaign's calibration.
@@ -264,13 +293,28 @@ mode forbids source text/path and requires `library_declaration` fields
 Select among matching versions explicitly; a preview or source proof is not the
 target run's qualification. Refusal is not permission to author a duplicate.
 
+The pipeline profile file and the stored professional `execution_profile_id`
+are different identities; neither is inferred from the other. The stored
+execution profile's captured deposit is the capital authority: a conflicting
+request capital is refused.
+
 ## Evaluation pipeline
 
-New campaigns pin professional OOS promotion v4 and the canonical
-`execution_fidelity` `funnel-v1`; they must declare the sensitivity criterion.
-Old campaigns retain their own pins; a historical profile-bound campaign
-without fidelity policy stops before tester dispatch and is not repinned. See
+Every new campaign pins its OOS promotion policy write-once at creation:
+`professional` (the canonical v4 profile) or an explicit `none` (the legacy
+net-positive bar, distinct from a historical campaign with no row). Read the
+pin; never assume v4. A drive with a mismatched profile is refused. New
+campaigns also pin the canonical `execution_fidelity` `funnel-v1` and must
+declare the sensitivity criterion. Old campaigns retain their own pins; a
+historical profile-bound campaign without a persisted fidelity policy stops
+before tester dispatch and is never repinned. See
 [docs/SENSITIVITY-ANALYSIS.md](docs/SENSITIVITY-ANALYSIS.md).
+
+Under v4, a final OOS whose only failing condition is
+`significance_crosses_breakeven` ends in the terminal state
+`CANDIDATE_POSITIVE_INCONCLUSIVE`: neither approval nor rejection, the holdout
+is spent, and no package or export is admitted. It is not a resumable technical
+stop. Older pins can show the same failure code as a plain rejection.
 
 | Stage | Model | Dispatcher |
 |---|---|---|
@@ -280,7 +324,7 @@ without fidelity policy stops before tester dispatch and is not repinned. See
 | Funnel exploration (whole grid) | 1 | `build_optimization_producer` → `run_funnel_selection` |
 | Funnel robustness | 1 / none | sensitivity and classic walk-forward use M1; Monte Carlo resamples persisted deals |
 | Funnel decisive revalidation (ordered shortlist) | 4 | `build_revalidation_producer`, stage `winner-revalidation` |
-| Legacy true walk-forward (profiles without `execution_fidelity`) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
+| Legacy true walk-forward (historical code path; not reachable for a campaign without a persisted fidelity pin) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
 | Sensitivity grid | 1 | `_measure_sensitivity` → `run_sensitivity` |
 | Classic walk-forward folds | 1 | `_measure_walk_forward` → `run_walk_forward` |
 | Monte Carlo | — | no backtest; resamples persisted deals |
@@ -289,8 +333,12 @@ without fidelity policy stops before tester dispatch and is not repinned. See
 | Final OOS | 4 | `build_final_oos_producer` |
 
 Model1 is selection/discard evidence, not approval. The funnel freezes an
-ordered shortlist of up to two points; Model4 tests the first and only tries
-the predeclared second if needed. An opt-in screening checkpoint is fixed at
+ordered shortlist of up to two points (one is valid; there is no entitlement to
+a second Model4 attempt); Model4 tests the first and only tries the
+predeclared second if needed. State order is not measurement order: the
+post-OOS `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED` and `MONTE_CARLO_PASSED`
+transitions replay committed pre-OOS evidence and measure nothing. Any drive on
+a candidate not yet past `OUT_OF_SAMPLE_PASSED` may spend the OOS look. An opt-in screening checkpoint is fixed at
 campaign creation, after M1 robustness and before Model4. Review and decision
 recording do not dispatch work:
 
@@ -301,19 +349,34 @@ recording do not dispatch work:
 
 Use `reject` instead of `continue` to reject. HTTP decisions are authenticated;
 CLI decisions require the actor. The next authorized drive resumes after a
-continue, while rejection dispatches no Model4 work.
+continue, while rejection dispatches no Model4 work. Screening calibration is
+pooled across all campaigns sharing a `policy_sha256`, not per campaign; while
+CALIBRATING it exposes raw counts only. Never compute a pass rate the backend
+does not project.
 
 New work requires a frozen Monte Carlo risk policy and validated cost stress.
-Use evidenced starting capital and incremental adverse costs; do not invent
-risk defaults, double-charge recorded costs or infer missing historical coverage.
-Missing evidence pauses preparation, not a statistical rejection. See section
-11.1 of [docs/BACKTESTING.md](docs/BACKTESTING.md).
+Drawdown and minimum P10 profit are percentages of evidenced starting capital
+over the evaluated period (not annualized returns); ruin uses two separate
+percentages, critical loss and maximum simulated frequency. Use incremental
+adverse costs only; do not invent risk defaults, double-charge recorded costs
+or infer missing historical coverage. Missing evidence pauses preparation, not
+a statistical rejection. A saved pin alone is not execution evidence: a
+never-started campaign without the required declarations needs a new campaign,
+not a patched pin. See section 11.1 of [docs/BACKTESTING.md](docs/BACKTESTING.md).
 
 ## Audited MQL5 kernel
 
 The kernel is in `backend/mql5/`, outside importable Python, and is SHA256-pinned.
 Generated sources must use public `Trade_*` wrappers rather than native trade
-mutation and must consume mutating results directly in `OnTick`. Public entry,
+mutation and must never discard a mutating wrapper's result
+(`TRADE_RESULT_UNCHECKED`). The direct subset (`_DIRECT_TRADE_WRAPPERS` in
+`backend/src/rtb/flow/staticcheck.py`: `Trade_OpenLongChecked`,
+`Trade_OpenShortChecked`, `Trade_OpenLongPostFillBracket`,
+`Trade_TightenOwnStop`, `Trade_TightenOwnStopByTicket`, `Trade_PlaceOwnStop`,
+`Trade_CancelOwnStop`, `Trade_OwnStopStatus`) must additionally be consumed
+directly in `OnTick`, without aliases or forwarding. The checked entries return
+`ENUM_TRADE_MARKET_RESULT`; never interpret it as a boolean (`FILLED`,
+`REJECTED_NO_MONEY` and `UNCERTAIN` are distinct values). Public entry,
 exit, stop and pending wrappers include `Trade_OpenLong`, `Trade_OpenShort`,
 `Trade_OpenLongChecked`, `Trade_OpenShortChecked`, `Trade_OpenLongPostFillBracket`,
 `Trade_CloseOwn`, `Trade_CloseAllOwn`, `Trade_TightenOwnStop`,
@@ -364,6 +427,14 @@ Deflated Sharpe and its trial count are approximate search-cost evidence,
 never a gate. Show the undeflated and deflated figures together with the trial
 count and caveat; do not assume missing search context is one trial.
 
+To read the selected decisive Model4 revalidation, first authenticate the
+selected funnel attempt (`require_funnel_approval_authority` plus
+`ProfessionalAttemptSnapshotRepository`), then follow
+`CandidateBacktestRepository.get_evidence(candidate.id, "winner-revalidation")`.
+Never pick the first or latest PASS, scrape HTML, or call the driver's
+`_selected_revalidation_backtest_id()`: it authenticates and ingests, so it is
+a write path.
+
 Use `ReportWriter` for generated reports, rather than assembling them by hand.
 Relay both the local file link and the API HTTP link; report pages and index
 serve persisted evidence, not authority to recompute or dispatch.
@@ -392,6 +463,13 @@ marked `mt5live` or `real_terminal` by default. Run via the pinned venv:
 ./.venv/Scripts/python.exe -m ruff check .
 cd frontend && npm test
 ```
+
+Professional evidence is signed with a local HMAC authority created on first
+use, protected with Windows DPAPI for the current user under
+`%LOCALAPPDATA%\RTB-MT5\`; corrupt or undecryptable state fails closed rather
+than being replaced. `RTB_PROFESSIONAL_EVIDENCE_KEY` is only an optional
+external-custody override (lowercase hex, at least 32 bytes): never commit it
+or pass it in argv; it is stripped before MT5/tester spawns.
 
 Each pytest session isolates the per-user evidence signer via `LOCALAPPDATA`.
 Test temporaries belong in system temp; passing `tmp_path` directories are
