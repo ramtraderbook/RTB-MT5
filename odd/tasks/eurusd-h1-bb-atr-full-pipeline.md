@@ -38,7 +38,7 @@ Before campaign creation assert zero campaigns in the new database. Readback use
 
 ## Actual EU1 progress
 Window frozen2026-10-21T05:34:29Z→2026-10-22T05:34:29Z; absolute owned cancellation05:32:29Z on22, no renewal. APIinitonceexit0/1.758s/schema95/zero campaigns+candidates. Doctorprofileonlyonceexit0/420.377s,05:53:46.723137→06:00:47.099853Z. Profile1READY by canonical tuple-row repository, model4,7coveredwindows/no missingranges, zero campaigns/candidates.
-Stored profileSHA `170dff33a2aabd2c512e5fde971829bbb788309ed9254fd5791f857aacf351cf`; runtimeSHA for bundle `ded541f76accf84c4ada349e781190f0ed05d21e7572beaa50a83d4e27d1cad4`. Evidence under root/evidence/fresh-profile-readback.json; no invented IDs/digests. Current broker/server Darwinex-Demo/build6230/USD/hedging, observed point.00001. Old/template/source pins preserved.
+Stored profileSHA `170dff33a2aabd2c512e5fde971829bbb788309ed9254fd5791f857aacf351cf`; runtimeSHA for bundle `ded541f76accf84c4ada349e781190f0ed05d21e7572beaa50a83d4e27d1cad4`. Evidence under root/evidence/fresh-profile-readback.json; no invented IDs/digests. Current broker/server Broker-Demo/build6230/USD/hedging, observed point.00001. Old/template/source pins preserved.
 Expected global Doctor readyfalse/no-campaign-bound blocker is not the profile readiness: zero campaigns are intentional. Parent incorrect top-ready assertion and customsqlite3.Row falseINCONCLUSIVE are retained as readback mistakes; canonical tuple rows prove READY with no DB mutation, profile recapture or marker reset. Readonlytotal_changes0; SHMcoordination may change.
 
 ## Filled inputs and owned caller

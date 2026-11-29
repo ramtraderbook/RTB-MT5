@@ -10,7 +10,7 @@ Fetched main `a197b64a15339548c8ca5af9c454f3add603bc13` advances the old base le
 
 Use a **feature-branch-chain** rooted at exact local main `69a62192b55b355061144dda5d691bc304a91386`. This is local preparation only under `task_113a7979faa1` / `ctx_7800f3f83df9`: preserve all twelve accepted product/test/docs files byte-for-byte, verify isolated slices, and record the chain. No new implementation, agents, remote calls, push, issue/PR creation, merge, deployment, database/native operation or process change is authorized. RDD is clone-local OFF; it must not be toggled or invoked.
 
-Authoritative delivery document: `C:/Users/Administrator/orca/workspaces/RTB-MT5/final-results-evidence-delivery/odd/tasks/final-results-is-phase-evidence.md`. Source history and prior acceptance remain in the same relative tracker under `C:/Users/Administrator/orca/workspaces/RTB-MT5/fix-final-results-is-phase-evidence`; its original branch is `ramtraderbook/fix-final-results-is-phase-evidence`. Primary `C:/Users/Administrator/Desktop/RTB-MT5` is read-only reference and its active pipeline/foreign changes are not owned here. Skills resolved `paths-injected`.
+Authoritative delivery document: `<USER_HOME>/orca/workspaces/RTB-MT5/final-results-evidence-delivery/odd/tasks/final-results-is-phase-evidence.md`. Source history and prior acceptance remain in the same relative tracker under `<USER_HOME>/orca/workspaces/RTB-MT5/fix-final-results-is-phase-evidence`; its original branch is `ramtraderbook/fix-final-results-is-phase-evidence`. Primary `<REPO>` is read-only reference and its active pipeline/foreign changes are not owned here. Skills resolved `paths-injected`.
 
 ## Chain and future review boundaries
 
@@ -43,20 +43,20 @@ Keep parent boundaries immutable during this preparation. Future W2 and W1 revie
 
 No new behavior is written, so delivery checks are regression/isolation proof, not new RED/GREEN. Prior source acceptance is190 backend passed (zero skips, two known warnings) and104 frontend passed/3 heavy-proof skips; coordinator independently checked five real outcomes through MCP Playwright. Those observations are historical and not substitutes for the clean runs below. Mobile whole-page412px at390px remains a reproduced baseline issue; no deployment is claimed.
 
-1. Create clean tracker root at main, commit passive plan, create points child and cherry-pick W2 only; verify exact four-path diff and164 authored lines. Install only delivery/frontend dependencies from the existing lock with `npm ci --ignore-scripts --cache C:/Users/Administrator/orca/workspaces/RTB-MT5/final-results-evidence-delivery/frontend/node_modules/.cache/npm-cache --no-audit --no-fund`; no lock/config changes.
+1. Create clean tracker root at main, commit passive plan, create points child and cherry-pick W2 only; verify exact four-path diff and164 authored lines. Install only delivery/frontend dependencies from the existing lock with `npm ci --ignore-scripts --cache <USER_HOME>/orca/workspaces/RTB-MT5/final-results-evidence-delivery/frontend/node_modules/.cache/npm-cache --no-audit --no-fund`; no lock/config changes.
 2. Run both focused frontend suites on the W2-only tree with the existing offline-core fixture; preserve/report real skip counts. Then create the IS child and cherry-pick W1 only; stop on any conflict or unexpected edit.
 3. Verify isolated backend imports, run three backend modules and the same frontend selection on final main-based tree; scoped Ruff, both JS syntax checks and whitespace/index checks. No full build, heavy/native proof or operational DB access. Logs/cache remain ignored under delivery/frontend/node_modules/.cache/final-results-validation/.
 4. Compare all twelve final Git blobs to the frozen source; prove main ancestry, exclude each of seven unwanted ancestors, inspect parent-relative paths/counts and staged trees; append actual graph/results below, mirror full authoritative document to Engram12711 (`odd/final-results-is-phase-evidence/tasks`) and read back. Commit bookkeeping in both owned worktrees, leaving both clean; do not force/reset/clean existing work.
 
-Commands use delivery root `C:/Users/Administrator/orca/workspaces/RTB-MT5/final-results-evidence-delivery` as cwd, except frontend commands use its frontend directory:
+Commands use delivery root `<USER_HOME>/orca/workspaces/RTB-MT5/final-results-evidence-delivery` as cwd, except frontend commands use its frontend directory:
 
 ```bash
-PYTHONPATH=C:/Users/Administrator/orca/workspaces/RTB-MT5/final-results-evidence-delivery/backend/src C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider backend/tests/test_api_final_results_report.py backend/tests/test_final_results_artifacts.py backend/tests/test_backtest_snapshot_selected_final.py
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -B -m ruff check backend/src/rtb/storage/final_results_report.py backend/src/rtb/storage/final_results_artifacts.py backend/tests/test_api_final_results_report.py backend/tests/test_final_results_artifacts.py backend/tests/test_backtest_snapshot_selected_final.py
+PYTHONPATH=<USER_HOME>/orca/workspaces/RTB-MT5/final-results-evidence-delivery/backend/src <REPO>/.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider backend/tests/test_api_final_results_report.py backend/tests/test_final_results_artifacts.py backend/tests/test_backtest_snapshot_selected_final.py
+<REPO>/.venv/Scripts/python.exe -B -m ruff check backend/src/rtb/storage/final_results_report.py backend/src/rtb/storage/final_results_artifacts.py backend/tests/test_api_final_results_report.py backend/tests/test_final_results_artifacts.py backend/tests/test_backtest_snapshot_selected_final.py
 node --check frontend/report/final-results/page.js
 node --check frontend/report/final-results/presentation.mjs
 # From delivery/frontend, on both points-only and final branches:
-RTB_U4B_REOPEN_PROOF_CORE=C:/Users/Administrator/orca/workspaces/RTB-MT5/final-results-evidence-delivery/backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json npm test -- report/final-results/presentation.test.mjs report/final-results/page.test.mjs
+RTB_U4B_REOPEN_PROOF_CORE=<USER_HOME>/orca/workspaces/RTB-MT5/final-results-evidence-delivery/backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json npm test -- report/final-results/presentation.test.mjs report/final-results/page.test.mjs
 ```
 
 ## Local policy and pending submission checklist

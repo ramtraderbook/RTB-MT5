@@ -5,7 +5,7 @@ Canonical profile preparation and shared unattended runner only; no duplicate EA
 ## Specs
 
 - S1: "ahora probemos 4H".
-- S2: Previous asset request: "ahora prueba con XAUUSD 1 hora y configuración semejantes donde aplique". Continue the same XAUUSD/Darwinex-Demo EA/settings from odd/tasks/run-xauusd-h1-momentum-elder-library.md, changing only target timeframeH4/identifiers/profile. Same version/manifest/source, USD10000/risk50, EMA19/Momentum18/ATR14/stop2, bothdirections/dates/MCcriteria/budgets.
+- S2: Previous asset request: "ahora prueba con XAUUSD 1 hora y configuración semejantes donde aplique". Continue the same XAUUSD/Broker-Demo EA/settings from odd/tasks/run-xauusd-h1-momentum-elder-library.md, changing only target timeframeH4/identifiers/profile. Same version/manifest/source, USD10000/risk50, EMA19/Momentum18/ATR14/stop2, bothdirections/dates/MCcriteria/budgets.
 - S3: Preserve exact previously authorized Gold scenario and caveats; operator confirmation: "si por dios autorizo.. no me des mas yrabajao!!!! tu resuelve". No routine approval questions. Extra spread0..52.5points/swap0..USD28.10lotweightedcutoff,NY17/server00/Wednesdaytriple/FridaysettlementSundayassumption/weights[1,1,1,3,1,0,0]. Keep original observation and conflict/history/holiday disclosures; do not rebase ranges on fresh quotes or claim historical calibration. Declaredcommission5 remains technicalreference only.
 - S4: Respond pipeline status, IS/OOS measurements and exact native outcome/blocking reason. Process exit0 and technical qualification do not mean approval.
 
@@ -36,7 +36,7 @@ No independent in-scope work remains whilecaptureownsoperation. Await automatic 
 
 ### L4 — Actual H4 profile/coverage and unchanged stress validated
 
-Doctorjob17exit0after10m46s,stderr empty. All7requiredwindows missingranges[]/coveredminutes=tradableminutes. Nativeget_selectableXAUUSD/H4 accepted actualprofile1 SHAc5b9cce038d71a7573fd377a36ab6c3eb0871df61b03144e17dac29c0124632a,0campaigns/readonlychanges0. Expectedprofile-onlyno-bound-campaigndiagnostic notafailure. TypedCostFacts andrequire_cost_preparation oncanonicalMCwindow/boundBrokerClockpassedunchangedapprovedGoldstress. OriginalH1costobservationbyteidentical,not overwritten. Newfactsseparate current-profile-cost-facts.json:USDaccount/profit,calc2,point.01/contract100,lots.01..100step.01,spread105points,swapmode1,long-56.2/short+30.8points,Wednesdaytriple,build6230/DarwinexDemo. Fresh quotes didnotrebasepolicy. No H4backtest/campaign/source/evaluation yet; finalize nativepreviews/config without routine approvals.
+Doctorjob17exit0after10m46s,stderr empty. All7requiredwindows missingranges[]/coveredminutes=tradableminutes. Nativeget_selectableXAUUSD/H4 accepted actualprofile1 SHAc5b9cce038d71a7573fd377a36ab6c3eb0871df61b03144e17dac29c0124632a,0campaigns/readonlychanges0. Expectedprofile-onlyno-bound-campaigndiagnostic notafailure. TypedCostFacts andrequire_cost_preparation oncanonicalMCwindow/boundBrokerClockpassedunchangedapprovedGoldstress. OriginalH1costobservationbyteidentical,not overwritten. Newfactsseparate current-profile-cost-facts.json:USDaccount/profit,calc2,point.01/contract100,lots.01..100step.01,spread105points,swapmode1,long-56.2/short+30.8points,Wednesdaytriple,build6230/BrokerDemo. Fresh quotes didnotrebasepolicy. No H4backtest/campaign/source/evaluation yet; finalize nativepreviews/config without routine approvals.
 
 ### L5 — Native reuse and canonical H4 mission ready
 

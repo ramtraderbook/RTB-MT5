@@ -6,7 +6,7 @@ blockers: 0
 critical_findings: 0
 requirements: 5/5
 scenarios: 7/7
-test_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_robustness_visualization.py; cd frontend && npm test -- --run src/components/MonteCarloFanChart.test.tsx src/api/guards.test.ts; cd .. && boundary-oracle; C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q; C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests; cd frontend && npm test -- --run && npm run lint; cd .. && schema-30-oracle; git diff --check 79372d91062775dd31ff9dcf25ecaacba062e856..HEAD; git show --check --oneline --no-renames HEAD; fixed-seed-independent-oracle
+test_command: <REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_robustness_visualization.py; cd frontend && npm test -- --run src/components/MonteCarloFanChart.test.tsx src/api/guards.test.ts; cd .. && boundary-oracle; <REPO>\.venv\Scripts\python.exe -m pytest -q; <REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests; cd frontend && npm test -- --run && npm run lint; cd .. && schema-30-oracle; git diff --check 79372d91062775dd31ff9dcf25ecaacba062e856..HEAD; git show --check --oneline --no-renames HEAD; fixed-seed-independent-oracle
 test_exit_code: 0
 test_output_hash: sha256:874d782ad042a17cdf5b84464f88b86eb9ffe6c92124471fe74f85139a57034a
 build_command: cd frontend && npm run build

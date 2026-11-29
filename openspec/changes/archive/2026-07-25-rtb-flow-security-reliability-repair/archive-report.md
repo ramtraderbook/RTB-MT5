@@ -2,7 +2,7 @@
 
 - **status:** archived
 - **change:** `rtb-flow-security-reliability-repair`
-- **workspace:** `C:/Users/Administrator/Desktop/RTB-MT5-judgment-day`
+- **workspace:** `<REPO>-judgment-day`
 - **artifact store:** `openspec` (configured hybrid; filesystem archive performed)
 - **archived path:** `openspec/changes/archive/2026-07-25-rtb-flow-security-reliability-repair/`
 
@@ -19,13 +19,13 @@ dependencies:
   sync: all_done
 actionContext:
   mode: repo-local
-  workspaceRoot: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+  workspaceRoot: <REPO>-judgment-day
   allowedEditRoots:
-    - C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+    - <REPO>-judgment-day
 warnings: []
 ```
 
-The active change selection was explicit and unambiguous. All archive writes and the move were within the authoritative workspace and allowed edit root. The original worktree `C:/Users/Administrator/Desktop/RTB-MT5` was not touched.
+The active change selection was explicit and unambiguous. All archive writes and the move were within the authoritative workspace and allowed edit root. The original worktree `<REPO>` was not touched.
 
 ## Artifacts read
 

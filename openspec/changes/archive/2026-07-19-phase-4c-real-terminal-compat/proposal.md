@@ -2,7 +2,7 @@
 
 ## Intent
 
-Real-terminal validation (C:\MT5\Research-01, Darwinex demo, build 5833) proved the tester pipeline does not work against a real MT5: the report parser targets SpreadsheetML XML but MT5 emits lenient HTML `.htm` (UTF-16LE+BOM, unclosed tags), and the runner has six concrete launch/path/connection bugs (incident/findings #2882). Fix all of them so the pipeline runs end-to-end against a real terminal — without ever violating the terminal-isolation invariant.
+Real-terminal validation (C:\MT5\Research-01, Broker demo, build 5833) proved the tester pipeline does not work against a real MT5: the report parser targets SpreadsheetML XML but MT5 emits lenient HTML `.htm` (UTF-16LE+BOM, unclosed tags), and the runner has six concrete launch/path/connection bugs (incident/findings #2882). Fix all of them so the pipeline runs end-to-end against a real terminal — without ever violating the terminal-isolation invariant.
 
 ## Scope
 

@@ -26,7 +26,7 @@
 
 | Evidence | Result |
 |---|---|
-| Focused tests | `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests -k "orchestrator_autonomous or orchestrator_launcher or orchestrator_integration"` -> exit 0; **63 passed, 5418 deselected**, 1 upstream Starlette/httpx warning, 7.80s. |
+| Focused tests | `<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests -k "orchestrator_autonomous or orchestrator_launcher or orchestrator_integration"` -> exit 0; **63 passed, 5418 deselected**, 1 upstream Starlette/httpx warning, 7.80s. |
 | Broader module regression | PowerShell-expanded `pytest -q backend/tests/test_orchestrator_*.py` -> exit 0; **204 passed, 3 deselected**, 11.23s. |
 | No-trading invariant | `...python.exe -m pytest -q backend/tests/test_permissions.py` -> exit 0; **108 passed**, 3.67s. |
 | Lint | `...python.exe -m ruff check backend/src/rtb/orchestrator backend/tests/test_orchestrator_autonomous.py` -> exit 0; **All checks passed**. |
@@ -37,7 +37,7 @@
 
 | Evidence | Result |
 |---|---|
-| Focused tests | `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests -k "report_metrics_sidecar or reporting_index_stages or api_reports"` -> exit 0; **113 passed, 5384 deselected**, 1 upstream Starlette/httpx warning, 4.55s. |
+| Focused tests | `<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests -k "report_metrics_sidecar or reporting_index_stages or api_reports"` -> exit 0; **113 passed, 5384 deselected**, 1 upstream Starlette/httpx warning, 4.55s. |
 | Search-cost contract and independent metric proof | `...python.exe -m pytest -q backend/tests/test_report_search_cost_index.py` -> exit 0; **16 passed**, 1 upstream Starlette/httpx warning, 1.35s. The fixed series `[1, -0.5, 2, 0.5, -1]`, independently derived as Sharpe `0.3350831`, undeflated PSR `0.7514497`, selection bar `0.5962970`, and Deflated Sharpe confidence `0.2982779` at five trials, matched the individual report payload, sidecar, generated snapshot, and API. |
 | Broader reporting regression | `...python.exe -m pytest -q backend/tests/test_reporting_search_cost.py backend/tests/test_reporting.py backend/tests/test_orchestrator_report_emission.py` -> exit 0; **130 passed**, 2.20s. |
 | Runtime harness | The focused tests execute FastAPI `TestClient` against a temporary reports tree and prove the live response equals the generated `index.html` snapshot, including the unknown-trial nullable shape; exit 0 within the 16-test contract run. No terminal or external process is involved in this unit. |

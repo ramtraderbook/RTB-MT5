@@ -37,7 +37,7 @@ then EURUSD M15 reusing the exact published version. Goal: search for EDGE.
     signal holds on the same bar; otherwise only close. SL always active.
   - Examples: close 15 pips above SMA, senior +0.0004, junior -0.00003 -> -0.00001 rising, ATR 0.0010 -> BUY at next
     open, SL 60 pips. Same with senior -0.0001 -> no trade. Long open, bar closes below SMA -> close at next open.
-- S7. Grid pin: sl_pips {50,60,70} x near_band_atr {0.05,0.10,0.15}. Capital USD 10,000, Darwinex-Demo. Desatendido,
+- S7. Grid pin: sl_pips {50,60,70} x near_band_atr {0.05,0.10,0.15}. Capital USD 10,000, Broker-Demo. Desatendido,
   no screening, OOS spend pre-authorized, measured-family rerun pre-authorized. Fresh budgets per RUN: 32 Model1,
   2 Model4, 1 OOS, 1 drive, 0 retries, 24 h. Costs: fresh native observation + previously authorized incremental
   scenario (extra spread 0-3 points, extra swap 50% of observed magnitude). Commission baseline already in tester.

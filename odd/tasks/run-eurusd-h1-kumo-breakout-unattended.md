@@ -36,7 +36,7 @@ SELL: a breakdown of the lower border of Kumo and the reversal of the AO histogr
 Exit: backward breakdown of the zero line by the AO histogram.
 
 ### S2 — Account and capital confirmation
-Question: "¿Confirmás **Darwinex-Demo con USD 10.000 de capital inicial** para este RUN?"
+Question: "¿Confirmás **Broker-Demo con USD 10.000 de capital inicial** para este RUN?"
 User: "si"
 
 ### S3 — Exact preparation-boundary interpretation
@@ -64,13 +64,13 @@ Los costos siguen pendientes de investigación y congelación; no habrá evaluac
 User: "si"
 
 ### S4 — Modeled cost and bounded execution package
-Necesito tu decisión sobre los costos antes de evaluar. Las fuentes oficiales confirman costos variables, pero no acreditan sus rangos históricos ni el calendario exacto de rollover de Darwinex-Demo.
+Necesito tu decisión sobre los costos antes de evaluar. Las fuentes oficiales confirman costos variables, pero no acreditan sus rangos históricos ni el calendario exacto de rollover de Broker-Demo.
 
 Propongo congelar este paquete:
 
 - **Estrés adicional:** entre 0 y 50% del spread observado y del mayor swap absoluto observado, convirtiendo sus unidades con los datos nativos. Es una hipótesis de estrés, no una reconstrucción histórica.
 - **Sin duplicar costos:** conservar los ya cobrados por el tester.
-- **Calendario modelado:** corte a las 00:00 del servidor; multiplicadores lunes–domingo **[1, 1, 1, 3, 1, 0, 0]**. Referencia: [documentación de Darwinex Zero](https://darwinexzero.document360.io/docs/trading-commissions-and-swaps), aplicada como supuesto explícito, **no como evidencia de Demo**.
+- **Calendario modelado:** corte a las 00:00 del servidor; multiplicadores lunes–domingo **[1, 1, 1, 3, 1, 0, 0]**. Referencia: [documentación de Broker Zero](https://brokerzero.document360.io/docs/trading-commissions-and-swaps), aplicada como supuesto explícito, **no como evidencia de Demo**.
 - **Ejecución acotada:** hasta 48 horas, 100 ejecuciones Model1, dos revalidaciones Model4, un OOS y un drive, sin reintentos automáticos. Los gates siguen mandando.
 
 Si faltan conversiones nativas o cobertura, se detiene la preparación; no se inventan.
@@ -142,7 +142,7 @@ No meaningful RED/GREEN for operational declarations; validate with native schem
 ### L3 — Read-only preparation evidence and decision boundary
 Local date observed2026-10-29T23:23:14-05:00; use actual local date at creation, not guessed20261030. No mission artifact created.
 In-memory StrategyDesign.model_validate and public check_prior_attempts against research.db mode=ro succeeded: measured_count0,prior_trial_count0,fingerprintd3b618f53d47abc2561c044d12510714630dad21f8fc6fd8f4065061eda76487. Empty parameter set is provisional; final parameter shape requires recheck, no no-prior-family claim yet.
-Primary sources fetched before evaluation: https://help.darwinex.com/execution-costs (EURUSD1lot commission5EURroundtrip,basecurrencyconversion;swapratesvarydaily); https://help.darwinex.com/metatrader-time raw (GMT+3USsummer/GMT+2otherwise); https://help.darwinex.com/es/cuenta_demo_trader (demo price/spread/commission/swap same, execution differs); https://darwinexzero.document360.io/docs/trading-commissions-and-swaps (Zero-specific17NYdailyexceptFridaysettledSunday,tripleWednesday). Zero calendar is NOT validated Demo evidence. Search summaries unverified numeric swaps not used; /spreads/forex and professional page redirect-failed; /swaps404.
+Primary sources fetched before evaluation: https://help.broker.com/execution-costs (EURUSD1lot commission5EURroundtrip,basecurrencyconversion;swapratesvarydaily); https://help.broker.com/metatrader-time raw (GMT+3USsummer/GMT+2otherwise); https://help.broker.com/es/cuenta_demo_trader (demo price/spread/commission/swap same, execution differs); https://brokerzero.document360.io/docs/trading-commissions-and-swaps (Zero-specific17NYdailyexceptFridaysettledSunday,tripleWednesday). Zero calendar is NOT validated Demo evidence. Search summaries unverified numeric swaps not used; /spreads/forex and professional page redirect-failed; /swaps404.
 Retained2026-10-29native EURUSD profile facts:point0.00001,spread4points,swaplong-8.3/short+1.3,mode1,tripleday3,calcmode5,profitUSD,build6230. Current facts do not establish historical ranges or settlement schedule. Do not label native swap numbers USD without validating mode/conversion. Parent cost-provenance read unintentionally included neighboring prior-run performance/selected parameters in old task log; exposure disclosed, values not used in Kumo design/costs/tuning. No more prior result-log reads.
 Proposed authorization package, NOT yet approved: additional spread0..50%fresh observedspread; extra swap0..50%largest absolute fresh observed swap converted through supported native mode/contract facts; baseline commission/spread/swap never recharged. Modeled00:00server calendar Monday..Sunday[1,1,1,3,1,0,0] borrowed from Zero as explicit assumption, not observedDemohistory. Freeze source/date/units/validity before strategyevaluation. Runtime<=48h with expiry48hfromfreeze,Model1<=100,revalidationModel4<=2,finalOOS<=1,drive<=1,transientretries0; native gates/refusals remain authoritative. Missing conversion/profile/coverage refuses rather than inventing evidence. Await user decision; no campaign/source/nativework exists.
 
@@ -226,7 +226,7 @@ Awaitjob-5automaticcompletionwithoutpolling; thenparentreadstdout/stderr/freshpr
 
 ### L23 — 003 capture completion and actual parent final readiness
 Job-5exit0after5m51,parentreadstdoutcompletedprofile1/7missing_ranges[]/stderrEMPTY. Finalworker mvutxgx2-m-l6u3 declined financial-profile reads; didNOvalidation,markedUNAVAILABLE/notretried/notclaimedasverifierproof. Parentperformedauthorizedexistingpublicread-onlychecksinlineafterboundedAPIsignaturelookup; no scope/securityblockbypassed.
-Actualparentcheck2026-10-30T10:31:01Z: freshprofileSHA3e26e16246ebdc4f97d3ab41d8613d30b96faadfd6bed03ed5a5255988f676f7,selectablefor7exactrequiredwindows,serverDarwinex-Demo/accountUSD/deposit10000/lot0.01..100step0.01,canonicalcostadmissionpass,frozenstress/pipeline/requestpreserved,sourcehash310d7b.../5normalreviewedclaims;oldledgerSELECTexact0012MODEL1+0023MODEL1=5,nootherreservations=>95remaining. Raw/effectivecapture134217728,timeout900;originalexpiry2026-11-01T04:58:58Z/remaining152876>=wall120000/95,2,1,1,0budgetsvalid;ZEROcampaigns. AddedONLYactualnewprofileSHAin003bundle.spec; canonicalpreviewPREVIEWED0conflicts,digest445672ca6409bf89bf05bfe45172607bceb2eaf92699131fa8aa619846106e81,readiness-final.jsonactualevidence. No newsource/gates/app/policychanges; no nativebrokerfaultproofclaim. ReadyforONEauthorized003launch, notnativeoutcomeyet.
+Actualparentcheck2026-10-30T10:31:01Z: freshprofileSHA3e26e16246ebdc4f97d3ab41d8613d30b96faadfd6bed03ed5a5255988f676f7,selectablefor7exactrequiredwindows,serverBroker-Demo/accountUSD/deposit10000/lot0.01..100step0.01,canonicalcostadmissionpass,frozenstress/pipeline/requestpreserved,sourcehash310d7b.../5normalreviewedclaims;oldledgerSELECTexact0012MODEL1+0023MODEL1=5,nootherreservations=>95remaining. Raw/effectivecapture134217728,timeout900;originalexpiry2026-11-01T04:58:58Z/remaining152876>=wall120000/95,2,1,1,0budgetsvalid;ZEROcampaigns. AddedONLYactualnewprofileSHAin003bundle.spec; canonicalpreviewPREVIEWED0conflicts,digest445672ca6409bf89bf05bfe45172607bceb2eaf92699131fa8aa619846106e81,readiness-final.jsonactualevidence. No newsource/gates/app/policychanges; no nativebrokerfaultproofclaim. ReadyforONEauthorized003launch, notnativeoutcomeyet.
 
 ### L24 — 003 authorized canonical launch consumed
 Parentlaunchedexact './.venv/Scripts/python.exe scripts/run_unattended_mission.py --config backend/var/missions/20261030-eurusd-h1-kumo-breakout-003/runner-prepare.json' asbackgroundjob-6,labelKumo003approvedcontractoneauthorizedfullrunner. stdout=evidence/runner.stdout.log,stderr=evidence/runner.stderr.log; authoritativeclientexpected evidence/unattended-run.json,mcp-stderr.log. This consumesS6ONEretryauthorization; NOadditionalautomaticattempt/missionallowed. Awaitautomaticcompletioneventwithoutpolling; no independentworkremains. Oncompletioninspectactualclient/persistedfactsautomatically; no genericcontinueprompt. No outcome/IS/OOS/performanceproofyet.

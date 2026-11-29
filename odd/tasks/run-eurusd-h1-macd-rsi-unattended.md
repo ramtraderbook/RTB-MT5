@@ -25,8 +25,8 @@ Template: `backend/var/missions/20261025-xauusd-h1-macd-rsi-002`.
 
 - L1 User request (2026-10-25): "vamos a lanzar el pipeline/campana/ flujo completoo ... Periodo IS 2022-01-01 a 2025-10-31, OOS 2025-11-01 a 2026-10-10 TimeFrame: 1 hora Activo: EURUSD Riesgo: maximo de perdida aceptada 50$ por operacion ... Todo el flujo/pipeline, correlo de manera desantendida/automatica ... Montecarlo y comsiones generales: Caída máxima aceptable: 25% ... P10 ... (1%) Límite de ruina: 75% del capital inicial, 5% de las simulaciones. Antes de evaluar estrategias, investigá los costos ... Estrategia: MACD RSI Daily Trend"
 - L2 Cost research (2026-10-26, before any result):
-  - Darwinex https://help.darwinex.com/execution-costs: FX commission ~0.005% nominal round trip, charged per order in base currency; EURUSD 1 lot = 5 EUR round trip (2.5 EUR/order).
-  - Native profile Darwinex-Demo research_01, build 6230, captured 2026-10-21T11:41:59Z: point 1e-5, contract 100000, spread 3 points, swap_long -8.6, swap_short +1.3 (points/lot/night ≈ USD/lot/night), stops/freeze 0, hedging, leverage 200.
+  - Broker https://help.broker.com/execution-costs: FX commission ~0.005% nominal round trip, charged per order in base currency; EURUSD 1 lot = 5 EUR round trip (2.5 EUR/order).
+  - Native profile Broker-Demo research_01, build 6230, captured 2026-10-21T11:41:59Z: point 1e-5, contract 100000, spread 3 points, swap_long -8.6, swap_short +1.3 (points/lot/night ≈ USD/lot/night), stops/freeze 0, hedging, leverage 200.
   - Third-party: thetradersspread.com (feed 2026-10-16) avg 0.38 pips + 2.5/order; tradersunion.com (Jul 2026) 0.1-0.8 pips; myfxbook live snapshot 0.6 pips.
   - Proposed stress (prior authorized criteria from XAUUSD run: ~50% of typical upper spread, ~50% of long swap magnitude): spread extra 0..3 points, swap extra 0..4.3 USD/lot/night, rollover 00:00 server, multipliers Mon..Sun [0,1,1,3,1,0,0], valid 2021-12-31..2026-10-31. Declared commission_per_lot 5.0 (EUR round trip ≈ 5.8 USD; disclosure only, tester charges natively).
   - Missing: no published historical swap/spread series for 2022-2026; current rates used as approximation.

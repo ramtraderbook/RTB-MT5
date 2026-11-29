@@ -5,9 +5,9 @@ Global dark theme for the React operator shell, slice 1 (global foundation) only
 S0. Rules (brief section 1, verbatim):
 > ## 1. Where to work and the rules
 > 
-> - Worktree: `C:/Users/Administrator/Desktop/RTB-MT5-ui-dark-theme`, branch `feat/ui-global-dark-theme`,
+> - Worktree: `<REPO>-ui-dark-theme`, branch `feat/ui-global-dark-theme`,
 >   created from `main` at `af75dd5f`. Work ONLY there. Never touch the main checkout
->   (`C:/Users/Administrator/Desktop/RTB-MT5`) and never touch the operator's servers
+>   (`<REPO>`) and never touch the operator's servers
 >   (vite on `[::1]:5183`, `rtb.api` on `127.0.0.1:8010`). Never kill processes by image name.
 > - No `git stash`, no `git reset`, no rebase. Conventional commits only, no AI attribution,
 >   no `Co-Authored-By`. Do not push, do not merge: the orchestrator integrates.
@@ -136,7 +136,7 @@ S13 (verification, brief section 7, verbatim):
 > 
 > ```
 > npm ci
-> RTB_U4B_REOPEN_PROOF_CORE=C:/Users/Administrator/Desktop/RTB-MT5-ui-dark-theme/backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json npm test
+> RTB_U4B_REOPEN_PROOF_CORE=<REPO>-ui-dark-theme/backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json npm test
 > npm run lint
 > npm run build
 > PLAYWRIGHT_VITE_PORT=5184 npx playwright test e2e/<spec>.spec.ts
@@ -276,7 +276,7 @@ S17 (slice 4, brief section 11, verbatim):
 
 ## Log
 
-L1 (user request, verbatim): "Nuevo encargo bajo ODD, aprobado por el operador. Lee primero, completo y sin editarlo, el brief C:/Users/Administrator/Desktop/RTB-MT5/.rtb-oos-visual-check/ui-global-dark-theme/brief.md. Trabaja SOLO en el worktree C:/Users/Administrator/Desktop/RTB-MT5-ui-dark-theme (rama feat/ui-global-dark-theme, base af75dd5f). Autorizo unicamente la slice 1 (seccion 5, G1-G10) con las reglas de secciones 1, 6, 7 y 8. Crea odd/tasks/ui-global-dark-theme.md, implementa, verifica (vitest con RTB_U4B_REOPEN_PROOF_CORE como ruta de archivo, lint, build, los e2e de la seccion 6 en el puerto 5184, aceptacion en vivo en 5185 solo GET), commitea con conventional commits sin atribucion de IA, cierra con docs(odd) y reportame commits, conteos, resultado de axe y ruta de capturas. No hagas push ni merge. No arranques slices 2-4 hasta mi autorizacion."
+L1 (user request, verbatim): "Nuevo encargo bajo ODD, aprobado por el operador. Lee primero, completo y sin editarlo, el brief <REPO>/.rtb-oos-visual-check/ui-global-dark-theme/brief.md. Trabaja SOLO en el worktree <REPO>-ui-dark-theme (rama feat/ui-global-dark-theme, base af75dd5f). Autorizo unicamente la slice 1 (seccion 5, G1-G10) con las reglas de secciones 1, 6, 7 y 8. Crea odd/tasks/ui-global-dark-theme.md, implementa, verifica (vitest con RTB_U4B_REOPEN_PROOF_CORE como ruta de archivo, lint, build, los e2e de la seccion 6 en el puerto 5184, aceptacion en vivo en 5185 solo GET), commitea con conventional commits sin atribucion de IA, cierra con docs(odd) y reportame commits, conteos, resultado de axe y ruta de capturas. No hagas push ni merge. No arranques slices 2-4 hasta mi autorizacion."
 L2: `npm ci` exit 0. T1 RED: 4 new tests (ErrorMessage classes on all three branches; EmptyState class/announce; Loading class) failed for the missing classes; T2/T3 RED: 6 new source tests in `src/styles/app-tokens.test.ts` (exact tokens and `color-scheme`, WCAG AA token pairs, no light literal or shadow outside the chart block, focus rings, global state rules, `theme-color`) failed against the base file. GREEN: components + styles 97 passed, 1 skipped; full vitest 65 files, 1339 passed, 7 skipped (base 1329 + 10 new); lint exit 0 (only the known `report/shared/snapshot-renderer.js:283` warning); build exit 0. The chart block (`.monte-carlo-fan-chart { margin: 0; }` through its 720 px media rule) is byte-identical to base. Commits: 91425e81 (T1), 4c520432 (T2+T3).
 L3: Section 6 axe gate. The first "baseline" run overlapped my edits and is discarded. Clean baseline (base `app.css` swapped in temporarily, then the slice-1 file restored byte-identical from a copy): `candidate-detail.spec.ts` + `results-interpretation.spec.ts` 10/10. With slice 1: 5 failures (`candidate-detail.spec.ts` at all four widths, `results-interpretation.spec.ts:214`), all from ONE axe `color-contrast` violation: `<p class="eyebrow">Candidate</p>` styled by `candidate-detail.css` (`--candidate-accent: #0f766e`) at 3.16:1 on the new `#171b20` background. That sheet is slice 3 scope (brief C1), so it was not touched; operator decision requested.
 L4 (user decision, verbatim): "Autorizado: dentro de la slice 1 cambia solo --candidate-accent: #0f766e por var(--rtb-accent) en candidate-detail.css, como adelanto minimo de C1 registrado en el ODD. Luego completa la slice 1: e2e de la seccion 6 en verde en 5184, aceptacion en vivo en 5185 solo GET con capturas a cuatro anchos, commit fix o style segun corresponda, y cierra con docs(odd). Reportame commits, conteos, axe y ruta de capturas. Sin push ni merge." Applied in adab8fcf as a minimal advance of C1: only `--candidate-accent` changed; `--candidate-line` and `--candidate-focus` stay for slice 3.

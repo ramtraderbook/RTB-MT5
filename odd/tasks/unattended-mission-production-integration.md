@@ -41,9 +41,9 @@ Make the supported unattended mission workflow compose through professional prof
 ## TDD and verification
 
 - Strict RED → GREEN → TRIANGULATE → REFACTOR.
-- Backend runner: `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q <scope>` from this worktree.
-- Migration gate required for every new migration: `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py`.
-- Lint gate: `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check <changed Python paths>`.
+- Backend runner: `<REPO>/.venv/Scripts/python.exe -m pytest -q <scope>` from this worktree.
+- Migration gate required for every new migration: `<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py`.
+- Lint gate: `<REPO>/.venv/Scripts/python.exe -m ruff check <changed Python paths>`.
 - `ruff format` is not a project gate.
 - Real-terminal tests remain excluded and must be reported as unexecuted.
 
@@ -65,7 +65,7 @@ High. The work crosses persistence, MCP contracts, capture, authoring, operator 
 Command run from this worktree:
 
 ```text
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_api_operator_workflow.py backend/tests/test_unattended_mission_budgets.py
+<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_api_operator_workflow.py backend/tests/test_unattended_mission_budgets.py
 ```
 
 Exact result summary:
@@ -93,7 +93,7 @@ No implementation begins until the corresponding public-path test is observed fa
 RED observed with the exact clean worktree runner:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_drive_workspace_binding.py backend/tests/test_storage_schema_migration_022.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_storage_schema.py backend/tests/test_local_migration_gates.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_drive_workspace_binding.py backend/tests/test_storage_schema_migration_022.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_storage_schema.py backend/tests/test_local_migration_gates.py
 26 failed, 97 passed, 1 warning in 48.36s
 ```
 
@@ -102,7 +102,7 @@ The failures were the two `--mission-id` closed-grammar cases plus their 24 opti
 Focused GREEN observed after completing domain-identity coverage:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_075.py backend/tests/test_drive_workspace_binding.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_075.py backend/tests/test_drive_workspace_binding.py
 72 passed, 1 warning in 26.20s
 ```
 
@@ -115,7 +115,7 @@ RED observed before the correction with the focused public suite: terminal stdio
 GREEN / triangulation observed:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_verification.py backend/tests/test_api_results_viewer.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_verification.py backend/tests/test_api_results_viewer.py
 105 passed, 1 warning in 64.81s
 ```
 
@@ -132,10 +132,10 @@ ImportError: cannot import name 'MissionExecutionBudgetKind' from 'rtb.mission'
 GREEN / triangulation observed with explicit worktree `PYTHONPATH`:
 
 ```text
-PYTHONPATH=backend/src:backend C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py
+PYTHONPATH=backend/src:backend <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py
 34 passed in 23.69s
 
-PYTHONPATH=backend/src:backend C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_local_migration_gates.py
+PYTHONPATH=backend/src:backend <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_local_migration_gates.py
 33 passed, 1 warning in 24.96s
 ```
 
@@ -144,10 +144,10 @@ Coverage proves N-1/N/N+1 for every count, the first-tester-dispatch clock and l
 Final focused verification:
 
 ```text
-PYTHONPATH=backend/src:backend C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_unattended_mission.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
+PYTHONPATH=backend/src:backend <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_unattended_mission.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
 67 passed, 1 warning in 48.76s
 
-PYTHONPATH=backend/src:backend C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/src/rtb/mission/__init__.py backend/src/rtb/storage/missions.py backend/src/rtb/storage/schema.py backend/tests/test_unattended_mission_budgets.py backend/tests/test_unattended_mission.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
+PYTHONPATH=backend/src:backend <REPO>/.venv/Scripts/python.exe -m ruff check backend/src/rtb/mission/__init__.py backend/src/rtb/storage/missions.py backend/src/rtb/storage/schema.py backend/tests/test_unattended_mission_budgets.py backend/tests/test_unattended_mission.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
 All checks passed!
 ```
 
@@ -156,14 +156,14 @@ All checks passed!
 RED observed against the already-added fractional deadline-after-reopen test before migration 080:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py::test_fractional_tester_deadline_survives_reopen_without_losing_precision
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py::test_fractional_tester_deadline_survives_reopen_without_losing_precision
 1 failed: mission execution wall-clock budget has expired at started_at + 9.999999 seconds because migration 079 and the storage writer truncated `reserved_at_utc` to seconds.
 ```
 
 GREEN / migration triangulation:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_075.py backend/tests/test_local_migration_gates.py
 43 passed in 36.93s
 ```
 
@@ -182,13 +182,13 @@ The failures proved the old closed argv grammar rejected `--mission-id` before n
 GREEN / triangulation with the explicit worktree `PYTHONPATH`:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_api_operator_workflow.py backend/tests/test_orchestrator_driver.py backend/tests/test_professional_producers.py backend/tests/test_optimization_runner.py backend/tests/test_sensitivity_runner.py backend/tests/test_walkforward_runner.py backend/tests/test_production_path_integration.py backend/tests/test_local_migration_gates.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_budgets.py backend/tests/test_api_operator_workflow.py backend/tests/test_orchestrator_driver.py backend/tests/test_professional_producers.py backend/tests/test_optimization_runner.py backend/tests/test_sensitivity_runner.py backend/tests/test_walkforward_runner.py backend/tests/test_production_path_integration.py backend/tests/test_local_migration_gates.py
 378 passed, 3 deselected, 1 warning in 138.97s
 
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py
 6 passed in 8.70s
 
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check <T4b allowed Python paths>
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m ruff check <T4b allowed Python paths>
 All checks passed!
 ```
 
@@ -197,14 +197,14 @@ All checks passed!
 RED observed before implementation:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py::TestMissionBoundAuthoringBudgetContract
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py::TestMissionBoundAuthoringBudgetContract
 1 failed: run_smoke did not expose mission_id/idempotency_key in its public tool schema.
 ```
 
 GREEN / focused triangulation observed after implementation:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
 70 passed in 34.13s
 ```
 
@@ -213,10 +213,10 @@ The added adapter coverage proves a bound smoke dispatch reserves before the pat
 Coverage completion against the existing implementation (no production correction was required):
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
 76 passed in 35.46s
 
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/src/rtb/mcp/verification.py backend/src/rtb/storage/missions.py backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m ruff check backend/src/rtb/mcp/verification.py backend/src/rtb/storage/missions.py backend/tests/test_mcp_verification.py backend/tests/test_unattended_mission_budgets.py
 All checks passed!
 ```
 
@@ -245,7 +245,7 @@ The previous claim that exact reservation replay invokes the public operation tw
 RED observed:
 
 ```text
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py::test_public_stdio_pipeline_evidence_selects_terminal_outcome_without_oos backend/tests/test_api_operator_workflow.py::test_mission_bound_oos_intent_is_required_before_candidate_job_launch
+<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py::test_public_stdio_pipeline_evidence_selects_terminal_outcome_without_oos backend/tests/test_api_operator_workflow.py::test_mission_bound_oos_intent_is_required_before_candidate_job_launch
 7 failed: stdio exposed no native terminal state; drive rejected the authority field as extra_forbidden.
 ```
 
@@ -256,7 +256,7 @@ The final-review correction needs an explicit reconciliation regression suite. T
 RED observed with the exact clean worktree runner:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py
 3 failed, 36 passed, 1 warning in 36.67s
 ```
 
@@ -273,7 +273,7 @@ The public stdio observation test passes: terminal digest is exposed by progress
 GREEN observed after the narrow reconciliation correction:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission.py backend/tests/test_unattended_mission_stdio.py
 39 passed, 1 warning in 36.47s
 ```
 
@@ -288,10 +288,10 @@ Additional T3 negative coverage proves that an `APPROVED_FOR_DEMO` candidate wit
 ### T2 GREEN evidence
 
 ```text
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py backend/tests/test_professional_capture_service.py backend/tests/test_unattended_mission.py
+<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py backend/tests/test_professional_capture_service.py backend/tests/test_unattended_mission.py
 51 passed, 1 warning in 25.80s
 
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/src/rtb/doctor/__main__.py backend/src/rtb/doctor/professional_capture.py backend/tests/test_doctor.py backend/tests/test_professional_capture_service.py backend/tests/test_unattended_mission.py
+<REPO>/.venv/Scripts/python.exe -m ruff check backend/src/rtb/doctor/__main__.py backend/src/rtb/doctor/professional_capture.py backend/tests/test_doctor.py backend/tests/test_professional_capture_service.py backend/tests/test_unattended_mission.py
 All checks passed!
 ```
 
@@ -302,14 +302,14 @@ T2 retains the existing RED at `test_profile_only_professional_preparation_leave
 Current focused verification after restoring legacy helper compatibility and correcting connected ordering/budget assertions:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
 3 passed, 1 warning in 9.55s
 ```
 
 T5 completion verification:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
 8 passed, 1 warning in 20.62s
 ```
 
@@ -318,14 +318,14 @@ The eight tests are the launch seam, legacy restart, four terminal-outcome cases
 The connected stdio acceptance requires a deterministic launch observation point while preserving production admission. The first narrow RED asserts that `ResearchWorkflowContext` exposes its own launch seam:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py::test_research_workflow_context_exposes_injectable_production_launch_seam
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py::test_research_workflow_context_exposes_injectable_production_launch_seam
 1 failed: ResearchWorkflowContext had no launch_fn field.
 ```
 
 GREEN after adding the `launch_fn` context field, defaulted to production `launch_job`, and passing it directly to `admit_candidate_drive()`:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py
 6 passed, 1 warning in 14.67s
 ```
 
@@ -336,10 +336,10 @@ This is only the launch-seam prerequisite. The full T5 connected authoring/mint/
 The profile-only CLI now reports `profile_preparation: "completed"` while preserving the independently evaluated `ready: false` and campaign blockers. It exits 0 because preparation succeeded; the non-JSON form says `PROFILE PREPARED; CAMPAIGN READINESS BLOCKED: ...` rather than claiming readiness.
 
 ```text
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py
+<REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_doctor.py
 19 passed, 1 warning in 7.20s
 
-C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/src/rtb/doctor/__main__.py backend/tests/test_doctor.py
+<REPO>/.venv/Scripts/python.exe -m ruff check backend/src/rtb/doctor/__main__.py backend/tests/test_doctor.py
 All checks passed!
 ```
 
@@ -348,7 +348,7 @@ All checks passed!
 RED observed with the clean worktree `PYTHONPATH` before the test-only corrections:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
 4 failed, 33 passed, 1 warning in 23.23s
 ```
 
@@ -357,10 +357,10 @@ The launch-injection regression exposed the dataclass-default capture (`observed
 GREEN observed after the test-only fixes:
 
 ```text
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
 37 passed, 1 warning in 20.95s
 
-PYTHONPATH='C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/tests/helpers/unattended_mission_stdio_server.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
+PYTHONPATH='<REPO>-mission-integration/backend/src;<REPO>-mission-integration/backend' <REPO>/.venv/Scripts/python.exe -m ruff check backend/tests/helpers/unattended_mission_stdio_server.py backend/tests/test_unattended_mission_stdio.py backend/tests/test_mcp_research_workflow.py backend/tests/test_one_session_research_flow.py
 All checks passed!
 ```
 
@@ -394,17 +394,17 @@ Admission now centrally refuses any mission-bound campaign unless `mission_id` e
 RED observed before implementation:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_tester_exploratory.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_tester_exploratory.py
 2 failed: execute_exploratory_backtest() got an unexpected keyword argument 'before_dispatch'.
 ```
 
 GREEN / triangulation observed:
 
 ```text
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_tester_exploratory.py backend/tests/test_professional_producers.py backend/tests/test_production_path_integration.py backend/tests/test_orchestrator_driver.py backend/tests/test_unattended_mission_budgets.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_tester_exploratory.py backend/tests/test_professional_producers.py backend/tests/test_production_path_integration.py backend/tests/test_orchestrator_driver.py backend/tests/test_unattended_mission_budgets.py
 263 passed, 3 deselected, 1 warning in 90.33s
 
-PYTHONPATH='backend/src;backend' C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_exploratory_receipt.py backend/tests/test_tester_exploratory.py backend/tests/test_tester_attestation.py
+PYTHONPATH='backend/src;backend' <REPO>/.venv/Scripts/python.exe -m pytest -q backend/tests/test_exploratory_receipt.py backend/tests/test_tester_exploratory.py backend/tests/test_tester_attestation.py
 17 passed in 1.19s
 ```
 

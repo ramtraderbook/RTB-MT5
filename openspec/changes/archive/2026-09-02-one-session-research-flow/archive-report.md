@@ -11,7 +11,7 @@ schemaName: spec-driven
 changeName: one-session-research-flow
 artifactStore: both
 planningHome:
-  root: C:/Users/Administrator/Desktop/RTB-MT5/openspec
+  root: <REPO>/openspec
   changesDir: openspec/changes
 changeRoot: openspec/changes/one-session-research-flow
 artifacts:
@@ -30,8 +30,8 @@ taskProgress:
 applyState: all_done
 actionContext:
   mode: repo-local
-  workspaceRoot: C:/Users/Administrator/Desktop/RTB-MT5
-  allowedEditRoots: [C:/Users/Administrator/Desktop/RTB-MT5]
+  workspaceRoot: <REPO>
+  allowedEditRoots: [<REPO>]
   warnings: []
 nextRecommended: complete
 ```

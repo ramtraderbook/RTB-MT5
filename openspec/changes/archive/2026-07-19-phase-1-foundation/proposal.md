@@ -14,7 +14,7 @@ RTB-MT5 is a greenfield two-system project (System A: automatic research factory
 - Terminal registry: config-driven (research_01, research_02, darwinex_demo, darwinex_real), each with MODE `research` | `audit_readonly`; `terminal_registry` module loads and validates it.
 - Permissions layer: `research` = compile/backtest/optimize, never trade; `audit_readonly` = history/account reads, never trade. Trade tools structurally absent on demo/real — not flag-disabled.
 - pytest suite proving permission enforcement (no reachable trade path on audit_readonly/demo/real) and registry validation.
-- Account-mode detection stub: hedging vs netting (Darwinex Zero = HEDGING); record only.
+- Account-mode detection stub: hedging vs netting (Broker Zero = HEDGING); record only.
 
 ### Out of Scope (deferred)
 - Strategy Tester runner / real backtest+optimization (Phase 2, port of psyb0t/mt5-httpapi).
@@ -62,4 +62,4 @@ Greenfield: revert = delete created files / reset git history. No external state
 - [ ] `pytest` green in a 3.12/3.13 venv with MetaTrader5 importable.
 - [ ] Registry loads 4 terminals with valid modes; invalid configs rejected.
 - [ ] Tests prove no trade tool is registered/reachable for audit_readonly/demo/real.
-- [ ] Account mode detected and recorded (HEDGING on Darwinex Zero).
+- [ ] Account mode detected and recorded (HEDGING on Broker Zero).

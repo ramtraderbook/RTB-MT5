@@ -33,7 +33,7 @@ Native check_prior_attempts executed against project research.db URI mode=ro/que
 
 ### L4 — Planned unchanged settings
 
-EURUSD H4, Darwinex-Demo/USD10000, theoretical initial price-stop riskUSD50 plus native costs, fixed initial2xATR14 on closed RUN bars, EMA19/Momentum18 crossing100 and opposite turn/cross exit; same single-position/no-TP/no-trailing/no-exit-bar-reentry logic. IS2022-01-01..2025-10-31, OOS2025-11-01..2026-10-10. MC maximumDD25%/P10profitminimum1%/critical-loss75%/maxruinfrequency5%; approved hypothetical additionalspread0..1point and swap0..USD3.95lotweightedcutoff, same disclosed calendar assumption/limitations. No optimization axes and no retuning from H1 results. Readiness/capture/mission gates remain authoritative for H4.
+EURUSD H4, Broker-Demo/USD10000, theoretical initial price-stop riskUSD50 plus native costs, fixed initial2xATR14 on closed RUN bars, EMA19/Momentum18 crossing100 and opposite turn/cross exit; same single-position/no-TP/no-trailing/no-exit-bar-reentry logic. IS2022-01-01..2025-10-31, OOS2025-11-01..2026-10-10. MC maximumDD25%/P10profitminimum1%/critical-loss75%/maxruinfrequency5%; approved hypothetical additionalspread0..1point and swap0..USD3.95lotweightedcutoff, same disclosed calendar assumption/limitations. No optimization axes and no retuning from H1 results. Readiness/capture/mission gates remain authoritative for H4.
 
 ### L5 — Existing entry published; exact-version proof blocker
 

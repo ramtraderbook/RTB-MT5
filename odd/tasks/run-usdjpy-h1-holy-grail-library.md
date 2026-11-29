@@ -6,7 +6,7 @@ Operations only: no application edits, Git delivery, historical rewrites or demo
 
 - S1: "ahora probemos con USDJPY en time frame 1 hora" — changes only the active RUN asset/timeframe.
 - S2: "Periodo IS 2022-01-01 a 2025-10-31, OOS 2025-11-01 a 2026-10-10"; "TimeFrame:  1 hora" — retain the original windows and hourly timeframe.
-- S3: "Riesgo: maximo de perdida aceptada 50$ por operacion (puede ser 50$ + comisiones+fees+swap..)" — retain projected initial price-stop risk before costs and gaps. Previously confirmed context Research-01 / Darwinex-Demo / USD10000 is not a fresh USDJPY profile observation.
+- S3: "Riesgo: maximo de perdida aceptada 50$ por operacion (puede ser 50$ + comisiones+fees+swap..)" — retain projected initial price-stop risk before costs and gaps. Previously confirmed context Research-01 / Broker-Demo / USD10000 is not a fresh USDJPY profile observation.
 - S4: "Todo el flujo/pipeline, correlo de manera desantendida/automatica. Solo cuando el riesgo es grande pues te detienes a preguntar..."
 - S5: "Antes de evaluar estrategias, investigá los costos del activo para el bróker y cuenta del RUN. Proponé variaciones justificadas, registrando fuentes, fecha y unidades. Aplicá únicamente criterios previamente autorizados; señalá cualquier dato faltante. No ajustes los costos después de conocer los resultados."
 - S6: "Toda EA debe ser creada de una manera general para que puede ser utilizada en cualquier RUN, en cualquier rango de tiempo. Es decir no debe estar atada a ningun Activo o timeframe o rango de tiempo de evaluacion."
@@ -36,12 +36,12 @@ The existing coverage guide is instrument/broker/terminal/build specific and has
 
 ### L3 — external scope boundary
 
-The prior grant "sai continúa" covered the three exact native/signer destinations for XTIUSD. Before accessing them for USDJPY, request one explicit extension naming `C:/MT5/Research-01`, `C:/Users/Administrator/AppData/Roaming/MetaQuotes/Terminal/Common`, and `C:/Users/Administrator/AppData/Local/RTB-MT5/professional-evidence-authority-v1.json`, limited to this RUN's native profile capture/compilation/backtests and program-managed signing. No demo/live trading, signer disclosure or foreign-process control.
+The prior grant "sai continúa" covered the three exact native/signer destinations for XTIUSD. Before accessing them for USDJPY, request one explicit extension naming `C:/MT5/Research-01`, `<USER_HOME>/AppData/Roaming/MetaQuotes/Terminal/Common`, and `<USER_HOME>/AppData/Local/RTB-MT5/professional-evidence-authority-v1.json`, limited to this RUN's native profile capture/compilation/backtests and program-managed signing. No demo/live trading, signer disclosure or foreign-process control.
 Only in-project code and memory have been read for the new request. No USDJPY source, database, profile, campaign, native process or signer access has been started. T1 blocked on that exact extension; T2-T4 pending. Access consent is not approval of an as-yet unobserved USDJPY cost scenario.
 
 ### L4 — exact native scope extended
 
-User: "si", replying to the exact three-target USDJPY extension question. This extends `C:/MT5/Research-01`, `C:/Users/Administrator/AppData/Roaming/MetaQuotes/Terminal/Common` and `C:/Users/Administrator/AppData/Local/RTB-MT5/professional-evidence-authority-v1.json` to this RUN's capture/compile/backtests/program signing. No demo/live trading, signer disclosure or foreign-process control; not cost-scenario approval. T1 resumesin_progress. Source/rules/risk/windows remain unchanged.
+User: "si", replying to the exact three-target USDJPY extension question. This extends `C:/MT5/Research-01`, `<USER_HOME>/AppData/Roaming/MetaQuotes/Terminal/Common` and `<USER_HOME>/AppData/Local/RTB-MT5/professional-evidence-authority-v1.json` to this RUN's capture/compile/backtests/program signing. No demo/live trading, signer disclosure or foreign-process control; not cost-scenario approval. T1 resumesin_progress. Source/rules/risk/windows remain unchanged.
 
 ### L5 — canonical original version and official own units verified
 
@@ -51,7 +51,7 @@ Prepared/pycompiled bounded `preparation/observe_native_costs.py` from the revie
 
 ### L6 — own native facts, route metadata and full calendar observed
 
-Job12 completed exit0 after32s, stderr empty; native observation `2026-11-01T01:51:08.605909Z`, exact Research01/Darwinex-Demo/USDhedging/build6230/leverage200. USDJPYpoint0.001,digits3,contract100000,spread12points,calc_mode5,profitJPY/marginUSD,swap_mode1,long+5.6/short-15.4points,tripleweekday3,volume0.01..100step0.01. Terminal-observed route USDJPYbaseUSD/profitJPY/mode5 retained as metadata, not price evidence. Full native originMon..Sun `[1,1,3,1,1,0,0]`; no-trade utility compiled and report has zeroorders/zerotradedeals. Cleanup affected only the owned tree. Evidence `evidence/native-cost-observation.json`.
+Job12 completed exit0 after32s, stderr empty; native observation `2026-11-01T01:51:08.605909Z`, exact Research01/Broker-Demo/USDhedging/build6230/leverage200. USDJPYpoint0.001,digits3,contract100000,spread12points,calc_mode5,profitJPY/marginUSD,swap_mode1,long+5.6/short-15.4points,tripleweekday3,volume0.01..100step0.01. Terminal-observed route USDJPYbaseUSD/profitJPY/mode5 retained as metadata, not price evidence. Full native originMon..Sun `[1,1,3,1,1,0,0]`; no-trade utility compiled and report has zeroorders/zerotradedeals. Cleanup affected only the owned tree. Evidence `evidence/native-cost-observation.json`.
 Native point×contract is100JPY/point/lot; swaps match published560/-1540JPY, not accountUSD. A separately dated own reference is required to propose USD extra swap; actual MonteCarlo spread conversion must later capture its own exact-close prices if reached. No profile, campaign or EA evaluation yet, no cost range approved or frozen. Current/weekend facts do not establish2022–2026historical costs.
 
 ### L7 — own profile-only declarations and canonical capture launched
@@ -63,7 +63,7 @@ Launched background job13 `Holy Grail USDJPY canonical profile route and coverag
 
 ### L8 — canonical profile and observed FX route verified
 
-Job13 completed exit0 after7m57s, stderr empty. JSON preparationcompleted/profile1; aggregate readyfalse only because no campaign is bound. SELECT-only get_selectable for USDJPYH1/allsevenrequiredwindows, runtime_projection, require_professional_profile/require_real_tick_coverage/require_complete_real_tick_coverage all passed, canonicalcoverage equals Doctor JSON. Current schema-v2/Model4READY/Research01/Darwinex-Demo/USD10000/profitJPY; native cost facts unchanged. Exact route field source_kindobserved/source_identityresearch_01/verificationverified, publicparse_route_capability passed. StoredSHA `25b0b44f0644235772a74b259f957a181ababcb682a5cd5f05b2bb918fbf345e`, runtimeSHA `005350b0ceb200b3aa6981a4dac75d9812feb034f71302b84887739f8c60fa7c`. Allsevenwindows missingranges[] within manifestM1scope:IS1417942/OOS346960minutes covered=tradable. ZERO campaigns/cost_stressabsent/noEAevaluation; `evidence/profile-preparation-readback.json`. No FX price inferred from route metadata.
+Job13 completed exit0 after7m57s, stderr empty. JSON preparationcompleted/profile1; aggregate readyfalse only because no campaign is bound. SELECT-only get_selectable for USDJPYH1/allsevenrequiredwindows, runtime_projection, require_professional_profile/require_real_tick_coverage/require_complete_real_tick_coverage all passed, canonicalcoverage equals Doctor JSON. Current schema-v2/Model4READY/Research01/Broker-Demo/USD10000/profitJPY; native cost facts unchanged. Exact route field source_kindobserved/source_identityresearch_01/verificationverified, publicparse_route_capability passed. StoredSHA `25b0b44f0644235772a74b259f957a181ababcb682a5cd5f05b2bb918fbf345e`, runtimeSHA `005350b0ceb200b3aa6981a4dac75d9812feb034f71302b84887739f8c60fa7c`. Allsevenwindows missingranges[] within manifestM1scope:IS1417942/OOS346960minutes covered=tradable. ZERO campaigns/cost_stressabsent/noEAevaluation; `evidence/profile-preparation-readback.json`. No FX price inferred from route metadata.
 
 ### L9 — own dated reference obtained and verified
 
@@ -77,7 +77,7 @@ Standalone `preparation/proposed-cost-stress.json` statusPROPOSED_NOT_APPROVED_N
 
 ### L11 — explicit own USDJPY scenario approval
 
-User: "si aprobado", replying to the exact additional0..6spreadpoints/0..4.90USDlotnight/DarwinexFXWednesdaytriple/current-Friday-reference/not-historical-calibration question. T3 resumesin_progress. Freeze those exact bounds/servercalendar before evaluation, not another EA's authority. No rule/parameter/risk/window/budget changes, baseline doublecharge, swapextra reconversion or reference-as-MC-price substitution. Continue canonical exact-library preparation/runner under existing unattended authority.
+User: "si aprobado", replying to the exact additional0..6spreadpoints/0..4.90USDlotnight/BrokerFXWednesdaytriple/current-Friday-reference/not-historical-calibration question. T3 resumesin_progress. Freeze those exact bounds/servercalendar before evaluation, not another EA's authority. No rule/parameter/risk/window/budget changes, baseline doublecharge, swapextra reconversion or reference-as-MC-price substitution. Continue canonical exact-library preparation/runner under existing unattended authority.
 
 ### L12 — approved own FX cost scenario frozen and admitted for preparation
 

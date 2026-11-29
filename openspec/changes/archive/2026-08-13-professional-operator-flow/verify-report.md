@@ -6,10 +6,10 @@ blockers: 0
 critical_findings: 0
 requirements: 9/9
 scenarios: 17/17
-test_command: "& 'C:\\Users\\Administrator\\Desktop\\RTB-MT5\\.venv\\Scripts\\python.exe' -m pytest -q; Push-Location frontend; npm.cmd test -- --run; Pop-Location"
+test_command: "& '<REPO>\\.venv\\Scripts\\python.exe' -m pytest -q; Push-Location frontend; npm.cmd test -- --run; Pop-Location"
 test_exit_code: 0
 test_output_hash: sha256:d46aeb33c3102d3db71fa8498efa04208ad1995c3d1a62f26563385df6d89869
-build_command: "& 'C:\\Users\\Administrator\\Desktop\\RTB-MT5\\.venv\\Scripts\\python.exe' -m ruff check backend/src backend/tests scripts; Push-Location frontend; npm.cmd run lint; npm.cmd run build; Pop-Location; git diff --check"
+build_command: "& '<REPO>\\.venv\\Scripts\\python.exe' -m ruff check backend/src backend/tests scripts; Push-Location frontend; npm.cmd run lint; npm.cmd run build; Pop-Location; git diff --check"
 build_exit_code: 0
 build_output_hash: sha256:6fb5273fb1777c7e9a9c6f53db113ce06ee7fa42f458dacac98d4951280e0826
 ```

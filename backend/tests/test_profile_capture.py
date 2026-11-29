@@ -199,7 +199,7 @@ def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
         return None
 
     provider_message = (
-        "account=3000105144 password=hunter2 path=C:\\Users\\private\\terminal64.exe "
+        "account=12345678 password=hunter2 path=C:\\Users\\private\\terminal64.exe "
         "server=192.168.10.2 " + "x" * 500
     )
     with pytest.raises(CaptureBlocked) as raised:
@@ -219,7 +219,7 @@ def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
     assert "symbol='GBPJPY'" in message and "flags=-1" in message and "attempts=3" in message
     assert "start=2018-01-01T00:00:00Z" in message
     assert "end=2018-02-01T00:00:00Z" in message and "code=-10005" in message
-    assert "3000105144" not in message and "hunter2" not in message
+    assert "12345678" not in message and "hunter2" not in message
     assert "C:\\Users" not in message and "192.168.10.2" not in message
     assert "[redacted]" in message and "[path]" in message and "[ip]" in message
     assert len(message) < 400

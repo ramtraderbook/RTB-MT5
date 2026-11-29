@@ -9,7 +9,7 @@ Evidence: isolated mission `backend/var/missions/20261103-eurusd-h1-outside-bar-
 - S3: "Todo el flujo/pipeline, correlo de manera desantendida/automatica. Solo cuando el riesgo es grande pues te detienes a preguntar..."; "Toda EA debe ser creada de una manera general para que puede ser utilizada en cualquier RUN, en cualquier rango de tiempo. Es decir no debe estar atada a ningun Activo o timeframe o rango de tiempo de evaluacion."
 - S4: "Caída máxima aceptable: 25%"; "Beneficio mínimo del escenario pesimista: El beneficio neto del escenario pesimista P10 debe alcanzar al menos el porcentaje definido (1%)"; "Límite de ruina:  75% del capital inicial, 5% de las simulaciones."
 - S5: "Antes de evaluar estrategias, investigá los costos del activo para el bróker y cuenta del RUN. Proponé variaciones justificadas, registrando fuentes, fecha y unidades. Aplicá únicamente criterios previamente autorizados; señalá cualquier dato faltante. No ajustes los costos después de conocer los resultados."
-- S6: "si aprobado" — approval of `outside-bar-ema9-portable` revision 1 (L2), including Research-01 / Darwinex-Demo / USD 10,000 context.
+- S6: "si aprobado" — approval of `outside-bar-ema9-portable` revision 1 (L2), including Research-01 / Broker-Demo / USD 10,000 context.
 
 ## Tasks
 
@@ -59,17 +59,17 @@ Presented `outside-bar-ema9-portable` revision 1 before any MQL5 (library has no
 - Agent-established: "points" = pips (5 pips = 50 points on EURUSD); angle = atan(ΔEMA per bar in pips) degrees (1 pip/bar = 45°, 30° ≈ 0.58 pip/bar); SL at key-candle opposite extreme; lot sized so SL loss = USD 50 (costs/gaps extra); no TP; max 1 position; both directions.
 - Exit on closed bar, close at next open: long — bearish engulfing or bearish outside bar closing below previous Low; short mirrored. No same-bar reversal.
 - No-trade: flat/< 30° EMA, candle touches EMA, distance below minimum, own position open.
-- Account Research-01 / Darwinex-Demo, USD 10,000. Scope: EA authoring only; costs and native access separate.
+- Account Research-01 / Broker-Demo, USD 10,000. Scope: EA authoring only; costs and native access separate.
 - Hypothetical examples: buy (outside bar C 1.08580 > prior H 1.08500, L 8 pips above EMA, slope 1.2 pip/bar ≈ 50°); no-trade (Low touches EMA, or 0.3 pip/bar ≈ 17°); exit (bearish engulfing closes long).
 User: "si aprobado". Conversational preparation-boundary approval only; not execution authority.
 
 ### L3 — exact external-target consent
 
-User: "si" to access for this RUN only: `C:\MT5\Research-01` (native capture/compile/backtests), `C:\Users\Administrator\AppData\Roaming\MetaQuotes\Terminal\Common` (native checks), `C:\Users\Administrator\AppData\Local\RTB-MT5\professional-evidence-authority-v1.json` (program signing, no disclosure). No demo/live trading or foreign-process control; costs approved separately.
+User: "si" to access for this RUN only: `C:\MT5\Research-01` (native capture/compile/backtests), `<USER_HOME>\AppData\Roaming\MetaQuotes\Terminal\Common` (native checks), `<USER_HOME>\AppData\Local\RTB-MT5\professional-evidence-authority-v1.json` (program signing, no disclosure). No demo/live trading or foreign-process control; costs approved separately.
 
 ### L4 — native facts, official source, declarations, profile capture launched
 
-Job1 (adapted GBPUSD observer, symbol-only) exit0/26s, stderr empty, 0 orders/deals: 2026-11-03T23:46:47Z Darwinex-Demo/USD hedging/build6230/lev200; EURUSD point0.00001, digits5, contract100000, spread6points, calc5, profit USD, margin EUR, swap_mode1 -7.9/+0.8, triple weekday3, volume0.01..100 step0.01; origin calendar Mon..Sun [1,1,3,1,1,0,0]. `evidence/native-cost-observation.json`.
+Job1 (adapted GBPUSD observer, symbol-only) exit0/26s, stderr empty, 0 orders/deals: 2026-11-03T23:46:47Z Broker-Demo/USD hedging/build6230/lev200; EURUSD point0.00001, digits5, contract100000, spread6points, calc5, profit USD, margin EUR, swap_mode1 -7.9/+0.8, triple weekday3, volume0.01..100 step0.01; origin calendar Mon..Sun [1,1,3,1,1,0,0]. `evidence/native-cost-observation.json`.
 Official table (shared MCP browser busy with a peer session; used isolated headless Chromium from frontend/node_modules/playwright): update 03/11/2026 17:36 UTC, EURUSD 0.7 pips, 100000 EUR, pip 10 USD, swaps -7.90/+0.80 USD, 2.5 EUR/order, 17:00 NY daily, Wednesday triple. `evidence/official-cost-sources-20261103.json`.
 Authored generic `strategy.mq5` (rev1 approved rules; EMA handle PERIOD_CURRENT, pip from _Digits/_Point, side via read-only Trade_ReadOwnStopAt). `preparation/build_declarations.py`: registration validation + static check passed (0 findings); prior attempts (root research.db mode=ro) fingerprint 29dadf15..., measured_count 0. Pipeline from current GBPUSD template (distribution-v1 criterion), cost_stress removed, seed 20261103, OAT 20% on EMA period/distance/slope (numeric_type "real" required, first run refused "double"; draft regenerated before any use). Complexity 76. Offline portability: timeframe_portable=true, H1/H4/M15 resolve 2 probes each (`evidence/offline-portability.json`, source-only).
 Isolated DB via rtb.api --init-db: schema 97, 0 campaigns, 0 profiles. 0 running research targets. Launched job2 Doctor profile-only capture.
@@ -81,7 +81,7 @@ User: "si aprobado" to EURUSD H1 extra spread 0..3 points and adverse swap 0..3.
 
 ### L6 — profile READY, mission frozen, single runner launch
 
-Job2 Doctor profile-only exit0/5m53s, stderr empty; profile1 completed (ready=false only: no bound campaign); all seven windows covered with no missing ranges (IS 1418957/1418957, OOS 348041/348041 minutes). Finalizer: get_selectable with windows, USD/Darwinex-Demo/10000, swaps -7.9/+0.8, profit USD calc5, require_cost_compatible_profile and distribution-v1 criterion passed; approved cost_stress added; drafts normalized to date-first id. Stored profile `bb54aa74fe0ef5b2001cabdf519d3a1eb5930726ed4e453728c98260fa7d517b`, runtime `59b59e9f...efc4`, pipeline `676060d6...5457`, source `47a25b9b...1168`. Budget 32 M1/2 M4/1 OOS/1 drive/0 retries/46800 s, expiry 24h. Prelaunch: hashes match, 0 campaigns, 0 running targets; `evidence/runner-dispatch-issued.json`. Launched job3 shared runner (authored mode), candidate `20261103-eurusd-h1-outside-bar-candidate-001`. Awaiting completion; no polling/replay.
+Job2 Doctor profile-only exit0/5m53s, stderr empty; profile1 completed (ready=false only: no bound campaign); all seven windows covered with no missing ranges (IS 1418957/1418957, OOS 348041/348041 minutes). Finalizer: get_selectable with windows, USD/Broker-Demo/10000, swaps -7.9/+0.8, profit USD calc5, require_cost_compatible_profile and distribution-v1 criterion passed; approved cost_stress added; drafts normalized to date-first id. Stored profile `bb54aa74fe0ef5b2001cabdf519d3a1eb5930726ed4e453728c98260fa7d517b`, runtime `59b59e9f...efc4`, pipeline `676060d6...5457`, source `47a25b9b...1168`. Budget 32 M1/2 M4/1 OOS/1 drive/0 retries/46800 s, expiry 24h. Prelaunch: hashes match, 0 campaigns, 0 running targets; `evidence/runner-dispatch-issued.json`. Launched job3 shared runner (authored mode), candidate `20261103-eurusd-h1-outside-bar-candidate-001`. Awaiting completion; no polling/replay.
 
 ### L7 — terminal native economic rejection; RUN closed
 

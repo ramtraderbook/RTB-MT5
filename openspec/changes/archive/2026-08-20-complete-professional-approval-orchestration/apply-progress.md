@@ -34,7 +34,7 @@
   row or candidate was minted. Exact live result:
   `1 failed, 1 warning in 221.71s`.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5149/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5149/test_profile_bound_mcp_candida0/rtb.db`.
   Counts are campaign/profile/binding/request/design/generation attempt/code
   authority=1 each, and successful generations/candidates/optimization trials/
   professional attempts/receipts/WFO/causal/OOS/evidence/packages=0. No OOS was
@@ -73,7 +73,7 @@
   `RTB_PROFESSIONAL_LIVE_E2E_OPT_IN=1 python -m pytest backend/tests/test_production_path_integration.py::test_profile_bound_mcp_candidate_crosses_nine_gates_on_owned_research_terminal -q -s -m real_terminal`;
   result: `1 failed, 1 warning in 138.03s`.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5144/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5144/test_profile_bound_mcp_candida0/rtb.db`.
   Counts are campaigns=1, tester profiles=1, campaign-profile bindings=1, and
   research requests/designs/generation attempts/candidates/optimization trials/
   professional attempts/receipts/WFO/causal/OOS/evidence/packages=0. The OOS
@@ -99,7 +99,7 @@
 - Research-01 initially lacked USDCHF tester HCS. The one authorized live
   harness used the guarded ownership-safe cached-session path with bundled
   `ChartInChart.ex5`, Model 4, and no trade/order API. It materialized
-  `Tester/bases/Darwinex-Demo/history/USDCHF/2026.hcs` (1,093,998 bytes),
+  `Tester/bases/Broker-Demo/history/USDCHF/2026.hcs` (1,093,998 bytes),
   then cloned and pinned offline.
 - Offline independent profile pinning received cached USDCHF ticks but failed
   closed on the first reported row (`time=1767571500`, `bid=0.79097`,
@@ -112,7 +112,7 @@
   result: `FAILED in 47.41s` before profile persistence, MCP mint, candidate,
   optimization, performance, or OOS access.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5126/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5126/test_profile_bound_mcp_candida0/rtb.db`.
   Counts are campaigns=1 and profiles/candidates/optimization trials/stage
   attempts/receipts/WFO/causal/OOS/professional evidence/packages=0. Cleanup
   found zero owned matching processes and zero temporary Research-Phase5
@@ -147,7 +147,7 @@
   failed closed with `promotion has 0 eligible point(s), below minimum_k=1`.
   No Model4, WFO, causal, OOS, or package dispatch occurred.
 - Preserved DB:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5123/test_profile_bound_mcp_candida0/rtb.db`;
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5123/test_profile_bound_mcp_candida0/rtb.db`;
   plan SHA-256
   `3552b3b2884190c657d2629cb1a1a1509708f229363fdfaaaab7da671cd0e03b`.
   Cleanup found zero owned processes and zero temporary clones. The exact
@@ -167,7 +167,7 @@
   the guarded cached-session path with bundled `ChartInChart.ex5` (its source
   has no trade/order calls), Model 4, and never parsed the report. It
   ownership-safely materialized
-  `Tester/bases/Darwinex-Demo/history/GBPUSD/2026.hcs` (1,184,434 bytes), then
+  `Tester/bases/Broker-Demo/history/GBPUSD/2026.hcs` (1,184,434 bytes), then
   cloned and pinned offline.
 - Offline independent profile pinning returned cached GBPUSD raw ticks but
   failed closed on the same unsupported flag family, with the first reported
@@ -175,7 +175,7 @@
   `TickAttestationError('CopyTicksRange contains invalid tick values')`; no
   profile, MCP candidate, optimization, performance, or OOS access followed.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5109/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5109/test_profile_bound_mcp_candida0/rtb.db`.
   It contains one campaign and zero profiles, candidates, OOS results, or
   packages. Cleanup found zero owned processes and zero temporary clones.
 - Cross-asset disclosure remains: EURUSD consumed three authenticated Model1
@@ -215,7 +215,7 @@
   data outside the authenticated schema, not a validator bug; no mask was
   widened and profile capture was not replayed.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5106/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5106/test_profile_bound_mcp_candida0/rtb.db`.
   It contains one frozen campaign and zero profiles, candidates, OOS results,
   or packages. Host cleanup found zero owned processes and zero temporary
   Research-Phase5 clones.
@@ -252,7 +252,7 @@
   `PromotionError('promotion has 0 eligible point(s), below minimum_k=1')`.
   No Model4 promotion, WFO, causal, OOS, or package occurred.
 - Preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5102/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5102/test_profile_bound_mcp_candida0/rtb.db`.
   The plan SHA is
   `ba08c0a716e81a5ed3d30ce48ad3c14ddc5514a9a70e1c64d295e66184cdace0`;
   three dispatch/outcome receipts and search-cost charges are present.
@@ -279,7 +279,7 @@
   behavior. Three minted exact-rule revisions then stopped at the in-sample
   smoke gate with `trades=0:min=1`; no run reached optimization or OOS.
 - Final preserved database:
-  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5093/test_profile_bound_mcp_candida0/rtb.db`.
+  `<USER_HOME>/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5093/test_profile_bound_mcp_candida0/rtb.db`.
   It contains `GENERATED -> COMPILED -> CANDIDATE_REJECTED`,
   `optimization_passes=0`, `oos_results=0`, and no approved package.
 - Host cleanup was verified after the run: no owned pytest/terminal/metatester
@@ -327,7 +327,7 @@
 
 | Evidence | Result |
 |---|---|
-| Focused tests | `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests/test_profile_capture.py backend/tests/test_doctor.py backend/tests/test_storage_schema_migration_027.py backend/tests/test_storage_schema_migration_028.py backend/tests/test_professional_operator_flow.py -q` → `55 passed in 5.10s`. |
+| Focused tests | `<REPO>/.venv/Scripts/python.exe -m pytest backend/tests/test_profile_capture.py backend/tests/test_doctor.py backend/tests/test_storage_schema_migration_027.py backend/tests/test_storage_schema_migration_028.py backend/tests/test_professional_operator_flow.py -q` → `55 passed in 5.10s`. |
 | Runtime harness | Scratch-only v36 database migrated with `python -m rtb.storage.migration_cli migrate --db <temp>` → version 37, integrity/attestation/rowids clean. `python -m rtb.doctor --json --registry config/terminals.yaml --database <temp>/scratch.db --pipeline <temp>/pipeline.yaml` → `ready: true`, zero blockers. No live `research.db` or credentials were read. |
 | Structural safety | `pytest backend/tests/test_tester_structural_guard.py backend/tests/test_tester_write_containment_structural.py backend/tests/test_flow_staticcheck.py -q` → `344 passed in 2.82s`; foreign processes are inventory-only and never signalled. |
 | Normalization / static checks | `python -m ruff check backend/src backend/tests` → clean; `git diff --check` → clean. |
@@ -564,7 +564,7 @@ Professional OOS/freeze authorization now requires an authenticated schema-v5 re
 
 | Evidence | Result |
 |---|---|
-| RED | `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests/test_professional_walkforward_resume.py -q` failed collection with `ImportError: cannot import name 'ForwardValidationOutcome'` before implementation. |
+| RED | `<REPO>/.venv/Scripts/python.exe -m pytest backend/tests/test_professional_walkforward_resume.py -q` failed collection with `ImportError: cannot import name 'ForwardValidationOutcome'` before implementation. |
 | Focused | Professional WFO, legacy WFO, bootstrap, driver, approval, and schema coverage: `277 passed in 9.75s`. The smaller PR4b/driver/bootstrap set reports `121 passed in 6.74s`; checkpoint/attempt-memory coverage reports `80 passed in 7.05s`; every migration/attestation/CLI test reports `649 passed in 43.16s`. |
 | Runtime harness | Real `run_candidate_pipeline()` with an in-memory SQLite database and owned fake tester proves true WFO producer -> authenticated causality -> exactly one OOS tester call. Production-path and campaign integration harnesses report `17 passed in 5.97s`. No live MT5, live database, credentials, or order capability was accessed. |
 | Full backend | First full run exposed 38 migration inventory/version guards; after updating those explicit v40 authorities, a second run exposed the one attempt-memory table inventory. After that exact correction, canonical Python 3.14 with `OPENBLAS_NUM_THREADS=1`, bytecode/cache disabled reports `5959 passed, 9 deselected in 243.33s`; only documented upstream Starlette/httpx and MLflow deprecation warnings remain. |
@@ -724,7 +724,7 @@ approved candidate, so tasks 5.2s, 5.2t, and 5.3 remain unchecked.
 | Fixed parameters | RED: two new equal-bound threats failed. GREEN: `TestRule2Bounds` plus the ICT grid identity case report `9 passed`. | Canonical fixed input is `minimum == maximum == default`, `optimizable=false`; equal-bound optimizable axes refuse and the fixed time authority remains unchanged/excluded from grid offsets. | Revert validator fixed-form support, ICT fixed metadata, and focused tests. |
 | OOM-bounded tick evidence | RED: the old reader accumulated chunks and called `numpy.concatenate`; duplicate threat then failed `1 failed`. GREEN: streaming focused `4 passed`, duplicate exact `1 passed`, aggregate affected `360 passed, 1 deselected`. | Raw owned chunks feed `CanonicalNumpyTickAccumulator` directly; full union is never retained, digest/count match canonical bytes, same-ms duplicates survive, and cross-chunk overlap/order drift refuses. Arbitrary opaque evidence still cannot cross the attestor without the explicit independent-reader capability. | Revert accumulator/capability, owned boundary streaming adapter, process reader, and focused tests. |
 | Controlled non-edge proof (5.2s) | Backend exact: `1 passed in 1.88s`. Playwright initially exposed two stale selectors; after correction, exact real-API case: `1 passed in 2.7s`. | MCP returned candidate `20260804-cand-whole-path`; the same SQLite row crossed all nine transitions, FastAPI dossier integrity was `PASS`, and Playwright reached the real API through Vite while recording only `GET`. The external MT5/process boundary is controlled and this evidence claims no strategy edge. | Revert controlled DB export/API assertion, GET-only Playwright case, 5.2s mark, and this evidence. |
-| Research-01 technical result (5.2t pending) | Exact opt-in command exited 1 in `243.32s` because its obsolete oracle still required mint/approval. Post-run DB audit: one schema-v2 Model-4 profile, seven scoped raw tick windows, one campaign binding, zero candidates/OOS/packages. | An isolated owned Research-01 clone captured/persisted profile and raw scoped identity, then the pre-existing ICT harness refused at its semantic evidence floor before mint. The oracle now classifies this as infrastructure `INCONCLUSIVE` and asserts zero downstream mutation, but no second live run was made. It therefore does **not** prove real Model1/Model4 staged dispatch and 5.2t remains unchecked. | Revert edge-neutral live oracle and documentation. Host finalizer removed clone/firewall/processes; foreign Darwinex terminals were untouched. |
+| Research-01 technical result (5.2t pending) | Exact opt-in command exited 1 in `243.32s` because its obsolete oracle still required mint/approval. Post-run DB audit: one schema-v2 Model-4 profile, seven scoped raw tick windows, one campaign binding, zero candidates/OOS/packages. | An isolated owned Research-01 clone captured/persisted profile and raw scoped identity, then the pre-existing ICT harness refused at its semantic evidence floor before mint. The oracle now classifies this as infrastructure `INCONCLUSIVE` and asserts zero downstream mutation, but no second live run was made. It therefore does **not** prove real Model1/Model4 staged dispatch and 5.2t remains unchecked. | Revert edge-neutral live oracle and documentation. Host finalizer removed clone/firewall/processes; foreign Broker terminals were untouched. |
 
 The proposal, design, specs, tasks, and `docs/PROFESSIONAL_PROOF.md` now separate controlled software reachability from real-terminal edge-neutral validation. Neither proof requires discovering a profitable strategy; relevant drift remains `INCONCLUSIVE`. Task 5.3 remains pending while 5.2t lacks an executed GREEN downstream real-terminal attempt proof.
 

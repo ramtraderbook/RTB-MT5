@@ -42,7 +42,7 @@ build_output_hash: sha256:3680ea8fcb259cd806c95a794ce11f47f17a9c00df29fc22f327ed
 - `taskProgress: total 54, complete 54, remaining 0`
 - `applyState: all_done`; `dependencies.verify: ready` before this refresh.
 - `actionContext.mode: repo-local`
-- `workspaceRoot: C:/Users/Administrator/Desktop/RTB-MT5`
+- `workspaceRoot: <REPO>`
 - Changed production and test files are repository-local and fall within the five work-unit surfaces and recorded remediation boundary.
 - The parent did not supply native status JSON, so shape-compatible status was reconstructed from the installed status contract and authoritative OpenSpec artifacts.
 

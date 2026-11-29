@@ -14,7 +14,7 @@ Operators need to identify completed evaluations by asset and verdict, inspect r
 
 ## Approved reference
 
-`C:/Users/Administrator/AppData/Local/RTB-MT5/design-previews/final-results-20260920-v2/index.html`
+`<USER_HOME>/AppData/Local/RTB-MT5/design-previews/final-results-20260920-v2/index.html`
 
 The reference controls visual hierarchy and interaction only. All fixture values, dates, strategy descriptions, verdict reasons, and curves are illustrative and must never become production evidence.
 
@@ -99,8 +99,8 @@ No repository/session setting enables strict TDD. Use ordinary behavior-first ch
 - Final-OOS presentation requires exact persisted binding/receipt/Model4 evidence. Selected Model4 IS metadata is authenticated, while its curve remains explicitly limited because the schema has no attempt-to-backtest foreign key.
 - Standalone HTML and closed same-origin module assets are protected by route ordering, explicit allowlists, CSP, TestClient coverage, source/package fallback, and fresh-process API import checks.
 - FR-07 broad backend verification passed 8,344 tests with 14 gated tests deselected; Ruff passed; wheel packaging/fallback passed; frontend passed 639 tests with only four pre-existing lint warnings. Final owned-browser verification passed 56/56 checks, Axe reported zero violations across catalogue/approved/rejected/mobile, no overflow or unexpected events remained, and the seven required screenshots materially matched approved v2.
-- Final isolated visual evidence: `C:/Users/Administrator/AppData/Local/RTB-MT5/final-results-verification/20260920T193049Z/`.
-- Definitive FR-08 live verification passed 44/44 browser checks with four real evaluations, recorded OOS metrics and localized completion dates on every card, exact approved OOS curve correspondence, truthful unavailable rejected/IS states, zero Axe violations or console errors, unchanged 16-table source digests, schema 85, zero active jobs, and Vite isolation. Evidence: `C:/Users/Administrator/AppData/Local/RTB-MT5/final-results-published/20260920T202347Z/`.
+- Final isolated visual evidence: `<USER_HOME>/AppData/Local/RTB-MT5/final-results-verification/20260920T193049Z/`.
+- Definitive FR-08 live verification passed 44/44 browser checks with four real evaluations, recorded OOS metrics and localized completion dates on every card, exact approved OOS curve correspondence, truthful unavailable rejected/IS states, zero Axe violations or console errors, unchanged 16-table source digests, schema 85, zero active jobs, and Vite isolation. Evidence: `<USER_HOME>/AppData/Local/RTB-MT5/final-results-published/20260920T202347Z/`.
 
 ## Review workload
 

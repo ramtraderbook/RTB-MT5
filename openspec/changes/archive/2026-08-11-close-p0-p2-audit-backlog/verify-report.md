@@ -6,7 +6,7 @@ blockers: 0
 critical_findings: 0
 requirements: 6/6
 scenarios: 12/12
-test_command: "$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; C:\\Users\\Administrator\\Desktop\\RTB-MT5\\.venv\\Scripts\\python.exe -m pytest -q"
+test_command: "$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; <REPO>\\.venv\\Scripts\\python.exe -m pytest -q"
 test_exit_code: 0
 test_output_hash: sha256:c65ffd71d363808e2459f7d5b755f051baedc429760bd3a646e4de8a88fd92d4
 build_command: "cd frontend; npm run build"
@@ -41,7 +41,7 @@ This report passes the implemented revision. The actual database drill, eight re
 
 ```text
 $env:PYTHONHASHSEED='0'; $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1';
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q
+<REPO>\.venv\Scripts\python.exe -m pytest -q
 
 5465 passed, 8 deselected, 1597 warnings in 154.80s
 exit 0
@@ -51,7 +51,7 @@ sha256:c65ffd71d363808e2459f7d5b755f051baedc429760bd3a646e4de8a88fd92d4
 #### Migration suite
 
 ```text
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_storage_migration_cli.py
+<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_storage_migration_cli.py
 8 passed in 2.40s
 exit 0
 sha256:1774eb4406b5d4eface292e53523fb3648c91d58a07f0ab1b084c5f48482ce41
@@ -78,7 +78,7 @@ sha256:8dee8f4a12a3ec5408e608e5a3eacbafb2b83cbb0c5747ea54291e215e4657d4
 #### Static analysis
 
 ```text
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
+<REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
 All checks passed!
 exit 0
 sha256:af352a86840ad0af3d37ea0d9197f868363a6dac6b1c2ef5d2722f6b41d2d9af

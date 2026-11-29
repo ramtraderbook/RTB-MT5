@@ -6,10 +6,10 @@ blockers: 0
 critical_findings: 0
 requirements: 6/6
 scenarios: 13/13
-test_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q ; cd frontend ; npm test -- --run
+test_command: <REPO>\.venv\Scripts\python.exe -m pytest -q ; cd frontend ; npm test -- --run
 test_exit_code: 0
 test_output_hash: sha256:8efce9eb6547ee472c842f0b9e11debc8d6dd9d4b748be1d8af8c55aeff8cf60
-build_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests ; cd frontend ; npm run lint ; npm run build ; git diff --check HEAD
+build_command: <REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests ; cd frontend ; npm run lint ; npm run build ; git diff --check HEAD
 build_exit_code: 0
 build_output_hash: sha256:8888fbffd3013ad8270c3e555e9cd682d1459a29adcd64fd45d44258793d26be
 ```

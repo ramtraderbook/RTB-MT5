@@ -6,10 +6,10 @@ blockers: 0
 critical_findings: 0
 requirements: 6/6
 scenarios: 11/11
-test_command: 'C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_orchestrator_autonomous.py -k "fresh_absent or infrastructure_and_audit or workspace_artifacts or concurrent_full_service"; C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_orchestrator_autonomous.py backend/tests/test_orchestrator_launcher.py backend/tests/test_orchestrator_integration.py backend/tests/test_permissions.py backend/tests/test_report_search_cost_index.py backend/tests/test_report_metrics_sidecar.py backend/tests/test_reporting_index_stages.py backend/tests/test_api_reports.py; Push-Location frontend; npm test -- report/index/page.test.js src/api/guards.test.ts; Pop-Location'
+test_command: '<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_orchestrator_autonomous.py -k "fresh_absent or infrastructure_and_audit or workspace_artifacts or concurrent_full_service"; <REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_orchestrator_autonomous.py backend/tests/test_orchestrator_launcher.py backend/tests/test_orchestrator_integration.py backend/tests/test_permissions.py backend/tests/test_report_search_cost_index.py backend/tests/test_report_metrics_sidecar.py backend/tests/test_reporting_index_stages.py backend/tests/test_api_reports.py; Push-Location frontend; npm test -- report/index/page.test.js src/api/guards.test.ts; Pop-Location'
 test_exit_code: 0
 test_output_hash: sha256:9dd2c1302892074a1ea83879c1def8dd27718ad4dee347a46bcac82722194030
-build_command: 'C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests; Push-Location frontend; npm run build; npm run lint; Pop-Location'
+build_command: '<REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests; Push-Location frontend; npm run build; npm run lint; Pop-Location'
 build_exit_code: 0
 build_output_hash: sha256:1c3515d3a51e0e3887c4e3185a9116187b6b9f5c9b447cf3385ee3598c90bab3
 ```

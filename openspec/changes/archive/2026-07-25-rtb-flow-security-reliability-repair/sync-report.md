@@ -3,7 +3,7 @@
 - **status:** synced
 - **change:** `rtb-flow-security-reliability-repair`
 - **artifact store:** `openspec` (configured hybrid; filesystem canonical sync performed)
-- **workspace:** `C:/Users/Administrator/Desktop/RTB-MT5-judgment-day`
+- **workspace:** `<REPO>-judgment-day`
 
 ## Status and action context
 
@@ -13,9 +13,9 @@ changeName: rtb-flow-security-reliability-repair
 artifactStore: openspec
 actionContext:
   mode: repo-local
-  workspaceRoot: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+  workspaceRoot: <REPO>-judgment-day
   allowedEditRoots:
-    - C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+    - <REPO>-judgment-day
 applyState: all_done
 dependencies:
   apply: all_done

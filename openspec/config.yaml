@@ -59,7 +59,7 @@ testing:
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)
-  e2e: "mt5live/real_terminal markers; excluded by default; 9/9 passed in an explicit Darwinex demo run on 2026-08-14"
+  e2e: "mt5live/real_terminal markers; excluded by default; 9/9 passed in an explicit Broker demo run on 2026-08-14"
   coverage: not installed (no pytest-cov in dev extras)
   linter: ./.venv/Scripts/python.exe -m ruff check backend/src backend/tests  # clean on main; must stay clean
   type_checker: none

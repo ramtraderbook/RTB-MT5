@@ -2,12 +2,12 @@ Unattended full-pipeline RUN of london-open-bos rev1 on EURUSD M15 (authored) an
 Goal: verify the whole native flow reaches APPROVED_FOR_DEMO or an honest rejection without technical errors.
 
 ## Specs
-- S1 Strategy (approved rev1, L2): generic EA, no symbol/TF/date binding. Server-time inputs: range 08:00-10:30, entry window 10:30-11:30 (= 9:30-10:30 Spain on Darwinex UTC+2/+3, verify vs BrokerClock; DST-mismatch weeks shifted 1h, declared limitation). Closed bar in window closing above range high -> BUY at next bar open; below range low -> SELL. Max 1 trade/day, max 1 position. Optional FVG filter (3-bar gap in breakout direction within last N bars), default OFF. SL 11 pips (10-12), TP 2R, time exit after N minutes (default 240).
+- S1 Strategy (approved rev1, L2): generic EA, no symbol/TF/date binding. Server-time inputs: range 08:00-10:30, entry window 10:30-11:30 (= 9:30-10:30 Spain on Broker UTC+2/+3, verify vs BrokerClock; DST-mismatch weeks shifted 1h, declared limitation). Closed bar in window closing above range high -> BUY at next bar open; below range low -> SELL. Max 1 trade/day, max 1 position. Optional FVG filter (3-bar gap in breakout direction within last N bars), default OFF. SL 11 pips (10-12), TP 2R, time exit after N minutes (default 240).
 - S2 Risk: "maximo de perdida aceptada 50$ por operacion (puede ser 50$ + comisiones+fees+swap..)"; capital 10000 USD.
 - S3 Windows: "Periodo IS 2022-01-01 a 2025-10-31, OOS 2025-11-01 a 2026-09-08-30" -> OOS end assumed 2026-08-30 (L2).
 - S4 Timeframes: M15 and M30 only (H1/H4 logically invalid, user approved L2).
 - S5 Monte Carlo: "Caída máxima aceptable: 25%", "P10 debe alcanzar al menos ... (1%)", "Límite de ruina: 75% del capital inicial, 5% de las simulaciones."
-- S6 Costs: research broker/account costs before evaluation, sources/date/units, only previously authorized criteria, flag missing data, never adjust after results. Reuse approved EURUSD Darwinex scenario only if native facts unchanged; otherwise stop.
+- S6 Costs: research broker/account costs before evaluation, sources/date/units, only previously authorized criteria, flag missing data, never adjust after results. Reuse approved EURUSD Broker scenario only if native facts unchanged; otherwise stop.
 - S7 Unattended; stop only for large risk. EA registered once; M30 reuses the published version.
 - S8 Closure per RUN plus cumulative table "| Activo | TF | Resultado | Etapa del rechazo | Neto IS (USD) | PF | Trades | DD máx | Win rate |", ▶ for new RUN, "en curso" for pending, OOS columns "Neto OOS", "PF OOS", "Trades" if any RUN reaches OOS, 2-3 reading lines without choosing parameters.
 

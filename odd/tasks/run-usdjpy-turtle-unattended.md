@@ -22,7 +22,7 @@ Run one fresh isolated unattended USDJPY H1 campaign using the established long-
 
 ### 1. Verify symbol, coverage, prior attempts, and baseline
 
-- [x] Verify exact USDJPY broker symbol and local terminal evidence. `C:/MT5/Research-01/Bases/Darwinex-Demo/ticks/USDJPY/` exists with monthly files from 2017-10 through 2026-09; this proves spelling and presence only.
+- [x] Verify exact USDJPY broker symbol and local terminal evidence. `C:/MT5/Research-01/Bases/Broker-Demo/ticks/USDJPY/` exists with monthly files from 2017-10 through 2026-09; this proves spelling and presence only.
 - [x] Record the current Git/worktree, process, global-binding, and database baseline without mutating them. HEAD is `be6dcc79159a305073c4d55c40daa85e434412ca` on `feat/auto-register-final-results`; its committed delta from `main` is report-catalogue-only. No MT5/orchestrator/MCP/operator-job process is running. Global binding SHA-256 is `83bdac2df6911bd70bb36e233b182b69285021bc548734e2cec27daa43f54751`.
 - [x] Query prior structural-family memory before authoring; fingerprint `699d232069fe3369c6ae38ee695bd7526675d475cb9572c83b13fefa4b698eef` has `measured_count=0`, `prior_trial_count=0`, and no attempts in read-only root `research.db`.
 - [x] Confirm the requested train/OOS geometry is feasible through professional real-tick capture. Profile 1 / schema 2 / Model4 measured every required window with zero missing ranges; no date adjustment was needed.
@@ -64,7 +64,7 @@ Run one fresh isolated unattended USDJPY H1 campaign using the established long-
 - Existing API/frontend processes belong to this checkout and must not be killed or restarted for the research mission.
 - Read-only process inventory found no running `terminal64.exe`, orchestrator, MCP, or operator-job owner before preparation.
 - The exact USDJPY H1 Turtle structural fingerprint has no prior registered or measured attempt in root `research.db`; no structural rerun decision is needed.
-- Professional capture observed Darwinex-Demo build 6182, USD account deposit 10,000, USDJPY point 0.001, contract size 100,000, volume 0.01–100 step 0.01, and complete requested Model4 coverage.
+- Professional capture observed Broker-Demo build 6182, USD account deposit 10,000, USDJPY point 0.001, contract size 100,000, volume 0.01–100 step 0.01, and complete requested Model4 coverage.
 - A read-only SQLite inspection updated only `pilot.db-shm` mtime while preserving its size and all durable rows/hashes; this is the documented non-durable WAL sidecar warning and is not a blocker.
 
 ## Terminal outcome

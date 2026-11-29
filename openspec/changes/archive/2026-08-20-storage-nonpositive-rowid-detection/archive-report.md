@@ -51,7 +51,7 @@ diff_exit=0
 
 - Focused: `backend/tests/test_storage_rowid_audit.py` — `10 passed in 2.87s`.
 - Full: `6084 passed, 10 deselected`; known warnings only.
-- Lint: `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests` — all checks passed.
+- Lint: `<REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests` — all checks passed.
 - Verification report: `verify-report.md`, verdict `PASS WITH WARNINGS`.
 
 ## Closure

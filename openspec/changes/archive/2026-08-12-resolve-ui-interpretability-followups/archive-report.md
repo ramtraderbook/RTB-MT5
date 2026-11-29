@@ -13,7 +13,7 @@
 
 - Native review gate: `allow`.
 - Lineage: `review-fe40145f53a1841a`.
-- Terminal receipt: `C:/Users/Administrator/Desktop/RTB-MT5/.git/gentle-ai/review-transactions/v2/review-fe40145f53a1841a/review-receipt.json`.
+- Terminal receipt: `<REPO>/.git/gentle-ai/review-transactions/v2/review-fe40145f53a1841a/review-receipt.json`.
 - Receipt terminal state: `approved`.
 - Candidate tree: `8dd643bcef86d8e4f00ec132b334f85051e9ef86`.
 - Target identity: `sha256:fe40145f53a1841ab093128dd1a5dd2328fbab1d2452f6eb0cc5652e96f76954`.

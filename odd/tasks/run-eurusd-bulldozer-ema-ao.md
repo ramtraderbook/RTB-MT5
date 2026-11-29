@@ -14,11 +14,11 @@ Procedure template: backend/var/missions/20261116-eurusd-h1-three-rsi-001/ and o
   - Trailing: on each new bar SL moves to Close[last closed] -/+ SL distance, only tightening.
   - Exit: SL, or AO crosses zero against the position (long: AO[i-1] >= 0 and AO[i] < 0; short mirror). If a full opposite signal exists on that bar: close and reverse.
   - No TP. Partial close at +50-70 pips NOT modeled (kernel has no partial-close API; text says "recommended"; disclosed).
-  - Size: fixed cash risk USD 50 at SL distance (costs extra). Capital USD 10000 Darwinex-Demo. One position at a time.
+  - Size: fixed cash risk USD 50 at SL distance (costs extra). Capital USD 10000 Broker-Demo. One position at a time.
   - Axes: sl_pips {30,40,50} (base 40, step 10) x ema_slow {60,70,80} (base 70, step 10) = 9 points; EMA21 and AO 5/34 fixed.
   - Examples (hypothetical): BUY Close 1.0880 > EMA70 1.0850, EMA21 1.0840 < EMA70, AO -0.00035 -> -0.00020 -> buy next open, SL entry - 40 pips. No-trade: AO red; or EMA21 above EMA70; or Close below EMA70. Exit: long open, AO +0.00010 -> -0.00005 -> close.
   - Portable: no symbol/timeframe/date hardcoded. Strategy text's H1 analysis TF ignored per user override.
-- S2 Market/windows: EURUSD H1 (authored) and M15 (library reuse). IS 2022-01-01..2025-10-31, OOS 2025-11-01..2026-08-30. Capital USD 10000 Darwinex-Demo.
+- S2 Market/windows: EURUSD H1 (authored) and M15 (library reuse). IS 2022-01-01..2025-10-31, OOS 2025-11-01..2026-08-30. Capital USD 10000 Broker-Demo.
 - S3 Monte Carlo policy: max drawdown 25% (P95); P10 net profit >= 1% of starting capital; ruin = loss of 75% of capital in at most 5% of simulations.
 - S4 Costs: previously approved method (baseline commission/spread/native swaps not recharged; incremental stress spread +0..3 points, swap +0..8.1 USD/lot/night, broker 00:00 cutoff, Wednesday triple), revalidated against a fresh native profile and frozen before evaluation; changed/missing facts pause. Never adjusted after results.
 - S5 Budgets per RUN: 32 Model1, 2 Model4, 1 final OOS, 1 drive, 0 retries, 24 h. desatendido, screening off, OOS spend pre-authorized, measured-family rerun pre-authorized.

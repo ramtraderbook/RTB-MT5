@@ -41,7 +41,7 @@ Honest note: estimate exceeds the 400-line budget on tests alone (4 files touche
 - [x] 2.2 Extend `_check_structured_consistency` (line 774) so `expected_exit` joins `structured_intent`.
 - [x] 2.3 Refuse `"exit"` as a `conditions` key (`_conditions_nonempty_when_present`, line 686), mirroring the `end` refusal (line 703).
 - [x] 2.4 ROLLBACK GATE: before landing, run `SELECT COUNT(*) FROM strategy_designs WHERE design_json LIKE '%expected_exit%'` on every reachable DB; confirm 0; record result in the commit. Non-zero after landing = field can never be removed, only refused at registration.
-      **Result**: ran read-only (`mode=ro`) against every reachable database found on this box: `C:\Users\Administrator\Desktop\RTB-MT5\research.db` → COUNT = 0; `C:\Users\Administrator\Desktop\RTB-Flow-v1.0\rtbflow.db` and `C:\Users\Administrator\Desktop\RTB-Flow-v1.0 LAST\rtbflow.db` → no `strategy_designs` table at all. Gate clear.
+      **Result**: ran read-only (`mode=ro`) against every reachable database found on this box: `<REPO>\research.db` → COUNT = 0; `<USER_HOME>\Desktop\RTB-Flow-v1.0\rtbflow.db` and `<USER_HOME>\Desktop\RTB-Flow-v1.0 LAST\rtbflow.db` → no `strategy_designs` table at all. Gate clear.
 - [x] 2.5 RED tests in `test_flow_models.py`: expected_exit w/o conditions rejected; conditions+only expected_exit valid; `conditions={"exit":1.0}` rejected; pre-change design still constructs via `model_validate_json`.
 
 ## Phase 3: semantics.py — verdict lattice + shared evidence floor
@@ -74,7 +74,7 @@ Honest note: estimate exceeds the 400-line budget on tests alone (4 files touche
 
 ## Phase 7: Full verification
 
-- [x] 7.1 GOTCHA: pytest resolves the WORKTREE source; `python -c "import rtb"` resolves MAIN's checkout instead. Any verification script must `sys.path.insert(0, "backend/src")` and run from worktree root `C:\Users\Administrator\Desktop\RTB-MT5-exitverif`. Honored — all verification below ran via `pytest`/`ruff` from the worktree root, which already resolves the worktree's own `backend/src` through `pyproject.toml`'s `pythonpath`.
-- [x] 7.2 Run `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest` from the worktree root; zero unexpected changes per 6.3. **Result**: `4442 passed, 7 deselected` (baseline was 4419 passed; +23 new tests, 0 failed, 0 regressions).
+- [x] 7.1 GOTCHA: pytest resolves the WORKTREE source; `python -c "import rtb"` resolves MAIN's checkout instead. Any verification script must `sys.path.insert(0, "backend/src")` and run from worktree root `<REPO>-exitverif`. Honored — all verification below ran via `pytest`/`ruff` from the worktree root, which already resolves the worktree's own `backend/src` through `pyproject.toml`'s `pythonpath`.
+- [x] 7.2 Run `<REPO>/.venv/Scripts/python.exe -m pytest` from the worktree root; zero unexpected changes per 6.3. **Result**: `4442 passed, 7 deselected` (baseline was 4419 passed; +23 new tests, 0 failed, 0 regressions).
 - [x] 7.3 Run `ruff check`. Never run `ruff format` — not adopted by this project. **Result**: `All checks passed!` (one `E501` in the new diagnostics test file was found and fixed during this batch).
 - [ ] 7.4 Only after 7.1-7.3 green: register the first real `expected_exit` design. **Deliberately NOT done** — the orchestrator's explicit hard rules for this run forbid registering any strategy design or running `python -m rtb.orchestrator` in this apply batch (the orchestrator spends the campaign's single write-once out-of-sample look). Left for the operator to do explicitly, outside this apply batch.

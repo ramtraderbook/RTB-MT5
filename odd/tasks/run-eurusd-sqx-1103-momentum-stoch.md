@@ -5,7 +5,7 @@ then reuse the same library version on M15/M30/H4. Template: `20261108-eurusd-h1
 
 ## Specs
 
-- S1 Package: EURUSD; IS 2022-01-01..2025-10-31; OOS 2025-11-01..2026-08-30; timeframes "M15 o M30, 1 hora, 4 horas"; "maximo de perdida aceptada 50$ por operacion"; Darwinex-Demo USD 10000; "Todo el flujo/pipeline, correlo de manera desantendida/automatica. Solo cuando el riesgo es grande pues te detienes a preguntar".
+- S1 Package: EURUSD; IS 2022-01-01..2025-10-31; OOS 2025-11-01..2026-08-30; timeframes "M15 o M30, 1 hora, 4 horas"; "maximo de perdida aceptada 50$ por operacion"; Broker-Demo USD 10000; "Todo el flujo/pipeline, correlo de manera desantendida/automatica. Solo cuando el riesgo es grande pues te detienes a preguntar".
 - S2 "Toda EA debe ser creada de una manera general para que puede ser utilizada en cualquier RUN, en cualquier rango de tiempo. Es decir no debe estar atada a ningun Activo o timeframe o rango de tiempo de evaluacion."
 - S3 Monte Carlo: "Caída máxima aceptable: 25%"; "El beneficio neto del escenario pesimista P10 debe alcanzar al menos el porcentaje definido (1%)"; "Límite de ruina: 75% del capital inicial, 5% de las simulaciones."
 - S4 Costs: "Antes de evaluar estrategias, investigá los costos del activo para el bróker y cuenta del RUN. Proponé variaciones justificadas, registrando fuentes, fecha y unidades. Aplicá únicamente criterios previamente autorizados; señalá cualquier dato faltante. No ajustes los costos después de conocer los resultados." Approved method: reuse 0..3 pts spread / 0..8.1 USD per lot-night swap if native facts unchanged; otherwise stop.

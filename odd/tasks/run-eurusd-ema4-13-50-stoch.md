@@ -39,7 +39,7 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   - Examples: EMA4 crosses EMA50 up at t, EMA13 at t+4, %K at t+4 = 27 (from 15, > %D) -> BUY at open t+5.
     EMA13 crosses at t+12 -> no trade. All true but %K < %D -> no trade. EMA4 crosses back down before the EMA13
     cross -> sequence cancelled.
-- S7. Grid pin: sl_min_pips {30,40,50} x exit_level {60,70,80} (symmetric optimizer grid, L3). Capital USD 10,000, Darwinex-Demo. Desatendido, no
+- S7. Grid pin: sl_min_pips {30,40,50} x exit_level {60,70,80} (symmetric optimizer grid, L3). Capital USD 10,000, Broker-Demo. Desatendido, no
   screening, OOS spend pre-authorized, measured-family rerun pre-authorized. Fresh budgets per RUN: 32 Model1,
   2 Model4, 1 OOS, 1 drive, 0 retries, 24 h. Costs: fresh native observation + previously authorized incremental
   scenario (extra spread 0-3 points, extra swap 0-8.1 USD/lot/night) if native swaps remain -16.2/+2.0; otherwise

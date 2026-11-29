@@ -7,7 +7,7 @@ System A needs real MT5 Strategy Tester runs: compile EA → one backtest → pa
 ## Scope
 
 ### In Scope
-1. **Tester launch guard** (built first): before spawning terminal64.exe/metaeditor64.exe, validate the target is a `research`-mode entry in the Phase 1 registry (`rtb.registry`); refuse `audit_readonly` (Darwinex demo/real) terminals; refuse terminals with live-account credentials; fail closed on ambiguity.
+1. **Tester launch guard** (built first): before spawning terminal64.exe/metaeditor64.exe, validate the target is a `research`-mode entry in the Phase 1 registry (`rtb.registry`); refuse `audit_readonly` (Broker demo/real) terminals; refuse terminals with live-account credentials; fail closed on ambiguity.
 2. **Compile**: `.mq5` → `.ex5` via MetaEditor subprocess; capture logs; verify output.
 3. **Single backtest**: tester-section-only `.ini` + `.set`, terminal64.exe tester launch (subprocess, timeout, isolated per-job dir), verify report.
 4. **Report parsing**: structured metrics + per-deal data (frozen dataclasses, Phase 1 style).

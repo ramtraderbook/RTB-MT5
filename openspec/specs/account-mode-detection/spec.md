@@ -10,9 +10,9 @@ Detect a terminal's account margin mode (hedging vs netting) via read-only MT5 a
 
 The system MUST detect whether a connected terminal's account is `HEDGING` or `NETTING` and MUST record the result associated with that terminal's identifier.
 
-#### Scenario: Darwinex Zero detected as hedging
+#### Scenario: Broker Zero detected as hedging
 
-- GIVEN `darwinex_demo` or `darwinex_real` connected (Darwinex Zero broker)
+- GIVEN `darwinex_demo` or `darwinex_real` connected (Broker Zero broker)
 - WHEN account-mode detection runs
 - THEN the recorded mode is `HEDGING`, associated with that terminal's identifier
 

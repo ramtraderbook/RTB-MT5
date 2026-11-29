@@ -20,7 +20,7 @@ Run one fresh isolated unattended XTIUSD H1 campaign using the established long-
 
 ### 1. Verify symbol, coverage, and prior attempts
 
-- [x] Verify the exact Darwinex broker symbol from local terminal evidence: `XTIUSD` under the `Darwinex-Demo` tick store.
+- [x] Verify the exact Broker broker symbol from local terminal evidence: `XTIUSD` under the `Broker-Demo` tick store.
 - [x] Inspect current documented coverage and historical XTIUSD evidence without treating file presence as complete coverage. Monthly files exist for 2018-2026, but no published XTIUSD coverage audit exists.
 - [x] Query prior structural-family memory before authoring and preserve the result. Root `research.db` read-only result: fingerprint `c48fd1e74ee6239a4dd15345f308649abab1f0ae3416fad9df75cfd0d77489ab`, `prior_trial_count=0`, `measured_count=0`.
 
@@ -53,7 +53,7 @@ Run one fresh isolated unattended XTIUSD H1 campaign using the established long-
 
 ## Current evidence
 
-- Local tick-store path `C:/MT5/Research-01/Bases/Darwinex-Demo/ticks/XTIUSD/` exists.
+- Local tick-store path `C:/MT5/Research-01/Bases/Broker-Demo/ticks/XTIUSD/` exists.
 - It contains monthly `.tkc` files from 2018 through 2026, including every month requested for 2020-2025.
 - This proves the broker symbol spelling and local file presence only. It does not prove complete or coherent real-tick coverage.
 - `docs/DATA-COVERAGE.md` had no XTIUSD measurement; the first professional capture measured early-2020 gaps and complete 2025 OOS coverage.

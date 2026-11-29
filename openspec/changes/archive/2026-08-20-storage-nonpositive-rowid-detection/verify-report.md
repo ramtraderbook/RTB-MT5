@@ -6,10 +6,10 @@ blockers: 0
 critical_findings: 0
 requirements: 1/1
 scenarios: 5/5
-test_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q
+test_command: <REPO>\.venv\Scripts\python.exe -m pytest -q
 test_exit_code: 0
 test_output_hash: sha256:dbdf71b85379839161a36df479c5d67ea4c1f09fab7445199467cca6b61adf75
-build_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
+build_command: <REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
 build_exit_code: 0
 build_output_hash: sha256:a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0
 ```
@@ -36,7 +36,7 @@ build_output_hash: sha256:a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f
 **Focused tests**: ✅ 10 passed
 
 ```text
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_storage_rowid_audit.py
+<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_storage_rowid_audit.py
 Exit: 0
 Output: 10 passed in 2.87s
 Output hash: sha256:510752bf727b22d52b0b72352186b851bb45992b84de8eff9262eb275272f094
@@ -45,7 +45,7 @@ Output hash: sha256:510752bf727b22d52b0b72352186b851bb45992b84de8eff9262eb275272
 **Full tests**: ✅ 6084 passed, 10 deselected
 
 ```text
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q
+<REPO>\.venv\Scripts\python.exe -m pytest -q
 Exit: 0
 Summary: 6084 passed, 10 deselected, 1629 warnings in 282.41s (0:04:42)
 Output hash: sha256:dbdf71b85379839161a36df479c5d67ea4c1f09fab7445199467cca6b61adf75
@@ -54,7 +54,7 @@ Output hash: sha256:dbdf71b85379839161a36df479c5d67ea4c1f09fab7445199467cca6b61a
 **Lint/build check**: ✅ Passed
 
 ```text
-C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
+<REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
 Exit: 0
 Output: All checks passed!
 Output hash: sha256:a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0
@@ -107,7 +107,7 @@ The evidence revision is SHA-256 over this exact UTF-8 canonical preimage:
 **CRITICAL**: None.
 
 **WARNING**:
-- The isolated worktree has no local `.venv`, so the cached relative commands (`./.venv/Scripts/python.exe ...`) were not executable there. Verification used the shared project virtual environment at `C:\Users\Administrator\Desktop\RTB-MT5\.venv` while retaining this worktree as the current directory, so imports and test discovery came from the candidate worktree.
+- The isolated worktree has no local `.venv`, so the cached relative commands (`./.venv/Scripts/python.exe ...`) were not executable there. Verification used the shared project virtual environment at `<REPO>\.venv` while retaining this worktree as the current directory, so imports and test discovery came from the candidate worktree.
 - The passing full suite emitted 1629 known dependency deprecation warnings (Starlette/httpx and MLflow `codecs.open`); no local test failures or lint findings were present.
 
 **SUGGESTION**: None.

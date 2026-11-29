@@ -4,7 +4,7 @@ Continuation of [EA06 EURUSD](run-ea06-squeeze.md). Preparation only; do not cre
 ## Specs
 S1: “run XAUSD, GBPUSD, XATIUSD, USDJPY 1h”
 S2: “Can I treat `XAUSD` and `XATIUSD` as `XAUUSD` and `XTIUSD`, and prepare four H1 runs (XAUUSD, GBPUSD, XTIUSD, USDJPY) using the same EA06 rev. 1 preset, date windows, USD 10,000 capital, USD 50 stop risk, Monte Carlo criteria, and execution budgets as the EURUSD H1 run?” — “Yes — prepare the four H1 runs”
-S3: “Verify Darwinex-Demo coverage and library compatibility per symbol, then bring back proposed cost limits before creating any campaigns.”
+S3: “Verify Broker-Demo coverage and library compatibility per symbol, then bring back proposed cost limits before creating any campaigns.”
 S4: “Apruebo los límites y autorizo los cuatro RUNs” — “Lanzá cada activo con el runner compartido solo si supera las verificaciones previas, sin ampliar ningún límite.” One isolated initial launch per eligible asset, zero retries, and up to one final OOS per asset only after the native gates.
 
 ## Tasks
@@ -19,7 +19,7 @@ L1: run XAUSD, GBPUSD, XATIUSD, USDJPY 1h
 
 L2: Operator selected “Yes — prepare the four H1 runs” for XAUUSD, GBPUSD, XTIUSD and USDJPY. Preparation response explicitly stops before campaign creation for asset-specific cost limits. Baseline proof: `backend/var/missions/20261128-eurusd-h1-squeeze-002/evidence/canonical-preflight.json` and EURUSD H1 frozen policy, excluding its cost stress and authority. Same version `v-4108072c6d3b1026b1c1584976983c3d`, manifest `44e164e4ceabee4437784d5b29270e6ea65040d4e15eed51592f312c1cecde81`, same H1 intent, not a new interpretation. No new MQL or EA publication.
 
-L3: Read-only map located recent EA05 four-market H1 declarations at `backend/var/missions/20261126-<symbol>-h1-retest-001/`. They are references for declared commission, sessions and clock metadata only; Doctor will capture a new profile in each clean target DB. No prior measured cost, budget use, evidence or campaign is copied. Native asset pages and broker MetaTrader clock reference: https://help.darwinex.com/assets-available and https://help.darwinex.com/metatrader-time. Do not convert JPY with an unevidenced rate or apply commission twice.
+L3: Read-only map located recent EA05 four-market H1 declarations at `backend/var/missions/20261126-<symbol>-h1-retest-001/`. They are references for declared commission, sessions and clock metadata only; Doctor will capture a new profile in each clean target DB. No prior measured cost, budget use, evidence or campaign is copied. Native asset pages and broker MetaTrader clock reference: https://help.broker.com/assets-available and https://help.broker.com/metatrader-time. Do not convert JPY with an unevidenced rate or apply commission twice.
 
 L4: Four profile-only roots validated: `backend/var/missions/20261128-{xauusd,gbpusd,xtiusd,usdjpy}-h1-squeeze-001`. Each has a typed H1 design, the same pipeline except new identity and absent cost stress, a symbol-specific declared context referencing the validated previous H1 profile, and `evidence/preparation-scope.json`. No DB, runner configuration, cost pin or campaign existed at this check.
 

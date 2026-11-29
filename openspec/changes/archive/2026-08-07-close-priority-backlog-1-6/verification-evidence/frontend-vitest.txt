@@ -3,7 +3,7 @@
 > vitest run
 
 
- RUN  v4.1.10 C:/Users/Administrator/Desktop/RTB-MT5/frontend
+ RUN  v4.1.10 <REPO>/frontend
 
 
  Test Files  29 passed (29)

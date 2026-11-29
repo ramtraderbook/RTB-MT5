@@ -25,7 +25,7 @@ M15 mission prepared from the EURUSD M15 helpers by asserted literal edits (orig
 
 ### L3 — M15 profile READY, frozen, single runner launch
 
-Job15 Doctor exit0/10m50s, stderr empty; profile1 completed, all seven windows covered without missing ranges. Finalizer: M15 selectable with windows, USD/Darwinex-Demo/10000, native swaps -54.7/+29.3, triple3, profit USD calc2 unchanged → XAUUSD H1 scenario reused and frozen; cost compatibility + distribution-v1 passed. Previews LONG/SHORT compatible/executable (all criteria compatible) for `v-e132e209...`. Stored profile `79ef287d61950e7a87c081f99f1dee142ab2fa5eb261fa946ea48aaa0a2d1804`. Prelaunch hashes match, 0 campaigns, 0 running targets. Launched job16 shared runner (library), candidate `20261103-xauusd-m15-outside-bar-atr-candidate-001`.
+Job15 Doctor exit0/10m50s, stderr empty; profile1 completed, all seven windows covered without missing ranges. Finalizer: M15 selectable with windows, USD/Broker-Demo/10000, native swaps -54.7/+29.3, triple3, profit USD calc2 unchanged → XAUUSD H1 scenario reused and frozen; cost compatibility + distribution-v1 passed. Previews LONG/SHORT compatible/executable (all criteria compatible) for `v-e132e209...`. Stored profile `79ef287d61950e7a87c081f99f1dee142ab2fa5eb261fa946ea48aaa0a2d1804`. Prelaunch hashes match, 0 campaigns, 0 running targets. Launched job16 shared runner (library), candidate `20261103-xauusd-m15-outside-bar-atr-candidate-001`.
 
 ### L4 — technical stop at mint (tester log rotated)
 

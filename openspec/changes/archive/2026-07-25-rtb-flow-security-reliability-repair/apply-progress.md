@@ -2,14 +2,14 @@
 
 ## Prior record correction
 
-The earlier record named `C:/Users/Administrator/Desktop/RTB-MT5`, reported a stale 578-line delta, and claimed a green full suite despite the clean worktree lacking ignored diagnostic fixtures. That evidence was not valid for this isolated worktree and is superseded by the bounded-correction record below.
+The earlier record named `<REPO>`, reported a stale 578-line delta, and claimed a green full suite despite the clean worktree lacking ignored diagnostic fixtures. That evidence was not valid for this isolated worktree and is superseded by the bounded-correction record below.
 
 ## Bounded correction (isolated clean worktree)
 
 Structured status consumed from the authoritative verify report:
 
 ```json
-{"schemaName":"spec-driven","changeName":"rtb-flow-security-reliability-repair","artifactStore":"openspec","applyState":"all_done","actionContext":{"mode":"repo-local","workspaceRoot":"C:/Users/Administrator/Desktop/RTB-MT5-judgment-day","allowedEditRoots":["C:/Users/Administrator/Desktop/RTB-MT5-judgment-day"]},"nextRecommended":"return-to-apply-for-bounded-correction"}
+{"schemaName":"spec-driven","changeName":"rtb-flow-security-reliability-repair","artifactStore":"openspec","applyState":"all_done","actionContext":{"mode":"repo-local","workspaceRoot":"<REPO>-judgment-day","allowedEditRoots":["<REPO>-judgment-day"]},"nextRecommended":"return-to-apply-for-bounded-correction"}
 ```
 
 - Added deterministic, versionable text fixtures under `backend/tests/fixtures/diagnostics/` and unignored only that fixture directory. These are canonical parser/semantic inputs, not a runtime copy from the original worktree.

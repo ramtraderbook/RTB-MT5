@@ -74,15 +74,15 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   21d15e10a1bc60c85b2de0aec257e3b839804f3f234332f2ec62bf74aadeb411, complexity 59 (limit 80). Pipeline: sensitivity
   tp_pips/be_trigger_pips +-20% OAT, axes tp_pips 100-120 step 10, be_trigger_pips 25-30 step 2.5, risk_policy
   DD95<=25/P10>=1%/ruin 75-5, cost_stress removed pending fresh freeze. prepare_native.sh launched.
-- L5. Cost research (2026-11-17, before any evaluation): Darwinex commission 2.5 USD per order per lot, 50/50
-  entry/exit on MT5 (help.darwinex.com/execution-costs, help.darwinex.com/differences-between-mt4-and-mt5);
-  EURUSD average spread ~0.2-0.38 pips = 2-4 points (myfxbook darwinex spreads; thetradersspread review citing the
-  Darwinex spreads feed of 2026-10-16); swaps type per native profile (help.darwinex.com/swaps). Applied only the
+- L5. Cost research (2026-11-17, before any evaluation): Broker commission 2.5 USD per order per lot, 50/50
+  entry/exit on MT5 (help.broker.com/execution-costs, help.broker.com/differences-between-mt4-and-mt5);
+  EURUSD average spread ~0.2-0.38 pips = 2-4 points (myfxbook broker spreads; thetradersspread review citing the
+  Broker spreads feed of 2026-10-16); swaps type per native profile (help.broker.com/swaps). Applied only the
   previously authorized incremental scenario: extra spread 0-3 points, extra swap 0-8.1 USD/lot/night, broker
   00:00 cutoff, Wednesday x3; commission is baseline (not recharged). Missing: historical spread/swap series
   (current snapshot is not historical calibration).
 - L6. prepare_native.sh exit0 (5m57s): profile 1 f1e1fc3f95bffc040c33cd16c539b3f618b31879341a84094125957333e90dc5
-  captured 2026-11-17T16:33:21Z (Tradeslide Trading Tech Limited / Darwinex-Demo, spread 3 points, swaps
+  captured 2026-11-17T16:33:21Z (Tradeslide Trading Tech Limited / Broker-Demo, spread 3 points, swaps
   -8.0/+0.9 points); cost stress frozen; prior check measured_count 0; authorization expiry
   2026-11-18T16:33:23Z, budgets 32/2/1/1/0/86400. Agent day log 184 MB. Shared runner launched.
 - L7. Runner exit0 (20m59s): EURUSD H1 REJECTED at optimization: all_points_unprofitable, 9 points, min 30 trades

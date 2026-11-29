@@ -1,7 +1,7 @@
 ============================= test session starts =============================
-platform win32 -- Python 3.14.4, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe
+platform win32 -- Python 3.14.4, pytest-9.1.1, pluggy-1.6.0 -- <REPO>\.venv\Scripts\python.exe
 cachedir: .pytest_cache
-rootdir: C:\Users\Administrator\Desktop\RTB-MT5
+rootdir: <REPO>
 configfile: pyproject.toml
 plugins: anyio-4.14.2
 collecting ... collected 6 items

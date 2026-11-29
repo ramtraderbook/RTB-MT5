@@ -24,7 +24,7 @@ T4 [S1,S2,S3] DONE — Source registration committed separately, verified correc
 
 ## Log
 L1. Original user request, verbatim:
-> fgC:\Users\ADMINI~1\AppData\Local\Temp\2\orca-paste-1792755241842-c3084ef4-a068-44d2-90c6-8d77c23be8f9.png tanto en OOS e ISS la web muestra: Deals de cierre informados
+> fg<USER_HOME>\AppData\Local\Temp\2\orca-paste-1792755241842-c3084ef4-a068-44d2-90c6-8d77c23be8f9.png tanto en OOS e ISS la web muestra: Deals de cierre informados
 > 10
 > Conteo del informe: cierres contabilizados.
 >

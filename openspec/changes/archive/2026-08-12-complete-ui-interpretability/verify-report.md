@@ -6,7 +6,7 @@ blockers: 0
 critical_findings: 0
 requirements: 9/9
 scenarios: 9/9
-test_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q
+test_command: <REPO>\.venv\Scripts\python.exe -m pytest -q
 test_exit_code: 0
 test_output_hash: sha256:4c8d7fefd59ede7fd7d905e56294bbb914f4ced775f40b0906807b2bb56ab4b5
 build_command: npm run build
@@ -38,11 +38,11 @@ The 19 original tasks and all four remediation tasks are complete. Independent s
 
 | Check | Exact command | Exit | Result | SHA-256 of exact output |
 |---|---|---:|---|---|
-| Focused backend projections/API read | `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_api_projections.py backend/tests/test_api_read.py` | 0 | 44 passed, 1 warning | `sha256:8fdbf7d4696ffe5a81c8934b3623c1b57d2e5dc67c9869723025835dd0f30ae2` |
+| Focused backend projections/API read | `<REPO>\.venv\Scripts\python.exe -m pytest -q backend/tests/test_api_projections.py backend/tests/test_api_read.py` | 0 | 44 passed, 1 warning | `sha256:8fdbf7d4696ffe5a81c8934b3623c1b57d2e5dc67c9869723025835dd0f30ae2` |
 | Focused frontend remediation | `npm test -- src/api/dossiers.test.ts src/pages/CandidateDetailPage.test.tsx src/pages/DesignDetailPage.test.tsx` in `frontend/` | 0 | 3 files, 7 tests passed | `sha256:beef74849158713aa46711740c8b4e371b859cae0aed69ae68406a249f870368` |
-| Full backend regression | `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q` | 0 | 5509 passed, 9 deselected, 1597 warnings | `sha256:4c8d7fefd59ede7fd7d905e56294bbb914f4ced775f40b0906807b2bb56ab4b5` |
+| Full backend regression | `<REPO>\.venv\Scripts\python.exe -m pytest -q` | 0 | 5509 passed, 9 deselected, 1597 warnings | `sha256:4c8d7fefd59ede7fd7d905e56294bbb914f4ced775f40b0906807b2bb56ab4b5` |
 | Full frontend tests | `npm test` in `frontend/` | 0 | 31 files, 322 tests passed | `sha256:d5b80919896a6ba7672bd0da5168bce4f02ef5890bacad050eca66485907e60a` |
-| Backend lint | `C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests` | 0 | All checks passed | `sha256:af352a86840ad0af3d37ea0d9197f868363a6dac6b1c2ef5d2722f6b41d2d9af` |
+| Backend lint | `<REPO>\.venv\Scripts\python.exe -m ruff check backend/src backend/tests` | 0 | All checks passed | `sha256:af352a86840ad0af3d37ea0d9197f868363a6dac6b1c2ef5d2722f6b41d2d9af` |
 | Frontend build/type-check | `npm run build` in `frontend/` | 0 | TypeScript and Vite build passed | `sha256:e67cd648f46bb679fdad9e6e9ac34c9b1b16eb861fa0d8249c0ba957f1b73455` |
 | Frontend lint | `npm run lint` in `frontend/` | 0 | oxlint passed | `sha256:d7295174cfb80232370f38a4a5096979566f7bedef45fd5153d5de0f9459ee17` |
 | Whitespace validation | `git diff --check` | 0 | No whitespace errors; Git emitted line-ending warnings | `sha256:7656684e2f03cea2f56d66d267515fa72de3611b72a53ec3d892c8e9493de506` |

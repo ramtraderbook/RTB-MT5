@@ -20,7 +20,7 @@ User: "vamos prueba M15" after the M30 closure stated it needs the same access a
 
 ### L2 — M15 profile READY, frozen, single runner launch
 
-Job8 Doctor exit0/5m47s, stderr empty; profile1 completed, all seven windows covered, no missing ranges. Finalizer: M15 selectable with windows, USD/Darwinex-Demo/10000, native swaps -7.9/+0.8, triple3, profit USD calc5 unchanged → H1 scenario reused and frozen; cost compatibility + distribution-v1 passed. Previews LONG/SHORT compatible/executable, all criteria compatible. Stored profile `77163317e489a732d938ee5d04ecc94ea733f6077924118c9c3d0ba710102f61`. Prelaunch hashes match, 0 campaigns, 0 running targets. Launched job9 shared runner (library mode), candidate `20261103-eurusd-m15-outside-bar-candidate-001`.
+Job8 Doctor exit0/5m47s, stderr empty; profile1 completed, all seven windows covered, no missing ranges. Finalizer: M15 selectable with windows, USD/Broker-Demo/10000, native swaps -7.9/+0.8, triple3, profit USD calc5 unchanged → H1 scenario reused and frozen; cost compatibility + distribution-v1 passed. Previews LONG/SHORT compatible/executable, all criteria compatible. Stored profile `77163317e489a732d938ee5d04ecc94ea733f6077924118c9c3d0ba710102f61`. Prelaunch hashes match, 0 campaigns, 0 running targets. Launched job9 shared runner (library mode), candidate `20261103-eurusd-m15-outside-bar-candidate-001`.
 
 ### L3 — M15 terminal native economic rejection; family closed per predeclared limit
 

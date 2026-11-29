@@ -16,9 +16,9 @@ user_authorized_line_budget: 1000
 
 **Change:** `rtb-flow-security-reliability-repair`  
 **Verdict:** **PASS**  
-**Workspace:** `C:/Users/Administrator/Desktop/RTB-MT5-judgment-day`  
+**Workspace:** `<REPO>-judgment-day`  
 **Branch / HEAD:** `fix/rtb-flow-judgment-day-clean` / `09f88c22eec4ba324d28717d54802ad1e17295c9`  
-**Interpreter:** `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe`
+**Interpreter:** `<REPO>/.venv/Scripts/python.exe`
 
 Final verification used only the isolated worktree, with every command run from that worktree. No source or test file was edited during verification. The only verification edits were this report and the two evidence-supported parent-owned task rows.
 
@@ -29,9 +29,9 @@ schemaName: spec-driven
 changeName: rtb-flow-security-reliability-repair
 artifactStore: openspec
 planningHome:
-  root: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day/openspec
-  changesDir: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day/openspec/changes
-changeRoot: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day/openspec/changes/rtb-flow-security-reliability-repair
+  root: <REPO>-judgment-day/openspec
+  changesDir: <REPO>-judgment-day/openspec/changes
+changeRoot: <REPO>-judgment-day/openspec/changes/rtb-flow-security-reliability-repair
 artifacts:
   proposal: done
   specs: done
@@ -57,9 +57,9 @@ dependencies:
   archive: blocked_pending_sync_or_parent_lifecycle
 actionContext:
   mode: repo-local
-  workspaceRoot: C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+  workspaceRoot: <REPO>-judgment-day
   allowedEditRoots:
-    - C:/Users/Administrator/Desktop/RTB-MT5-judgment-day
+    - <REPO>-judgment-day
   warnings: []
 nextRecommended: parent-lifecycle-sync-or-archive-decision
 isNonAuthoritative: false
@@ -75,14 +75,14 @@ The two parent-owned rows were marked complete during this verification because 
 
 ## Exact validation commands
 
-All commands used CWD `C:/Users/Administrator/Desktop/RTB-MT5-judgment-day`.
+All commands used CWD `<REPO>-judgment-day`.
 
 | Command | Exit | Exact result |
 |---|---:|---|
-| `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests/test_flow_verification.py backend/tests/test_flow_authoring.py backend/tests/test_flow_generation.py backend/tests/test_flow_minting.py backend/tests/test_mcp_authoring.py backend/tests/test_mcp_verification.py backend/tests/test_mcp_server.py -q` | 0 | `184 passed, 1 deselected in 2.85s` |
-| `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests/test_permissions.py::TestNoTradeCapabilityExists backend/tests/test_mcp_server.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_003.py backend/tests/test_storage_schema_migration_015.py -q` | 0 | `91 passed, 1 deselected in 1.97s` |
-| `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests -q` | 0 | `2649 passed, 8 deselected, 1611 warnings in 44.13s` |
-| `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m ruff check backend/src/rtb backend/tests` | 0 | `All checks passed!` |
+| `<REPO>/.venv/Scripts/python.exe -m pytest backend/tests/test_flow_verification.py backend/tests/test_flow_authoring.py backend/tests/test_flow_generation.py backend/tests/test_flow_minting.py backend/tests/test_mcp_authoring.py backend/tests/test_mcp_verification.py backend/tests/test_mcp_server.py -q` | 0 | `184 passed, 1 deselected in 2.85s` |
+| `<REPO>/.venv/Scripts/python.exe -m pytest backend/tests/test_permissions.py::TestNoTradeCapabilityExists backend/tests/test_mcp_server.py backend/tests/test_storage_schema.py backend/tests/test_storage_schema_migration_003.py backend/tests/test_storage_schema_migration_015.py -q` | 0 | `91 passed, 1 deselected in 1.97s` |
+| `<REPO>/.venv/Scripts/python.exe -m pytest backend/tests -q` | 0 | `2649 passed, 8 deselected, 1611 warnings in 44.13s` |
+| `<REPO>/.venv/Scripts/python.exe -m ruff check backend/src/rtb backend/tests` | 0 | `All checks passed!` |
 | `git diff --check` | 0 | Passed; only Git's informational LF-to-CRLF warning for `.gitignore` was printed. |
 | exact pinned-Python `git diff --numstat` plus non-ignored untracked backend line-count script | 0 | 697 tracked additions + 159 tracked deletions + 74 untracked scoped lines = **930**. |
 

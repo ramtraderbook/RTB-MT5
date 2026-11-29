@@ -76,32 +76,32 @@
 ..............................................                           [100%]
 ============================== warnings summary ===============================
 .venv\Lib\site-packages\fastapi\testclient.py:1
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  <REPO>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 backend/tests/test_tracking.py: 20 warnings
 backend/tests/test_tracking_demo.py: 13 warnings
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\mlflow\utils\yaml_utils.py:43: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
+  <REPO>\.venv\Lib\site-packages\mlflow\utils\yaml_utils.py:43: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
     with codecs.open(yaml_file_name, mode="w", encoding=ENCODING) as yaml_file:
 
 backend/tests/test_tracking.py: 62 warnings
 backend/tests/test_tracking_demo.py: 29 warnings
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\mlflow\utils\yaml_utils.py:105: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
+  <REPO>\.venv\Lib\site-packages\mlflow\utils\yaml_utils.py:105: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
     with codecs.open(file_path, mode="r", encoding=ENCODING) as yaml_file:
 
 backend/tests/test_tracking.py: 87 warnings
 backend/tests/test_tracking_demo.py: 54 warnings
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\mlflow\utils\file_utils.py:304: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
+  <REPO>\.venv\Lib\site-packages\mlflow\utils\file_utils.py:304: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
     with codecs.open(filename, mode="w", encoding=ENCODING) as handle:
 
 backend/tests/test_tracking.py: 426 warnings
 backend/tests/test_tracking_demo.py: 105 warnings
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\mlflow\utils\file_utils.py:279: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
+  <REPO>\.venv\Lib\site-packages\mlflow\utils\file_utils.py:279: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
     with codecs.open(file_path, mode="r", encoding=ENCODING) as f:
 
 backend/tests/test_tracking.py: 650 warnings
 backend/tests/test_tracking_demo.py: 150 warnings
-  C:\Users\Administrator\Desktop\RTB-MT5\.venv\Lib\site-packages\mlflow\utils\file_utils.py:263: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
+  <REPO>\.venv\Lib\site-packages\mlflow\utils\file_utils.py:263: DeprecationWarning: codecs.open() is deprecated. Use open() instead.
     with codecs.open(file_path, mode="r", encoding=ENCODING) as f:
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

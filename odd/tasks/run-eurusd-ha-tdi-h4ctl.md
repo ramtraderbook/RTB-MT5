@@ -18,7 +18,7 @@ Procedure template: backend/var/missions/20261114-eurusd-m15-sma-tunnel-001/prep
   - Example action (hypothetical): HA[1] first blue after two red, green crossed red up on [1], yellow rising, H4 green > yellow -> BUY, SL 1 D1-ATR below.
   - Example no-trade (hypothetical): same cross with HA[1] the third blue in a row -> no trade.
   - Portable: no symbol/date hardcoded; only the stated H4 control and D1 ATR/levels are fixed timeframes.
-- S2 Market/windows: EURUSD, RUNs on H1 (authored) and M15 (library reuse). IS 2022-01-01..2025-10-31, OOS 2025-11-01..2026-08-30. Capital USD 10000 Darwinex-Demo.
+- S2 Market/windows: EURUSD, RUNs on H1 (authored) and M15 (library reuse). IS 2022-01-01..2025-10-31, OOS 2025-11-01..2026-08-30. Capital USD 10000 Broker-Demo.
 - S3 Monte Carlo policy: max drawdown 25% (P95); P10 net profit >= 1% of starting capital; ruin = loss of 75% of capital in at most 5% of simulations.
 - S4 Costs: previously approved method (baseline commission/spread/native swaps not recharged; incremental stress spread +0..3 points, swap +0..8.1 USD/lot/night, broker 00:00 cutoff, Wednesday triple), revalidated against a fresh native profile and frozen before evaluation; changed/missing facts pause. Never adjusted after results.
 - S5 Budgets per RUN: 32 Model1, 2 Model4, 1 final OOS, 1 drive, 0 retries, 24 h. desatendido, screening off, OOS spend pre-authorized, measured-family rerun pre-authorized.
