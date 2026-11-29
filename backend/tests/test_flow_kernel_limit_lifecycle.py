@@ -76,12 +76,26 @@ def test_finalizer_authenticates_before_publishing_seal():
     assert 'g_trade_blocked' in code
 
 
+def test_server_cancel_settles_only_as_a_proven_unexecuted_no_fill():
+    """Native 2026-11-29: the tester cancelled an activated 2.17-lot SELL LIMIT with
+    "not enough money" (state CANCELED, executed 0, full remaining)."""
+    code = body('RtbPending_LimitHistory')
+    rule = ('if(state == ORDER_STATE_CANCELED && executed == 0.0 && '
+            'RtbPending_SameVolume(remaining, request.volume))')
+    assert rule in code
+    assert code.index('RtbPending_Deals(') < code.index(rule)
+    assert code.index('OrderSelect(ticket)') < code.index(rule)
+    service = body('Trade_ServiceOwnLimits')
+    assert '(status == TRADE_PENDING_CANCELED ? "CANCELED" : "")' in service
+    finalizer = body('Trade_FinalizeOwnLimits')
+    assert '(row.state == "CANCELED" && status == TRADE_PENDING_CANCELED)' in finalizer
+
+
 def test_terminal_proof_requires_expiry_or_full_timely_fills():
     code = body('RtbPending_LimitHistory')
     for token in ('ORDER_STATE_EXPIRED', 'ORDER_STATE_FILLED', 'ORDER_TIME_DONE_MSC',
                   'row.deadline', 'RtbPending_Deals(', 'request.volume', 'OrderSelect('):
         assert token in code
-    assert 'ORDER_STATE_CANCELED' not in code
     assert 'RtbPending_LimitDealTime(' in body('RtbPending_Deals')
     clock = body('RtbPending_LimitDealTime')
     for token in ('iBarShift(', 'iTime(', 'SERIES_SYNCHRONIZED', 'deadline', 'stamp'):

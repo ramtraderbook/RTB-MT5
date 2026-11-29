@@ -2131,6 +2131,11 @@ ENUM_TRADE_PENDING_STATUS RtbPending_LimitHistory(const SStrategyContext &ctx,
       return TRADE_PENDING_EXPIRED;
    if(state == ORDER_STATE_FILLED && remaining == 0.0 && RtbPending_SameVolume(executed, request.volume))
       return TRADE_PENDING_FILLED;
+   // Server-side refusal at activation (e.g. tester "not enough money"): the
+   // authenticated order left the book unexecuted. Every matching deal was
+   // enumerated above and the full volume remains, so this is a proven no-fill.
+   if(state == ORDER_STATE_CANCELED && executed == 0.0 && RtbPending_SameVolume(remaining, request.volume))
+      return TRADE_PENDING_CANCELED;
    RtbPending_Failed(true, ctx, ticket, true, "limit_history_terminal_state", StringFormat("state=%I64d;remaining=%.17g;executed=%.17g;deadline=%I64u;done=%I64d", state, remaining, executed, row.deadline, done), "FILLED or EXPIRED" /*OBS*/);
    return TRADE_PENDING_UNKNOWN;
   }
@@ -2678,7 +2683,8 @@ bool Trade_ServiceOwnLimits(const SStrategyContext &ctx)
         {
          ENUM_TRADE_PENDING_STATUS status = RtbPending_LimitHistory(ctx, row);
          string kind = status == TRADE_PENDING_FILLED ? "FILLED" :
-                       (status == TRADE_PENDING_EXPIRED ? "EXPIRED" : "");
+                       (status == TRADE_PENDING_EXPIRED ? "EXPIRED" :
+                       (status == TRADE_PENDING_CANCELED ? "CANCELED" : ""));
          if(kind == "" || !RtbPending_Append(kind, row.id, row.spec, row.ticket))
            {
             Trade_Block(ctx, "reason=pending_limit_terminal_unconfirmed");
@@ -2732,7 +2738,8 @@ bool Trade_FinalizeOwnLimits(const SStrategyContext &ctx)
       if(!request.limit) continue;
       ENUM_TRADE_PENDING_STATUS status = RtbPending_LimitHistory(ctx, row);
       if((row.state == "FILLED" && status == TRADE_PENDING_FILLED) ||
-         (row.state == "EXPIRED" && status == TRADE_PENDING_EXPIRED)) continue;
+         (row.state == "EXPIRED" && status == TRADE_PENDING_EXPIRED) ||
+         (row.state == "CANCELED" && status == TRADE_PENDING_CANCELED)) continue;
       return false;
      }
    return RtbPending_WriteLimitCompletion(ctx);
