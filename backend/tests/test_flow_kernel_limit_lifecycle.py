@@ -24,6 +24,17 @@ def test_limit_arm_preserves_return_at_the_final_sdk_modify_boundary():
     )
 
 
+def test_limit_cash_risk_uses_loss_tick_value_without_changing_stop_sizing():
+    admission = body("RtbPending_ValidRequest")
+    limit, stop = admission.split("if(request.limit)", 1)[1].split("else", 1)
+    assert "SYMBOL_TRADE_TICK_VALUE_LOSS" in limit
+    assert "RtbPending_PriceCell(request.entry, tick)" in limit
+    assert "RtbPending_PriceCell(request.sl, tick)" in limit
+    assert "request.volume * unit_risk" in limit
+    assert "projected > request.cash_risk" in limit
+    assert "Risk_LotForCashRisk(ctx, request.cash_risk, protection / point)" in stop
+
+
 def test_limit_history_refuses_deals_after_its_terminal_timestamp():
     history = body("RtbPending_LimitHistory")
     assert "setup, executed, (ulong)done" in history

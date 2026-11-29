@@ -2340,8 +2340,24 @@ bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Reque
       || !MathIsValidNumber(request.volume) || request.volume < minimum || request.volume > maximum
       || !MathIsValidNumber(request.volume / step)
       || MathAbs(request.volume - MathRound(request.volume / step) * step) > step * 1e-8) return false;
-   double budget_lot = Risk_LotForCashRisk(ctx, request.cash_risk, protection / point);
-   if(!MathIsValidNumber(budget_lot) || budget_lot <= 0.0 || request.volume > budget_lot) return false;
+   if(request.limit)
+     {
+      double loss_tick_value;
+      if(!SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_VALUE_LOSS, loss_tick_value)
+         || !MathIsValidNumber(loss_tick_value) || loss_tick_value <= 0.0) return false;
+      // Use the previously verified trade-tick grid instead of price subtraction.
+      const double ticks = MathAbs(RtbPending_PriceCell(request.entry, tick)
+                                   - RtbPending_PriceCell(request.sl, tick));
+      const double unit_risk = ticks * loss_tick_value;
+      const double projected = request.volume * unit_risk;
+      if(!MathIsValidNumber(projected) || projected <= 0.0 || projected > request.cash_risk)
+         return false;
+     }
+   else
+     {
+      double budget_lot = Risk_LotForCashRisk(ctx, request.cash_risk, protection / point);
+      if(!MathIsValidNumber(budget_lot) || budget_lot <= 0.0 || request.volume > budget_lot) return false;
+     }
    int own;
    double directional;
    return RtbPending_Book(ctx, request.buy, own, directional, false)
