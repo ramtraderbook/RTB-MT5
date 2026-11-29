@@ -120,7 +120,11 @@ from rtb.dependency_timeframes import has_relative_declarations
 from rtb.flow.errors import FlowError
 from rtb.flow.generation import _kernel_hashes, _verify_kernel_integrity
 from rtb.flow.models import ParameterType, PositionSizingMode, StrategyDesign
-from rtb.flow.staticcheck import _RESERVED_INPUT_TYPES, run_static_checks
+from rtb.flow.staticcheck import (
+    _RESERVED_INPUT_TYPES,
+    _run_limit_verification_static_checks,
+    run_static_checks,
+)
 from rtb.flow.verification import (
     MintPublicationRequest,
     SmokeEvidenceClaim,
@@ -129,7 +133,9 @@ from rtb.flow.verification import (
     _hash_ex5,
     _read_compile_receipt,
     _read_kernel_version_from_workspace,
+    _requires_limit_verification,
     _resolve_artifact_paths,
+    _verify_baked_limit_generation,
 )
 from rtb.flow.workspace_paths import _check_no_symlink_ancestor, _is_symlink_or_junction
 from rtb.storage.authored_revisions import AuthoredRevisionRepository, authored_revision_sha256
@@ -523,15 +529,35 @@ class StrategyLibraryPublicationService:
         self._require_native_ownership(
             record, campaign=campaign, candidate=candidate, design_key=design_key
         )
-        instrumented_sha, ex5_sha, receipt, design_root, mq5_path = self._resolve_artifacts(
-            record, design=design, workspace_root=self._workspace_root
-        )
-        if receipt["source_sha256"] != instrumented_sha or receipt["ex5_sha256"] != ex5_sha:
-            raise ProvenanceMismatchError(
-                f"the compile receipt for design {design_key!r} does not describe the current "
-                "workspace source and binary; a receipt that is unrelated to the artifact it "
-                "would vouch for is not provenance"
+        if _requires_limit_verification(design):
+            try:
+                mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+                    self._workspace_root, design_key, design.strategy_id,
+                )
+                generations = GenerationAttemptRepository(self._conn)
+                selected = generations.selected(candidate_key)
+                _, instrumented_sha, ex5_sha = _verify_baked_limit_generation(
+                    generations, design, design_id=design_key, candidate_id=candidate_key,
+                    attempt_id=selected.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+                    design_root=design_root,
+                )
+            except (FlowError, ValueError, OSError) as exc:
+                raise ProvenanceUnavailableError(f"baked LIMIT proof unavailable: {exc}") from exc
+            # In this lane the selected generation's seed/code authority is
+            # the native compile witness; no authored receipt describes this pair.
+            compile_source_sha, compile_ex5_sha = instrumented_sha, ex5_sha
+        else:
+            instrumented_sha, ex5_sha, receipt, design_root, mq5_path = self._resolve_artifacts(
+                record, design=design, workspace_root=self._workspace_root
             )
+            if receipt["source_sha256"] != instrumented_sha or receipt["ex5_sha256"] != ex5_sha:
+                raise ProvenanceMismatchError(
+                    f"the compile receipt for design {design_key!r} does not describe the current "
+                    "workspace source and binary; a receipt that is unrelated to the artifact it "
+                    "would vouch for is not provenance"
+                )
+            compile_source_sha = str(receipt["source_sha256"])
+            compile_ex5_sha = str(receipt["ex5_sha256"])
         if record.code_sha256 != ex5_sha:
             raise ProvenanceMismatchError(
                 f"design {design_key!r} minted code digest {record.code_sha256!r}, which is not "
@@ -572,8 +598,8 @@ class StrategyLibraryPublicationService:
             authored_source_sha256=authored_sha,
             instrumented_source_sha256=instrumented_sha,
             ex5_sha256=ex5_sha,
-            receipt_source_sha256=str(receipt["source_sha256"]),
-            receipt_ex5_sha256=str(receipt["ex5_sha256"]),
+            receipt_source_sha256=compile_source_sha,
+            receipt_ex5_sha256=compile_ex5_sha,
             kernel_version=kernel_version,
             kernel_files=kernel_files,
             indicator_dependencies=indicator_dependencies,
@@ -1811,6 +1837,13 @@ class StrategyLibraryPublicationService:
         absence is recorded only while nothing has been observed for that check
         kind.
         """
+        compile_basis = (
+            "selected generation seed and code authority match the current baked LIMIT source, "
+            "compiled binary and minted code digest"
+            if _requires_limit_verification(self._design(design_id))
+            else "fresh compile receipt matches the current instrumented source and "
+            "compiled binary, and the minted code digest matches that binary"
+        )
         observations = [
             TechnicalEvidenceObservation(
                 check_kind="compile",
@@ -1818,12 +1851,7 @@ class StrategyLibraryPublicationService:
                 observed_at_utc=timestamp,
                 subject_source_sha256=provenance.instrumented_source_sha256,
                 subject_ex5_sha256=provenance.ex5_sha256,
-                detail=CheckDetail(
-                    basis=(
-                        "fresh compile receipt matches the current instrumented source and "
-                        "compiled binary, and the minted code digest matches that binary"
-                    ),
-                ),
+                detail=CheckDetail(basis=compile_basis),
             ),
             self._static_observation(
                 provenance=provenance, timestamp=timestamp, design_id=design_id
@@ -2315,10 +2343,14 @@ class StrategyLibraryPublicationService:
         design_id: str,
     ) -> TechnicalEvidenceObservation:
         design = self._design(design_id)
-        report = run_static_checks(
-            provenance.authored_source,
-            design,
-            require_dependency_declarations=provenance.generation_attempt_id is not None,
+        report = (
+            _run_limit_verification_static_checks(
+                provenance.authored_source.encode("utf-8"), design,
+            ) if _requires_limit_verification(design)
+            else run_static_checks(
+                provenance.authored_source, design,
+                require_dependency_declarations=provenance.generation_attempt_id is not None,
+            )
         )
         return TechnicalEvidenceObservation(
             check_kind="static",

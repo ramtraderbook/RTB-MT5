@@ -1091,7 +1091,9 @@ _STATIC_TOOL = types.Tool(
         "logic source (no terminal effect) -- returns findings as data, never raises for a "
         "failing source: a failing source is ok:true with passed:false, because reporting the "
         "verdict IS this tool's job. Refused for a design registered under a campaign "
-        "other than the one this server was launched against (--campaign-id)."
+        "other than the one this server was launched against (--campaign-id). A declared "
+        "tester LIMIT design additionally requires its current authored compile receipt and "
+        "captured professional profile/custody; validation still launches no tester."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={

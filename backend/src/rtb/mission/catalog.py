@@ -41,6 +41,10 @@ _BUILT_INS = {
         "rtb.flow.validator.validate_strategy_design_for_registration",
         ("static", "semantic"),
     ),
+    "tester_limit_4_observed_bars": StrategyCapability(
+        "tester_limit_4_observed_bars", "rtb.tester.backtest.run_backtest",
+        ("static", "semantic"), kind="execution",
+    ),
 }
 CATALOG = MappingProxyType(_BUILT_INS)
 

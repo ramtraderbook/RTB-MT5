@@ -795,9 +795,10 @@ def test_limit_mint_requires_sealed_diagnostic_of_the_baked_build(
     ))
     first = verify_compile(workspace, deps, design_id=design_id)
     authored_digest = sha256(Path(first["ex5_path"]).read_bytes()).hexdigest()
+    service, sink = _limit_publication_sink(conn, tmp_path, workspace)
     kwargs = dict(design_id=design_id, campaign_id=campaign.campaign_id,
                   candidate_id=candidate_id, generation=1, complexity_score=1.0,
-                  now_utc="2020-02-02T00:00:00Z", usage_fn=_usage_fn)
+                  now_utc="2020-02-02T00:00:00Z", usage_fn=_usage_fn, publication_sink=sink)
     if not sealed:
         with pytest.raises(PendingRegistryRefusal, match="completion proof"):
             freeze_and_mint(workspace, deps, **kwargs)
@@ -819,6 +820,91 @@ def test_limit_mint_requires_sealed_diagnostic_of_the_baked_build(
     selected = repo.selected(candidate_id)
     assert repo.code_sha256_for_seed(selected.attempt_id) == result["code_sha256"]
     assert len(tested) == expected_calls
+    publication = result["publication"]
+    assert publication["status"] == "published"
+    qualification = publication["technical_qualification"]
+    assert "selected generation" in qualification["checks"]["compile"]["detail"]["basis"]
+    assert qualification["checks"]["static"]["state"] == "passed"
+    assert qualification["checks"]["semantic"]["state"] == "passed"
+    assert qualification["checks"]["smoke"]["state"] == "missing"
+    assert qualification["qualified"] is False
+    _check_limit_publication_provenance(service, workspace, kwargs, result)
+
+
+def _limit_publication_sink(conn, tmp_path, workspace):
+    from rtb.storage.strategy_library import LibrarySupportedInput, StrategyLibraryArtifactStore
+    from rtb.strategy_library.service import PublicationMetadata, StrategyLibraryPublicationService
+
+    service = StrategyLibraryPublicationService(
+        conn=conn, artifacts=StrategyLibraryArtifactStore(tmp_path / "library"),
+        workspace_root=workspace.workspace_root, kernel_root=workspace.kernel_root,
+    )
+    metadata = PublicationMetadata(
+        name="EA08 setforget", strategy_description="Tester-only pin and engulfing strategies",
+        version_description="Controlled library fixture for baked LIMIT proof",
+        supported_inputs=(LibrarySupportedInput(name="AtrPeriod", kind="integer", required=True,
+                                                minimum=12, maximum=16),),
+    )
+    return service, service.mint_publication_sink(metadata=metadata)
+
+
+def _check_limit_publication_provenance(service, workspace, keys, minted):
+    from rtb.strategy_library.service import ProvenanceUnavailableError
+
+    ids = {key: keys[key] for key in ("design_id", "campaign_id", "candidate_id")}
+    provenance = service.resolve_provenance(**ids)
+    assert provenance.ex5_sha256 == provenance.receipt_ex5_sha256 == minted["code_sha256"]
+    assert provenance.instrumented_source_sha256 == provenance.receipt_source_sha256
+    observed = service._static_observation(
+        provenance=provenance, timestamp=keys["now_utc"], design_id=keys["design_id"],
+    )
+    assert observed.state == "passed"
+    artifact = Path(workspace.workspace_root) / keys["design_id"] / "Experts"
+    expert = next(artifact.glob("*.ex5"))
+    expert.write_bytes(b"different ex5")
+    with pytest.raises(ProvenanceUnavailableError, match="baked LIMIT"):
+        service.resolve_provenance(**ids)
+
+
+def test_tester_limit_capability_is_registered_as_audited_execution():
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+    from rtb.mission.catalog import resolve_capability
+
+    capability = resolve_capability(TESTER_LIMIT_CAPABILITY)
+    assert capability.kind == "execution"
+    assert {"static", "semantic"}.issubset(capability.required_evidence)
+
+
+def test_limit_static_tool_requires_exact_v2_and_captured_profile(conn, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from rtb.flow.staticcheck import run_static_checks
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    design, authored, _ = _ea08_baked_case("H1")
+    design_id = "design-ea08-static-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=authored.decode("utf-8"))
+    workspace = _verification_workspace(conn, tmp_path)
+    receipt = verify_compile(workspace, _make_deps(), design_id=design_id)
+    assert not verify_static(workspace, design_id=design_id)["passed"]
+    profiles = verification_module.ExecutionProfileRepository
+    monkeypatch.setattr(profiles, "project_for_campaign", lambda *_: SimpleNamespace(profile_id=17))
+    profile = SimpleNamespace(symbol="EURUSD", require_professional_decisive=lambda: None)
+    monkeypatch.setattr(profiles, "runtime_projection",
+                        lambda *_: SimpleNamespace(runtime_profile=profile))
+    monkeypatch.setattr(PendingRegistryAuthority, "from_profile", lambda _: None)
+    with pytest.raises(VerificationError, match="captured pending custody"):
+        verify_static(workspace, design_id=design_id)
+    monkeypatch.setattr(PendingRegistryAuthority, "from_profile",
+                        lambda _: SimpleNamespace(recheck=lambda: None))
+    assert verify_static(workspace, design_id=design_id)["passed"]
+    assert not run_static_checks(authored.decode("utf-8"), design).passed
+    source = Path(receipt["ex5_path"]).with_suffix(".mq5")
+    source.write_bytes(source.read_bytes() + b"\n")
+    with pytest.raises(VerificationError, match="receipt"):
+        verify_static(workspace, design_id=design_id)
 
 
 class TestVerifyCompile:

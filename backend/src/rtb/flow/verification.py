@@ -1103,19 +1103,11 @@ def _require_native_limit_adapter(adapter: object):
     return adapter
 
 
-def _select_limit_adapter(
+def _verify_authored_limit_receipt(
     design_root: Path, design_id: str, design: StrategyDesign,
-    mq5_path: Path, ex5_path: Path, adapter: object,
-):
-    """Prepare the adapter and identify the exact authored build snapshot.
-
-    Ordinary static validity, kernel integrity and authority to execute are
-    separate and must be checked before using the adapter.
-    """
-    from rtb.flow.errors import GenerationConfigError
-    from rtb.tester.pending_registry import PendingRegistryRefusal
-
-    native = _require_native_limit_adapter(adapter)
+    mq5_path: Path, ex5_path: Path,
+) -> tuple[dict[str, object], bytes, str]:
+    """Authenticate an authored v2 receipt without selecting or arming a tester."""
     if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
         raise _stale_receipt("LIMIT source is missing or aliased")
     if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
@@ -1139,6 +1131,21 @@ def _select_limit_adapter(
         or compiled_sha256 != receipt["ex5_sha256"]
     ):
         raise _stale_receipt("LIMIT receipt does not match the current design and artifacts")
+    return receipt, raw, compiled_sha256
+
+
+def _select_limit_adapter(
+    design_root: Path, design_id: str, design: StrategyDesign,
+    mq5_path: Path, ex5_path: Path, adapter: object,
+):
+    """Arm the authored adapter only after the v2 receipt and native custody agree."""
+    from rtb.flow.errors import GenerationConfigError
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    native = _require_native_limit_adapter(adapter)
+    receipt, raw, compiled_sha256 = _verify_authored_limit_receipt(
+        design_root, design_id, design, mq5_path, ex5_path,
+    )
     try:
         return native.with_limit_completion(compiled_sha256), receipt, raw
     except (GenerationConfigError, PendingRegistryRefusal) as exc:
@@ -1491,9 +1498,11 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
     staticcheck.run_static_checks(source, design)` module function;
     returns the `StaticCheckReport` as data -- never raises for "the
     source failed", only for a missing design row/authored source, an
-    unsafe symlinked source, or a kernel-integrity violation."""
+    unsafe symlinked source, or a kernel-integrity violation. A declared
+    tester LIMIT on a bound campaign instead requires captured custody and
+    the exact authored v2 build before the specialized static report."""
     record, design = _load_design(workspace.conn, design_id)
-    mq5_path, _ex5_path, design_root = _resolve_artifact_paths(
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
     if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
@@ -1509,16 +1518,31 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
-    source = mq5_path.read_text(encoding="utf-8")
-    professional = (
-        ExecutionProfileRepository(workspace.conn)
-        .project_for_campaign(record.campaign_id)
-        .profile_id
-        is not None
-    )
-    report = run_static_checks(
-        source, design, require_dependency_declarations=professional
-    )
+    profiles = ExecutionProfileRepository(workspace.conn)
+    profile_id = profiles.project_for_campaign(record.campaign_id).profile_id
+    if profile_id is not None and _requires_limit_verification(design):
+        from rtb.tester.pending_registry import PendingRegistryAuthority, PendingRegistryRefusal
+
+        try:
+            profile = profiles.runtime_projection(profile_id).runtime_profile
+            if profile is None or profile.symbol != design.market.symbol:
+                raise ValueError("LIMIT design lacks a matching professional profile")
+            profile.require_professional_decisive()
+            custody = PendingRegistryAuthority.from_profile(profile)
+            if custody is None:
+                raise ValueError("LIMIT verification requires captured pending custody")
+            custody.recheck()
+        except (ValueError, PendingRegistryRefusal) as exc:
+            raise VerificationError(f"LIMIT static verification refused: {exc}") from exc
+        _, raw, _ = _verify_authored_limit_receipt(
+            design_root, design_id, design, mq5_path, ex5_path,
+        )
+        report = _run_limit_verification_static_checks(raw, design)
+    else:
+        report = run_static_checks(
+            mq5_path.read_text(encoding="utf-8"), design,
+            require_dependency_declarations=profile_id is not None,
+        )
     return {
         "status": "ok",
         "passed": report.passed,
