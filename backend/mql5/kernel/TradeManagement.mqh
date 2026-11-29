@@ -2071,8 +2071,8 @@ bool RtbPending_Deals(const SStrategyContext &ctx, const RtbPending_Request &req
          || RtbPending_Failed(((entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)), ctx, ticket, true, "DEAL_ENTRY", StringFormat("%I64d", entry), "IN|OUT|INOUT" /*OBS*/)
          || RtbPending_Failed((!HistoryDealGetDouble(deal, DEAL_VOLUME, volume)), ctx, ticket, true, "getter:DEAL_VOLUME" /*OBS*/)
          || RtbPending_Failed((!MathIsValidNumber(volume)), ctx, ticket, true, "deal_volume_nonfinite", StringFormat("%.17g", volume), "finite" /*OBS*/) || RtbPending_Failed((volume <= 0.0), ctx, ticket, true, "deal_volume_positive", StringFormat("%.17g", volume), ">0" /*OBS*/)) return false;
-      if(request.limit && (!RtbPending_LimitTerminalStamp((ulong)stamp, terminal_msc) ||
-         !RtbPending_LimitDealTime(ctx, setup, (ulong)stamp, request.expiry))) return false;
+      if(request.limit && (RtbPending_Failed((!RtbPending_LimitTerminalStamp((ulong)stamp, terminal_msc)), ctx, ticket, true, "limit_terminal_stamp", StringFormat("%I64u", (ulong)stamp), StringFormat("<=%I64u", terminal_msc) /*OBS*/) ||
+         RtbPending_Failed((!RtbPending_LimitDealTime(ctx, setup, (ulong)stamp, request.expiry)), ctx, ticket, true, "limit_deal_time", StringFormat("stamp=%I64u;setup=%I64u;sync=%I64d", (ulong)stamp, setup, SeriesInfoInteger(ctx.symbol, ctx.tf, SERIES_SYNCHRONIZED)), StringFormat("deadline=%I64u", request.expiry) /*OBS*/))) return false;
       executed += volume;
       if(RtbPending_Failed((!MathIsValidNumber(executed)), ctx, ticket, true, "executed_nonfinite", StringFormat("%.17g", executed), "finite" /*OBS*/) || RtbPending_Failed((executed > request.volume), ctx, ticket, true, "executed_above_request", StringFormat("%.17g", executed), StringFormat("<=%.17g", request.volume) /*OBS*/)) return false;
      }
@@ -2111,9 +2111,10 @@ ENUM_TRADE_PENDING_STATUS RtbPending_LimitHistory(const SStrategyContext &ctx,
       !RtbPending_DecodeSpec(row.spec, request) || !request.limit || OrderSelect(ticket))
       return TRADE_PENDING_UNKNOWN;
    request.expiry = row.deadline;
-   if(!RtbPending_Order(ctx, request, ticket, row.setup, true, setup, state, remaining, true) ||
-      !RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done) || done <= 0 ||
-      !RtbPending_Deals(ctx, request, ticket, setup, executed, (ulong)done) || OrderSelect(ticket))
+   if(RtbPending_Failed((!RtbPending_Order(ctx, request, ticket, row.setup, true, setup, state, remaining, true)), ctx, ticket, true, "limit_history_order" /*OBS*/) ||
+      RtbPending_Failed((!RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done) || done <= 0), ctx, ticket, true, "limit_history_done" /*OBS*/) ||
+      RtbPending_Failed((!RtbPending_Deals(ctx, request, ticket, setup, executed, (ulong)done)), ctx, ticket, true, "limit_history_deals" /*OBS*/) ||
+      RtbPending_Failed((OrderSelect(ticket)), ctx, ticket, true, "limit_history_live" /*OBS*/))
       return TRADE_PENDING_UNKNOWN;
    ulong setup_again;
    long state_again, done_again;
@@ -2121,12 +2122,16 @@ ENUM_TRADE_PENDING_STATUS RtbPending_LimitHistory(const SStrategyContext &ctx,
    if(!RtbPending_Order(ctx, request, ticket, row.setup, true, setup_again, state_again, remaining_again, true) ||
       !RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done_again) || done_again != done ||
       state_again != state || remaining_again != remaining || OrderSelect(ticket))
+     {
+      RtbPending_Failed(true, ctx, ticket, true, "limit_history_reread" /*OBS*/);
       return TRADE_PENDING_UNKNOWN;
+     }
    if(state == ORDER_STATE_EXPIRED && row.deadline != 0 && (ulong)done >= row.deadline * 1000 &&
       executed == 0.0 && (remaining == 0.0 || RtbPending_SameVolume(remaining, request.volume)))
       return TRADE_PENDING_EXPIRED;
    if(state == ORDER_STATE_FILLED && remaining == 0.0 && RtbPending_SameVolume(executed, request.volume))
       return TRADE_PENDING_FILLED;
+   RtbPending_Failed(true, ctx, ticket, true, "limit_history_terminal_state", StringFormat("state=%I64d;remaining=%.17g;executed=%.17g;deadline=%I64u;done=%I64d", state, remaining, executed, row.deadline, done), "FILLED or EXPIRED" /*OBS*/);
    return TRADE_PENDING_UNKNOWN;
   }
 
