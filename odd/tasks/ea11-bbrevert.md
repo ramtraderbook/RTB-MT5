@@ -55,7 +55,7 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 - Reject: TP on wrong side of entry; risk distance < 0.5·ATR or > 3·ATR; RR < 1.
 - One position at a time; cooldown in bars since last entry: M15 = 6, H1 = 5. Exit only by SL/TP; "ADX>25 posterior" is not an exit.
 - Fixed cash risk 50 USD per trade (costs on top). Capital = captured profile deposit.
-- Optimization axes (write-once): BB period {15,20,25}, BB deviation {1.8,2.0,2.2}, ADX max {18,20,25} (27 points).
+- Optimization axes (write-once): BB period {15,20,25}, BB deviation {1.8,2.0,2.2}, ADX < 20 fixed (9 points; operator correction L3).
 - EA portable: no symbol/timeframe/date literals; registered once (M15 RUN), H1 RUN reuses the library version.
 
 ## Tasks
@@ -73,3 +73,5 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 
 - L1 (user, 2026-11-29): original request verbatim is quoted in S1-S5 above.
 - L2 (user, 2026-11-29): "si" — approves the S6 interpretation as presented.
+
+- L3: Operator selected “ADX < 20 fijo (recomendado)”. 9 BB configurations. T1 verified M15/H1 measured_count=0; T3 commit 4e82f6da. No native execution.
