@@ -91,6 +91,21 @@ def test_server_cancel_settles_only_as_a_proven_unexecuted_no_fill():
     assert '(row.state == "CANCELED" && status == TRADE_PENDING_CANCELED)' in finalizer
 
 
+def test_late_limit_cancel_reauthenticates_before_the_completion_seal():
+    code = body("Trade_FinalizeOwnLimits")
+    own_book = code.index("own_pending != 0")
+    single = code.index("RtbPending_active_count != 1")
+    proof = code.index(
+        'last.state != "LIVE" || RtbPending_LimitHistory(ctx, last) != TRADE_PENDING_CANCELED'
+    )
+    append = code.index('RtbPending_Append("CANCELED", last.id, last.spec, last.ticket)')
+    counters = code.index("RtbPending_active_count != 0 || RtbPending_unsettled != 0", append)
+    recheck = code.index("RtbPending_LimitHistory(ctx, row)", counters)
+    seal = code.index("RtbPending_WriteLimitCompletion(ctx)")
+    assert own_book < single < proof < append < counters < recheck < seal
+    assert code.count("RtbPending_Append(") == 1
+
+
 def test_terminal_proof_requires_expiry_or_full_timely_fills():
     code = body('RtbPending_LimitHistory')
     for token in ('ORDER_STATE_EXPIRED', 'ORDER_STATE_FILLED', 'ORDER_TIME_DONE_MSC',

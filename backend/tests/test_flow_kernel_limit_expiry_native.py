@@ -46,7 +46,7 @@ def _private_probe_jobs(path: Path) -> Path:
 
 def _run_probe(
     tmp_path, monkeypatch, *, name, period, model, event, substitutions=None,
-    pending_authority=None, probe_inputs=None,
+    pending_authority=None, probe_inputs=None, symbol="EURUSD",
 ):
     if os.environ.get("RTB_LIMIT_EXPIRY_NATIVE_OPT_IN") != "1":
         pytest.skip("requires RTB_LIMIT_EXPIRY_NATIVE_OPT_IN=1 controlled tester authority")
@@ -89,6 +89,7 @@ def _run_probe(
             return run_backtest(*args, jobs_root=jobs_root, **kwargs)
         kwargs["pending_registry_authority"] = pending_authority
         kwargs["require_limit_completion"] = True
+        kwargs["expected_limit_ex5_sha256"] = hashlib.sha256(args[1].read_bytes()).hexdigest()
         before = adapters._smoke_log_snapshot(approved)
         staged = args[1].relative_to(Path(approved.path).parent / "MQL5")
         marker = ntpath.normcase(ntpath.normpath(str(staged)))
@@ -122,7 +123,7 @@ def _run_probe(
     monkeypatch.setattr(adapters, "run_backtest", isolated_backtest)
     binary = adapters.make_real_compile_fn(approved, staging)(expert)
     smoke = adapters.make_real_smoke_fn(
-        approved, symbol="EURUSD", period=period, from_date=date(2021, 1, 8),
+        approved, symbol=symbol, period=period, from_date=date(2021, 1, 8),
         to_date=date(2021, 1, 12), min_trades=1, deposit=10_000.0,
     )(binary, {"InpDiagnosticMode": True, **(probe_inputs or {})})
     assert smoke.trades == 0 and not smoke.passed
@@ -166,10 +167,12 @@ def test_kernel_limit_seal_wire_matches_python_sha256_and_refuses_when_unarmed(
     }
 
 
-def _native_pending_authority():
+def _native_pending_authority(symbol="EURUSD"):
     if os.environ.get("RTB_LIMIT_EXPIRY_NATIVE_OPT_IN") != "1":
         pytest.skip("requires RTB_LIMIT_EXPIRY_NATIVE_OPT_IN=1 controlled tester authority")
-    path = os.environ.get("RTB_LIMIT_CAPTURED_PROFILE_READBACK")
+    env_key = ("RTB_LIMIT_CAPTURED_PROFILE_READBACK" if symbol == "EURUSD"
+               else "RTB_LIMIT_XTIUSD_PROFILE_READBACK")
+    path = os.environ.get(env_key)
     if not path:
         pytest.skip("requires captured pending-root profile readback")
     from rtb.tester.pending_registry import PendingRegistryAuthority
@@ -177,7 +180,7 @@ def _native_pending_authority():
 
     readback = json.loads(Path(path).read_text(encoding="utf-8"))
     profile = TesterExecutionProfile.from_json(json.dumps(readback["runtime_profile"]))
-    assert profile.terminal_id == "research_01" and profile.symbol == "EURUSD"
+    assert profile.terminal_id == "research_01" and profile.symbol == symbol
     authority = PendingRegistryAuthority.from_profile(profile)
     assert authority is not None
     return authority
@@ -223,3 +226,35 @@ def test_native_limit_lifecycle_with_provisioned_report_gate(
         ]
         assert rows[-2][4] == rows[-1][4] and int(rows[-1][4]) > 0
         assert not (directory / "limit-completion").exists()
+
+
+@pytest.mark.real_terminal
+@pytest.mark.parametrize(
+    ("hour", "terminal", "armed"), ((22, "CANCELED", False), (17, "EXPIRED", True)),
+)
+def test_xtiusd_limit_finalization(tmp_path, monkeypatch, hour, terminal, armed):
+    """Same fixed window: late GTC canceled by MT5, earlier GTC armed and expired."""
+    authority = _native_pending_authority("XTIUSD")
+    observed = _run_probe(
+        tmp_path, monkeypatch, name="tester_limit_final_cancel_probe", period="H1", model=1,
+        symbol="XTIUSD", event="limit_lifecycle_probe", pending_authority=authority,
+        probe_inputs={"InpPlaceHour": hour},
+    )
+    assert observed == {"live_refused": "1", "final": "1", "checked": f"TRADE_PENDING_{terminal}"}
+    issued, = (tmp_path / "tester-jobs").glob("*/pending-registry-issued.json")
+    binding = json.loads(issued.read_text(encoding="ascii"))
+    ns = binding["namespace"]
+    assert re.fullmatch("[a-f0-9]{64}", ns)
+    assert binding["profile_sha256"] == authority.profile_sha256
+    directory = authority.root / "Files" / "RTBPending" / "v1" / ns
+    journal = (directory / "journal").read_bytes()
+    rows = [line.split("|") for line in journal.decode("ascii").splitlines()[1:]]
+    arming = ["ARM_RESERVE", "ARM_ACK"] if armed else []
+    kinds = ["CTX", "RESERVE", "BIND", "LIVE", *arming, terminal]
+    assert [r[1] for r in rows] == kinds
+    assert all(r[4] == rows[2][4] for r in rows[2:]) and int(rows[-1][4]) > 0
+    digest = hashlib.sha256(journal).hexdigest()
+    assert (directory / "limit-completion").read_text(encoding="ascii").splitlines() == [
+        f"RTB_LIMIT_COMPLETE_V1|{ns}|{authority.profile_sha256}|{digest}",
+    ]
+    assert (issued.parent / "report.htm").is_file()

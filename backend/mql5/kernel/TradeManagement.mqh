@@ -2726,10 +2726,20 @@ bool Trade_FinalizeOwnLimits(const SStrategyContext &ctx)
   {
    if(!RtbPending_TesterLimitAllowed()) return false;
    if(!RtbPending_service_ready || g_trade_blocked || !RtbPending_started ||
-      !RtbPending_Open(ctx) || RtbPending_active_count != 0 || RtbPending_unsettled != 0)
+      !RtbPending_Open(ctx) || RtbPending_unsettled != 0)
       return false;
    int own_positions, own_pending;
    if(!Trade_ReadOwnBook(ctx, own_positions, own_pending) || own_pending != 0) return false;
+   if(RtbPending_active_count != 0)
+     {
+      // MT5 can cancel the last LIMIT after the final tick. Absence from the
+      // book alone is not settlement. Never dispatch or clear uncertainty here.
+      if(RtbPending_active_count != 1) return false;
+      RtbPending_Row last = RtbPending_rows[RtbPending_active[0]];
+      if(last.state != "LIVE" || RtbPending_LimitHistory(ctx, last) != TRADE_PENDING_CANCELED ||
+         !RtbPending_Append("CANCELED", last.id, last.spec, last.ticket)) return false;
+     }
+   if(RtbPending_active_count != 0 || RtbPending_unsettled != 0) return false;
    for(int i = 0; i < RtbPending_count; i++)
      {
       RtbPending_Row row = RtbPending_rows[i];
