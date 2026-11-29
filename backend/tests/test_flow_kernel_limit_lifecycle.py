@@ -195,5 +195,13 @@ def test_pending_volume_readback_tolerates_the_broker_fixed_point_round_trip():
     exact = re.compile(
         r"\b(?:initial|remaining|executed|current)\s*(?:==|!=)\s*(?:request\.volume|initial|volume)\b")
     assert exact.findall(source) == []
-    assert "MathAbs(observed - requested) <= 1e-8" in source
+    compact = " ".join(source.split())
+    assert ("MathAbs(observed - requested) <= 1e-12 * MathMax(1.0, "
+            "MathMax(MathAbs(observed), MathAbs(requested)));") in compact
+
+    def same(observed, requested):  # mirror of RtbPending_SameVolume
+        return abs(observed - requested) <= 1e-12 * max(1.0, abs(observed), abs(requested))
+
+    assert same(1.6099999999999999, 1.6100000000000001)
+    assert not same(1e-8, 2e-8) and not same(0.01, 0.02) and not same(2.17, 2.16)
     assert source.count("RtbPending_SameVolume(") >= 10

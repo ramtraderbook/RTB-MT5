@@ -48,6 +48,18 @@ class PostMintValidationContext:
     mode: str = "research"
 
 
+def _build_proof_sha256(receipt: bytes | None, native) -> str:
+    """Pin the exact build proof: the receipt bytes, or for a minted LIMIT bake (whose
+    authored receipt is removed) the selected generation's seed and code authority."""
+    if receipt is not None:
+        return hashlib.sha256(receipt).hexdigest()
+    if not native.generation_attempt_id:
+        raise ValueError("minted LIMIT build has no selected generation authority")
+    marker = "|".join(("rtb-limit-selected-build-v1", str(native.generation_attempt_id),
+                       native.instrumented_source_sha256, native.ex5_sha256))
+    return hashlib.sha256(marker.encode("utf-8")).hexdigest()
+
+
 def _limit_receipt_state(path: Path, workspace_root: Path, *, limit: bool) -> bytes | None:
     """A minted LIMIT bake removes its authored receipt; only that absence is allowed."""
     if limit and not path.exists() and not _is_symlink_or_junction(path):
@@ -178,7 +190,7 @@ class PostMintValidationService:
             authored_source_sha256=native.authored_source_sha256,
             instrumented_source_sha256=native.instrumented_source_sha256,
             ex5_sha256=native.ex5_sha256,
-            compile_receipt_sha256=hashlib.sha256(before_receipt).hexdigest(),
+            compile_receipt_sha256=_build_proof_sha256(before_receipt, native),
             kernel_sha256=version.dependencies_sha256,
             generation_attempt_id=native.generation_attempt_id,
         )
