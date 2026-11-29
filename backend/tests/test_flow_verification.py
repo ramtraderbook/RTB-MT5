@@ -828,7 +828,59 @@ def test_limit_mint_requires_sealed_diagnostic_of_the_baked_build(
     assert qualification["checks"]["semantic"]["state"] == "passed"
     assert qualification["checks"]["smoke"]["state"] == "missing"
     assert qualification["qualified"] is False
+    _check_post_mint_limit_smoke(service, workspace, deps, design_id, result)
     _check_limit_publication_provenance(service, workspace, kwargs, result)
+
+
+def _check_post_mint_limit_smoke(service, workspace, deps, design_id, minted):
+    """Post-mint smoke authenticates and arms the selected bake, never authored proof."""
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.deps import SmokeReport
+
+    baked = Path(workspace.workspace_root) / design_id / "Experts"
+    ex5 = next(baked.glob("*.ex5"))
+    calls = []
+
+    def smoke(expert, inputs, limits, **policy):
+        calls.append(policy)
+        assert policy == {"require_limit_completion": True,
+                          "expected_ex5_sha256": minted["code_sha256"]}
+        assert inputs["InpDiagnosticMode"] is False
+        return SmokeReport(passed=True, trades=3, messages=())
+
+    recorded = []
+
+    def sink(request):
+        recorded.append(request)
+        return service.record_native_smoke_evidence(request, now_utc="2020-02-03T00:00:00Z")
+
+    adapter = _LimitedAdapter(smoke, _pending_custody_recheck=lambda: None)
+    outcome = verify_smoke(workspace, replace(deps, smoke_fn=adapter), design_id=design_id,
+                           evidence_sink=sink, diagnostic=False)
+    assert outcome["passed"] is True and len(calls) == 1
+    claim = recorded[0].evidence
+    assert claim.subject_ex5_sha256 == claim.receipt_ex5_sha256 == minted["code_sha256"]
+    assert claim.subject_source_sha256 == claim.receipt_source_sha256
+    assert claim.generation_attempt_id is not None
+    assert outcome["smoke_evidence"]["status"] == "recorded"
+    version_id = minted["publication"]["version_id"]
+    qualification = service.qualification_for_version(version_id)
+    assert {kind: qualification.state_of(kind)
+            for kind in ("compile", "static", "semantic", "smoke")} == dict.fromkeys(
+        ("compile", "static", "semantic", "smoke"), "passed")
+    assert qualification.qualified is True
+    # A tampered bake is never smoked or recorded.
+    ex5.write_bytes(ex5.read_bytes() + b"x")
+    with pytest.raises(StaleCompiledArtifactError):
+        verify_smoke(workspace, replace(deps, smoke_fn=adapter), design_id=design_id,
+                     evidence_sink=sink, diagnostic=False)
+    assert len(calls) == 1 and len(recorded) == 2
+    assert sha256(ex5.read_bytes()).hexdigest() != minted["code_sha256"]
+    ex5.write_bytes(ex5.read_bytes()[:-1])
+    assert sha256(ex5.read_bytes()).hexdigest() == minted["code_sha256"]
 
 
 def _limit_publication_sink(conn, tmp_path, workspace):

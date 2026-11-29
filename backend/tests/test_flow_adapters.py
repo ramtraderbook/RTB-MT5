@@ -1726,3 +1726,32 @@ def test_an_empty_context_finish_for_another_expert_is_still_refused():
     with pytest.raises(ValueError, match="unmatched-execution-finish"):
         adapters_module._select_agent_payloads(
             delta, adapters_module.ntpath.normcase(marker), require_finish=True)
+
+
+def test_limit_adapter_input_transform_and_guards_survive_arming():
+    """Reused LIMIT targets keep the native adapter (magic rewrite) and the post-mint
+    guards installed before the verifier arms the authenticated build."""
+    from rtb.flow.adapters import _LimitedAdapter
+
+    seen = []
+
+    def run(ex5_path, inputs, limits, **policy):
+        seen.append((dict(inputs), policy))
+        return "report"
+
+    order = []
+    adapter = _LimitedAdapter(run, _pending_custody_recheck=lambda: order.append("custody"))
+    owned = adapter.with_input_transform(lambda m: {**m, "InpMagicNumber": 77})
+    guarded = owned.with_limit_smoke_guards(
+        lambda path, inputs: order.append(("prepare", inputs["InpMagicNumber"])),
+        lambda: order.append("launch"),
+    )
+    armed = guarded.with_limit_completion("a" * 64)
+    assert type(owned) is type(guarded) is type(armed) is _LimitedAdapter
+    assert armed(Path("x.ex5"), {"InpMagicNumber": 1}) == "report"
+    (inputs, policy), = seen
+    assert inputs == {"InpMagicNumber": 77}
+    assert policy["require_limit_completion"] is True
+    assert policy["expected_ex5_sha256"] == "a" * 64
+    policy["before_limit_launch"]()
+    assert order == ["custody", ("prepare", 1), "launch"]

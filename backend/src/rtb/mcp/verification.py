@@ -535,13 +535,20 @@ def _with_target_owned_magic(
     if magic is None:
         return deps
 
-    def smoke(ex5_path, input_map):
-        return deps.smoke_fn(ex5_path, with_target_owned_magic(input_map, magic))
+    from rtb.flow.adapters import _LimitedAdapter
 
-    def diagnostic(ex5_path, input_map):
-        return deps.diagnostic_backtest_fn(ex5_path, with_target_owned_magic(input_map, magic))
+    def own(input_map):
+        return with_target_owned_magic(input_map, magic)
 
-    return replace(deps, smoke_fn=smoke, diagnostic_backtest_fn=diagnostic)
+    def bind(adapter):
+        # A native adapter stays native, so LIMIT verification can still
+        # authenticate and arm it; the magic is applied to every dispatch.
+        if type(adapter) is _LimitedAdapter:
+            return adapter.with_input_transform(own)
+        return lambda ex5_path, input_map: adapter(ex5_path, own(input_map))
+
+    return replace(deps, smoke_fn=bind(deps.smoke_fn),
+                   diagnostic_backtest_fn=bind(deps.diagnostic_backtest_fn))
 
 
 def _smoke_evidence_sink(ctx: VerificationContext) -> SmokeEvidenceSink | None:
@@ -826,8 +833,36 @@ def _run_post_mint_smoke(
         called = True  # A failed adapter call never becomes retry authority.
         return owned.smoke_fn(path, inputs)
 
+    # A LIMIT build must reach the verifier as the native adapter so it can
+    # authenticate and arm the selected bake itself; the same claim checks run as
+    # its first guard, and the frozen clock runs inside the tester boundary after
+    # pending issuance, immediately before launch.
+    verify_deps = replace(owned, smoke_fn=smoke)
+    from rtb.flow.verification import _load_design, _requires_limit_verification
+
+    _, limit_design = _load_design(ctx.workspace.conn, arguments["design_id"])
+    if _requires_limit_verification(limit_design):
+        def prepare_limit(path, inputs):
+            nonlocal called
+            current()
+            if called or claim is None or linked is None:
+                raise ValueError("validation requires one newly committed native claim link")
+            service.validate_native_request(grant, claim)
+            service.require_claim_link(linked)
+            service.require_smoke_artifact(grant, path)
+            if inputs.get("InpDiagnosticMode") is not False:
+                raise ValueError("post-mint smoke diagnostic inputs differ from the frozen intent")
+            called = True  # A failed adapter call never becomes retry authority.
+
+        guarded = bounded.with_limit_smoke_guards(
+            prepare_limit, lambda: service.check_dispatch_deadline(grant),
+        )
+        verify_deps = _with_target_owned_magic(
+            ctx, replace(ctx.deps, smoke_fn=guarded), arguments["design_id"],
+        )
+
     try:
-        result = verify_smoke(ctx.workspace, replace(owned, smoke_fn=smoke),
+        result = verify_smoke(ctx.workspace, verify_deps,
                               design_id=arguments["design_id"], evidence_sink=evidence,
                               diagnostic=False)
     except sqlite3.DatabaseError as exc:

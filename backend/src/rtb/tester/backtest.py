@@ -1176,6 +1176,7 @@ def run_backtest(
     pending_registry_authority: PendingRegistryAuthority | None = None,
     require_limit_completion: bool = False,
     expected_limit_ex5_sha256: str | None = None,
+    before_limit_launch: Callable[[], None] | None = None,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -1198,7 +1199,9 @@ def run_backtest(
     required before launch and its matching completion seal before copying
     the report. A caller with a verified build may supply its EX5 digest;
     the host checks it before job creation and uses the matched digest when
-    deriving the dispatch namespace. Only LIMIT calls inject program-owned mode into
+    deriving the dispatch namespace. A program-owned LIMIT launch guard, if set,
+    runs after that preparation and immediately before the native launch seam.
+    Only LIMIT calls inject program-owned mode into
     the tester inputs and namespace. Ordinary dispatches stay unchanged.
 
     `report_wait_seconds` (change `backtest-restart-safe-report`) is how
@@ -1258,6 +1261,11 @@ def run_backtest(
         raise PendingRegistryRefusal("LIMIT completion flag must be boolean")
     if require_limit_completion and pending_registry_authority is None:
         raise PendingRegistryRefusal("LIMIT completion requires captured pending custody")
+    if before_limit_launch is not None and (
+        not require_limit_completion or expected_limit_ex5_sha256 is None
+        or not callable(before_limit_launch)
+    ):
+        raise PendingRegistryRefusal("LIMIT launch guard requires a verified build pin")
     if pending_registry_authority is not None:
         if not isinstance(pending_registry_authority, PendingRegistryAuthority):
             raise PendingRegistryRefusal("pending authority must be profile-derived")
@@ -1439,6 +1447,8 @@ def run_backtest(
             # a meaningful success/failure signal (donor convention) — the
             # default `check_exit_code=True` is correct here, so a
             # non-zero exit already raises `ProcessLaunchError` below.
+            if before_limit_launch is not None:
+                before_limit_launch()
             process.launch(
                 approved,
                 runner=runner,

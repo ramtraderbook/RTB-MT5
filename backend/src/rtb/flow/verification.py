@@ -1166,6 +1166,60 @@ def _prepare_limit_verification(
     return selected, receipt
 
 
+def _minted_limit_pair(
+    workspace: VerificationWorkspace, record: StrategyDesignRecord, design_id: str,
+    design: StrategyDesign, mq5_path: Path, ex5_path: Path, design_root: Path,
+) -> tuple[str, dict[str, object]]:
+    """Authenticate a minted design's selected bake; its authored receipt no longer exists.
+
+    The subject is the program-baked pair bound by the selected generation's seed and
+    code authority and by the candidate's minted code digest -- never the authored v2
+    receipt and never any pre-mint smoke of the authored binary.
+    """
+    row = workspace.conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (record.candidate_id,)
+    ).fetchone()
+    if row is None:
+        raise _stale_receipt("minted LIMIT candidate is unavailable")
+    repository = GenerationAttemptRepository(workspace.conn)
+    try:
+        selected = repository.selected(row[0])
+    except ValueError as exc:
+        raise _stale_receipt("minted LIMIT generation selection is ambiguous") from exc
+    if selected is None:
+        raise _stale_receipt("minted LIMIT design has no selected generation")
+    authored, source_sha256, ex5_sha256 = _verify_baked_limit_generation(
+        repository, design, design_id=design_id, candidate_id=row[0],
+        attempt_id=selected.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+        design_root=design_root,
+    )
+    if record.code_sha256 != ex5_sha256:
+        raise _stale_receipt("minted LIMIT code digest differs from the selected generation")
+    return authored, {"source_sha256": source_sha256, "ex5_sha256": ex5_sha256}
+
+
+def _prepare_minted_limit_verification(
+    workspace: VerificationWorkspace, record: StrategyDesignRecord, design_id: str,
+    design: StrategyDesign, mq5_path: Path, ex5_path: Path, design_root: Path,
+    adapter: object,
+):
+    from rtb.flow.errors import GenerationConfigError
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    native = _require_native_limit_adapter(adapter)
+    authored, pair = _minted_limit_pair(
+        workspace, record, design_id, design, mq5_path, ex5_path, design_root,
+    )
+    if not _run_limit_verification_static_checks(authored.encode("utf-8"), design).passed:
+        raise VerificationError("LIMIT verification refused by the authored static checks")
+    try:
+        return native.with_limit_completion(str(pair["ex5_sha256"])), pair
+    except (GenerationConfigError, PendingRegistryRefusal) as exc:
+        raise VerificationError(
+            "LIMIT verification requires current captured pending custody"
+        ) from exc
+
+
 def _require_fresh_receipt(
     design_root: Path, design_id: str, strategy_id: str, mq5_path: Path, ex5_path: Path
 ) -> None:
@@ -1672,7 +1726,12 @@ def verify_smoke(
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     smoke_fn = deps.smoke_fn
-    if require_limit:
+    minted_limit = require_limit and record.candidate_id is not None
+    if minted_limit:
+        smoke_fn, pre_receipt = _prepare_minted_limit_verification(
+            workspace, record, design_id, design, mq5_path, ex5_path, design_root, smoke_fn,
+        )
+    elif require_limit:
         smoke_fn, pre_receipt = _prepare_limit_verification(
             design_root, design_id, design, mq5_path, ex5_path, smoke_fn,
         )
@@ -1752,9 +1811,14 @@ def verify_smoke(
             "neither state with certainty, so no evidence can be bound to it -- run "
             "run_smoke again"
         )
-    post_receipt = _read_compile_receipt(
-        design_root, design_id, design.strategy_id, require_limit=require_limit,
-    )
+    if minted_limit:
+        _, post_receipt = _minted_limit_pair(
+            workspace, record, design_id, design, mq5_path, ex5_path, design_root,
+        )
+    else:
+        post_receipt = _read_compile_receipt(
+            design_root, design_id, design.strategy_id, require_limit=require_limit,
+        )
     if (
         post_receipt["source_sha256"] != post_source_sha256
         or post_receipt["ex5_sha256"] != post_ex5_sha256

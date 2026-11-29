@@ -357,31 +357,51 @@ def _validated_authoring_deposit(deposit: float) -> float:
 
 @dataclass(frozen=True, slots=True)
 class _LimitedAdapter[T]:
-    """Explicit per-call policy; cloning never changes the captured native config."""
+    """Explicit per-call policy; cloning never changes the captured native config.
+
+    Guards set by `with_limit_smoke_guards` survive later cloning and arming, so a
+    caller can install them before the verifier authenticates and arms the build.
+    """
 
     _run: Callable[..., T]
     limits: TesterRunLimits = DEFAULT_TESTER_RUN_LIMITS
     _pending_custody_recheck: Callable[[], None] | None = None
     _expected_ex5_sha256: str | None = None
+    _before_prepare: Callable[[Path, AuthoringInputMap], None] | None = None
+    _before_launch: Callable[[], None] | None = None
 
     @property
     def _requires_limit_completion(self) -> bool:
         return self._expected_ex5_sha256 is not None
 
+    def _clone(self, **changes) -> _LimitedAdapter[T]:
+        fields = {
+            "_run": self._run, "limits": self.limits,
+            "_pending_custody_recheck": self._pending_custody_recheck,
+            "_expected_ex5_sha256": self._expected_ex5_sha256,
+            "_before_prepare": self._before_prepare, "_before_launch": self._before_launch,
+        }
+        fields.update(changes)
+        return _LimitedAdapter(**fields)
+
     def __call__(self, ex5_path: Path, inputs: AuthoringInputMap) -> T:
+        if self._before_prepare is not None:
+            self._before_prepare(ex5_path, inputs)
         if self._requires_limit_completion:
+            extra = {} if self._before_launch is None else {
+                "before_limit_launch": self._before_launch}
             return self._run(
                 ex5_path, inputs, self.limits, require_limit_completion=True,
-                expected_ex5_sha256=self._expected_ex5_sha256,
+                expected_ex5_sha256=self._expected_ex5_sha256, **extra,
             )
+        if self._before_launch is not None:
+            self._before_launch()
         return self._run(ex5_path, inputs, self.limits)
 
     def with_limits(self, limits: TesterRunLimits) -> _LimitedAdapter[T]:
         if type(limits) is not TesterRunLimits:
             raise GenerationConfigError("limits must be a canonical TesterRunLimits value")
-        return _LimitedAdapter(
-            self._run, limits, self._pending_custody_recheck, self._expected_ex5_sha256,
-        )
+        return self._clone(limits=limits)
 
     def with_limit_completion(self, expected_ex5_sha256: str) -> _LimitedAdapter[T]:
         """Arm the gate for the caller-authenticated build, not an arbitrary staged copy."""
@@ -391,9 +411,7 @@ class _LimitedAdapter[T]:
                 or any(c not in "0123456789abcdef" for c in expected_ex5_sha256)):
             raise GenerationConfigError("LIMIT verification requires an exact EX5 digest")
         self._pending_custody_recheck()
-        return _LimitedAdapter(
-            self._run, self.limits, self._pending_custody_recheck, expected_ex5_sha256,
-        )
+        return self._clone(_expected_ex5_sha256=expected_ex5_sha256)
 
     def with_before_run(self, before: Callable[[], None]) -> _LimitedAdapter[T]:
         """Compose a reservation without hiding the native adapter's build/custody policy."""
@@ -401,10 +419,35 @@ class _LimitedAdapter[T]:
             before()
             return self._run(ex5_path, inputs, limits, **kwargs)
 
-        return _LimitedAdapter(
-            guarded, self.limits, self._pending_custody_recheck, self._expected_ex5_sha256,
-        )
+        return self._clone(_run=guarded)
 
+    def with_input_transform(
+        self, transform: Callable[[AuthoringInputMap], AuthoringInputMap],
+    ) -> _LimitedAdapter[T]:
+        """Rewrite the input map (e.g. a target-owned magic) without losing LIMIT policy."""
+        if not callable(transform):
+            raise GenerationConfigError("input transform must be callable")
+        run = self._run
+
+        def transformed(ex5_path, inputs, limits, **kwargs):
+            return run(ex5_path, transform(inputs), limits, **kwargs)
+
+        return self._clone(_run=transformed)
+
+    def with_limit_smoke_guards(
+        self, before_prepare: Callable[[Path, AuthoringInputMap], None],
+        before_launch: Callable[[], None],
+    ) -> _LimitedAdapter[T]:
+        """Run the claim guard first, and the frozen clock immediately before launch.
+
+        On an armed LIMIT build the clock runs inside the tester boundary after
+        pending issuance (`before_limit_launch`); otherwise just before dispatch.
+        """
+        if self._before_prepare is not None or self._before_launch is not None:
+            raise GenerationConfigError("LIMIT smoke guards are already installed")
+        if not callable(before_prepare) or not callable(before_launch):
+            raise GenerationConfigError("LIMIT smoke guards must be callable")
+        return self._clone(_before_prepare=before_prepare, _before_launch=before_launch)
 
 def _require_staged_limit_binary(staged: Path, expected: str | None) -> None:
     try:
@@ -649,6 +692,7 @@ def make_real_smoke_fn(
     def _smoke(
         ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits,
         *, require_limit_completion: bool = False, expected_ex5_sha256: str | None = None,
+        before_limit_launch: Callable[[], None] | None = None,
     ) -> SmokeReport:
         _reject_pending_namespace(inputs)
         custody = {"require_limit_completion": True} if require_limit_completion else {}
@@ -669,6 +713,8 @@ def make_real_smoke_fn(
             if require_limit_completion:
                 _require_staged_limit_binary(staged_ex5_path, expected_ex5_sha256)
                 custody["expected_limit_ex5_sha256"] = expected_ex5_sha256
+                if before_limit_launch is not None:
+                    custody["before_limit_launch"] = before_limit_launch
                 binary_sha256 = expected_ex5_sha256 if capture else None
             report_path = run_backtest(
                 approved,

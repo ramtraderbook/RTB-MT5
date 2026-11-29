@@ -23,7 +23,9 @@ from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.guard import ApprovedTarget
 from rtb.tester.pending_registry import PendingRegistryAuthority, PendingRegistryRefusal
 
-_LIMIT_PROOF_KEYS = frozenset({"require_limit_completion", "expected_limit_ex5_sha256"})
+_LIMIT_PROOF_KEYS = frozenset({
+    "require_limit_completion", "expected_limit_ex5_sha256", "before_limit_launch",
+})
 _MAX_BAKED_LIMIT_BYTES = 8 * 1024 * 1024
 
 

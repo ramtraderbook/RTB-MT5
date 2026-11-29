@@ -130,6 +130,32 @@ def test_limit_binary_pin_refuses_a_substituted_expert_before_issuance(
         assert not (tmp_path / "job").exists()
 
 
+def test_limit_deadline_guard_refuses_after_issuance_but_before_launch(run, tmp_path, monkeypatch):
+    from rtb.tester import pending_registry
+    from tests.test_professional_evidence import _profile
+
+    root = tmp_path / "common"
+    (root / "Files").mkdir(parents=True)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
+    authority = pending_registry.PendingRegistryAuthority.from_profile(
+        replace(_profile(), commondata_path=str(root)),
+    )
+    invoke, expert, captured = run
+    checked = []
+
+    def no_time_remaining():
+        assert (tmp_path / "job" / "pending-registry-issued.json").is_file()
+        checked.append(True)
+        raise ValueError("validation expired before launch")
+
+    with pytest.raises(ValueError, match="validation expired"):
+        invoke(require_limit_completion=True, pending_registry_authority=authority,
+               expected_limit_ex5_sha256=hashlib.sha256(expert.read_bytes()).hexdigest(),
+               before_limit_launch=no_time_remaining)
+    assert checked == [True] and not captured
+    assert not (tmp_path / "job" / "report.htm").exists()
+
+
 def test_limit_refuses_byte_identical_journal_replacement_before_dispatch(
     run, tmp_path, monkeypatch,
 ):
