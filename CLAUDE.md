@@ -94,8 +94,9 @@ at an unintended database.
 ./.venv/Scripts/python.exe -m rtb.reporting robustness --db research.db --candidate-id <candidate-id> --symbol <symbol> --period <period> --stage all
 ```
 
-The research MCP launcher requires a campaign, symbol, period, evidence dates,
-minimum trades and staging root from flags or the binding. Explicit flags win;
+A bound research MCP launch requires a campaign, symbol, period, evidence dates,
+minimum trades and staging root from flags or the binding. Unattended mission
+preparation can start the research MCP unbound, without those values. Explicit flags win;
 `--no-active-binding` ignores the file for a self-contained invocation.
 Audit-readonly mode never reads the research binding and refuses research-only
 flags passed explicitly. Research mode connects to MT5 lazily; invoking a
