@@ -1,227 +1,150 @@
 # RTB-MT5
 
-RTB-MT5 is a local, safety-constrained research factory for MetaTrader 5.
-System A takes one strategy design through bounded generation, authoritative
-minting, evaluation, and either `APPROVED_FOR_DEMO`, `CANDIDATE_REJECTED`, or
-an inconclusive stop. System B lets a human inspect approved evidence and run
-read-only audits against demo or real terminals. This repository never exposes
-a trade/order-mutation capability.
+**Evidence-first strategy research for MetaTrader 5.** RTB-MT5 turns a trading idea into a
+typed, verified Expert Advisor (EA), measures it through a fixed chain of honest gates on
+historical data, and keeps every measurement as persisted, auditable evidence. MetaTrader 5
+is the single source of truth for account, history and market data.
+
+![Final results catalogue](docs/images/02-final-results.png)
+
+> RTB-MT5 is research software. It is **not financial advice**, it never trades live, and an
+> approval is a statement about historical evidence, not a promise of future profit.
+
+## Two systems, one boundary
+
+| | System A - research factory | System B - human-controlled trading |
+|---|---|---|
+| Purpose | Run authorized research from an idea to `APPROVED_FOR_DEMO`, a rejection or an actionable stop | A human reviews approved strategies, runs them on demo/real accounts and requests audits |
+| Terminals | `research` MT5 terminals only | `audit_readonly` MT5 terminals only |
+| Automation | Unattended within frozen authority, budgets and policy | On-demand, read-only audits |
+
+**Safety invariant.** No trade or order-mutation tool exists for research or audit terminals.
+This is structural, not a runtime flag: the MT5 client defines no order method, the
+capability enum cannot represent one, the MCP server builds tools only from a terminal's
+declared mode, and a source-scan test forbids order symbols anywhere in the backend.
+
+**Responsibility split.** The user owns the idea, asset, timeframe, risk and windows; the AI
+translates that intent into a typed design and MQL5 subject to native validation; the
+program owns stage selection, execution and calculated outcomes.
+
+## How a strategy is evaluated
+
+1. **Authoring (RTB-Flow).** A typed design is registered, the MQL5 source is generated
+   against an audited kernel, then compiled, statically checked, smoke-tested and
+   semantically verified against acceptance examples before a candidate is minted.
+2. **Model1 exploration.** In-sample backtests and a bounded optimization grid on
+   1-minute OHLC data select an ordered two-point shortlist.
+3. **Pre-OOS robustness.** Sensitivity, walk-forward and Monte Carlo resampling with a
+   frozen risk policy and mandatory cost stress.
+4. **Model4 revalidation.** The shortlisted point is re-measured on real ticks.
+5. **One final out-of-sample look.** A single, write-once Model4 run on a reserved slice of
+   past data decides `APPROVED_FOR_DEMO`, `CANDIDATE_POSITIVE_INCONCLUSIVE` or rejection.
+
+Every stage writes a self-contained HTML report and stores its evidence in SQLite with
+append-only migrations and an attestation ledger. See the
+[pipeline diagrams](docs/diagrams/pipeline-atlas.html) and
+[backtesting reference](docs/BACKTESTING.md).
+
+## Research results
+
+The [research ledger](research/README.md) lists every candidate that reached the final
+out-of-sample evaluation: **32 evaluations - 5 `APPROVED_FOR_DEMO`, 3 positive but
+inconclusive, 24 rejected** (snapshot of the persisted catalogue), plus links to the
+run-by-run closures of ideas rejected earlier. EA sources are published under
+[`strategies/`](strategies/) and [`backend/mql5/`](backend/mql5/).
+
+## Screenshots
+
+| Campaigns | Strategy library |
+|---|---|
+| ![Campaigns](docs/images/01-campaigns.png) | ![Strategy library](docs/images/03-strategy-library.png) |
+| **Operator jobs** | **Generated reports** |
+| ![Operator jobs](docs/images/04-operator-jobs.png) | ![Reports index](docs/images/06-reports-index.png) |
+
+## Features
+
+- Typed strategy designs, audited MQL5 kernel, static and semantic verification.
+- Model1/Model4 execution-fidelity funnel with a single reserved OOS look per campaign.
+- Walk-forward, parameter sensitivity and Monte Carlo with versioned risk policy and cost stress.
+- Versioned strategy library with verified source reuse across campaigns.
+- Unattended mission runner bound to explicit authorization and budgets.
+- React operator UI, candidate dossiers, final-results catalogue and self-contained reports.
+- Read-only System B audits against a frozen approved envelope.
+- MCP server so an LLM client can author and verify strategies under the same gates.
+
+## Requirements
+
+- Windows (MT5 and Windows Job Objects are required for native research).
+- Python 3.14 and [uv](https://docs.astral.sh/uv/); Node.js 24 or newer for the frontend.
+- An installed MetaTrader 5 research terminal (for example `C:/MT5/Research-01`) declared in
+  [`config/terminals.yaml`](config/terminals.yaml). Without MT5 you can still run the test
+  suite and explore the UI on an empty database.
 
 ## Quick start
 
+From the repository root in PowerShell:
+
 ```powershell
 py -3.14 -m pip install uv==0.12.5
-uv lock --check
 uv sync --locked --all-extras
 Push-Location frontend
 npm ci
 Pop-Location
-.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db
-.\.venv\Scripts\python.exe scripts\dev.py
+.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db   # create the database once
+.\.venv\Scripts\python.exe scripts\dev.py                          # start API + UI
 ```
 
-Open the operator UI at <http://localhost:5183/>. The API and generated report
-index are available at <http://127.0.0.1:8010/> and
-<http://127.0.0.1:8010/reports/index.html>. `scripts/dev.py` is the preferred
-development launcher because it replaces only processes whose command line is
-anchored to this checkout; it never kills an unrelated process merely because
-it owns one of the ports. Normal startup requires no model, provider, external
-API key, application-side LLM composition, or evidence-key setup. A professional
-candidate drive creates or reuses the protected local evidence authority
-described below. Strategy instructions belong in any terminal/TUI LLM client
-that supports MCP.
+Open the operator UI at <http://localhost:5183/> and the report index at
+<http://127.0.0.1:8010/reports/index.html>. The API listens on IPv4 loopback port 8010 and
+the UI on port 5183.
 
-## Professional evidence authority
+Before preparing or driving research, read the operator guide.
 
-Personal/local use needs no manual key setup. On the first professional
-operation, RTB creates a random 256-bit HMAC authority and protects it with
-Windows DPAPI for the current Windows user at:
+## Documentation
+
+| Document | For |
+|---|---|
+| [Documentation index](docs/README.md) | Everything, grouped by audience |
+| [Operator guide](docs/GUIA_DE_USO.md) (Spanish) | Preparing campaigns, permissions, running and reading results |
+| [Backtesting reference](docs/BACKTESTING.md) | IS/OOS semantics, metrics, Monte Carlo policy and costs |
+| [Architecture](docs/ARCHITECTURE.md) | System design and module boundaries |
+| [Roadmap](docs/ROADMAP.md) | Delivered phases and status |
+| [Non-goals](docs/NON-GOALS.md) | What the project deliberately does not do |
+| [CLAUDE.md](CLAUDE.md) | Guidance for AI coding sessions in this repository |
+
+## Project structure
 
 ```text
-%LOCALAPPDATA%\RTB-MT5\professional-evidence-authority-v1.json
+backend/src/rtb/   Python backend: MT5 client, tester, storage, gates, orchestrator, API, MCP
+backend/mql5/      Audited MQL5 kernel and authored strategy sources
+backend/tests/     Backend test suite (pytest)
+frontend/          React + Vite operator UI and report assets
+config/            Terminal registry, pipeline profiles and strategy declarations
+strategies/        Portable versioned EA exports
+research/          Research results ledger
+docs/              Guides, references, diagrams and archive
+openspec/, odd/    Capability specifications and development history
 ```
 
-The file contains only DPAPI-protected material, never the plaintext key. RTB
-reloads the same authority on later sessions, refuses a corrupt or unreadable
-store, and never silently replaces it. Back up this file together with
-`research.db`; normal recovery requires the same Windows user and machine
-context. Losing it makes locally signed professional evidence unverifiable.
-
-### Advanced: external authority
-
-`RTB_PROFESSIONAL_EVIDENCE_KEY` is optional. Configure it only when you need
-external custody or automation across a deliberately managed authority domain.
-It must contain at least 64 lowercase hexadecimal characters (`0-9a-f`). When
-present, it signs new evidence; RTB also accepts the existing local authority
-when verifying history, so opting in later does not invalidate earlier local
-records.
-
-RTB reads the process environment only and does not load `.env` files. Do not
-commit an external key, place it in command arguments, or persist it as a
-Windows User/Machine environment variable. A password manager such as KeePassXC
-is optional for this advanced mode. RTB removes the external key at every
-MT5/tester child-process boundary.
-
-Current evidence has no key identifier. If an external authority has signed
-records, preserve that original key with the database: losing or replacing it
-does not authorize the old records. A suspected compromise requires
-quarantining the affected database and authority rather than pretending a new
-key repairs historical evidence.
-
-## Operator path
-
-1. Prepare the professional campaign and profile declarations described in the
-   [operator guide](docs/GUIA_DE_USO.md), then run Doctor with
-   `--capture-professional ... --json`. Doctor captures the canonical tester
-   execution profile, creates the campaign, binds them, and reports the created
-   `campaign_id` and immutable `real_tick_admission_policy`. Omission preserves
-   explicit `legacy-unspecified`; new real-tick campaigns declare
-   `real-ticks-only`. The profile is write-once and must describe the real terminal,
-   symbol contract, costs, sessions, and exact dataset snapshot.
-2. Open **Campaigns** in React, find that `campaign_id`, review its immutable
-   limits, robustness axes, historical OOS window, and profile, then select
-   **Work on this campaign**. Do not create the campaign again in React.
-3. In an already-open research MCP session, call its `bind_campaign` tool to
-   switch immediately, then confirm the binding. **Work on this campaign**
-   publishes the next-start binding for React/HTTP operators.
-4. Use the MCP session for authorship: check prior attempts, author, compile,
-   run static/smoke/semantic verification, then mint one `GENERATED` candidate.
-5. In the candidate dossier, select the research terminal/profile, check
-    readiness, close any terminal identified as foreign, and drive the durable
-    job. A pre-OOS drive requires explicit confirmation of the one-time look.
-    The current `funnel-v1` profile explores and runs robustness with Model 1,
-    freezes an ordered shortlist of two, revalidates it sequentially with Model 4,
-    and spends OOS only after a decisive pass. Profile-bound candidates that
-    require staged Model-1 screening also
-   require exactly one positive `[Charts] MaxBars` in the selected owned
-   terminal's `Config/common.ini`. Set it through **Tools > Options > Charts >
-   Max bars in chart** before readiness; RTB reports the declared and campaign-derived
-   required M1 capacity and refuses insufficient or ambiguous declarations
-   before creating a job. The requirement is calculated from the frozen
-   training start through the exclusive OOS start, not from a hard-coded value.
-6. If complete professional evidence has been produced and the candidate reaches
-   `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it manually
-   to a demo terminal, and run on-demand read-only audits from React.
-
-React is the unified interactive operator surface, not a strategy author. It
-monitors MCP-authored requests, checkpoints, ambiguities, evidence, and lineage
-through read-only HTTP projections. In the human-operated flow, an MCP session
-performs the real request submission, authoring, compile, smoke, semantic
-verification, and minting work. `AUTOMATIC` means the external terminal agent
-continues the MCP sequence until a durable stop; `STAGED` means it pauses after
-each committed checkpoint. The server and browser never continue the sequence
-themselves. The programmatic `run_autonomous_design_pipeline()` accepts an
-already-typed design and deterministic generation dependencies; it is not an
-LLM or natural-language authoring surface. Only the generic MCP tools named
-`compile`/`backtest`/`optimize` are declaration-only; the specific authoring
-verification tools execute real gated work. The API has a closed policy of 11
-sanctioned mutation routes, covering campaign/binding, operator decisions, staged
-execution, research requests, recovery, export, and audit; one additional POST is
-read-only compatibility evaluation. `backend/src/rtb/api/route_policy.py` is the
-authority. It exposes no PUT/PATCH/DELETE route and never installs a bundle or
-operates MT5.
-
-For terminal registration, candidate execution, UI interpretation, resume
-semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md),
-including its [new-author and pinned-reuse handoff examples](docs/GUIA_DE_USO.md#8-registrar-y-construir-el-candidato).
-
-
-## Current capabilities
-
-- Deterministic programmatic service from an already-typed design through the
-  existing candidate driver (`run_autonomous_design_pipeline`); generation
-  dependencies remain caller-injected. There is no autonomous CLI or embedded
-  LLM provider.
-- One-candidate CLI (`python -m rtb.orchestrator`) with persisted-state resume,
-  required tick-data pinning, machine-readable outcomes, and optional MLflow
-  tracking.
-- React evaluation dossiers and read-only request monitoring with lifecycle,
-  checkpoint, ambiguity, action/evidence, lineage, attempts, reports,
-  search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
-  charts, guided campaign creation, readiness, durable drive progress,
-  next-start binding, and confined approved-bundle export.
-- SQLite with an attested, forward-only schema whose live version is derived
-  from `rtb.storage.schema.latest_version()`, immutable
-  Monte Carlo visualization artifacts, and durable exclusive operator jobs.
-  Windows payloads start suspended, enter kill-on-close Job Objects before
-  execution, inherit only their output handles, and are reconciled without PID
-  discovery or image-name termination. Completion-port events, retained
-  observation handles, and final accounting prove termination across the full
-  owned tree; when termination was invoked, missing evidence needed to
-  attribute its effect fails closed. A naturally completed tree needs no
-  termination attribution.
-- API reads are projections except `GET /operator-jobs/{job_id}`: its
-  reconcile-on-read step may persist `lost` or append an active-job diagnostic
-  before returning the current job.
-- Ten gated real-terminal tests, excluded from the default suite; the full
-  autonomous path has been exercised against a real research terminal and
-  accepts either honest business verdict, not profitability as a prerequisite.
-
-## Professional production path
-
-The standard production candidate driver composes canonical execution profiles,
-owned Model1 selection and robustness, an ordered two-point shortlist,
-sequential Model4 revalidation with causality from the accepted run, final
-Model4 OOS evidence, and the fail-closed approval gate end to end. Both shortlist
-attempts are predeclared search cost; two failures reject before OOS. A
-profile-bound campaign can therefore reach `APPROVED_FOR_DEMO` through
-the normal UI/driver path when every gate passes. Missing, malformed, or
-substituted evidence still produces an honest rejection or `INCONCLUSIVE`
-outcome without inventing proof or repairing it from the UI. The local or
-optional external evidence authority is validated before professional mutation
-or process spawn as described above.
-
-## Verification
-
-The commands below are the sole ordinary verification authority. GitHub is used
-as source-code backup only; hosted Actions is intentionally disabled.
+## Testing
 
 ```powershell
-uv lock --check
-uv sync --locked --all-extras
-uv run --locked --all-extras python -m pytest -q backend/tests/test_local_migration_gates.py
-uv run --locked --all-extras python -m pytest -q
-uv run --locked --all-extras ruff check backend/src backend/tests
-uv run --locked --all-extras pyright --project pyproject.toml
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
 Push-Location frontend
-npm ci
 npm test
-npm run lint
-npm run build
-npm run test:e2e
-npm audit
 Pop-Location
 ```
 
-The migration-specific gate is mandatory before committing any new migration.
-It creates temporary on-disk databases and proves that clean bootstrap and
-upgrade from the immediately previous version converge on the same attested
-canonical schema. It never migrates `research.db`.
+Tests that need a real MT5 terminal (`mt5live`, `real_terminal`) are excluded by default and
+require explicit opt-in.
 
-Release evidence for this revision (2026-08-20): **6,099 backend tests passed,
-10 gated tests deselected; 398 frontend tests passed; Ruff, scoped Pyright,
-Oxlint, TypeScript, Vite, and 3 Playwright journeys passed; one controlled
-professional proof remained explicitly skipped; `npm audit` found 0
-vulnerabilities.** The controlled same-candidate proof reached
-`APPROVED_FOR_DEMO`; the separate Research-01 proof exercised the real owned
-profile/pin boundary and ended in an honest `CANDIDATE_REJECTED` verdict without
-claiming trading edge. See [Professional approval proof](docs/PROFESSIONAL_PROOF.md)
-for the exact production, fixture, and external-boundary distinctions. These are
-measured revision facts, not a substitute for rerunning the commands after a
-change.
+## Contributing and security
 
-## Repository map
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Changes must never
+break the safety invariant above. Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
-```text
-backend/    Python package `rtb`, MQL5 kernel, tests, and runtime artifacts
-frontend/   React operator UI plus self-contained generated-report assets
-config/     Credential-free terminal registry
-docs/       Architecture, roadmap, non-goals, and operator guide
-openspec/   Canonical capability specifications and archived change evidence
-scripts/    Development launcher and operator utilities
-```
+## License
 
-Start with [CLAUDE.md](CLAUDE.md) for contributor rules,
-[architecture](docs/ARCHITECTURE.md) for system boundaries,
-[roadmap](docs/ROADMAP.md) for delivered history, and
-[declared non-goals](docs/NON-GOALS.md) before treating an omission as a bug.
+[GNU AGPL-3.0-only](LICENSE). Use at your own risk: trading involves substantial risk of
+loss, and operating any trading account remains the account holder's responsibility.

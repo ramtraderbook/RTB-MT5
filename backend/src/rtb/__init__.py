@@ -16,4 +16,4 @@ This package is being built incrementally across SDD phases:
 - Phase 5: MCP server skeleton + account-mode detection (mcp/, mt5client/account.py).
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

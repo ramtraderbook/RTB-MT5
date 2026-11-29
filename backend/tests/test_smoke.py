@@ -10,7 +10,7 @@ import rtb
 
 
 def test_rtb_package_imports() -> None:
-    assert rtb.__version__ == "0.1.0"
+    assert rtb.__version__ == "1.0.0"
 
 
 def test_rtb_subpackages_import() -> None:
