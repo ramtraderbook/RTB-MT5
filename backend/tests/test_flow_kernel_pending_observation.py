@@ -51,7 +51,7 @@ def legacy_kernel_projection(source):
 
 def test_tick_observer_erasure_and_query_sequence():
     source = KERNEL.read_bytes().decode()
-    restored = erase_tick_observer(source)
+    restored = inverse_volume_fix(erase_tick_observer(source))
     assert digest(legacy_kernel_projection(restored)) == (
         "ee82f13a48b183ee38b3f518cd022e4fb8d718778bcacb7135357131af2dc849"
     )
@@ -76,6 +76,33 @@ def test_tick_metadata_is_first_only_checked_actual_value():
     order = source.split("bool RtbPending_Order(", 1)[1]
     assert order.index("tick < DBL_MIN") < order.index(logger) < order.index("string symbol;")
     assert "return false;" in order[:order.index(logger)]
+
+
+VOLUME_FIX = (
+    ("remaining != 0.0 && !RtbPending_SameVolume(remaining, request.volume)",
+     "remaining != 0.0 && remaining != request.volume", 1),
+    ("(!RtbPending_SameVolume(initial, request.volume))", "(initial != request.volume)", 1),
+    ("!RtbPending_SameVolume(remaining, request.volume)", "remaining != request.volume", 3),
+    ("RtbPending_SameVolume(remaining, request.volume)", "remaining == request.volume", 2),
+    ("RtbPending_SameVolume(executed, request.volume)", "executed == request.volume", 2),
+    ("current <= 0.0 || !RtbPending_SameVolume(current, initial)",
+     "current <= 0.0 || current != initial", 1),
+    ("state == ORDER_STATE_PLACED && RtbPending_SameVolume(remaining, volume)",
+     "state == ORDER_STATE_PLACED && remaining == volume", 2),
+)
+
+
+def inverse_volume_fix(source):
+    """Named volume-identity deltas only (2026-11-28 native 1.61-lot readback)."""
+    helper = re.search(r"// VOLUME IDENTITY BEGIN\r?\n.*?// VOLUME IDENTITY END\r?\n\r?\n",
+                       source, re.S)
+    assert helper
+    source = source.replace(helper[0], "", 1)
+    for new, old, count in VOLUME_FIX:
+        assert source.count(new) == count, new
+        source = source.replace(new, old)
+    assert "RtbPending_SameVolume" not in source
+    return source
 
 
 def inverse_price_fix(source):
@@ -119,7 +146,7 @@ def test_kernel_erasure_restores_every_original_byte_and_short_circuit():
     source = KERNEL.read_bytes().decode()
     assert "RtbPending_Failed" in source
     source = erase_tick_observer(source)
-    baseline = inverse_price_fix(source)
+    baseline = inverse_price_fix(inverse_volume_fix(source))
     assert digest(legacy_kernel_projection(baseline)) == (
         "9883a1c9c70616aab3580e9bc9d57eada13b69d2c582db1394676e586521dd21"
     )
@@ -162,8 +189,10 @@ def test_critical_history_and_volume_predicates_have_individual_annotations():
     source = KERNEL.read_text()
     for predicate in ("filling != ORDER_FILLING_RETURN", "done < stamp", "done <= 0",
                       "(ulong)done / 1000 > (ulong)now", "executed != 0.0",
-                      "remaining != request.volume", "executed > request.volume",
-                      "remaining != 0.0 && remaining != request.volume"):
+                      "!RtbPending_SameVolume(remaining, request.volume)",
+                      "executed > request.volume",
+                      "remaining != 0.0 && !RtbPending_SameVolume(remaining, request.volume)",
+                      "!RtbPending_SameVolume(initial, request.volume)"):
         assert f"RtbPending_Failed(({predicate}), ctx," in source
     assert '"getter:ORDER_TYPE_FILLING"' in source
     assert '"getter:ORDER_TIME_DONE_MSC"' in source
@@ -198,6 +227,6 @@ def test_annotation_arguments_do_not_query_or_consume_getter_outputs():
             assert "StringFormat" not in arguments
     # Original accepted frame is untouched, including FILLED/partial disagreement.
     assert ('if(state == ORDER_STATE_FILLED && remaining == 0.0 '
-            '&& executed == request.volume)') in source
+            '&& RtbPending_SameVolume(executed, request.volume))') in source
     assert "if(state == ORDER_STATE_CANCELED) return TRADE_PENDING_CANCELED;" in source
     assert "if(state == ORDER_STATE_EXPIRED) return TRADE_PENDING_EXPIRED;" in source

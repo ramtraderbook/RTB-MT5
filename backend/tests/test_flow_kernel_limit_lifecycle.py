@@ -167,3 +167,19 @@ def test_limit_live_readback_is_typed_gtc_and_refuses_executions():
     order = body('RtbPending_Order')
     for token in ('ORDER_TYPE_BUY_LIMIT', 'ORDER_TYPE_SELL_LIMIT', 'ORDER_TIME_GTC'):
         assert token in order
+
+
+def test_pending_volume_readback_tolerates_the_broker_fixed_point_round_trip():
+    """A live 1.61 lot reads back as 1.6099999999999999 against a requested
+    1.6100000000000001 (native mission log 2026-11-28); exact equality blocked
+    pending service authority and therefore the completion seal."""
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "mql5/kernel/TradeManagement.mqh").read_text(
+        encoding="utf-8")
+    exact = re.compile(
+        r"\b(?:initial|remaining|executed|current)\s*(?:==|!=)\s*(?:request\.volume|initial|volume)\b")
+    assert exact.findall(source) == []
+    assert "MathAbs(observed - requested) <= 1e-8" in source
+    assert source.count("RtbPending_SameVolume(") >= 10

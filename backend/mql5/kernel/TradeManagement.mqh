@@ -1927,6 +1927,16 @@ double RtbPending_PriceCell(const double price, const double tick)
    return n;
   }
 
+// VOLUME IDENTITY BEGIN
+// Broker volumes round-trip through fixed-point units, so the same lot can differ
+// by one binary ULP. 1e-8 is far below any volume step and never merges lots.
+bool RtbPending_SameVolume(const double observed, const double requested)
+  {
+   return MathIsValidNumber(observed) && MathIsValidNumber(requested)
+          && MathAbs(observed - requested) <= 1e-8;
+  }
+// VOLUME IDENTITY END
+
 bool RtbPending_SamePrice(const double observed, const double requested, const double tick)
   {
    double cell = RtbPending_PriceCell(requested, tick);
@@ -1980,7 +1990,7 @@ bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &req
       || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_SL, sl)), ctx, ticket, history, "checked_getter:ORDER_SL" /*OBS*/) || RtbPending_Failed((!RtbPending_SamePrice(sl, request.sl, tick)), ctx, ticket, history, "ORDER_SL", StringFormat("price=%.17g,tick=%.17g", sl, tick), StringFormat("%.17g", request.sl) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_TP, tp)), ctx, ticket, history, "checked_getter:ORDER_TP" /*OBS*/) || RtbPending_Failed((request.tp == 0.0 ? tp != 0.0 : !RtbPending_SamePrice(tp, request.tp, tick)), ctx, ticket, history, "ORDER_TP", StringFormat("price=%.17g,tick=%.17g", tp, tick), StringFormat("%.17g", request.tp) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_PRICE_STOPLIMIT, stoplimit)), ctx, ticket, history, "checked_getter:ORDER_PRICE_STOPLIMIT" /*OBS*/) || RtbPending_Failed((stoplimit != 0.0), ctx, ticket, history, "ORDER_PRICE_STOPLIMIT", StringFormat("%.17g", stoplimit), "0" /*OBS*/)
-      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_INITIAL, initial)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_INITIAL" /*OBS*/) || RtbPending_Failed((initial != request.volume), ctx, ticket, history, "ORDER_VOLUME_INITIAL", StringFormat("%.17g", initial), StringFormat("%.17g", request.volume) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_INITIAL, initial)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_INITIAL" /*OBS*/) || RtbPending_Failed((!RtbPending_SameVolume(initial, request.volume)), ctx, ticket, history, "ORDER_VOLUME_INITIAL", StringFormat("%.17g", initial), StringFormat("%.17g", request.volume) /*OBS*/)
       || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_CURRENT, remaining)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_CURRENT" /*OBS*/)
       || RtbPending_Failed((remaining < 0.0), ctx, ticket, history, "remaining_negative", StringFormat("%.17g", remaining), ">=0" /*OBS*/) || RtbPending_Failed((remaining > initial), ctx, ticket, history, "remaining_above_initial", StringFormat("%.17g", remaining), StringFormat("<=%.17g", initial) /*OBS*/)) return false;
    if(history)
@@ -2081,11 +2091,11 @@ bool RtbPending_LimitLive(const SStrategyContext &ctx, const RtbPending_Request 
    long state;
    double remaining, executed;
    if(!RtbPending_Order(ctx, request, ticket, expected_setup, false, setup, state, remaining, true)
-      || state != ORDER_STATE_PLACED || remaining != request.volume
+      || state != ORDER_STATE_PLACED || !RtbPending_SameVolume(remaining, request.volume)
       || !RtbPending_Deals(ctx, request, ticket, setup, executed) || executed != 0.0)
       return false;
    return RtbPending_Order(ctx, request, ticket, expected_setup, false, setup, state, remaining, true)
-          && state == ORDER_STATE_PLACED && remaining == request.volume;
+          && state == ORDER_STATE_PLACED && RtbPending_SameVolume(remaining, request.volume);
   }
 
 // Reauthenticate the exact terminal ticket and every matching fill before
@@ -2113,9 +2123,9 @@ ENUM_TRADE_PENDING_STATUS RtbPending_LimitHistory(const SStrategyContext &ctx,
       state_again != state || remaining_again != remaining || OrderSelect(ticket))
       return TRADE_PENDING_UNKNOWN;
    if(state == ORDER_STATE_EXPIRED && row.deadline != 0 && (ulong)done >= row.deadline * 1000 &&
-      executed == 0.0 && (remaining == 0.0 || remaining == request.volume))
+      executed == 0.0 && (remaining == 0.0 || RtbPending_SameVolume(remaining, request.volume)))
       return TRADE_PENDING_EXPIRED;
-   if(state == ORDER_STATE_FILLED && remaining == 0.0 && executed == request.volume)
+   if(state == ORDER_STATE_FILLED && remaining == 0.0 && RtbPending_SameVolume(executed, request.volume))
       return TRADE_PENDING_FILLED;
    return TRADE_PENDING_UNKNOWN;
   }
@@ -2132,22 +2142,22 @@ ENUM_TRADE_PENDING_STATUS RtbPending_Observe(const SStrategyContext &ctx,
    if(OrderSelect(ticket))
      {
       if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
-         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "live_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "live_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "live_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((!RtbPending_SameVolume(remaining, request.volume)), ctx, ticket, false, "live_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)
          || !RtbPending_Deals(ctx, request, ticket, setup, executed) || RtbPending_Failed((executed != 0.0), ctx, ticket, false, "live_executed", StringFormat("%.17g", executed), "0" /*OBS*/))
          return TRADE_PENDING_UNKNOWN;
       // Re-select/read after history enumeration to detect changed live identity.
       if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
-         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "reread_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "reread_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "reread_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((!RtbPending_SameVolume(remaining, request.volume)), ctx, ticket, false, "reread_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
       return TRADE_PENDING_LIVE;
      }
    if(!RtbPending_Order(ctx, request, ticket, row.setup, true, setup, state, remaining)
       || !RtbPending_Deals(ctx, request, ticket, setup, executed)) return TRADE_PENDING_UNKNOWN;
    // History data does not authorize a terminal claim while that order is live.
    if(RtbPending_Failed((OrderSelect(ticket)), ctx, ticket, true, "history_still_live", "true", "false" /*OBS*/)) return TRADE_PENDING_UNKNOWN;
-   if(state == ORDER_STATE_FILLED && remaining == 0.0 && executed == request.volume)
+   if(state == ORDER_STATE_FILLED && remaining == 0.0 && RtbPending_SameVolume(executed, request.volume))
       return TRADE_PENDING_FILLED;
    // Archived residual may be zero; only checked unfilled terminal states below settle.
-   if(RtbPending_Failed((executed != 0.0), ctx, ticket, true, "history_executed", StringFormat("%.17g", executed), "0" /*OBS*/) || RtbPending_Failed((remaining != 0.0 && remaining != request.volume), ctx, ticket, true, "history_remaining", StringFormat("%.17g", remaining), StringFormat("0|%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+   if(RtbPending_Failed((executed != 0.0), ctx, ticket, true, "history_executed", StringFormat("%.17g", executed), "0" /*OBS*/) || RtbPending_Failed((remaining != 0.0 && !RtbPending_SameVolume(remaining, request.volume)), ctx, ticket, true, "history_remaining", StringFormat("%.17g", remaining), StringFormat("0|%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
    if(state == ORDER_STATE_CANCELED) return TRADE_PENDING_CANCELED;
    if(state == ORDER_STATE_EXPIRED) return TRADE_PENDING_EXPIRED;
 // OBSERVER BEGIN
@@ -2235,7 +2245,7 @@ bool RtbPending_Book(const SStrategyContext &ctx, const bool buy,
          || !OrderGetDouble(ORDER_VOLUME_INITIAL, initial)
          || !OrderGetDouble(ORDER_VOLUME_CURRENT, current)
          || !MathIsValidNumber(initial) || !MathIsValidNumber(current)
-         || current <= 0.0 || current != initial) return false;
+         || current <= 0.0 || !RtbPending_SameVolume(current, initial)) return false;
       bool long_side = type == ORDER_TYPE_BUY_LIMIT || type == ORDER_TYPE_BUY_STOP || type == ORDER_TYPE_BUY_STOP_LIMIT;
       bool short_side = type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_STOP_LIMIT;
       if(!long_side && !short_side) return false;
@@ -2480,7 +2490,7 @@ bool Trade_PlaceOwnLimit(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side
        && (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE)
        && trade.ResultDeal() == 0 && RtbPending_LimitResultVolume(trade.ResultVolume(), volume)
        && RtbPending_Order(ctx, request, ticket, 0, false, setup, state, remaining, true)
-       && state == ORDER_STATE_PLACED && remaining == volume
+       && state == ORDER_STATE_PLACED && RtbPending_SameVolume(remaining, volume)
        && before_send > 0 && setup / 1000 >= (ulong)before_send
        && setup / 1000 <= (ulong)TimeCurrent()
        && RtbPending_LimitLive(ctx, request, ticket, setup);
@@ -2768,7 +2778,7 @@ bool Trade_PlaceOwnStop(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side,
        && (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE)
        && trade.ResultDeal() == 0
        && RtbPending_Order(ctx, request, ticket, 0, false, setup, state, remaining)
-       && state == ORDER_STATE_PLACED && remaining == volume
+       && state == ORDER_STATE_PLACED && RtbPending_SameVolume(remaining, volume)
        && before_send > 0 && setup / 1000 >= (ulong)before_send
        && setup / 1000 <= (ulong)TimeCurrent();
    RtbPending_Row observed;
