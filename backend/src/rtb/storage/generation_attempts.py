@@ -257,7 +257,8 @@ class GenerationAttemptRepository:
             raise ValueError("generation seed bytes drifted")
         return seed
 
-    def _require_exact_code(self, attempt_id: str, ex5_path: str | Path) -> None:
+    def code_sha256_for_seed(self, attempt_id: str) -> str:
+        """Return the code authority only when it binds the retained seed."""
         rows = self._conn.execute(
             "SELECT seed_sha256,ex5_sha256 FROM generation_code_authorities WHERE attempt_id=?",
             (attempt_id,),
@@ -265,7 +266,11 @@ class GenerationAttemptRepository:
         seed = self.seed(attempt_id)
         if len(rows) != 1 or rows[0][0] != seed.seed_sha256:
             raise ValueError("generation code authority is missing or foreign")
-        if _sha(Path(ex5_path).read_bytes()) != rows[0][1]:
+        return rows[0][1]
+
+    def _require_exact_code(self, attempt_id: str, ex5_path: str | Path) -> None:
+        expected = self.code_sha256_for_seed(attempt_id)
+        if _sha(Path(ex5_path).read_bytes()) != expected:
             raise ValueError("generation EX5 authority drifted")
 
     def _require(self, attempt_id: str) -> GenerationAttempt:

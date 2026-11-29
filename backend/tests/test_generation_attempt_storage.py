@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 
 import pytest
@@ -66,6 +67,55 @@ def test_success_and_selection_require_exact_seed_code_and_ex5(tmp_path) -> None
     assert succeeded.state == "SUCCEEDED"
     assert selected.attempt_id == attempt.attempt_id
     assert repo.selected(candidate).seed is not None
+
+
+@pytest.mark.parametrize("fault", (
+    None, "authored-hash", "baked-content", "staged-source", "staged-ex5", "unselected",
+))
+def test_selected_limit_build_requires_the_complete_bound_generation(tmp_path, fault):
+    from rtb.orchestrator import limit_dispatch
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    _conn, candidate, ex5, repo = _subject(tmp_path)
+    design, authored, baked = _ea08_baked_case("H1")
+    authored = authored.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    if fault == "baked-content":
+        baked = baked.replace(b"RTBUserOnTick();}", b"RTBUserOnTick(); RTBUserOnTick();}")
+    digest = hashlib.sha256(ex5.read_bytes()).hexdigest()
+    attempt = repo.allocate(design_id="design", candidate_key=candidate,
+                            generation_input_sha256="a" * 64,
+                            recorded_at_utc="2026-08-18T00:00:00Z")
+    seed = repo.append_seed(
+        attempt_id=attempt.attempt_id, source_text=baked.decode(),
+        plan_json=json.dumps({
+            "authored_source": authored,
+            "authored_source_sha256": (
+                "b" * 64 if fault == "authored-hash"
+                else hashlib.sha256(authored.encode()).hexdigest()
+            ),
+            "generation_input_sha256": "a" * 64,
+        }, sort_keys=True, separators=(",", ":")),
+        recorded_at_utc="2026-08-18T00:00:01Z",
+    )
+    repo.append_code_authority(
+        attempt_id=attempt.attempt_id, seed_sha256=seed.seed_sha256,
+        ex5_sha256=digest, recorded_at_utc="2026-08-18T00:00:02Z",
+    )
+    repo.finish_success(attempt_id=attempt.attempt_id, ex5_path=ex5,
+                        recorded_at_utc="2026-08-18T00:00:03Z")
+    if fault != "unselected":
+        repo.select_success(candidate_key=candidate, attempt_id=attempt.attempt_id,
+                            recorded_at_utc="2026-08-18T00:00:04Z")
+    args = dict(
+        candidate_key=candidate, design_id="design", candidate_ex5_sha256=digest,
+        staged_source=baked + b"\n" if fault == "staged-source" else baked,
+        staged_ex5_sha256="f" * 64 if fault == "staged-ex5" else digest,
+    )
+    if fault is None:
+        assert limit_dispatch.verify_selected_limit_build(repo, design, **args) == digest
+    else:
+        with pytest.raises(ValueError):
+            limit_dispatch.verify_selected_limit_build(repo, design, **args)
 
 
 def test_missing_foreign_or_drifted_authority_never_succeeds(tmp_path) -> None:

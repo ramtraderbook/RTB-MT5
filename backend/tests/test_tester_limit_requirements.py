@@ -125,8 +125,7 @@ def test_limit_lifecycle_rejects_bad_layout_despite_all_lexical_roles(old, new):
         limit_requirements.bind_limit_lifecycle(_REQUIRED, source)
 
 
-@pytest.mark.parametrize("timeframe", ["M15", "H1"])
-def test_baked_preflight_exact_real_source_and_static_boundary(timeframe):
+def _ea08_baked_case(timeframe):
     from rtb.tester.attestation import (
         KERNEL_INPUT_TYPES,
         instrument_mql_lifecycle,
@@ -155,6 +154,12 @@ def test_baked_preflight_exact_real_source_and_static_boundary(timeframe):
         inputs={"AtrPeriod": "int", **KERNEL_INPUT_TYPES}, dependencies=probes,
         run_timeframe=timeframe,
     ).encode("utf-8")
+    return design, raw, baked
+
+
+@pytest.mark.parametrize("timeframe", ["M15", "H1"])
+def test_baked_preflight_exact_real_source_and_static_boundary(timeframe):
+    design, raw, baked = _ea08_baked_case(timeframe)
     bind = limit_requirements.bind_baked_limit_source
     assert bind(design, raw, baked, generation_input_sha256="a" * 64) == (
         bind_limit_requirement(design, raw)
@@ -169,7 +174,7 @@ def test_baked_preflight_exact_real_source_and_static_boundary(timeframe):
     )
     with pytest.raises(ValueError):
         bind(design, bad, baked, generation_input_sha256="a" * 64)
-    assert not run_static_checks(source, design).passed
+    assert not run_static_checks(raw.decode("utf-8"), design).passed
 
 
 def test_limit_identifier_in_macro_is_refused_without_dispatch_authority():
