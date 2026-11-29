@@ -1,6 +1,6 @@
 # Monte Carlo robustness: bounded design and delivery log
 Objective: make Monte Carlo acceptance, instrument-specific cost stress, and retained reports meaningful without expensive retests. Status: initial delivery implemented, verified, merged, pushed and active on8010; audit follow-up T8 is independently verified, merged, pushed and active locally; per-RUN values remain operator preparation.
-Branch: `ramtraderbook/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L67 confirms authorized Git HTTPS delivery to main.
+Branch: `private-owner/monte-carlo-robustness-implementation`; base: `7361ec9690607e68a7e3323a15b50740552f0214` (`main`). Delivery: `feature-branch-chain` (L22); L67 confirms authorized Git HTTPS delivery to main.
 Verification: structural readback for this document; future implementation uses existing pytest, Vitest, and isolated Playwright checks plus a measured runtime comparison.
 
 ## Specs
@@ -521,7 +521,7 @@ User (verbatim):
 
 termina todos lo pendientes, haga las verificaciones necesarias y cuando sea  le momento commit, push y erge
 
-Continue exact PI from48ac55a1; map task_b8754db472c6/ctx_d449c4c970a8 identifies guided costs, retained labels and whole-drive proof. Parent owns integration; preserve main's package/lock and untracked work. GitHub ramtraderbook/RTB-MT5 channel authorization then pending; no inferred remote/broker RUN/default authority.
+Continue exact PI from48ac55a1; map task_b8754db472c6/ctx_d449c4c970a8 identifies guided costs, retained labels and whole-drive proof. Parent owns integration; preserve main's package/lock and untracked work. GitHub private-owner/RTB-MT5 channel authorization then pending; no inferred remote/broker RUN/default authority.
 
 ### L63 - Complete the guided cost contract, 2026-10-24
 
@@ -545,7 +545,7 @@ User (verbatim):
 
 si
 
-Authorizes configured Git HTTPS credentials for github.com/ramtraderbook/RTB-MT5 checks/push/main integration. Origin main7361ec96;both refs pushed/verified f8c85071,notes e05a331e. Fast-forward preserved dirty status/package hashes;no stash/reset/force/deletion. Post-merge2pass/6.83s. Runtime refresh/RUN calibration not yet performed.
+Authorizes configured Git HTTPS credentials for RTB-MT5 (private repository) checks/push/main integration. Origin main7361ec96;both refs pushed/verified f8c85071,notes e05a331e. Fast-forward preserved dirty status/package hashes;no stash/reset/force/deletion. Post-merge2pass/6.83s. Runtime refresh/RUN calibration not yet performed.
 
 ### L68 - Activate API and retained reports, 2026-10-24
 
@@ -601,7 +601,7 @@ User (verbatim):
 > "si dale. push y merge. sincroniza todo"
 > "continua"
 
-This accepts the prior explicit proposal to publish to github.com/ramtraderbook/RTB-MT5 using the already authorized configured Git HTTPS credentials, integrate main and activate local API/index. Parent verified main and both remote branches at66883dac, feature17de6f6b, no divergence, no staged changes, and unchanged unrelated main package/lock hashes. Full task memory12915+13207 reconciled exactly with file before this update. Add T9/S9 to track existing delivery; no source behavior changes or additional feature scope. Parent will use normal fast-forward pushes/merge, no force/reset/stash; exact PI will revalidate live state before bounded API/index activation. RDD remainsOFF. One old test-first memory is needs_review; current explicit test-first instructions and executed proof, not that stale memory, determine checks.
+This accepts the prior explicit proposal to publish to RTB-MT5 (private repository) using the already authorized configured Git HTTPS credentials, integrate main and activate local API/index. Parent verified main and both remote branches at66883dac, feature17de6f6b, no divergence, no staged changes, and unchanged unrelated main package/lock hashes. Full task memory12915+13207 reconciled exactly with file before this update. Add T9/S9 to track existing delivery; no source behavior changes or additional feature scope. Parent will use normal fast-forward pushes/merge, no force/reset/stash; exact PI will revalidate live state before bounded API/index activation. RDD remainsOFF. One old test-first memory is needs_review; current explicit test-first instructions and executed proof, not that stale memory, determine checks.
 
 ### L75 - Complete published T8 synchronization and runtime verification, 2026-10-24
 

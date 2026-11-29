@@ -2,7 +2,7 @@
 ## Rediseño visual de `final-results.html` (solo frontend, sin cambiar el motor ni el backend)
 
 **Versión:** 1.0 · **Fecha:** 17 de noviembre de 2026  
-**Repositorio:** `https://github.com/ramtraderbook/RTB-MT5` · rama de referencia inspeccionada: `main`  
+**Repositorio:** `RTB-MT5 (private repository)` · rama de referencia inspeccionada: `main`
 **Pantalla objetivo:** `http://localhost:5183/api/reports/final-results.html`  
 **Ruta equivalente a través del servidor de informes:** `http://127.0.0.1:8010/reports/final-results.html`  
 **Naturaleza del encargo:** IMPLEMENTAR, verificar y documentar un rediseño **exclusivamente visual/UX** de la pantalla indicada y su vista de detalle.  
@@ -576,17 +576,17 @@ Al concluir, entregar:
 
 # 12. REFERENCIAS DEL REPOSITORIO QUE SUSTENTAN ESTA ESPECIFICACIÓN
 
-**Fuente principal (inspeccionada):** `ramtraderbook/RTB-MT5` (`main`), código y pruebas de:
+**Fuente principal (inspeccionada):** `private-owner/RTB-MT5` (`main`), código y pruebas de:
 
-- [`frontend/report/final-results/index.html`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/index.html)
-- [`frontend/report/final-results/page.js`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/page.js)
-- [`frontend/report/final-results/presentation.mjs`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/presentation.mjs)
-- [`frontend/report/final-results/charts.mjs`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/charts.mjs)
-- [`frontend/report/final-results/page.css`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/page.css)
-- [`frontend/report/README.md`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/README.md)
-- [`frontend/e2e/final-results-report.spec.ts`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/e2e/final-results-report.spec.ts)
-- [`frontend/report/final-results/refinement.test.mjs`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/report/final-results/refinement.test.mjs)
-- [`frontend/package.json`](https://github.com/ramtraderbook/RTB-MT5/blob/main/frontend/package.json)
+- [`frontend/report/final-results/index.html`](../../frontend/report/final-results/index.html)
+- [`frontend/report/final-results/page.js`](../../frontend/report/final-results/page.js)
+- [`frontend/report/final-results/presentation.mjs`](../../frontend/report/final-results/presentation.mjs)
+- [`frontend/report/final-results/charts.mjs`](../../frontend/report/final-results/charts.mjs)
+- [`frontend/report/final-results/page.css`](../../frontend/report/final-results/page.css)
+- [`frontend/report/README.md`](../../frontend/report/README.md)
+- [`frontend/e2e/final-results-report.spec.ts`](../../frontend/e2e/final-results-report.spec.ts)
+- [`frontend/report/final-results/refinement.test.mjs`](../../frontend/report/final-results/refinement.test.mjs)
+- [`frontend/package.json`](../../frontend/package.json)
 
 **Referencias de diseño, no dependencias obligatorias:** TradingView Lightweight Charts, Apache ECharts, Perspective y Optuna Dashboard (repositorios investigados previamente). **No integrarlos automáticamente** en esta intervención: el producto ya tiene una biblioteca de gráficos y contratos estrictos de evidencia.
 
@@ -594,7 +594,7 @@ Al concluir, entregar:
 
 # 13. PROMPT DE INICIO — COPIAR AL AGENTE CONSTRUCTOR
 
-> Actúa como desarrollador frontend senior especializado en visualización de resultados financieros y análisis cuantitativo. Vas a implementar la especificación **`RTB_MT5_ESPECIFICACION_FINAL_REDISENO_FINAL_RESULTS.md`** para el repositorio privado `ramtraderbook/RTB-MT5`.
+> Actúa como desarrollador frontend senior especializado en visualización de resultados financieros y análisis cuantitativo. Vas a implementar la especificación **`RTB_MT5_ESPECIFICACION_FINAL_REDISENO_FINAL_RESULTS.md`** para el repositorio privado `private-owner/RTB-MT5`.
 >
 > La **única superficie de producto prioritaria** es `http://localhost:5183/api/reports/final-results.html`, cuyo código está en `frontend/report/final-results/`. **No** es la ruta React `/final-results` y **no** debes convertirla a React.
 >

@@ -1,7 +1,7 @@
 {
   "issue": 275,
   "strategy": "feature-branch-chain",
-  "remote": "https://github.com/ramtraderbook/RTB-MT5.git",
+  "remote": "RTB-MT5 (private repository)",
   "base": "69a62192",
   "initial_head": "0b57f5835f035190cc009a534fb201221cc806ff",
   "tracker_branch": "feat/h1-bb-atr-integration",
@@ -280,7 +280,7 @@
     {
       "unit": 0,
       "number": 276,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/276",
+      "url": "private repository pull #276",
       "base": "main",
       "head": "feat/h1-bb-atr-integration",
       "draft": true
@@ -288,7 +288,7 @@
     {
       "unit": 1,
       "number": 277,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/277",
+      "url": "private repository pull #277",
       "base": "feat/h1-bb-atr-integration",
       "head": "feat/h1-bb-atr-01-custody",
       "draft": true
@@ -296,7 +296,7 @@
     {
       "unit": 2,
       "number": 278,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/278",
+      "url": "private repository pull #278",
       "base": "feat/h1-bb-atr-01-custody",
       "head": "feat/h1-bb-atr-02-grants",
       "draft": true
@@ -304,7 +304,7 @@
     {
       "unit": 3,
       "number": 279,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/279",
+      "url": "private repository pull #279",
       "base": "feat/h1-bb-atr-02-grants",
       "head": "feat/h1-bb-atr-03-catalogue",
       "draft": true
@@ -312,7 +312,7 @@
     {
       "unit": 4,
       "number": 280,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/280",
+      "url": "private repository pull #280",
       "base": "feat/h1-bb-atr-03-catalogue",
       "head": "feat/h1-bb-atr-04-verification",
       "draft": true
@@ -320,7 +320,7 @@
     {
       "unit": 5,
       "number": 281,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/281",
+      "url": "private repository pull #281",
       "base": "feat/h1-bb-atr-04-verification",
       "head": "feat/h1-bb-atr-05-portability",
       "draft": true
@@ -328,7 +328,7 @@
     {
       "unit": 6,
       "number": 282,
-      "url": "https://github.com/ramtraderbook/RTB-MT5/pull/282",
+      "url": "private repository pull #282",
       "base": "feat/h1-bb-atr-05-portability",
       "head": "feat/xauusd-h1-bb-atr-kernel-support",
       "draft": true

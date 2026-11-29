@@ -179,7 +179,7 @@ of this file.
 
 - Dispatch `task_c98489f45455` / `ctx_80fdbd31ca18`, same Pi session `<session-id>`.
 - Final scoped blind rejudgment 2 of 2 (Engram #11436): both fresh judges returned empty findings and explicitly closed JD001 and JD002 on immutable `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` versus `846b2f5d810920a0be00ca9a4b550ec39d97e128`. Four historical INFO items remain untouched; this is not full-phase or trading approval.
-- Later explicit user authority supersedes historical no-network/no-publication restrictions for configured GitHub account access to `ramtraderbook/RTB-MT5` only: scoped issue creation/approval, sequential preserved-history PR integration and local main sync. Approved size exceptions apply only to 438-, 486- and 455-line PRs, never the aggregate change.
+- Later explicit user authority supersedes historical no-network/no-publication restrictions for configured GitHub account access to `private-owner/RTB-MT5` only: scoped issue creation/approval, sequential preserved-history PR integration and local main sync. Approved size exceptions apply only to 438-, 486- and 455-line PRs, never the aggregate change.
 - Authorized edits: this tracker and `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/delivery/**`. Production, tests and configuration remain frozen. No installs, dependency updates, mutating normalizers, new judges, RDD switch changes, live MT5/compiler/OOS/trading, operational database access or destructive Git.
 - T6 starts with default-test safety and installed-runner inspection. Full default backend pytest, backend Ruff, scoped Pyright and available offline lock validation; existing frontend test/lint/build applicability is recorded from actual policy. Any required failure/unavailability leaves T6 partial and blocks integration; no silent fix or waiver.
 - T7 waits for T6. Six immutable review endpoints remain `8a1bada01d77a01731fcbb20d407a833355a340b`, `9920c8a5fea8abcf9542fe13a4eec1283f01d168`, `25ec07e410d9f24bf16d7e908b9ade7a4273e7c4`, `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`, `a16e07cfdd42b0f992f409ea87ff83a090afd2ae`, `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` (217/438/142/486/85/455 lines). Only the final source PR closes the approved issue; earlier slices reference it.
@@ -279,7 +279,7 @@ issue-creation fallback was never exercised.
 
 ## T6 closure and T7 publication preparation (retry, supersedes the blocked status above)
 
-Published issue: https://github.com/ramtraderbook/RTB-MT5/issues/244 (`status:approved`, `type:bug`).
+Published issue: private repository issues #244 (`status:approved`, `type:bug`).
 
 Retry dispatch `task_c98489f45455` / `ctx_41425eb4669a`, same Pi session. The historical reports above are
 retained verbatim; this section appends the superseding status rather than erasing the blocked record.

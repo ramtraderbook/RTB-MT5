@@ -4,7 +4,7 @@ Integrate the existing feature branch into `main` under the operator's explicit 
 
 ## Authority and scope
 
-- Destination: `https://github.com/ramtraderbook/RTB-MT5.git`.
+- Destination: `RTB-MT5 (private repository)`.
 - Branches: `feat/auto-register-final-results` and `main`, never `master`.
 - Authentication: existing Git Credential Manager identity of the repository owner only.
 - No force, history rewrite, branch deletion, indiscriminate staging, cleanup or discard.

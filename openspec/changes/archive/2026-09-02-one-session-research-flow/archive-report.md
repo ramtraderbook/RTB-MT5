@@ -58,7 +58,7 @@ The operator-provided final-state facts supersede stale numeric output in earlie
 - Pytest: `6661 passed, 10 deselected, 1631 warnings`.
 - Frontend: `39 test files passed, 426 tests passed`.
 - `git diff --check`: exit 0, with only LF-to-CRLF warnings for two pre-existing working-copy paths.
-- Approved issue: [#223](https://github.com/ramtraderbook/RTB-MT5/issues/223).
+- Approved issue: #223.
 - The aggregate `size:exception` for 5,471 changed lines was explicitly accepted.
 
 No commit, push, or merge has occurred. No production or test code was edited by archive.

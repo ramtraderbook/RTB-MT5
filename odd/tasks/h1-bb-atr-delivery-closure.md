@@ -3,7 +3,7 @@
 Status: COMPLETE. Six children and final tracker PR276 MERGED into main. Observed local main equals origin/main a7d8cdfe with0/0 divergence before this documentation-only closeout. EA testing CLOSED; no new native runs.
 
 ## Authority and scope
-The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `github.com/ramtraderbook/RTB-MT5` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
+The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `RTB-MT5 (private repository)` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
 
 Deliver the coherent EA/kernel, bounded verification/runtime, post-mint authority, screening/checkpoint, strategy catalogue and portability work accumulated on `feat/xauusd-h1-bb-atr-kernel-support`. Exclude unrelated Turtle/final-results/Doctor task files, machine data, caches, backups, `HEAD/`, `NUL`, screenshots, test results and `backend/var/`. Never stage the entire workspace blindly.
 
@@ -11,7 +11,7 @@ Deliver the coherent EA/kernel, bounded verification/runtime, post-mint authorit
 Selected strategy: `feature-branch-chain`. Local observation before new writes: 67 tracked modified files, 6,448 additions + 470 deletions, plus relevant untracked code/tests/configuration/documentation. These are accumulated work units, not a new feature request. Make one honest cohesion/dependency slicing pass; report unavoidable over-budget units rather than code-golfing. Existing feature history contains additional commits; verify remote relations rather than infer from stale refs. No receipt review: RDD off; local checks remain mandatory.
 
 ## Tasks
-- [x] D1 â€” Verified GitHub private target ramtraderbook/RTB-MT5, ADMIN session, default main, fetched origin: main...HEAD0/7. Operator approved feature-branch-chain and explicitly authorized issue creation with status:approved; issue275 created once and read back. Scope156 existing eligible files plus delivery manifest; six coherent dependency layers, six unrelated trackers excluded. No DB/cache/native-output staging.
+- [x] D1 â€” Verified GitHub private target private-owner/RTB-MT5, ADMIN session, default main, fetched origin: main...HEAD0/7. Operator approved feature-branch-chain and explicitly authorized issue creation with status:approved; issue275 created once and read back. Scope156 existing eligible files plus delivery manifest; six coherent dependency layers, six unrelated trackers excluded. No DB/cache/native-output staging.
 - [x] D2 â€” DONE (all checks below OBSERVED, 2026-10-21). Removed the clean-clone dependency on ignored runtime data with a frozen declarative fixture; closed the EA side without rewriting native history. One delegated writer, test-first, no EA/contract changes, no Native/DB/MT5 reads.
   - RED (observed): added guard `test_design_fixture_is_tracked_source_and_runtime_var_free` (backend/tests/test_flow_bb_atr_own_close_observer.py:36) while `DESIGN` still pointed at ignored `backend/var/missions/20261017-xauusd-h1-bb-atr-continuous-is-003/inputs/strategy-design.json`. Command: `PYTHONDONTWRITEBYTECODE=1 ./.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider backend/tests/test_flow_bb_atr_own_close_observer.py::test_design_fixture_is_tracked_source_and_runtime_var_free` â†’ `1 failed`: meaningful portability `AssertionError` (runtime path not under tracked fixture root), NOT a manufactured API/TypeError.
   - GREEN (observed): created frozen fixture `backend/tests/fixtures/strategy_designs/h1_bb_atr_own_close_observer.json` byte-identical to the legacy typed declaration (sha256 `4ab8ae68b2a04cc000902606671489690c3b68aee4b30331f650227d967473a3` both sides); flipped `DESIGN` to the fixture and introduced shared `load_design()`; both payload tests (`test_synthetic_official_payloads_consume_unchanged_examples`, `test_offline_static_actual_design_and_machine_contract`) now consume the fixture with unchanged semantics. Command: `PYTHONDONTWRITEBYTECODE=1 ./.venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider backend/tests/test_flow_bb_atr_own_close_observer.py` â†’ `16 passed in 1.43s` (whole module).
@@ -45,7 +45,7 @@ EA result: EURUSD Model1 verification completed across 2022â€“2024 with 1,1
 
 ## Committed chain and publication boundaries
 
-Approved issue: https://github.com/ramtraderbook/RTB-MT5/issues/275. Tracker seed `72cd1f3e`; tracker branch `feat/h1-bb-atr-integration` retains the existing seven kernel-foundation commits.
+Approved issue: private repository issues #275. Tracker seed `72cd1f3e`; tracker branch `feat/h1-bb-atr-integration` retains the existing seven kernel-foundation commits.
 
 | Unit | Commit | Branch | Diff lines |
 |---|---|---|---|
@@ -63,13 +63,13 @@ Two new test files had extra EOF blank lines detected by staged whitespace check
 
 | Role | PR | Base | Head |
 |---|---|---|---|
-| Tracker | [#276](https://github.com/ramtraderbook/RTB-MT5/pull/276) | `main` | `feat/h1-bb-atr-integration` |
-| Unit1 | [#277](https://github.com/ramtraderbook/RTB-MT5/pull/277) | `feat/h1-bb-atr-integration` | `feat/h1-bb-atr-01-custody` |
-| Unit2 | [#278](https://github.com/ramtraderbook/RTB-MT5/pull/278) | `feat/h1-bb-atr-01-custody` | `feat/h1-bb-atr-02-grants` |
-| Unit3 | [#279](https://github.com/ramtraderbook/RTB-MT5/pull/279) | `feat/h1-bb-atr-02-grants` | `feat/h1-bb-atr-03-catalogue` |
-| Unit4 | [#280](https://github.com/ramtraderbook/RTB-MT5/pull/280) | `feat/h1-bb-atr-03-catalogue` | `feat/h1-bb-atr-04-verification` |
-| Unit5 | [#281](https://github.com/ramtraderbook/RTB-MT5/pull/281) | `feat/h1-bb-atr-04-verification` | `feat/h1-bb-atr-05-portability` |
-| Unit6 | [#282](https://github.com/ramtraderbook/RTB-MT5/pull/282) | `feat/h1-bb-atr-05-portability` | `feat/xauusd-h1-bb-atr-kernel-support` |
+| Tracker | #276 | `main` | `feat/h1-bb-atr-integration` |
+| Unit1 | #277 | `feat/h1-bb-atr-integration` | `feat/h1-bb-atr-01-custody` |
+| Unit2 | #278 | `feat/h1-bb-atr-01-custody` | `feat/h1-bb-atr-02-grants` |
+| Unit3 | #279 | `feat/h1-bb-atr-02-grants` | `feat/h1-bb-atr-03-catalogue` |
+| Unit4 | #280 | `feat/h1-bb-atr-03-catalogue` | `feat/h1-bb-atr-04-verification` |
+| Unit5 | #281 | `feat/h1-bb-atr-04-verification` | `feat/h1-bb-atr-05-portability` |
+| Unit6 | #282 | `feat/h1-bb-atr-05-portability` | `feat/xauusd-h1-bb-atr-kernel-support` |
 
 All PRs are DRAFT, with exactly one type label and nonclosing `Refs #275`. No protected size-exception label was inferred or applied. The operator-approved status:approved label belongs to issue275 only and is not a code-review verdict. Main remains unchanged. Runtime databases/profiles/tester outputs/backups and six unrelated task documents remain local and deliberately excluded.
 

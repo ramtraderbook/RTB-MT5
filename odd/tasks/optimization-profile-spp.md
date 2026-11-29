@@ -1,7 +1,7 @@
 # Optimization profiles and empirical SPP evidence
 
 ## CURRENT - F1-F4 verified; publication record, 2026-10-14
-Approved issue [#268](https://github.com/ramtraderbook/RTB-MT5/issues/268); all child PRs #270-#274 merged and locally integrated. [Integration PR #269](https://github.com/ramtraderbook/RTB-MT5/pull/269) is the authoritative live delivery status and merge identity; this passive checkpoint does not encode its own future merge hash. Feature-branch-chain and original commits preserved.
+Approved issue #268; all child PRs #270-#274 merged and locally integrated. Integration PR #269 is the authoritative live delivery status and merge identity; this passive checkpoint does not encode its own future merge hash. Feature-branch-chain and original commits preserved.
 
 - [x] F1 PI-002: additive093 exact new-only OAT factoring; legacy/default layout0 untouched, no backfill. Immutable references, supplied identities/intents/replay and atomic rollback proved. Commit2ea959abcaf673d8f2be4fab349558de59b78574.
 - [x] F2 PI-003: precise DD reasons with sealed-v1 compatibility. Commitb25e50e9d45165baf3fc7b7f9625b6df2ad8d679.

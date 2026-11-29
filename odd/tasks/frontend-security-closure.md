@@ -4,7 +4,7 @@
 
 The operator authorizes updated npm audit evidence (all dependencies and production separately), public npm registry/official advisory queries, minimum compatible patches, seven source-level warning corrections, frontend verification and exactly one complete local backend suite. No force, major migration, broad upgrades, disabled rules, weakened tests, strategies, library development, MT5, campaigns, backtests or OOS. Consult only for incompatibility, unclear unmitigated risk or a failure requiring scope expansion. RDD remains disabled/unmanaged.
 
-Branch: `fix/frontend-security-closure`, clean from live main `488323848612b2e1e9ab86e53541a59d751e4681`. Preserve the original checkout's unrelated dirty documents and private files. The operator explicitly accepted segmented backend verification and authorized selective commits, fast-forward integration into main and normal GCM push to `https://github.com/ramtraderbook/RTB-MT5.git`. Preserve the complete run's exit 1 and its coherent single-case diagnostic; do not claim a complete green run or repeat any suite.
+Branch: `fix/frontend-security-closure`, clean from live main `488323848612b2e1e9ab86e53541a59d751e4681`. Preserve the original checkout's unrelated dirty documents and private files. The operator explicitly accepted segmented backend verification and authorized selective commits, fast-forward integration into main and normal GCM push to `RTB-MT5 (private repository)`. Preserve the complete run's exit 1 and its coherent single-case diagnostic; do not claim a complete green run or repeat any suite.
 
 ## Tasks
 

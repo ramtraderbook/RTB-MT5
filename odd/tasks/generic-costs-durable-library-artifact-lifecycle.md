@@ -707,7 +707,7 @@ This approval does not turn the bounded audit into an exhaustive global inventor
 
 ### L76 - Authorized publication and main integration
 
-User request (verbatim): "comitea,  pushea y mergea". User then answered "si" to the explicit question authorizing this environment's HTTPS Git authentication to push to `ramtraderbook/RTB-MT5` and merge into `main`.
+User request (verbatim): "comitea,  pushea y mergea". User then answered "si" to the explicit question authorizing this environment's HTTPS Git authentication to push to `private-owner/RTB-MT5` and merge into `main`.
 
 Remote preflight fetched origin and confirmed local/remote main at `50dcd800ab4c9e3a32cfa8b3c39295442678a5fc`, with the approved feature exactly 28 commits ahead and zero divergent commits. Published `feat/generic-costs-durable-library-lifecycle-21-test-verification-recovery`, fast-forward merged it into local main without conflicts or content changes, and successfully pushed main. Independent `git ls-remote --heads` readback confirmed both remote refs at `f42d9ba9a13fe13e9db4e07118fd1bc8d9353090`. This passive delivery checkpoint follows that verified integration.
 
