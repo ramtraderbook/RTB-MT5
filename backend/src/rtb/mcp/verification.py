@@ -112,7 +112,9 @@ from rtb.flow.verification import (
     VerificationWorkspace,
     _hash_ex5,
     _read_compile_receipt,
+    _requires_limit_verification,
     _resolve_artifact_paths,
+    _verify_baked_limit_generation,
     freeze_and_mint,
     verify_compile,
     verify_semantic,
@@ -366,11 +368,30 @@ def _reserve_mission_model1_dispatch(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         ctx.workspace.workspace_root, design_id, design.strategy_id
     )
-    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
-    source_sha256 = hash_ea_source(mq5_path)
-    ex5_sha256 = _hash_ex5(ex5_path)
-    if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
-        raise ValueError("trusted compile receipt does not match the current source and binary")
+    require_limit = _requires_limit_verification(design)
+    if require_limit and operation == "freeze_and_mint":
+        from rtb.storage.generation_attempts import GenerationAttemptRepository
+
+        generations = GenerationAttemptRepository(ctx.workspace.conn)
+        attempt = generations.latest(design_id)
+        candidate_key = arguments.get("candidate_id")
+        if not isinstance(candidate_key, str) or attempt is None:
+            raise ValueError("LIMIT mint reservation lacks its baked generation identity")
+        _, source_sha256, ex5_sha256 = _verify_baked_limit_generation(
+            generations, design, design_id=design_id, candidate_id=candidate_key,
+            attempt_id=attempt.attempt_id, mq5_path=mq5_path, ex5_path=ex5_path,
+            design_root=design_root,
+        )
+    else:
+        receipt = _read_compile_receipt(
+            design_root, design_id, design.strategy_id, require_limit=(
+                require_limit and operation in {"run_smoke", "run_semantic"}
+            ),
+        )
+        source_sha256 = hash_ea_source(mq5_path)
+        ex5_sha256 = _hash_ex5(ex5_path)
+        if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
+            raise ValueError("trusted compile receipt does not match the current source and binary")
     intent = hashlib.sha256(
         json.dumps(
             {
@@ -418,7 +439,20 @@ def _with_mission_model1_reservation(
     limits: TesterRunLimits | None = None,
 ) -> VerificationDeps:
     """Wrap exactly one tester seam so preflight failures spend no capacity."""
+    from rtb.flow.adapters import _LimitedAdapter
+
     deps = ctx.deps if deps is None else deps
+
+    def reserve() -> None:
+        _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)
+
+    if operation == "run_smoke" and type(deps.smoke_fn) is _LimitedAdapter:
+        return replace(deps, smoke_fn=deps.smoke_fn.with_before_run(reserve))
+    if (operation in {"run_semantic", "freeze_and_mint"}
+            and type(deps.diagnostic_backtest_fn) is _LimitedAdapter):
+        return replace(
+            deps, diagnostic_backtest_fn=deps.diagnostic_backtest_fn.with_before_run(reserve),
+        )
     if operation == "run_smoke":
         def smoke(ex5_path, input_map):
             _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)
@@ -501,13 +535,20 @@ def _with_target_owned_magic(
     if magic is None:
         return deps
 
-    def smoke(ex5_path, input_map):
-        return deps.smoke_fn(ex5_path, with_target_owned_magic(input_map, magic))
+    from rtb.flow.adapters import _LimitedAdapter
 
-    def diagnostic(ex5_path, input_map):
-        return deps.diagnostic_backtest_fn(ex5_path, with_target_owned_magic(input_map, magic))
+    def own(input_map):
+        return with_target_owned_magic(input_map, magic)
 
-    return replace(deps, smoke_fn=smoke, diagnostic_backtest_fn=diagnostic)
+    def bind(adapter):
+        # A native adapter stays native, so LIMIT verification can still
+        # authenticate and arm it; the magic is applied to every dispatch.
+        if type(adapter) is _LimitedAdapter:
+            return adapter.with_input_transform(own)
+        return lambda ex5_path, input_map: adapter(ex5_path, own(input_map))
+
+    return replace(deps, smoke_fn=bind(deps.smoke_fn),
+                   diagnostic_backtest_fn=bind(deps.diagnostic_backtest_fn))
 
 
 def _smoke_evidence_sink(ctx: VerificationContext) -> SmokeEvidenceSink | None:
@@ -792,8 +833,36 @@ def _run_post_mint_smoke(
         called = True  # A failed adapter call never becomes retry authority.
         return owned.smoke_fn(path, inputs)
 
+    # A LIMIT build must reach the verifier as the native adapter so it can
+    # authenticate and arm the selected bake itself; the same claim checks run as
+    # its first guard, and the frozen clock runs inside the tester boundary after
+    # pending issuance, immediately before launch.
+    verify_deps = replace(owned, smoke_fn=smoke)
+    from rtb.flow.verification import _load_design, _requires_limit_verification
+
+    _, limit_design = _load_design(ctx.workspace.conn, arguments["design_id"])
+    if _requires_limit_verification(limit_design):
+        def prepare_limit(path, inputs):
+            nonlocal called
+            current()
+            if called or claim is None or linked is None:
+                raise ValueError("validation requires one newly committed native claim link")
+            service.validate_native_request(grant, claim)
+            service.require_claim_link(linked)
+            service.require_smoke_artifact(grant, path)
+            if inputs.get("InpDiagnosticMode") is not False:
+                raise ValueError("post-mint smoke diagnostic inputs differ from the frozen intent")
+            called = True  # A failed adapter call never becomes retry authority.
+
+        guarded = bounded.with_limit_smoke_guards(
+            prepare_limit, lambda: service.check_dispatch_deadline(grant),
+        )
+        verify_deps = _with_target_owned_magic(
+            ctx, replace(ctx.deps, smoke_fn=guarded), arguments["design_id"],
+        )
+
     try:
-        result = verify_smoke(ctx.workspace, replace(owned, smoke_fn=smoke),
+        result = verify_smoke(ctx.workspace, verify_deps,
                               design_id=arguments["design_id"], evidence_sink=evidence,
                               diagnostic=False)
     except sqlite3.DatabaseError as exc:
@@ -1057,7 +1126,9 @@ _STATIC_TOOL = types.Tool(
         "logic source (no terminal effect) -- returns findings as data, never raises for a "
         "failing source: a failing source is ok:true with passed:false, because reporting the "
         "verdict IS this tool's job. Refused for a design registered under a campaign "
-        "other than the one this server was launched against (--campaign-id)."
+        "other than the one this server was launched against (--campaign-id). A declared "
+        "tester LIMIT design additionally requires its current authored compile receipt and "
+        "captured professional profile/custody; validation still launches no tester."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={

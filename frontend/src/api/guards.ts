@@ -58,7 +58,6 @@ import type {
   FinalResultResponse,
   FinalResultSourceCoverageItem,
   StrategyLibraryCatalogueResponse,
-  StrategyLibraryCatalogueSummary,
   StrategyLibraryReusePreviewResponse,
   StrategyLibraryStrategyResponse,
   StrategyLibraryVersionDetailResponse,
@@ -750,23 +749,15 @@ const libraryRun: FieldCheck = (value) => matchesSpec(value, {
   final_results_source: nullable(nonEmptyStr),
 });
 
-const libraryStrategyWithVersions = (versions: FieldCheck): FieldCheck => (value) =>
+const libraryStrategy: FieldCheck = (value) =>
   matchesSpec(value, {
     library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
-    created_at_utc: nullable(str), versions: arrayOf(versions),
+    created_at_utc: nullable(str), versions: arrayOf(libraryVersion),
     pending_registrations: arrayOf(libraryPending),
   }) && isJsonObject(value) && optionalNullable(originKey)(value.origin_key)
     && optionalNullable((state) => state === "authored_draft" || state === "registered")(value.authorship)
     && optionalNullable(nonEmptyStr)(value.workspace_directory)
     && optionalNullable(arrayOf(libraryRun))(value.runs);
-
-const libraryStrategy = libraryStrategyWithVersions(libraryVersion);
-const catalogueVersionIdentity: FieldCheck = (value) => {
-  const fields = { version_id: nonEmptyStr, library_strategy_id: nonEmptyStr,
-    created_at_utc: str, manifest_sha256: nonEmptyStr, source_sha256: nonEmptyStr };
-  return isJsonObject(value) && hasExactKeys(value, Object.keys(fields)) && matchesSpec(value, fields);
-};
-const catalogueSummaryEntry = libraryStrategyWithVersions(catalogueVersionIdentity);
 
 const libraryEvidence: FieldCheck = (value) => matchesSpec(value, {
   evidence_id: nonEmptyStr, check_kind: nonEmptyStr, state: nonEmptyStr,
@@ -834,15 +825,6 @@ export function isStrategyLibraryCatalogueResponse(
 ): value is StrategyLibraryCatalogueResponse {
   return matchesSpec(value, {
     strategies: arrayOf(libraryStrategy),
-    unavailable_origins: arrayOf(unavailableOrigin),
-    partial: bool,
-  });
-}
-
-export function isStrategyLibraryCatalogueSummary(value: unknown): value is StrategyLibraryCatalogueSummary {
-  return matchesSpec(value, {
-    strategies: arrayOf((item) => isJsonObject(item) && nullable(originKey)(item.origin_key)
-      && catalogueSummaryEntry(item)),
     unavailable_origins: arrayOf(unavailableOrigin),
     partial: bool,
   });

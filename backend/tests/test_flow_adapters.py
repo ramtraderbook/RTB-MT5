@@ -1378,10 +1378,16 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
 
 
 class TestAuthoringCapital:
-    @pytest.mark.parametrize("with_root", [False, True])
+    @pytest.mark.parametrize(
+        ("with_root", "limit", "substitute"),
+        ((False, False, False), (True, False, False), (True, True, False), (True, True, True)),
+    )
     def test_smoke_and_diagnostic_forward_an_explicit_deposit_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool,
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool, limit: bool,
+        substitute: bool,
     ) -> None:
+        from hashlib import sha256
+
         approved = _research_terminal_under(tmp_path)
         terminal_dir = Path(approved.path).parent
         ex5_path = tmp_path / "workspace" / "candidate-capital" / "Experts" / "strategy.ex5"
@@ -1405,6 +1411,11 @@ class TestAuthoringCapital:
         deposits: list[object] = []
 
         def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            assert ("require_limit_completion" in kwargs) is limit
+            assert ("expected_limit_ex5_sha256" in kwargs) is limit
+            if limit:
+                assert kwargs["require_limit_completion"] is True
+                assert kwargs["expected_limit_ex5_sha256"] == sha256(b"fake-ex5").hexdigest()
             assert ("pending_registry_authority" in kwargs) is with_root
             if with_root:
                 assert kwargs["pending_registry_authority"] is custody["pending_registry_authority"]
@@ -1436,9 +1447,42 @@ class TestAuthoringCapital:
             to_date=date(2024, 1, 2), deposit=25_000.0, **custody,
         )
 
+        if limit:
+            expected = sha256(ex5_path.read_bytes()).hexdigest()
+            smoke = smoke.with_limit_completion(expected).with_limits(smoke.limits)
+            diagnostic = diagnostic.with_limits(diagnostic.limits).with_limit_completion(expected)
+        if substitute:
+            stage = adapters_module._stage_ex5_for_backtest
+            owned = []
+
+            def substituted(expert, target):
+                staged, directory = stage(expert, target)
+                owned.append(directory)
+                staged.write_bytes(b"substituted-ex5")
+                return staged, directory
+
+            monkeypatch.setattr(adapters_module, "_stage_ex5_for_backtest", substituted)
+            for adapter in (smoke, diagnostic):
+                with pytest.raises(GenerationConfigError, match="LIMIT staged expert"):
+                    adapter(ex5_path, {})
+            assert not deposits and owned and all(not path.exists() for path in owned)
+            return
         assert smoke(ex5_path, {}).passed is True
         assert diagnostic(ex5_path, {}) == "RTB|diagnostic evidence\n"
         assert deposits == [25_000.0, 25_000.0]
+
+    def test_adapters_cannot_arm_limit_without_captured_custody(self, tmp_path, monkeypatch):
+        approved = _research_terminal_under(tmp_path)
+        def unexpected_dispatch(*_args, **_kwargs):
+            pytest.fail("tester must not be called")
+
+        monkeypatch.setattr(adapters_module, "run_backtest", unexpected_dispatch)
+        options = dict(symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+                       to_date=date(2024, 1, 2))
+        for adapter in (make_real_smoke_fn(approved, min_trades=1, **options),
+                        make_real_diagnostic_fn(approved, **options)):
+            with pytest.raises(GenerationConfigError, match="LIMIT.*captured pending custody"):
+                adapter.with_limit_completion("a" * 64)
 
     @pytest.mark.parametrize("deposit", (0.0, -1.0, float("nan"), float("inf")))
     def test_invalid_deposit_is_refused_before_any_tester_call(
@@ -1682,3 +1726,32 @@ def test_an_empty_context_finish_for_another_expert_is_still_refused():
     with pytest.raises(ValueError, match="unmatched-execution-finish"):
         adapters_module._select_agent_payloads(
             delta, adapters_module.ntpath.normcase(marker), require_finish=True)
+
+
+def test_limit_adapter_input_transform_and_guards_survive_arming():
+    """Reused LIMIT targets keep the native adapter (magic rewrite) and the post-mint
+    guards installed before the verifier arms the authenticated build."""
+    from rtb.flow.adapters import _LimitedAdapter
+
+    seen = []
+
+    def run(ex5_path, inputs, limits, **policy):
+        seen.append((dict(inputs), policy))
+        return "report"
+
+    order = []
+    adapter = _LimitedAdapter(run, _pending_custody_recheck=lambda: order.append("custody"))
+    owned = adapter.with_input_transform(lambda m: {**m, "InpMagicNumber": 77})
+    guarded = owned.with_limit_smoke_guards(
+        lambda path, inputs: order.append(("prepare", inputs["InpMagicNumber"])),
+        lambda: order.append("launch"),
+    )
+    armed = guarded.with_limit_completion("a" * 64)
+    assert type(owned) is type(guarded) is type(armed) is _LimitedAdapter
+    assert armed(Path("x.ex5"), {"InpMagicNumber": 1}) == "report"
+    (inputs, policy), = seen
+    assert inputs == {"InpMagicNumber": 77}
+    assert policy["require_limit_completion"] is True
+    assert policy["expected_ex5_sha256"] == "a" * 64
+    policy["before_limit_launch"]()
+    assert order == ["custody", ("prepare", 1), "launch"]

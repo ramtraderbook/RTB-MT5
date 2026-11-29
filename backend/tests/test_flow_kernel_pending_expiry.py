@@ -3,13 +3,13 @@ import re
 
 import pytest
 
-from tests.test_flow_kernel_pending_execution import KERNEL, Facts, classify
+from tests.test_flow_kernel_pending_execution import KERNEL, Facts, body, classify
 from tests.test_flow_kernel_pending_observation import erase
 
 
 def history_status(state, remaining, executed):
-    source = erase(KERNEL.read_text())
-    block = source[source.index("if(state == ORDER_STATE_FILLED &&"):]
+    stop = erase(body("RtbPending_Observe"))
+    block = stop[stop.index("if(state == ORDER_STATE_FILLED &&"):]
     expressions = re.search(
         r"if\((executed != 0\.0) \|\| (.*?)\) return TRADE_PENDING_UNKNOWN;", block
     )
@@ -59,8 +59,8 @@ def test_production_mandatory_proof_order_and_checked_quantity():
     assert ('"history_remaining", StringFormat("%.17g", remaining), '
             'StringFormat("0|%.17g", request.volume)') in raw
     source = erase(raw)
-    start = source.index("if(!RtbPending_Order(ctx, request, ticket, row.setup, true")
-    block = source[start:source.index("ENUM_TRADE_PENDING_STATUS RtbPending_Reconcile")]
+    stop = erase(body("RtbPending_Observe"))
+    block = stop[stop.index("if(!RtbPending_Order(ctx, request, ticket, row.setup, true"):]
     assert block.index("RtbPending_Order(") < block.index("RtbPending_Deals(")
     assert block.index("RtbPending_Deals(") < block.index("if(OrderSelect(ticket))")
     assert block.index("if(OrderSelect(ticket))") < block.index("ORDER_STATE_FILLED")

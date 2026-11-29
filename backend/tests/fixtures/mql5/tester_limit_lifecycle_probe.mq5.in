@@ -1,0 +1,59 @@
+// Native integration probe only: past technical window, no strategy performance.
+#include "../Include/RTB/TradeManagement.mqh"
+input bool InpDiagnosticMode = false;
+input bool InpProbeBuy = true;
+input bool InpProbeSeal = true;
+SStrategyContext g_context;
+int g_phase = 0;
+const string PROBE_INTENT = "native-limit-proof";
+
+int OnInit()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode || !InpRTBRequireLimitCompletion ||
+      !Context_Init(g_context, 28081119, _Symbol, _Period, 1, true)) return INIT_FAILED;
+   return INIT_SUCCEEDED;
+  }
+
+void OnTick()
+  {
+   if(g_phase < 0) return;
+   if(!Trade_ServiceOwnLimits(g_context)) { g_phase = -1; return; }
+   if(g_phase == 0)
+     {
+      datetime current = iTime(_Symbol, _Period, 0);
+      MqlDateTime bar;
+      if(!TimeToStruct(current, bar) || bar.day_of_week != 5 || bar.hour != 23 ||
+         bar.min != (_Period == PERIOD_M15 ? 45 : 0)) return;
+      MqlTick quote;
+      if(!SymbolInfoTick(_Symbol, quote)) { g_phase = -2; return; }
+      const double sign = InpProbeBuy ? 1.0 : -1.0;
+      const double entry = NormalizeDouble((InpProbeBuy ? quote.ask : quote.bid) - sign * 0.02, _Digits);
+      const double sl = NormalizeDouble(entry - sign * 0.0025, _Digits);
+      const double tp = NormalizeDouble(entry + sign * 0.005, _Digits);
+      const double lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      if(!Trade_PlaceOwnLimit(g_context, InpProbeBuy ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT,
+                             entry, sl, tp, lot, PROBE_INTENT, 50)) { g_phase = -3; return; }
+      g_phase = 1;
+     }
+   if(g_phase == 1)
+     {
+      RtbPending_Row row;
+      if(!RtbPending_ReadCandidate(g_context, PROBE_INTENT, row)) { g_phase = -4; return; }
+      if(row.state == "EXPIRED" && row.deadline > row.setup / 1000 + 4 * PeriodSeconds(_Period))
+         g_phase = 2;
+     }
+  }
+
+double OnTester()
+  {
+   if(g_phase != 2 || !InpProbeSeal) return 0.0;
+   if(!Trade_FinalizeOwnLimits(g_context)) { g_phase = -5; return 0.0; }
+   g_phase = 3;
+   return 1.0;
+  }
+
+void OnDeinit(const int reason)
+  {
+   if(!MQLInfoInteger(MQL_TESTER)) return;
+   PrintFormat("RTB|@@VERSION@@|limit_lifecycle_probe|phase=%d;buy=%d;end=1", g_phase, InpProbeBuy);
+  }

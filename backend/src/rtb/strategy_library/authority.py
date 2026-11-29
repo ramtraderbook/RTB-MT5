@@ -99,13 +99,18 @@ smoke (T4b) is not wired yet.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import stat
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -119,7 +124,11 @@ from rtb.storage.authored_revisions import (
     _validate as _validate_revision_binding,
 )
 from rtb.storage.errors import StorageError
-from rtb.storage.evidence import load_professional_evidence_authority
+from rtb.storage.evidence import (
+    HmacEvidenceAuthority,
+    _CompositeEvidenceAuthority,
+    load_professional_evidence_authority,
+)
 from rtb.storage.strategy_library import (
     _ATTESTATION_COLUMNS,
     _EVIDENCE_COLUMNS,
@@ -196,6 +205,66 @@ _TABLE_COLUMNS = {
     "native_smoke_receipts": _SMOKE_RECEIPT_COLUMNS,
     "semantic_attestations": _ATTESTATION_COLUMNS,
 }
+
+
+# Only known verifier implementations have a safely identifiable complete policy.
+_CACHE_LIMIT = 512
+_CACHE_LOCK = threading.Lock()
+_CACHE: OrderedDict[tuple, tuple[dict[Path, tuple], tuple[str, ...], object]] = OrderedDict()
+_DEPENDENCIES: ContextVar[dict[Path, tuple] | None] = ContextVar(
+    "durable_load_dependencies", default=None)
+
+
+def _stamp(path: Path) -> tuple:
+    info = path.stat(follow_symlinks=False)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_mode, getattr(info, "st_file_attributes", 0))
+
+
+def _record(path: Path) -> None:
+    dependencies = _DEPENDENCIES.get()
+    if dependencies is not None and path not in dependencies:
+        try:
+            dependencies[path] = _stamp(path)
+        except OSError:
+            dependencies[path] = ()  # force a miss without changing the reader's refusal
+
+
+def _policy_identity(signer) -> tuple | None:
+    # A fixed challenge identifies each HMAC key without retaining key material.
+    challenge = b"RTB durable cache verifier identity v1"
+    if type(signer) is HmacEvidenceAuthority:
+        return ("hmac", signer.sign(challenge))
+    if type(signer) is _CompositeEvidenceAuthority and all(
+        type(item) is HmacEvidenceAuthority for item in signer._verifiers
+    ):
+        return ("composite", tuple(sorted(item.sign(challenge) for item in signer._verifiers)))
+    return None  # unknown/mutable verifier policies cannot safely be cached
+
+
+def _names(directory: Path) -> tuple[str, ...]:
+    with os.scandir(directory) as entries:
+        return tuple(sorted(entry.name for entry in entries))
+
+
+def _still_readable(path: Path) -> None:
+    # Open (never read) so a revoked read permission refuses a hit like a full load would.
+    os.close(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)))
+
+
+def _unchanged(dependencies: dict[Path, tuple], directory: Path,
+               names: tuple[str, ...]) -> bool:
+    try:
+        if _names(directory) != names:
+            return False
+        for path, stamp in dependencies.items():
+            if _stamp(path) != stamp:
+                return False
+            if not stat.S_ISDIR(stamp[5]):
+                _still_readable(path)
+        return True
+    except OSError:
+        return False
 
 
 class DurableAuthorityError(StrategyLibraryError):
@@ -934,6 +1003,8 @@ class DurableVersionAuthority:
         if not isinstance(digest, str):
             raise DurableAuthorityError(f"the {what} reference is malformed")
         try:
+            if _DEPENDENCIES.get() is not None and _SHA256.fullmatch(digest):
+                _record(self._root / "authority-objects" / digest)
             data = self._objects.verify_source(digest)
         except StorageError as exc:
             raise DurableAuthorityError(f"the referenced {what} is unavailable: {exc}") from exc
@@ -946,8 +1017,52 @@ class DurableVersionAuthority:
         unresolved, because the committed qualification may already be
         superseded in the origin. `allow_pending=True` returns the view for
         inspection, listing the unresolved intents; it never makes reuse safe.
+
+        Successful loads may be reused after checking the observed file metadata
+        and directory membership. Same-user replacement preserving size, mtime
+        and identity is outside cooperative custody; this is not atomic against
+        changes wholly between checks.
         """
         signer = self._signer(required=False)
+        policy = _policy_identity(signer)
+        if policy is None or type(version_id) is not str or type(allow_pending) is not bool:
+            return self._load_verified(version_id, allow_pending=allow_pending, signer=signer)
+        root = self._root.absolute()
+        key = (str(root), version_id, allow_pending, policy)
+        directory = root / "authority-commits"
+        with _CACHE_LOCK:
+            entry = _CACHE.get(key)
+            if entry is not None:
+                dependencies, names, view = entry
+                if _unchanged(dependencies, directory, names):
+                    _CACHE.move_to_end(key)
+                    return copy.deepcopy(view)
+                del _CACHE[key]
+        dependencies: dict[Path, tuple] = {}
+        try:
+            names = _names(directory)
+            for path in (root, directory, root / "authority-objects", root / "sources"):
+                dependencies[path] = _stamp(path)
+            for name in names:
+                if name.startswith(version_id + "."):
+                    path = directory / name
+                    dependencies[path] = _stamp(path)
+        except OSError:
+            return self._load_verified(version_id, allow_pending=allow_pending, signer=signer)
+        token = _DEPENDENCIES.set(dependencies)
+        try:
+            view = self._load_verified(version_id, allow_pending=allow_pending, signer=signer)
+        finally:
+            _DEPENDENCIES.reset(token)
+        if not view.pending_intents and _unchanged(dependencies, directory, names):
+            with _CACHE_LOCK:
+                _CACHE[key] = (dependencies, names, copy.deepcopy(view))
+                _CACHE.move_to_end(key)
+                while len(_CACHE) > _CACHE_LIMIT:
+                    _CACHE.popitem(last=False)
+        return view
+
+    def _load_verified(self, version_id: str, *, allow_pending: bool, signer) -> DurableVersionView:
         names = self._intent_names()  # listed BEFORE the chain (see `_intents`)
         accounts = self._account_names(version_id)  # likewise written after their commit
         latest = self._latest(version_id, signer)
@@ -975,6 +1090,10 @@ class DurableVersionAuthority:
         strategy, version, evidence, smoke, attestations, qualification = _decode(
             version_id, identity, rows)
         try:
+            if (_DEPENDENCIES.get() is not None
+                    and isinstance(version.source_sha256, str)
+                    and _SHA256.fullmatch(version.source_sha256)):
+                _record(self._root / "sources" / version.source_sha256)
             self._sources.verify_source(version.source_sha256)
         except StorageError as exc:
             raise DurableAuthorityError(

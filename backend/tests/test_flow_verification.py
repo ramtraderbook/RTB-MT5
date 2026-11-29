@@ -42,6 +42,8 @@ from rtb.flow.errors import (
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, scaffold_project
 from rtb.flow.models import (
     AcceptanceExample,
+    CapabilityDefinition,
+    CapabilityTier,
     Direction,
     EvaluationTiming,
     ExecutionSettings,
@@ -207,6 +209,20 @@ def _design(*, strategy_id: str = "verify-design-01") -> StrategyDesign:
             ),
         ),
     )
+
+
+@pytest.mark.parametrize("operation", [verify_smoke, verify_semantic])
+def test_declared_limit_refuses_dispatch_until_runner_is_bound(monkeypatch, operation):
+    design = _design().model_copy(update={"required_capabilities": (
+        CapabilityDefinition(name="tester_limit_4_observed_bars", tier=CapabilityTier.AUDITED,
+                             rationale="requires a bound completion proof"),
+    )})
+    monkeypatch.setattr(verification_module, "_load_design", lambda *args: (None, design))
+    workspace = VerificationWorkspace(
+        conn=None, workspace_root=Path("unused"), kernel_root=Path("unused"),
+    )
+    with pytest.raises(VerificationError, match="LIMIT.*receipt"):
+        operation(workspace, None, design_id="design-limit-01")
 
 
 def _structured_design(*, strategy_id: str = "verify-structured-design-01") -> StrategyDesign:
@@ -509,7 +525,503 @@ class TestAuthoringInputMap:
         }
 
 
+_LIMIT_LIFECYCLE = """
+SStrategyContext ctx;
+int OnInit() { if(!MQLInfoInteger(MQL_TESTER)) return INIT_FAILED; return INIT_SUCCEEDED; }
+void OnTick() {
+    if(!Trade_ServiceOwnLimits(ctx)) return;
+    if(!Trade_PlaceOwnLimit(ctx, side, entry, sl, tp, lots, intent, cash)) return;
+}
+double OnTester() { return Trade_FinalizeOwnLimits(ctx) ? 1.0 : 0.0; }
+"""
+
+
+def test_limit_v2_bound_adapter_selection_and_substitution(conn, tmp_path):
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+
+    design = _design(strategy_id="limit-selection-01").model_copy(update={
+        "required_capabilities": (CapabilityDefinition(
+            name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+        ),),
+    })
+    design_id = "design-limit-selection-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=_LIMIT_LIFECYCLE)
+    workspace = _verification_workspace(conn, tmp_path)
+    result = verify_compile(workspace, _make_deps(), design_id=design_id)
+    binary = Path(result["ex5_path"])
+    source_path = binary.with_suffix(".mq5")
+    root = binary.parent.parent
+    calls = []
+    adapter = _LimitedAdapter(
+        lambda *args, **kwargs: calls.append(kwargs), _pending_custody_recheck=lambda: None,
+    )
+
+    def select(*, candidate=design, candidate_adapter=adapter):
+        return verification_module._select_limit_adapter(
+            root, design_id, candidate, source_path, binary, candidate_adapter
+        )
+
+    selected, _receipt, _raw_source = select()
+    selected(binary, {})
+    assert calls == [{
+        "require_limit_completion": True,
+        "expected_ex5_sha256": verification_module._hash_ex5(binary),
+    }]
+    assert adapter._requires_limit_completion is False
+    with pytest.raises(VerificationError):
+        select(candidate_adapter=lambda *a: None)
+    with pytest.raises(VerificationError):
+        select(candidate_adapter=_LimitedAdapter(lambda *a: None))
+    changed_design = design.model_copy(update={"behavior": "different"})
+    with pytest.raises(VerificationError):
+        select(candidate=changed_design)
+    receipt_path = verification_module._receipt_path(root)
+    receipt_bytes = receipt_path.read_bytes()
+    receipt_path.write_text('{}', encoding='utf-8')
+    with pytest.raises(VerificationError):
+        select()
+    receipt_path.write_bytes(receipt_bytes)
+    original_source = source_path.read_bytes()
+    source_path.write_bytes(original_source + b'\n')
+    with pytest.raises(VerificationError):
+        select()
+    source_path.write_bytes(original_source)
+    binary.write_bytes(b"different binary")
+    with pytest.raises(VerificationError):
+        select()
+    source_path.write_text(_LIMIT_LIFECYCLE.replace("void OnTick() {", "void OnTick() { log();"),
+                           encoding="utf-8")
+    verify_compile(workspace, _make_deps(), design_id=design_id)
+    with pytest.raises(VerificationError, match="lifecycle"):
+        select()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("stage", ("smoke", "semantic"))
+@pytest.mark.parametrize(
+    "receipt_state", ("missing", "v1", "stale", "bad-static", "stale-custody", "current"),
+)
+def test_premint_limit_verification_requires_an_armed_exact_build(
+    conn, tmp_path, monkeypatch, stage, receipt_state,
+):
+    from types import SimpleNamespace
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+    from rtb.mcp import verification as mcp_verification
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    design = StrategyDesign.model_validate({
+        "schema_version": 1,
+        "assumptions": [],
+        "strategy_id": "ea08-setforget-r1",
+        "market": {"symbol": "EURUSD", "timeframe": "M15"},
+        "declared_directions": ["long", "short"],
+        "behavior": "Closed-bar rejection at a confirmed swing.",
+        "signals": {"entry_description": "Pin or engulfing", "exit_description": "Stop or 2R"},
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50.0, "min_lot": 0.01},
+        "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+        "required_capabilities": [
+            {"name": TESTER_LIMIT_CAPABILITY, "tier": "audited", "rationale": "Tester only"},
+        ],
+        "parameters": [{"name": "AtrPeriod", "type": "int", "default": 14,
+                        "minimum": 12, "maximum": 16, "step": 2, "optimizable": True}],
+        "acceptance_examples": [{"example_id": "ex-1", "given": "Confirmed pin",
+                                 "expect": "Protected midpoint LIMIT"}],
+    })
+    source = (Path(__file__).resolve().parents[1] /
+              "mql5/strategies/ea08_setforget/ea08_setforget.mq5").read_text(encoding="utf-8")
+    if receipt_state == "bad-static":
+        source = source.replace(
+            "if(Context_IsNewBar(ctx))",
+            "RtbPending_service_ready = true;\n   if(Context_IsNewBar(ctx))",
+        )
+    design_id = "design-ea08-premint-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+    workspace = _verification_workspace(conn, tmp_path)
+    calls = []
+
+    def run(expert, inputs, limits, **kwargs):
+        calls.append((expert, kwargs))
+        if stage == "smoke":
+            return _default_smoke_fn(expert, inputs)
+        return _default_diagnostic_fn(expert, inputs)
+
+    def recheck_custody():
+        if receipt_state == "stale-custody":
+            raise PendingRegistryRefusal("stale fixture custody")
+
+    adapter = _LimitedAdapter(run, _pending_custody_recheck=recheck_custody)
+    deps = _make_deps(smoke_fn=adapter, diagnostic_fn=adapter)
+    reservations = []
+    monkeypatch.setattr(mcp_verification, "_reserve_mission_model1_dispatch",
+                        lambda *_args, **kwargs: reservations.append(kwargs["operation"]))
+    operation = f"run_{stage}"
+    deps = mcp_verification._with_mission_model1_reservation(
+        SimpleNamespace(deps=deps), {"design_id": design_id}, operation=operation,
+    )
+    compiled = verify_compile(workspace, deps, design_id=design_id)
+    expert = Path(compiled["ex5_path"])
+    receipt_path = verification_module._receipt_path(expert.parent.parent)
+    if receipt_state == "missing":
+        receipt_path.unlink()
+    elif receipt_state == "v1":
+        document = json.loads(receipt_path.read_text(encoding="utf-8"))
+        document["schema_version"] = 1
+        document.pop("limit_design_sha256")
+        receipt_path.write_text(json.dumps(document), encoding="utf-8")
+    elif receipt_state == "stale":
+        expert.write_bytes(b"substituted after the compile receipt")
+    verify = verify_smoke if stage == "smoke" else verify_semantic
+    if receipt_state != "current":
+        def no_claim(*_args, **_kwargs):
+            pytest.fail("a refused LIMIT verification must not persist a claim")
+
+        options = {"evidence_sink": no_claim} if stage == "smoke" else {}
+        reason = {"bad-static": "static checks", "stale-custody": "custody"}.get(
+            receipt_state, "receipt",
+        )
+        with pytest.raises(VerificationError, match=reason):
+            verify(workspace, deps, design_id=design_id, **options)
+        assert calls == reservations == []
+        return
+
+    assert verify(workspace, deps, design_id=design_id)["status"] == "ok"
+    assert reservations == [operation]
+    assert calls == [(expert, {
+        "require_limit_completion": True,
+        "expected_ex5_sha256": verification_module._hash_ex5(expert),
+    })]
+    assert verify_static(workspace, design_id=design_id)["passed"] is False
+
+
+def test_limit_generation_bakes_from_retained_authored_v2_without_reusing_its_receipt(
+    conn, tmp_path,
+):
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    design, authored, _baked = _ea08_baked_case("H1")
+    design_id = "design-ea08-bake-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=authored.decode("utf-8"))
+    workspace = _verification_workspace(conn, tmp_path)
+    tester = _LimitedAdapter(lambda *_args, **_kwargs: pytest.fail("no testing in the bake"),
+                             _pending_custody_recheck=lambda: None)
+    deps = _make_deps(diagnostic_fn=tester)
+    result = verify_compile(workspace, deps, design_id=design_id)
+    expert = Path(result["ex5_path"])
+    source = expert.with_suffix(".mq5")
+    project = expert.parent.parent
+    raw = source.read_bytes()
+    v2 = verification_module._read_compile_receipt(
+        project, design_id, design.strategy_id, require_limit=True,
+    )
+    attempt, _ = verification_module._ensure_mcp_generation_authority(
+        workspace, deps, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+        design=design, mq5_path=source, ex5_path=expert, design_root=project,
+        now_utc="2026-11-29T00:00:00Z",
+    )
+    repo = GenerationAttemptRepository(conn)
+    assert repo.get(attempt).state == "SUCCEEDED"
+    seed = repo.seed(attempt)
+    plan = json.loads(seed.plan_json)
+    assert plan["limit_authored_receipt"] == v2
+    assert plan["limit_authored_raw"].encode("utf-8") == raw
+    assert source.read_bytes() == seed.source_text.encode("utf-8")
+    assert repo.code_sha256_for_seed(attempt) == verification_module._hash_ex5(expert)
+    assert not verification_module._receipt_path(project).exists()
+    verified = verification_module._verify_baked_limit_generation(
+        repo, design, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+        attempt_id=attempt, mq5_path=source, ex5_path=expert, design_root=project,
+    )
+    assert verified == (plan["authored_source"], seed.source_sha256,
+                        verification_module._hash_ex5(expert))
+    expert.write_bytes(b"different binary")
+    with pytest.raises(VerificationError, match="baked LIMIT"):
+        verification_module._verify_baked_limit_generation(
+            repo, design, design_id=design_id, candidate_id="candidate-ea08-bake-01",
+            attempt_id=attempt, mq5_path=source, ex5_path=expert, design_root=project,
+        )
+
+
+@pytest.mark.parametrize("sealed", (False, True))
+def test_limit_mint_requires_sealed_diagnostic_of_the_baked_build(
+    conn, tmp_path, monkeypatch, sealed,
+):
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    blueprint, authored, _ = _ea08_baked_case("H1")
+    data = blueprint.model_dump(mode="json")
+    data["acceptance_examples"] = [{
+        "example_id": "ex-pin", "given": "Eligible bullish pin", "expect": "Long signal",
+        "conditions": {"pin": 1.0}, "expected_long_signal": True,
+    }]
+    design = StrategyDesign.model_validate(data)
+    design_id = "design-ea08-mint-01"
+    candidate_id = "candidate-ea08-mint-01"
+    campaign = _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                                    source=authored.decode("utf-8"))
+    monkeypatch.setattr(verification_module.ExecutionProfileRepository, "project_for_campaign",
+                        lambda *_args: SimpleNamespace(profile_id=1))
+    workspace = _verification_workspace(conn, tmp_path)
+    tested = []
+
+    def compile_fn(source):
+        binary = source.with_suffix(".ex5")
+        binary.write_bytes(b"compiled:" + sha256(source.read_bytes()).digest())
+        return binary
+
+    def execute(expert, inputs, limits, **policy):
+        assert b"RTBUserOnTick" in expert.with_suffix(".mq5").read_bytes()
+        assert policy == {"require_limit_completion": True,
+                          "expected_ex5_sha256": sha256(expert.read_bytes()).hexdigest()}
+        tested.append(policy)
+        if not sealed:
+            raise PendingRegistryRefusal("LIMIT completion proof missing")
+        return _verifying_diagnostic_log().replace("fast_ma=1.2345;", "pin=1;")
+
+    deps = _make_deps(compile_fn=compile_fn, diagnostic_fn=_LimitedAdapter(
+        execute, _pending_custody_recheck=lambda: None,
+    ))
+    first = verify_compile(workspace, deps, design_id=design_id)
+    authored_digest = sha256(Path(first["ex5_path"]).read_bytes()).hexdigest()
+    service, sink = _limit_publication_sink(conn, tmp_path, workspace)
+    kwargs = dict(design_id=design_id, campaign_id=campaign.campaign_id,
+                  candidate_id=candidate_id, generation=1, complexity_score=1.0,
+                  now_utc="2020-02-02T00:00:00Z", usage_fn=_usage_fn, publication_sink=sink)
+    if not sealed:
+        with pytest.raises(PendingRegistryRefusal, match="completion proof"):
+            freeze_and_mint(workspace, deps, **kwargs)
+        assert StrategyDesignRepository(conn).get(design_id).status == "DRAFTED"
+        with pytest.raises(ValueError, match="no selected"):
+            GenerationAttemptRepository(conn).selected(candidate_id)
+        # A newly compiled authored revision is not the rejected baked build.
+        source = Path(first["ex5_path"]).with_suffix(".mq5")
+        source.write_bytes(authored + b"\n// Revised authored draft\n")
+        verify_compile(workspace, deps, design_id=design_id)
+        sealed = True
+        expected_calls = 2
+    else:
+        expected_calls = 1
+    result = freeze_and_mint(workspace, deps, **kwargs)
+    assert result["status"] == "minted"
+    assert result["code_sha256"] != authored_digest
+    repo = GenerationAttemptRepository(conn)
+    selected = repo.selected(candidate_id)
+    assert repo.code_sha256_for_seed(selected.attempt_id) == result["code_sha256"]
+    assert len(tested) == expected_calls
+    publication = result["publication"]
+    assert publication["status"] == "published"
+    qualification = publication["technical_qualification"]
+    assert "selected generation" in qualification["checks"]["compile"]["detail"]["basis"]
+    assert qualification["checks"]["static"]["state"] == "passed"
+    assert qualification["checks"]["semantic"]["state"] == "passed"
+    assert qualification["checks"]["smoke"]["state"] == "missing"
+    assert qualification["qualified"] is False
+    _check_post_mint_limit_smoke(service, workspace, deps, design_id, result)
+    _check_limit_publication_provenance(service, workspace, kwargs, result)
+
+
+def _check_post_mint_limit_smoke(service, workspace, deps, design_id, minted):
+    """Post-mint smoke authenticates and arms the selected bake, never authored proof."""
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.deps import SmokeReport
+
+    baked = Path(workspace.workspace_root) / design_id / "Experts"
+    ex5 = next(baked.glob("*.ex5"))
+    calls = []
+
+    def smoke(expert, inputs, limits, **policy):
+        calls.append(policy)
+        assert policy == {"require_limit_completion": True,
+                          "expected_ex5_sha256": minted["code_sha256"]}
+        assert inputs["InpDiagnosticMode"] is False
+        return SmokeReport(passed=True, trades=3, messages=())
+
+    recorded = []
+
+    def sink(request):
+        recorded.append(request)
+        return service.record_native_smoke_evidence(request, now_utc="2020-02-03T00:00:00Z")
+
+    adapter = _LimitedAdapter(smoke, _pending_custody_recheck=lambda: None)
+    outcome = verify_smoke(workspace, replace(deps, smoke_fn=adapter), design_id=design_id,
+                           evidence_sink=sink, diagnostic=False)
+    assert outcome["passed"] is True and len(calls) == 1
+    claim = recorded[0].evidence
+    assert claim.subject_ex5_sha256 == claim.receipt_ex5_sha256 == minted["code_sha256"]
+    assert claim.subject_source_sha256 == claim.receipt_source_sha256
+    assert claim.generation_attempt_id is not None
+    assert outcome["smoke_evidence"]["status"] == "recorded"
+    version_id = minted["publication"]["version_id"]
+    qualification = service.qualification_for_version(version_id)
+    assert {kind: qualification.state_of(kind)
+            for kind in ("compile", "static", "semantic", "smoke")} == dict.fromkeys(
+        ("compile", "static", "semantic", "smoke"), "passed")
+    assert qualification.qualified is True
+    # A tampered bake is never smoked or recorded.
+    ex5.write_bytes(ex5.read_bytes() + b"x")
+    with pytest.raises(StaleCompiledArtifactError):
+        verify_smoke(workspace, replace(deps, smoke_fn=adapter), design_id=design_id,
+                     evidence_sink=sink, diagnostic=False)
+    assert len(calls) == 1 and len(recorded) == 2
+    assert sha256(ex5.read_bytes()).hexdigest() != minted["code_sha256"]
+    ex5.write_bytes(ex5.read_bytes()[:-1])
+    assert sha256(ex5.read_bytes()).hexdigest() == minted["code_sha256"]
+
+
+def _limit_publication_sink(conn, tmp_path, workspace):
+    from rtb.storage.strategy_library import LibrarySupportedInput, StrategyLibraryArtifactStore
+    from rtb.strategy_library.service import PublicationMetadata, StrategyLibraryPublicationService
+
+    service = StrategyLibraryPublicationService(
+        conn=conn, artifacts=StrategyLibraryArtifactStore(tmp_path / "library"),
+        workspace_root=workspace.workspace_root, kernel_root=workspace.kernel_root,
+    )
+    metadata = PublicationMetadata(
+        name="EA08 setforget", strategy_description="Tester-only pin and engulfing strategies",
+        version_description="Controlled library fixture for baked LIMIT proof",
+        supported_inputs=(LibrarySupportedInput(name="AtrPeriod", kind="integer", required=True,
+                                                minimum=12, maximum=16),),
+    )
+    return service, service.mint_publication_sink(metadata=metadata)
+
+
+def _check_limit_publication_provenance(service, workspace, keys, minted):
+    from rtb.strategy_library.service import ProvenanceUnavailableError
+
+    ids = {key: keys[key] for key in ("design_id", "campaign_id", "candidate_id")}
+    provenance = service.resolve_provenance(**ids)
+    assert provenance.ex5_sha256 == provenance.receipt_ex5_sha256 == minted["code_sha256"]
+    assert provenance.instrumented_source_sha256 == provenance.receipt_source_sha256
+    observed = service._static_observation(
+        provenance=provenance, timestamp=keys["now_utc"], design_id=keys["design_id"],
+    )
+    assert observed.state == "passed"
+    artifact = Path(workspace.workspace_root) / keys["design_id"] / "Experts"
+    expert = next(artifact.glob("*.ex5"))
+    expert.write_bytes(b"different ex5")
+    with pytest.raises(ProvenanceUnavailableError, match="baked LIMIT"):
+        service.resolve_provenance(**ids)
+
+
+def test_tester_limit_capability_is_registered_as_audited_execution():
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+    from rtb.mission.catalog import resolve_capability
+
+    capability = resolve_capability(TESTER_LIMIT_CAPABILITY)
+    assert capability.kind == "execution"
+    assert {"static", "semantic"}.issubset(capability.required_evidence)
+
+
+def test_limit_static_tool_requires_exact_v2_and_captured_profile(conn, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from rtb.flow.staticcheck import run_static_checks
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    design, authored, _ = _ea08_baked_case("H1")
+    design_id = "design-ea08-static-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id,
+                         source=authored.decode("utf-8"))
+    workspace = _verification_workspace(conn, tmp_path)
+    receipt = verify_compile(workspace, _make_deps(), design_id=design_id)
+    assert not verify_static(workspace, design_id=design_id)["passed"]
+    profiles = verification_module.ExecutionProfileRepository
+    monkeypatch.setattr(profiles, "project_for_campaign", lambda *_: SimpleNamespace(profile_id=17))
+    profile = SimpleNamespace(symbol="EURUSD", require_professional_decisive=lambda: None)
+    monkeypatch.setattr(profiles, "runtime_projection",
+                        lambda *_: SimpleNamespace(runtime_profile=profile))
+    monkeypatch.setattr(PendingRegistryAuthority, "from_profile", lambda _: None)
+    with pytest.raises(VerificationError, match="captured pending custody"):
+        verify_static(workspace, design_id=design_id)
+    monkeypatch.setattr(PendingRegistryAuthority, "from_profile",
+                        lambda _: SimpleNamespace(recheck=lambda: None))
+    assert verify_static(workspace, design_id=design_id)["passed"]
+    assert not run_static_checks(authored.decode("utf-8"), design).passed
+    source = Path(receipt["ex5_path"]).with_suffix(".mq5")
+    source.write_bytes(source.read_bytes() + b"\n")
+    with pytest.raises(VerificationError, match="receipt"):
+        verify_static(workspace, design_id=design_id)
+
+
 class TestVerifyCompile:
+    def test_limit_compile_receipt_binds_authored_source_and_exact_binary(self, conn, tmp_path):
+        from hashlib import sha256
+
+        from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY, bind_limit_requirement
+
+        design = _design(strategy_id="limit-compile-01").model_copy(update={
+            "required_capabilities": (CapabilityDefinition(
+                name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+            ),),
+        })
+        design_id = "design-limit-compile-01"
+        source = (
+            "void OnTick() { Trade_ServiceOwnLimits(ctx); Trade_PlaceOwnLimit(ctx); }\n"
+            "double OnTester() { Trade_FinalizeOwnLimits(ctx); return 0.0; }\n"
+        )
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+        result = verify_compile(_verification_workspace(conn, tmp_path), _make_deps(),
+                                design_id=design_id)
+        assert result["ok"] is True and result["diagnostics"] == []
+        binary = Path(result["ex5_path"])
+        raw = binary.with_suffix(".mq5").read_bytes()
+        expected = bind_limit_requirement(design, raw)
+        assert expected is not None
+        root = binary.parent.parent
+        with pytest.raises(StaleCompiledArtifactError, match="required schema"):
+            verification_module._read_compile_receipt(root, design_id, design.strategy_id)
+        receipt = verification_module._read_compile_receipt(
+            root, design_id, design.strategy_id, require_limit=True,
+        )
+        assert receipt["schema_version"] == 2
+        assert receipt["limit_design_sha256"] == expected.design_sha256
+        assert receipt["source_sha256"] == expected.source_sha256
+        assert receipt["ex5_sha256"] == sha256(binary.read_bytes()).hexdigest()
+
+    @pytest.mark.parametrize("baked", (False, True))
+    def test_limit_compile_refuses_missing_or_baked_lifecycle_before_compiler(
+        self, conn, tmp_path, baked,
+    ):
+        from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+
+        design = _design(strategy_id="limit-missing-role-01").model_copy(update={
+            "required_capabilities": (CapabilityDefinition(
+                name=TESTER_LIMIT_CAPABILITY, tier=CapabilityTier.AUDITED, rationale="test",
+            ),),
+        })
+        design_id = "design-limit-missing-role-01"
+        source = _GOOD_SOURCE
+        if baked:
+            source += (
+                '\ninput string InpAttestationAttemptId = "";\n'
+                "void LimitRoles() { Trade_ServiceOwnLimits(ctx); "
+                "Trade_PlaceOwnLimit(ctx); Trade_FinalizeOwnLimits(ctx); }\n"
+            )
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+        workspace = _verification_workspace(conn, tmp_path)
+        reason = "authored source, not baked" if baked else "needs all lifecycle identifiers"
+        with pytest.raises(VerificationError, match=reason):
+            verify_compile(workspace, None, design_id=design_id)
+        root = workspace.workspace_root / design_id
+        assert not list(root.rglob("*.ex5"))
+        assert not verification_module._receipt_path(root).exists()
+
     def test_fake_compile_writes_ex5_and_returns_ok_true(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
@@ -523,7 +1035,12 @@ class TestVerifyCompile:
         assert result["ok"] is True
         assert result["status"] == "ok"
         assert result["diagnostics"] == []
-        assert Path(result["ex5_path"]).is_file()
+        binary = Path(result["ex5_path"])
+        assert binary.is_file()
+        receipt = verification_module._read_compile_receipt(
+            binary.parent.parent, "design-vc-happy-01", design.strategy_id,
+        )
+        assert receipt["schema_version"] == 1 and "limit_design_sha256" not in receipt
 
     def test_compile_error_yields_ok_false_with_diagnostics(
         self, conn: sqlite3.Connection, tmp_path: Path

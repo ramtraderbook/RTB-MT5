@@ -48,6 +48,26 @@ class PostMintValidationContext:
     mode: str = "research"
 
 
+def _build_proof_sha256(receipt: bytes | None, native) -> str:
+    """Pin the exact build proof: the receipt bytes, or for a minted LIMIT bake (whose
+    authored receipt is removed) the selected generation's seed and code authority."""
+    if receipt is not None:
+        return hashlib.sha256(receipt).hexdigest()
+    if not native.generation_attempt_id:
+        raise ValueError("minted LIMIT build has no selected generation authority")
+    marker = "|".join(("rtb-limit-selected-build-v1", str(native.generation_attempt_id),
+                       native.instrumented_source_sha256, native.ex5_sha256))
+    return hashlib.sha256(marker.encode("utf-8")).hexdigest()
+
+
+def _limit_receipt_state(path: Path, workspace_root: Path, *, limit: bool) -> bytes | None:
+    """A minted LIMIT bake removes its authored receipt; only that absence is allowed."""
+    if limit and not path.exists() and not _is_symlink_or_junction(path):
+        _check_no_symlink_ancestor(path, base=workspace_root, error_type=ValueError)
+        return None
+    return _receipt_bytes(path, workspace_root)
+
+
 def _receipt_bytes(path: Path, workspace_root: Path) -> bytes:
     _check_no_symlink_ancestor(path, base=workspace_root, error_type=ValueError)
     if _is_symlink_or_junction(path) or not path.is_file():
@@ -115,7 +135,12 @@ class PostMintValidationService:
             raise ValueError("published native subject belongs to another campaign")
         receipt = (self.publication.workspace_root / design_id /
                    ".rtb-verification" / "compile-receipt.json")
-        before_receipt = _receipt_bytes(receipt, self.publication.workspace_root)
+        from rtb.flow.verification import _load_design, _requires_limit_verification
+
+        limit = _requires_limit_verification(_load_design(self._conn, design_id)[1])
+        before_receipt = _limit_receipt_state(
+            receipt, self.publication.workspace_root, limit=limit,
+        )
         native = self.publication.resolve_provenance(
             design_id=design_id, campaign_id=campaign_id, candidate_id=candidate_id,
         )
@@ -132,7 +157,9 @@ class PostMintValidationService:
         retained = self.publication.library.recover_version_source(version_id)
         if retained != native.authored_source_bytes:
             raise ValueError("retained authored bytes differ from native provenance")
-        if before_receipt != _receipt_bytes(receipt, self.publication.workspace_root):
+        if before_receipt != _limit_receipt_state(
+            receipt, self.publication.workspace_root, limit=limit,
+        ):
             raise ValueError("compile receipt changed during native resolution")
         profiles = ExecutionProfileRepository(self._conn)
         profile = profiles.project_for_campaign(campaign.id)
@@ -163,7 +190,7 @@ class PostMintValidationService:
             authored_source_sha256=native.authored_source_sha256,
             instrumented_source_sha256=native.instrumented_source_sha256,
             ex5_sha256=native.ex5_sha256,
-            compile_receipt_sha256=hashlib.sha256(before_receipt).hexdigest(),
+            compile_receipt_sha256=_build_proof_sha256(before_receipt, native),
             kernel_sha256=version.dependencies_sha256,
             generation_attempt_id=native.generation_attempt_id,
         )

@@ -874,20 +874,6 @@ export interface StrategyLibraryCatalogueResponse {
   partial: boolean;
 }
 
-export type StrategyLibraryCatalogueVersion = Pick<StrategyLibraryVersionResponse,
-  "version_id" | "library_strategy_id" | "created_at_utc" | "source_sha256" | "manifest_sha256"
-> & Partial<Pick<StrategyLibraryVersionResponse,
-  "eligible_for_compatibility_execution" | "subject_symbol" | "subject_timeframe"
->>;
-
-export type StrategyLibraryCatalogueEntry = Omit<StrategyLibraryStrategyResponse, "versions"> & {
-  versions: StrategyLibraryCatalogueVersion[];
-};
-
-export type StrategyLibraryCatalogueSummary = Omit<StrategyLibraryCatalogueResponse, "strategies"> & {
-  strategies: StrategyLibraryCatalogueEntry[];
-};
-
 export interface StrategyLibraryEvidenceResponse {
   evidence_id: string;
   check_kind: string;

@@ -1,9 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { apiHref } from "../api/client";
 import { finalResultsReportHref } from "../api/finalResults";
-import { useApi, useStrategyCatalogue } from "../api/hooks";
-import { getStrategyLibraryQualification } from "../api/strategyLibrary";
+import { useStrategyCatalogue } from "../api/hooks";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/Loading";
 import "../styles/strategy-library.css";
@@ -12,16 +11,13 @@ import {
   groupStatus,
   type GroupStatus,
   type StrategyGroup,
-  type VersionCopy,
 } from "./strategyLibraryGroups";
 
 /** A partial list is a lower bound, never evidence of absence. */
 const PARTIAL_CATALOGUE_WARNING = "Some strategy catalogues are unavailable. This list may be incomplete.";
 const EMPTY_PARTIAL_COPY = "No catalogue entries were returned.";
 const EMPTY_COMPLETE_COPY = "No strategies or pending registrations are recorded.";
-const NON_TECHNICAL_STATUSES = ["Pending registration", "Authored draft", "No version"] as const;
-const STATUSES: GroupStatus[] = ["Qualified", "Not qualified", ...NON_TECHNICAL_STATUSES];
-const SUMMARY_STATUSES: GroupStatus[] = ["Version available", ...NON_TECHNICAL_STATUSES];
+const STATUSES: GroupStatus[] = ["Qualified", "Not qualified", "Pending registration", "Authored draft", "No version"];
 /** Markets shown inline before the rest collapse into a count. */
 const MARKET_CHIPS = 4;
 
@@ -98,51 +94,11 @@ function Markets({ markets }: { markets: string[] }) {
   </ul>;
 }
 
-function copyIdentity({ version, originKey }: VersionCopy): string {
-  return JSON.stringify([originKey, version.library_strategy_id, version.version_id, version.manifest_sha256]);
-}
-
-type QualificationReader = (copy: VersionCopy) => boolean | null | undefined;
-
-function SelectedQualifications({ group, children }: {
-  group: StrategyGroup;
-  children: (read: QualificationReader) => ReactNode;
-}) {
-  const copies = new Map(group.versions.flatMap(({ copies }) => copies.map((copy) => [copyIdentity(copy), copy] as const)));
-  const requestKey = JSON.stringify([...copies.keys()]);
-  const state = useApi(async () => {
-    const values = new Map<string, boolean | null>();
-    for (const [key, { version, originKey }] of copies) {
-      const result = await getStrategyLibraryQualification(version.library_strategy_id, version.version_id, originKey);
-      values.set(key, result.kind === "ok" ? result.data.qualified : null);
-    }
-    return { kind: "ok", data: values };
-  }, [requestKey]);
-  const target = cardId(group);
-  useEffect(() => {
-    const card = document.getElementById(target);
-    card?.scrollIntoView?.({ block: "start" });
-    card?.focus();
-  }, [target]);
-  return children((copy) => {
-    if (state.loading) return undefined;
-    return state.kind === "ok" ? state.data.get(copyIdentity(copy)) ?? null : null;
-  });
-}
-
-function qualificationLabel(value: boolean | null | undefined, forOrigin = false): string {
-  if (value === undefined) return "Checking technical qualification…";
-  if (value === null) return "Technical qualification unavailable";
-  if (forOrigin) return value ? "qualified in this catalogue" : "not technically qualified in this catalogue";
-  return value ? "technically qualified for compatibility preview" : "not technically qualified for compatibility execution";
-}
-
 export function StrategyLibraryPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [market, setMarket] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
   const state = useStrategyCatalogue(refreshKey);
   const refresh = <button type="button" disabled={state.loading}
     onClick={() => setRefreshKey((previous) => previous + 1)}>Refresh catalogue</button>;
@@ -151,8 +107,7 @@ export function StrategyLibraryPage() {
   if (state.kind !== "ok") return <div className="page-stack strategy-library"><ErrorMessage result={state} />{refresh}</div>;
 
   // Every origin and version stays reachable; one card per EA, no selection verdict.
-  const { catalogue, deferred } = state.data;
-  const { strategies, unavailable_origins: unavailableOrigins, partial } = catalogue;
+  const { strategies, unavailable_origins: unavailableOrigins, partial } = state.data;
   const sourceHealthUnknown = unavailableOrigins.some((origin) => origin.origin_key === null);
   const groups = groupCatalogue(strategies);
   const versions = groups.reduce((count, group) => count + group.versions.length, 0);
@@ -182,7 +137,7 @@ export function StrategyLibraryPage() {
             onChange={(event) => setSearch(event.target.value)} />
           <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
             <option value="">All statuses</option>
-            {(deferred ? SUMMARY_STATUSES : STATUSES).map((item) => <option key={item} value={item}>{item}</option>)}
+            {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
           <select aria-label="Market" value={market} onChange={(event) => setMarket(event.target.value)}>
             <option value="">All markets</option>
@@ -198,11 +153,7 @@ export function StrategyLibraryPage() {
             </tr></thead>
             <tbody>{visible.map((group) => <tr key={group.libraryStrategyId}>
               <td>{group.latestAtUtc === null ? "—" : <time dateTime={group.latestAtUtc}>{group.latestAtUtc.slice(0, 10)}</time>}</td>
-              <td>{deferred ? <button type="button" className="library-open-entry"
-                aria-expanded={selected === group.libraryStrategyId}
-                onClick={() => setSelected(selected === group.libraryStrategyId ? null : group.libraryStrategyId)}>
-                {groupTitle(group)}
-              </button> : <a href={`#${cardId(group)}`}>{groupTitle(group)}</a>}</td>
+              <td><a href={`#${cardId(group)}`}>{groupTitle(group)}</a></td>
               <td>{groupStatus(group)}</td>
               <td title="Pipeline RUNs that used this EA">{group.runCount === null ? "—" : group.runCount}</td>
               <td><Markets markets={group.markets} /></td>
@@ -211,11 +162,9 @@ export function StrategyLibraryPage() {
             </tr>)}</tbody>
           </table>
         </div>
-        <div className="campaign-list">{visible.filter((group) => !deferred || selected === group.libraryStrategyId).map((group) => {
+        <div className="campaign-list">{visible.map((group) => {
           const { head } = group;
-          const renderCard = (readQualification: QualificationReader) => <section
-            className="evidence-card library-entry" id={cardId(group)} key={group.libraryStrategyId}
-            tabIndex={deferred ? -1 : undefined}>
+          return <section className="evidence-card library-entry" id={cardId(group)} key={group.libraryStrategyId}>
             <header className="library-entry-heading">
               <p className="library-source">{group.hasPrimary ? "Primary catalogue" : "External catalogue"}</p>
               <h3>{groupTitle(group)}</h3>
@@ -230,10 +179,7 @@ export function StrategyLibraryPage() {
               <div><dt>Original EA folder</dt><dd><code>{group.sources.find((source) => source.strategy.workspace_directory)?.strategy.workspace_directory ?? "Not recorded"}</code></dd></div>
             </dl>
             {group.versions.length > 0 ? <ul className="library-versions" aria-label={`${head.name ?? group.libraryStrategyId} versions`}>
-              {group.versions.map(({ key, reference: defaultCopy, copies, sameSourceAs }) => {
-                const reference = defaultCopy.originKey === null ? defaultCopy
-                  : copies.find((copy) => readQualification(copy) === true) ?? defaultCopy;
-                const qualified = readQualification(reference);
+              {group.versions.map(({ key, reference, copies, sameSourceAs }) => {
                 const strategyId = reference.version.library_strategy_id;
                 const versionId = reference.version.version_id;
                 return <li className="library-version" key={key}>
@@ -241,8 +187,8 @@ export function StrategyLibraryPage() {
                     <Link to={versionHref(strategyId, versionId, reference.originKey)}>Version {versionId}</Link>
                     <time dateTime={reference.version.created_at_utc}>{reference.version.created_at_utc}</time>
                   </div>
-                  <p className={`library-qualification${qualified === true ? "" : " library-qualification-pending"}`}>
-                    {qualificationLabel(qualified)}
+                  <p className={`library-qualification${reference.version.eligible_for_compatibility_execution ? "" : " library-qualification-pending"}`}>
+                    {reference.version.eligible_for_compatibility_execution ? "technically qualified for compatibility preview" : "not technically qualified for compatibility execution"}
                   </p>
                   {sameSourceAs !== null && <p className="library-copies">Same source as Version {sameSourceAs}</p>}
                   {copies.length > 1 && <p className="library-copies">Available in {copies.length} catalogues</p>}
@@ -268,8 +214,8 @@ export function StrategyLibraryPage() {
                 <ul>{strategy.versions.map((version) => <li key={version.version_id}>
                   <Link to={versionHref(strategy.library_strategy_id, version.version_id, originKey)}>Open in this catalogue</Link>
                   <span>{version.version_id}{version.subject_symbol ? ` · ${version.subject_symbol} ${version.subject_timeframe ?? ""}`.trimEnd() : ""}</span>
-                  <span className={readQualification({ version, originKey }) === true ? "" : "library-qualification-pending"}>
-                    {qualificationLabel(readQualification({ version, originKey }), true)}
+                  <span className={version.eligible_for_compatibility_execution ? "" : "library-qualification-pending"}>
+                    {version.eligible_for_compatibility_execution ? "qualified in this catalogue" : "not technically qualified in this catalogue"}
                   </span>
                 </li>)}</ul>
               </li>)}</ul>
@@ -288,9 +234,6 @@ export function StrategyLibraryPage() {
               </li>)}</ul>
             </div>}
           </section>;
-          return deferred ? <SelectedQualifications group={group} key={group.libraryStrategyId}>
-            {renderCard}
-          </SelectedQualifications> : renderCard((copy) => copy.version.eligible_for_compatibility_execution);
         })}</div>
       </>}
     </section>

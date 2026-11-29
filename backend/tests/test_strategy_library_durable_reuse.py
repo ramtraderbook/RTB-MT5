@@ -824,3 +824,56 @@ def test_the_target_validates_mints_and_dispatches_from_its_own_context(
     assert target.conn.execute(
         "SELECT COUNT(*) FROM strategy_library_technical_evidence WHERE design_id = ?",
         (aa._DESIGN,)).fetchone()[0] == 0
+
+
+def test_limit_reuse_dispatch_authenticates_the_selected_bake_not_a_receipt(monkeypatch, tmp_path):
+    """Native H1 reuse 2026-11-29: the minted LIMIT target has no authored receipt, so
+    dispatch provenance must use its selected generation, like publication does."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rtb.flow.models import StrategyDesign
+    from rtb.strategy_library import service as library_service
+    from tests.test_tester_limit_requirements import _ea08_baked_case
+
+    design, _authored, _ = _ea08_baked_case("H1")
+    assert StrategyDesign.model_validate(design.model_dump(mode="json"))
+    version = SimpleNamespace(manifest_sha256="m" * 64)
+    link = SimpleNamespace(design_id="target", campaign_id=7, candidate_id=3,
+                           version_id="v-1", manifest_sha256="m" * 64)
+    monkeypatch.setattr(library_service, "StrategyLibraryPublicationRepository",
+                        lambda _conn: SimpleNamespace(get_evaluation_link=lambda _id: link,
+                                                      get_version=lambda _id: version))
+    record = SimpleNamespace(candidate_id=3, campaign_id=7, code_sha256="e" * 64,
+                             design_json=design.model_dump_json())
+    monkeypatch.setattr(library_service, "StrategyDesignRepository",
+                        lambda _conn: SimpleNamespace(get=lambda _id: record))
+    monkeypatch.setattr(library_service, "CandidateRepository",
+                        lambda _conn: SimpleNamespace(get=lambda _id: SimpleNamespace(id=3)))
+    monkeypatch.setattr(library_service, "_resolve_artifact_paths",
+                        lambda *_a: (tmp_path / "a.mq5", tmp_path / "a.ex5", tmp_path))
+    monkeypatch.setattr(library_service, "GenerationAttemptRepository",
+                        lambda _conn: SimpleNamespace(
+                            selected=lambda _key: SimpleNamespace(attempt_id="att")))
+    monkeypatch.setattr(library_service, "_verify_baked_limit_generation",
+                        lambda *_a, **_k: ("authored", "s" * 64, "e" * 64))
+
+    def no_receipt(*_a, **_k):
+        raise AssertionError("LIMIT reuse must not read an authored compile receipt")
+
+    monkeypatch.setattr(library_service.StrategyLibraryPublicationService,
+                        "_resolve_artifacts", staticmethod(no_receipt))
+
+    class Reached(Exception):
+        pass
+
+    def authority(_conn, *, design_key, candidate_key, ex5_sha256):
+        assert (design_key, candidate_key, ex5_sha256) == ("target", "cand", "e" * 64)
+        raise Reached
+
+    monkeypatch.setattr(library_service.StrategyLibraryPublicationService,
+                        "_resolve_generation_authority", staticmethod(authority))
+    with pytest.raises(Reached):
+        library_service.verify_reuse_dispatch_provenance(
+            None, workspace_root=tmp_path, design_id="target", candidate_id="cand")

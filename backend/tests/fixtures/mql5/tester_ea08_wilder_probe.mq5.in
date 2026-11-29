@@ -1,0 +1,26 @@
+// Exact authored arithmetic on synthetic rates; never places an order.
+input bool InpDiagnosticMode = false;
+@@CALCULATION@@
+
+int OnInit()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode) return INIT_FAILED;
+   MqlRates bars[];
+   if(ArrayResize(bars, EA08_RATES_REQUIRED) != EA08_RATES_REQUIRED) return INIT_FAILED;
+   for(int shift = 0; shift < EA08_RATES_REQUIRED; shift++)
+     {
+      bars[shift].high = 102;
+      bars[shift].low = 100;
+      bars[shift].close = 101;
+     }
+   bars[0].high = 100000000;  // The forming bar must not affect the result.
+   bars[1].high = 106;
+   double result = -1.0;
+   bool wilder = CalculateWilderAtr(bars, 14, result) && MathAbs(result - (2.0 + 4.0 / 14.0)) < 1e-12;
+   ArrayResize(bars, EA08_RATES_REQUIRED - 1);
+   bool refused = !CalculateWilderAtr(bars, 14, result) && result == 0.0;
+   PrintFormat("RTB|@@VERSION@@|ea08_wilder_probe|wilder=%d;short_history_refused=%d;end=1", wilder, refused);
+   return INIT_SUCCEEDED;
+  }
+
+void OnTick() {}

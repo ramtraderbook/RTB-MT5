@@ -1,14 +1,14 @@
 import type {
   StrategyLibraryPendingResponse,
   StrategyLibraryRunResponse,
-  StrategyLibraryCatalogueEntry,
-  StrategyLibraryCatalogueVersion,
+  StrategyLibraryStrategyResponse,
+  StrategyLibraryVersionResponse,
 } from "../api/types";
 
 /** One catalogue's copy of a version. `originKey` null is the primary catalogue. */
 export interface VersionCopy {
   originKey: string | null;
-  version: StrategyLibraryCatalogueVersion;
+  version: StrategyLibraryVersionResponse;
 }
 
 /** One immutable version, merged across catalogues only when its content is identical. */
@@ -22,7 +22,7 @@ export interface VersionGroup {
 
 export interface CatalogueSource {
   originKey: string | null;
-  strategy: StrategyLibraryCatalogueEntry;
+  strategy: StrategyLibraryStrategyResponse;
 }
 
 export interface PendingItem {
@@ -48,7 +48,7 @@ export interface StrategyGroup {
   aliases: string[];
   /** Latest recorded registration, version or pending timestamp; null when none exists. */
   latestAtUtc: string | null;
-  head: StrategyLibraryCatalogueEntry;
+  head: StrategyLibraryStrategyResponse;
   hasPrimary: boolean;
   sources: CatalogueSource[];
   versions: VersionGroup[];
@@ -61,15 +61,15 @@ export interface StrategyGroup {
   finals: FinalVerdict[];
 }
 
-export type GroupStatus = "Qualified" | "Not qualified" | "Version available" | "Pending registration" | "Authored draft" | "No version";
+export type GroupStatus = "Qualified" | "Not qualified" | "Pending registration" | "Authored draft" | "No version";
 
-function originOf(strategy: StrategyLibraryCatalogueEntry): string | null {
+function originOf(strategy: StrategyLibraryStrategyResponse): string | null {
   // Only null/undefined denote primary, as before grouping existed.
   return strategy.origin_key ?? null;
 }
 
 /** Identity plus content: a version identity reported with different bytes stays separate. */
-function contentKey(version: StrategyLibraryCatalogueVersion): string {
+function contentKey(version: StrategyLibraryVersionResponse): string {
   return [version.version_id, version.manifest_sha256, version.source_sha256].join("|");
 }
 
@@ -113,7 +113,6 @@ function byNewest(left: StrategyGroup, right: StrategyGroup): number {
 /** A summary label derived only from the copies a reader would act on. */
 export function groupStatus(group: StrategyGroup): GroupStatus {
   if (group.versions.some(({ reference }) => reference.version.eligible_for_compatibility_execution)) return "Qualified";
-  if (group.versions.some(({ reference }) => reference.version.eligible_for_compatibility_execution === undefined)) return "Version available";
   if (group.versions.length > 0) return "Not qualified";
   if (group.pending.length > 0) return "Pending registration";
   if (group.head.authorship === "authored_draft") return "Authored draft";
@@ -246,7 +245,7 @@ function buildGroup(members: string[], byId: Map<string, CatalogueSource[]>): St
 }
 
 /** Groups the catalogue into one card per EA, newest first (stable for equal or missing dates). */
-export function groupCatalogue(strategies: StrategyLibraryCatalogueEntry[]): StrategyGroup[] {
+export function groupCatalogue(strategies: StrategyLibraryStrategyResponse[]): StrategyGroup[] {
   const byId = new Map<string, CatalogueSource[]>();
   for (const strategy of strategies) {
     const sources = byId.get(strategy.library_strategy_id) ?? [];

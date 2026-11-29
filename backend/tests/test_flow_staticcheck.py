@@ -92,6 +92,25 @@ _ONE_PARAM_DESIGN = _base_design(parameters=(_FAST_PERIOD,))
 _TWO_PARAM_DESIGN = _base_design(parameters=(_FAST_PERIOD, _SLOW_PERIOD))
 
 
+@pytest.mark.parametrize("name", [
+    "Trade_PlaceOwnLimit", "Trade_ServiceOwnLimits", "Trade_FinalizeOwnLimits",
+    "InpRTBRequireLimitCompletion",
+])
+def test_limit_lifecycle_is_refused_until_completion_is_bound(name: str) -> None:
+    report = run_static_checks(f"void OnTick() {{ {name}(ctx); }}", _ONE_PARAM_DESIGN)
+    assert any(
+        finding.code == StaticCheckCode.TRADE_BYPASS
+        and "LIMIT completion" in finding.message
+        for finding in report.findings
+    )
+
+
+def test_limit_names_in_comments_and_strings_do_not_refuse() -> None:
+    source = '// Trade_PlaceOwnLimit(ctx)\nstring note = "Trade_FinalizeOwnLimits";'
+    report = run_static_checks(source, _ONE_PARAM_DESIGN)
+    assert not any("LIMIT completion" in finding.message for finding in report.findings)
+
+
 def _design_with_expected_exit(*, parameters: tuple[ParameterDefinition, ...]) -> StrategyDesign:
     """Change `rtb-flow-exit-verification`: identical shape to
     `_base_design` above, except its one acceptance example declares
