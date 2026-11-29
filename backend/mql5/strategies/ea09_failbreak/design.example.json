@@ -40,19 +40,73 @@
     "ADX(14) >= 25 is the V0 operational proxy for the source's TRENDING regime."
   ],
   "parameters": [
-    {"name": "LookbackBars", "type": "int", "default": 32, "minimum": 24, "maximum": 40, "step": 2, "optimizable": true},
-    {"name": "ReturnBars", "type": "int", "default": 3, "minimum": 1, "maximum": 3, "step": 1, "optimizable": false},
-    {"name": "RewardRisk", "type": "double", "default": 1.8, "minimum": 1.0, "maximum": 3.0, "step": 0.1, "optimizable": false},
-    {"name": "CooldownBars", "type": "int", "default": 8, "minimum": 0, "maximum": 20, "step": 1, "optimizable": false},
-    {"name": "AtrPad", "type": "double", "default": 0.15, "minimum": 0.0, "maximum": 0.5, "step": 0.05, "optimizable": false},
-    {"name": "AdxThreshold", "type": "double", "default": 25.0, "minimum": 15.0, "maximum": 40.0, "step": 1.0, "optimizable": false}
+    {
+      "name": "LookbackBars",
+      "type": "int",
+      "default": 32,
+      "minimum": 24,
+      "maximum": 40,
+      "step": 2,
+      "optimizable": true
+    },
+    {
+      "name": "ReturnBars",
+      "type": "int",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 3,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "RewardRisk",
+      "type": "double",
+      "default": 1.8,
+      "minimum": 1.0,
+      "maximum": 3.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "CooldownBars",
+      "type": "int",
+      "default": 8,
+      "minimum": 0,
+      "maximum": 20,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "AtrPad",
+      "type": "double",
+      "default": 0.15,
+      "minimum": 0.0,
+      "maximum": 0.5,
+      "step": 0.05,
+      "optimizable": false
+    },
+    {
+      "name": "AdxThreshold",
+      "type": "double",
+      "default": 25.0,
+      "minimum": 15.0,
+      "maximum": 40.0,
+      "step": 1.0,
+      "optimizable": false
+    }
   ],
   "acceptance_examples": [
     {
       "example_id": "failbreak-long",
       "given": "Flat, no cooldown, a downside failed breakout only, ADX below the threshold.",
       "expect": "long",
-      "conditions": {"raw_buy": 1, "raw_sell": 0, "trend": 0, "flat": 1, "cool": 0},
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "trend": 0,
+        "flat": 1,
+        "cool": 0
+      },
       "expected_long_signal": true,
       "expected_short_signal": false
     },
@@ -60,7 +114,13 @@
       "example_id": "failbreak-short",
       "given": "Flat, no cooldown, an upside failed breakout only, ADX below the threshold.",
       "expect": "short",
-      "conditions": {"raw_buy": 0, "raw_sell": 1, "trend": 0, "flat": 1, "cool": 0},
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "trend": 0,
+        "flat": 1,
+        "cool": 0
+      },
       "expected_long_signal": false,
       "expected_short_signal": true
     },
@@ -68,16 +128,20 @@
       "example_id": "trend-blocks-long",
       "given": "A downside failed breakout while ADX is at or above the threshold.",
       "expect": "no trade",
-      "conditions": {"raw_buy": 1, "trend": 1},
-      "expected_long_signal": false,
-      "expected_short_signal": false
+      "conditions": {
+        "raw_buy": 1,
+        "trend": 1
+      },
+      "expected_long_signal": false
     },
     {
       "example_id": "trend-blocks-short",
       "given": "An upside failed breakout while ADX is at or above the threshold.",
       "expect": "no trade",
-      "conditions": {"raw_sell": 1, "trend": 1},
-      "expected_long_signal": false,
+      "conditions": {
+        "raw_sell": 1,
+        "trend": 1
+      },
       "expected_short_signal": false
     }
   ]
