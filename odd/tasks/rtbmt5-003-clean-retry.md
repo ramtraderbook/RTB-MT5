@@ -15,7 +15,7 @@ Preserve RTBMT5-002 and its failed mission as immutable evidence. Correct and re
 - [x] Add an append-only, auditable post-screening final-OOS grant without rewriting the original mission authority.
 - [x] Regression-test and independently verify the grant, idempotency, identity, budget, and unique-OOS guards.
 - [x] Record the operator's continue decision and final-OOS grant through native routes, then admit one continuation drive.
-  - [x] Persist the `Ramiro`-attributed continue decision and append-only grant.
+  - [x] Persist the `operator`-attributed continue decision and append-only grant.
   - [x] Preserve refused continuation job `794ab4aee0104f5eb7b28845b419b9d9`; it executed no professional stage or OOS.
   - [x] Correct continuation/recovery authentication and append pre-dispatch recovery successor `2aece023a006411181c57fa6e560bd53`.
   - [x] Assess mission-state recovery after the refused predecessor; preserve successor `2aece023a006411181c57fa6e560bd53` as `INCONCLUSIVE` and stop because `global_transient_retries=0` leaves no retry authority.

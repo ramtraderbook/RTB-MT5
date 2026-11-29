@@ -82,7 +82,7 @@ publication once, then EURUSD M15 reusing the exact published version. Goal: sea
   00:00 cutoff, Wednesday x3; commission is baseline (not recharged). Missing: historical spread/swap series
   (current snapshot is not historical calibration).
 - L6. prepare_native.sh exit0 (5m57s): profile 1 f1e1fc3f95bffc040c33cd16c539b3f618b31879341a84094125957333e90dc5
-  captured 2026-11-17T16:33:21Z (Tradeslide Trading Tech Limited / Broker-Demo, spread 3 points, swaps
+  captured 2026-11-17T16:33:21Z (the broker's legal entity / Broker-Demo, spread 3 points, swaps
   -8.0/+0.9 points); cost stress frozen; prior check measured_count 0; authorization expiry
   2026-11-18T16:33:23Z, budgets 32/2/1/1/0/86400. Agent day log 184 MB. Shared runner launched.
 - L7. Runner exit0 (20m59s): EURUSD H1 REJECTED at optimization: all_points_unprofitable, 9 points, min 30 trades

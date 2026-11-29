@@ -51,7 +51,7 @@ Chain strategy: stacked-to-main
 ## Phase 3: Terminal Registry (PR3) — DONE
 - [x] 3.1 `registry/models.py` — `Mode` enum, `TerminalConfig` pydantic (path/mode/identifier only)
 - [x] 3.2 `registry/loader.py` — `load_registry()`, tolerates missing filesystem path
-- [x] 3.3 `config/terminals.yaml` — research_01/02, darwinex_demo/real
+- [x] 3.3 `config/terminals.yaml` — research_01/02, darwinex_demo, darwinex_real
 - [x] 3.4 RED `test_registry.py`: 4 terminals load correctly; missing path still loads
 - [x] 3.5 RED: credential field (password/login/secret) in config rejected
 - [x] 3.6 RED: unknown mode / missing `identifier` rejected

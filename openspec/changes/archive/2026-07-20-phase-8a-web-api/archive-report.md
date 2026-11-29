@@ -107,17 +107,17 @@ Initial Judgment Day returned "red suite" signal for routes test — but on insp
 
 | Commit | Author | Message |
 |---|---|---|
-| d8aa638 | Ramiro | chore: archive phase-8a-web-api and sync specs to openspec |
-| 8380b79 | Ramiro | test(api): comprehensive audit-execution endpoint tests + entrypoint + mock fixes |
-| 8e2b91c | Ramiro | feat(api): audit-execution endpoint (mode validation, MT5 lifecycle, serialized access) + error taxonomy |
-| aac3bed | Ramiro | test(api,permissions): structural safety test (rtb.api coverage + no tester import + no capability change) + storage-list tests |
-| 7254bef | Ramiro | feat(api): read endpoints (campaigns, candidates, packages, audit results) + response models + exception handlers |
-| cdf453b | Ramiro | feat(api): app factory, DI (per-request connection, registry, settings), models scaffolding |
-| c935944 | Ramiro | feat(storage): list_* methods (campaigns, candidates, packages, audit results) |
-| 9f36dc9 | Ramiro | feat(storage): add exists() to ApprovedPackageRepository for 404-safety |
-| e65fd42 | Ramiro | feat(api): __main__.py entrypoint with hardcoded 127.0.0.1, argparse --db/--registry/--port |
-| 39bddb2 | Ramiro | feat(storage): add mt5_api_factory DI + _MT5_EXECUTION_LOCK for serialized audit execution |
-| 090f604 | Ramiro | refactor(storage): lazy __getattr__ re-export of ingest.record() to ensure rtb.api never imports rtb.tester at runtime |
+| d8aa638 | project maintainer | chore: archive phase-8a-web-api and sync specs to openspec |
+| 8380b79 | project maintainer | test(api): comprehensive audit-execution endpoint tests + entrypoint + mock fixes |
+| 8e2b91c | project maintainer | feat(api): audit-execution endpoint (mode validation, MT5 lifecycle, serialized access) + error taxonomy |
+| aac3bed | project maintainer | test(api,permissions): structural safety test (rtb.api coverage + no tester import + no capability change) + storage-list tests |
+| 7254bef | project maintainer | feat(api): read endpoints (campaigns, candidates, packages, audit results) + response models + exception handlers |
+| cdf453b | project maintainer | feat(api): app factory, DI (per-request connection, registry, settings), models scaffolding |
+| c935944 | project maintainer | feat(storage): list_* methods (campaigns, candidates, packages, audit results) |
+| 9f36dc9 | project maintainer | feat(storage): add exists() to ApprovedPackageRepository for 404-safety |
+| e65fd42 | project maintainer | feat(api): __main__.py entrypoint with hardcoded 127.0.0.1, argparse --db/--registry/--port |
+| 39bddb2 | project maintainer | feat(storage): add mt5_api_factory DI + _MT5_EXECUTION_LOCK for serialized audit execution |
+| 090f604 | project maintainer | refactor(storage): lazy __getattr__ re-export of ingest.record() to ensure rtb.api never imports rtb.tester at runtime |
 
 ---
 
