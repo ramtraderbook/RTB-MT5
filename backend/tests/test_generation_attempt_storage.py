@@ -181,6 +181,27 @@ def _exercise_limit_driver_binding(conn, monkeypatch, tmp_path, key, design, bak
     assert len(started) == 4
 
 
+def test_reading_generation_seed_refuses_a_plan_with_the_wrong_outer_binding(tmp_path):
+    from types import SimpleNamespace
+
+    conn, candidate, ex5, repository = _subject(tmp_path)
+    attempt, _ = _seed(repository, candidate, ex5)
+
+    class CorruptedReadback:
+        def execute(self, statement, values):
+            cursor = conn.execute(statement, values)
+            if "FROM generation_seeds WHERE" not in statement:
+                return cursor
+            row = list(cursor.fetchone())
+            row[3] = '{"dependencies":[],"different":true}'
+            row[4] = hashlib.sha256(row[3].encode()).hexdigest()
+            return SimpleNamespace(fetchone=lambda: tuple(row))
+
+    reader = GenerationAttemptRepository(CorruptedReadback())
+    with pytest.raises(ValueError, match="seed authority"):
+        reader.seed(attempt.attempt_id)
+
+
 def test_missing_foreign_or_drifted_authority_never_succeeds(tmp_path) -> None:
     _conn, candidate, ex5, repo = _subject(tmp_path)
     attempt = repo.allocate(

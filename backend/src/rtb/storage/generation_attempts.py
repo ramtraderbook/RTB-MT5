@@ -53,6 +53,15 @@ class SuccessfulGeneration:
     seed: GenerationSeed | None = None
 
 
+def _seed_authority_sha256(attempt: GenerationAttempt, source_sha: str, plan_sha: str) -> str:
+    return _sha(json.dumps({
+        "attempt_id": attempt.attempt_id,
+        "generation_input_sha256": attempt.generation_input_sha256,
+        "plan_sha256": plan_sha,
+        "source_sha256": source_sha,
+    }, sort_keys=True, separators=(",", ":")).encode())
+
+
 class GenerationAttemptRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
@@ -99,18 +108,7 @@ class GenerationAttemptRepository:
         if canonical_plan != plan_json or not source_text:
             raise ValueError("generation seed source and canonical plan are required")
         source_sha, plan_sha = _sha(source_text.encode()), _sha(plan_json.encode())
-        seed_sha = _sha(
-            json.dumps(
-                {
-                    "attempt_id": attempt_id,
-                    "generation_input_sha256": attempt.generation_input_sha256,
-                    "plan_sha256": plan_sha,
-                    "source_sha256": source_sha,
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        )
+        seed_sha = _seed_authority_sha256(attempt, source_sha, plan_sha)
         with transaction(self._conn):
             self._conn.execute(
                 "INSERT INTO generation_seeds VALUES (?,?,?,?,?,?,?)",
@@ -255,6 +253,11 @@ class GenerationAttemptRepository:
             _sha(seed.plan_json.encode()) != seed.plan_sha256
         ):
             raise ValueError("generation seed bytes drifted")
+        expected = _seed_authority_sha256(
+            self._require(attempt_id), seed.source_sha256, seed.plan_sha256,
+        )
+        if seed.seed_sha256 != expected:
+            raise ValueError("generation seed authority does not bind the retained plan and source")
         return seed
 
     def code_sha256_for_seed(self, attempt_id: str) -> str:
