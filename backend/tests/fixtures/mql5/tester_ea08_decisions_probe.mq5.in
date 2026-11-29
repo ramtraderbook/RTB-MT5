@@ -1,0 +1,185 @@
+// Execute the exact authored helpers and tick handler with controlled inputs.
+// This fixture records intentions only; no order API or trade library is linked.
+input bool InpDiagnosticMode = true;
+const int AtrPeriod = 14;
+const int InpMaxPositions = 1;
+const double InpRiskPerTrade = 50.0;
+struct SStrategyContext { datetime last_bar_time; };
+MqlRates g_rates[];
+MqlTick g_quote;
+bool g_ready;
+bool g_sell;
+datetime g_exit;
+int g_calls, g_side;
+double g_entry, g_stop, g_target, g_volume;
+
+bool Trade_ServiceOwnLimits(SStrategyContext &ctx) { return true; }
+bool Context_IsNewBar(SStrategyContext &ctx)
+  {
+   if(ctx.last_bar_time == g_rates[0].time) return false;
+   ctx.last_bar_time = g_rates[0].time;
+   return true;
+  }
+bool Trade_ReadOwnBook(SStrategyContext &ctx, int &own, int &pending)
+  { own = 0; pending = 0; return true; }
+bool Trade_ReadOwnCloseBetween(SStrategyContext &ctx, datetime from, datetime to, bool &recent)
+  { recent = g_exit >= from && g_exit <= to; return true; }
+bool Trade_IsBlocked() { return false; }
+void Signal_Log(SStrategyContext &ctx, string event, string detail) {}
+
+int FixtureRates(string symbol, ENUM_TIMEFRAMES tf, int start, int count, MqlRates &rates[])
+  {
+   if(start != 0 || count != ArraySize(g_rates) || ArrayResize(rates, count) != count) return -1;
+   for(int i = 0; i < count; i++) rates[i] = g_rates[i];
+   return count;
+  }
+int FixtureCalculated(int handle) { return 1000; }
+int FixtureBuffer(int handle, int buffer, int start, int count, double &values[])
+  {
+   if(buffer != 0 || start != 1 || ArrayResize(values, count) != count) return -1;
+   if(handle == 200 && count == 1) values[0] = g_sell ? 1.09900 : 1.10200;
+   else if(handle == 50 && count == 11)
+     {
+      values[0] = g_sell ? 1.09950 : 1.10100;
+      values[10] = g_sell ? 1.10050 : 1.10000;
+     }
+   else return -1;
+   return count;
+  }
+datetime FixtureNow() { return g_rates[0].time; }
+bool FixtureQuote(string symbol, MqlTick &result)
+  { if(!g_ready) return false; result = g_quote; return true; }
+double FixtureFacts(string symbol, ENUM_SYMBOL_INFO_DOUBLE field)
+  {
+   if(field == SYMBOL_TRADE_TICK_SIZE) return 0.00001;
+   if(field == SYMBOL_TRADE_TICK_VALUE_LOSS) return 1.0;
+   if(field == SYMBOL_VOLUME_MIN || field == SYMBOL_VOLUME_STEP) return 0.01;
+   if(field == SYMBOL_VOLUME_MAX) return 100.0;
+   return 0.0;
+  }
+
+bool Trade_PlaceOwnLimit(SStrategyContext &ctx, ENUM_ORDER_TYPE type, double entry,
+                         double sl, double tp, double volume, string intent, double cap)
+  {
+   g_calls++;
+   g_side = (int)type;
+   g_entry = entry; g_stop = sl; g_target = tp; g_volume = volume;
+   return cap == 50.0 && StringLen(intent) > 0;
+  }
+enum ENUM_TRADE_MARKET_RESULT { TRADE_MARKET_FILLED };
+ENUM_TRADE_MARKET_RESULT Trade_OpenLongChecked(SStrategyContext &ctx, double vol, double sl, double tp)
+  {
+   g_calls++;
+   g_side = (int)ORDER_TYPE_BUY;
+   g_entry = g_quote.ask; g_stop = sl; g_target = tp; g_volume = vol;
+   return TRADE_MARKET_FILLED;
+  }
+ENUM_TRADE_MARKET_RESULT Trade_OpenShortChecked(SStrategyContext &ctx, double vol, double sl, double tp)
+  {
+   g_calls++;
+   g_side = (int)ORDER_TYPE_SELL;
+   return TRADE_MARKET_FILLED;
+  }
+
+#define CopyRates FixtureRates
+#define BarsCalculated FixtureCalculated
+#define CopyBuffer FixtureBuffer
+#define TimeCurrent FixtureNow
+#define SymbolInfoTick FixtureQuote
+#define SymbolInfoDouble FixtureFacts
+#define OnTick EvaluateAuthoredTick
+@@HELPERS@@
+@@TICK@@
+#undef OnTick
+#undef SymbolInfoDouble
+#undef SymbolInfoTick
+#undef TimeCurrent
+#undef CopyBuffer
+#undef BarsCalculated
+#undef CopyRates
+
+void RangeAt(int shift, double low, double high, double opening, double closing)
+  {
+   g_rates[shift].low = low; g_rates[shift].high = high;
+   g_rates[shift].open = opening; g_rates[shift].close = closing;
+  }
+void Reset(bool sell, int pivot, bool engulf)
+  {
+   g_sell = sell; g_ready = true; g_exit = 0; g_calls = 0; g_side = -1;
+   ctx.last_bar_time = 0; g_pending_bar = 0; g_sma50 = 50; g_sma200 = 200;
+   ArrayResize(g_rates, EA08_RATES_REQUIRED);
+   for(int i = 0; i < EA08_RATES_REQUIRED; i++)
+     {
+      g_rates[i].time = D'2021.01.08 12:00:00' - 900 * i;
+      RangeAt(i, 1.09985, 1.10085, 1.10040, 1.10040);
+     }
+   RangeAt(pivot, 1.09970, 1.10070, 1.10040, 1.10040);
+   RangeAt(1, 1.09980, 1.10080, 1.10040, 1.10060);
+   if(engulf)
+     {
+      RangeAt(1, 1.09980, 1.10080, 1.09990, 1.10075);
+      RangeAt(2, 1.09985, 1.10085, 1.10060, 1.10020);
+     }
+   g_quote.time = g_rates[0].time;
+   g_quote.ask = engulf ? 1.10078 : 1.10062;
+   g_quote.bid = g_quote.ask - 0.00002;
+   if(sell)
+     {
+      for(int i = 0; i < EA08_RATES_REQUIRED; i++)
+        {
+         const double upper = 2.20 - g_rates[i].low;
+         RangeAt(i, 2.20 - g_rates[i].high, upper,
+                 2.20 - g_rates[i].open, 2.20 - g_rates[i].close);
+        }
+      const double bid = 2.20 - g_quote.ask;
+      g_quote.ask = 2.20 - g_quote.bid; g_quote.bid = bid;
+     }
+  }
+bool Near(double a, double b) { return MathAbs(a-b) < 1e-10; }
+bool Plan(int side, double entry, double sl, double tp, double volume)
+  {
+   return g_calls == 1 && g_side == side && Near(g_entry, entry) && Near(g_stop, sl)
+          && Near(g_target, tp) && Near(g_volume, volume);
+  }
+int OnInit()
+  {
+   if(!MQLInfoInteger(MQL_TESTER) || !InpDiagnosticMode || _Digits != 5) return INIT_FAILED;
+   Reset(false, 5, false);
+   EvaluateAuthoredTick();
+   bool buy = Plan(ORDER_TYPE_BUY_LIMIT, 1.10030, 1.09960, 1.10170, 0.71);
+   Reset(true, 5, false);
+   EvaluateAuthoredTick();
+   bool sell = Plan(ORDER_TYPE_SELL_LIMIT, 1.09970, 1.10040, 1.09830, 0.71);
+   Reset(false, 4, false);
+   EvaluateAuthoredTick();
+   bool unconfirmed = g_calls == 0 && g_pending_bar == 0;
+   Reset(false, 5, false);
+   g_exit = g_rates[3].time;
+   EvaluateAuthoredTick();
+   bool cooldown = g_calls == 0;
+   Reset(false, 5, false);
+   g_exit = g_rates[4].time + 899;
+   EvaluateAuthoredTick();
+   cooldown = cooldown && g_calls == 1;
+   Reset(false, 5, true);
+   g_ready = false;
+   EvaluateAuthoredTick();
+   bool retry = g_calls == 0 && g_pending_bar > 0;
+   g_ready = true;
+   EvaluateAuthoredTick();
+   EvaluateAuthoredTick();
+   retry = retry && g_calls == 1 && g_pending_bar == 0;
+   bool market = Plan(ORDER_TYPE_BUY, 1.10078, 1.09960, 1.10314, 0.42);
+   Reset(false, 6, false);
+   RangeAt(1, 1.10000, 1.10150, 1.10101, 1.10111);
+   for(int i = 12; i <= 20; i++) RangeAt(i, 1.10040, 1.10140, 1.10060, 1.10060);
+   RangeAt(16, 1.10030, 1.10130, 1.10060, 1.10060);
+   g_quote.ask = 1.10120; g_quote.bid = 1.10118;
+   EvaluateAuthoredTick();
+   // The newer equal-distance low is below the signal; the older one is above it.
+   bool tie = g_calls == 1 && g_side == ORDER_TYPE_BUY_LIMIT && g_stop < 1.09970;
+   PrintFormat("RTB|@@VERSION@@|ea08_decisions_probe|buy=%d;sell=%d;unconfirmed=%d;cooldown=%d;retry=%d;market=%d;tie=%d;end=1",
+               buy, sell, unconfirmed, cooldown, retry, market, tie);
+   return INIT_SUCCEEDED;
+  }
+void OnTick() {}

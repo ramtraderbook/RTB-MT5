@@ -156,3 +156,25 @@ def test_native_authored_wilder_uses_only_closed_bars(tmp_path, monkeypatch, aut
         event="ea08_wilder_probe", substitutions={"CALCULATION": functions},
     )
     assert observed == {"wilder": "1", "short_history_refused": "1"}
+
+
+@pytest.mark.real_terminal
+def test_native_authored_signal_decisions_at_controlled_boundaries(
+    tmp_path, monkeypatch, authored_source,
+):
+    from tests.test_flow_kernel_limit_expiry_native import _run_probe
+
+    helpers = authored_source[
+        authored_source.index("SStrategyContext ctx;"):authored_source.index("int OnInit()")
+    ]
+    tick = authored_source[
+        authored_source.index("void OnTick()"):authored_source.index("double OnTester()")
+    ]
+    observed = _run_probe(
+        tmp_path, monkeypatch, name="tester_ea08_decisions_probe", period="M15", model=1,
+        event="ea08_decisions_probe", substitutions={"HELPERS": helpers, "TICK": tick},
+    )
+    assert observed == {
+        "buy": "1", "sell": "1", "unconfirmed": "1", "cooldown": "1", "retry": "1",
+        "market": "1", "tie": "1",
+    }
