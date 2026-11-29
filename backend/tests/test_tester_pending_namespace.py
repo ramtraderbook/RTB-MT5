@@ -93,6 +93,43 @@ def test_limit_completion_request_requires_captured_custody_before_dispatch(run,
     assert not (tmp_path / "job").exists()
 
 
+@pytest.mark.parametrize("late_change", (False, True))
+def test_limit_binary_pin_refuses_a_substituted_expert_before_issuance(
+    run, tmp_path, monkeypatch, late_change,
+):
+    from hashlib import sha256
+
+    from rtb.tester import pending_registry
+    from tests.test_professional_evidence import _profile
+
+    root = tmp_path / "common"
+    (root / "Files").mkdir(parents=True)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
+    authority = pending_registry.PendingRegistryAuthority.from_profile(
+        replace(_profile(), commondata_path=str(root)),
+    )
+    invoke, expert, captured = run
+    expected = sha256(expert.read_bytes()).hexdigest()
+    if late_change:
+        write_ini = backtest.write_tester_ini
+
+        def substitute(*args, **kwargs):
+            write_ini(*args, **kwargs)
+            expert.write_bytes(b"different executable")
+
+        monkeypatch.setattr(backtest, "write_tester_ini", substitute)
+    else:
+        expert.write_bytes(b"different executable")
+    with pytest.raises(BacktestError, match="LIMIT.*binary"):
+        invoke(require_limit_completion=True, pending_registry_authority=authority,
+               expected_limit_ex5_sha256=expected)
+    assert not captured
+    assert not (tmp_path / "job" / "pending-registry-issued.json").exists()
+    assert not (tmp_path / "job" / "report.htm").exists()
+    if not late_change:
+        assert not (tmp_path / "job").exists()
+
+
 def test_limit_refuses_byte_identical_journal_replacement_before_dispatch(
     run, tmp_path, monkeypatch,
 ):
@@ -134,7 +171,9 @@ def test_required_limit_completion_is_proven_before_returning_a_report(
     monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
     profile = replace(_profile(), commondata_path=str(root))
     authority = pending_registry.PendingRegistryAuthority.from_profile(profile)
-    invoke, _, captured = run
+    invoke, expert, captured = run
+    options = dict(require_limit_completion=True, pending_registry_authority=authority,
+                   expected_limit_ex5_sha256=hashlib.sha256(expert.read_bytes()).hexdigest())
     launch = backtest.process.launch
 
     def launch_with_completion(*args, **kwargs):
@@ -156,10 +195,10 @@ def test_required_limit_completion_is_proven_before_returning_a_report(
     monkeypatch.setattr(backtest.process, "launch", launch_with_completion)
     try:
         if fault is None:
-            invoke(require_limit_completion=True, pending_registry_authority=authority)
+            invoke(**options)
         else:
             with pytest.raises(BacktestError, match="LIMIT completion proof"):
-                invoke(require_limit_completion=True, pending_registry_authority=authority)
+                invoke(**options)
     finally:
         assert len(captured) == 1
         report = tmp_path / "job" / "report.htm"

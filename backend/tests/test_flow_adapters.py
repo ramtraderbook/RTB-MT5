@@ -1412,8 +1412,10 @@ class TestAuthoringCapital:
 
         def _fake_run_backtest(_approved, _ex5_path, **kwargs):
             assert ("require_limit_completion" in kwargs) is limit
+            assert ("expected_limit_ex5_sha256" in kwargs) is limit
             if limit:
                 assert kwargs["require_limit_completion"] is True
+                assert kwargs["expected_limit_ex5_sha256"] == sha256(b"fake-ex5").hexdigest()
             assert ("pending_registry_authority" in kwargs) is with_root
             if with_root:
                 assert kwargs["pending_registry_authority"] is custody["pending_registry_authority"]

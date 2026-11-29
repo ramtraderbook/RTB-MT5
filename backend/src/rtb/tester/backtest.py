@@ -333,8 +333,21 @@ def _bind_profile_pending_authority(profile: TesterExecutionProfile, kwargs: dic
             kwargs["pending_registry_authority"] = supplied
 
 
+def _pending_expert_hash(ex5_path: str | Path, expected: str | None) -> str:
+    if expected is None:
+        return hash_report(str(ex5_path))
+    try:
+        measured = hash_report(str(ex5_path))
+    except OSError as exc:
+        raise PendingRegistryRefusal("LIMIT verified binary is unavailable") from exc
+    if measured != expected:
+        raise PendingRegistryRefusal("LIMIT staged binary differs from the verified build")
+    return measured
+
+
 def _inject_pending_namespace(
     path: Path, *, config: BacktestConfig, job_dir: Path, ex5_path: str | Path,
+    expected_ex5_sha256: str | None = None,
 ) -> str:
     """Bind encoded inputs and effective configuration, excluding scratch filenames.
 
@@ -354,7 +367,7 @@ def _inject_pending_namespace(
     payload = json.dumps(
         {"domain": "rtb.pending-namespace.v1", "job": str(job_dir.resolve()),
          "configuration": configuration, "inputs": sorted(lines),
-         "expert_sha256": hash_report(str(ex5_path))},
+         "expert_sha256": _pending_expert_hash(ex5_path, expected_ex5_sha256)},
         sort_keys=True, separators=(",", ":"), allow_nan=False,
     )
     namespace = hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -1162,6 +1175,7 @@ def run_backtest(
     report_wait_seconds: float = DEFAULT_REPORT_WAIT_SECONDS,
     pending_registry_authority: PendingRegistryAuthority | None = None,
     require_limit_completion: bool = False,
+    expected_limit_ex5_sha256: str | None = None,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -1182,7 +1196,9 @@ def run_backtest(
     silent/partial success. An explicitly LIMIT-bearing dispatch sets
     `require_limit_completion=True`: a profile-derived pending journal is
     required before launch and its matching completion seal before copying
-    the report. Only those calls inject the program-owned LIMIT mode into
+    the report. A caller with a verified build may supply its EX5 digest;
+    the host checks it before job creation and uses the matched digest when
+    deriving the dispatch namespace. Only LIMIT calls inject program-owned mode into
     the tester inputs and namespace. Ordinary dispatches stay unchanged.
 
     `report_wait_seconds` (change `backtest-restart-safe-report`) is how
@@ -1246,6 +1262,16 @@ def run_backtest(
         if not isinstance(pending_registry_authority, PendingRegistryAuthority):
             raise PendingRegistryRefusal("pending authority must be profile-derived")
         pending_registry_authority.recheck()
+    if expected_limit_ex5_sha256 is not None:
+        if (
+            not require_limit_completion
+            or type(expected_limit_ex5_sha256) is not str
+            or len(expected_limit_ex5_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in expected_limit_ex5_sha256)
+        ):
+            raise PendingRegistryRefusal("LIMIT binary pin requires an armed job and a SHA-256")
+        _relativize_expert(ex5_path, Path(os.path.realpath(approved.path)).parent)
+        _pending_expert_hash(ex5_path, expected_limit_ex5_sha256)
 
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -1363,6 +1389,7 @@ def run_backtest(
                 write_ea_set_file(effective_inputs, profile_set_path)
                 namespace = _inject_pending_namespace(
                     profile_set_path, config=config, job_dir=job_dir, ex5_path=ex5_path,
+                    expected_ex5_sha256=expected_limit_ex5_sha256,
                 )
                 if pending_registry_authority is not None:
                     if require_limit_completion:

@@ -668,6 +668,7 @@ def make_real_smoke_fn(
         try:
             if require_limit_completion:
                 _require_staged_limit_binary(staged_ex5_path, expected_ex5_sha256)
+                custody["expected_limit_ex5_sha256"] = expected_ex5_sha256
                 binary_sha256 = expected_ex5_sha256 if capture else None
             report_path = run_backtest(
                 approved,
@@ -1013,6 +1014,7 @@ def make_real_diagnostic_fn(
                 raise GenerationConfigError("diagnostic capture refused: snapshot unavailable")
             if require_limit_completion:
                 _require_staged_limit_binary(staged_ex5_path, expected_ex5_sha256)
+                custody["expected_limit_ex5_sha256"] = expected_ex5_sha256
             report_path = run_backtest(
                 approved,
                 staged_ex5_path,
