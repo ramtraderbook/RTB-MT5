@@ -207,9 +207,18 @@ def test_pending_volume_readback_tolerates_the_broker_fixed_point_round_trip():
 
     source = (Path(__file__).resolve().parents[1] / "mql5/kernel/TradeManagement.mqh").read_text(
         encoding="utf-8")
+    # Only the authenticated tester LIMIT may use tolerance against a requested lot.
+    stop = body("RtbPending_Observe")
+    assert "RtbPending_SameVolume(" not in stop
+    assert "remaining != request.volume" in stop and "executed == request.volume" in stop
+    assert "remaining == volume" in body("Trade_PlaceOwnStop")
+    assert "current != initial" in body("RtbPending_Book")
+    assert ("request.limit ? !RtbPending_SameVolume(initial, request.volume) : "
+            "initial != request.volume") in body("RtbPending_Order")
     exact = re.compile(
         r"\b(?:initial|remaining|executed|current)\s*(?:==|!=)\s*(?:request\.volume|initial|volume)\b")
-    assert exact.findall(source) == []
+    for function in ("RtbPending_LimitLive", "RtbPending_LimitHistory", "Trade_PlaceOwnLimit"):
+        assert not exact.findall(body(function)), function
     # Kernel bytes are pinned by every minted version's manifest, so the bound
     # stays absolute: 1e-8 lots absorbs the fixed-point round trip and is far
     # below the 0.01 EURUSD step. Symbols with steps near 1e-8 are out of scope.
@@ -220,4 +229,5 @@ def test_pending_volume_readback_tolerates_the_broker_fixed_point_round_trip():
 
     assert same(1.6099999999999999, 1.6100000000000001)
     assert not same(0.01, 0.02) and not same(2.17, 2.16) and not same(0.001, 0.002)
-    assert source.count("RtbPending_SameVolume(") >= 10
+    assert "RtbPending_SameVolume(remaining, volume)" in body("Trade_PlaceOwnLimit")
+    assert "RtbPending_SameVolume(executed, request.volume)" in body("RtbPending_LimitHistory")
