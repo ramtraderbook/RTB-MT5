@@ -1378,10 +1378,16 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
 
 
 class TestAuthoringCapital:
-    @pytest.mark.parametrize(("with_root", "limit"), ((False, False), (True, False), (True, True)))
+    @pytest.mark.parametrize(
+        ("with_root", "limit", "substitute"),
+        ((False, False, False), (True, False, False), (True, True, False), (True, True, True)),
+    )
     def test_smoke_and_diagnostic_forward_an_explicit_deposit_unchanged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool, limit: bool,
+        substitute: bool,
     ) -> None:
+        from hashlib import sha256
+
         approved = _research_terminal_under(tmp_path)
         terminal_dir = Path(approved.path).parent
         ex5_path = tmp_path / "workspace" / "candidate-capital" / "Experts" / "strategy.ex5"
@@ -1440,8 +1446,25 @@ class TestAuthoringCapital:
         )
 
         if limit:
-            smoke = smoke.with_limit_completion().with_limits(smoke.limits)
-            diagnostic = diagnostic.with_limits(diagnostic.limits).with_limit_completion()
+            expected = sha256(ex5_path.read_bytes()).hexdigest()
+            smoke = smoke.with_limit_completion(expected).with_limits(smoke.limits)
+            diagnostic = diagnostic.with_limits(diagnostic.limits).with_limit_completion(expected)
+        if substitute:
+            stage = adapters_module._stage_ex5_for_backtest
+            owned = []
+
+            def substituted(expert, target):
+                staged, directory = stage(expert, target)
+                owned.append(directory)
+                staged.write_bytes(b"substituted-ex5")
+                return staged, directory
+
+            monkeypatch.setattr(adapters_module, "_stage_ex5_for_backtest", substituted)
+            for adapter in (smoke, diagnostic):
+                with pytest.raises(GenerationConfigError, match="LIMIT staged expert"):
+                    adapter(ex5_path, {})
+            assert not deposits and owned and all(not path.exists() for path in owned)
+            return
         assert smoke(ex5_path, {}).passed is True
         assert diagnostic(ex5_path, {}) == "RTB|diagnostic evidence\n"
         assert deposits == [25_000.0, 25_000.0]
@@ -1457,7 +1480,7 @@ class TestAuthoringCapital:
         for adapter in (make_real_smoke_fn(approved, min_trades=1, **options),
                         make_real_diagnostic_fn(approved, **options)):
             with pytest.raises(GenerationConfigError, match="LIMIT.*captured pending custody"):
-                adapter.with_limit_completion()
+                adapter.with_limit_completion("a" * 64)
 
     @pytest.mark.parametrize("deposit", (0.0, -1.0, float("nan"), float("inf")))
     def test_invalid_deposit_is_refused_before_any_tester_call(

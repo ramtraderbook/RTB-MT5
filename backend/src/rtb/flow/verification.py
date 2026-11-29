@@ -114,7 +114,7 @@ from rtb.flow.semantics import (
     unobserved_declared_exit_ids,
     verified_example_match_counts,
 )
-from rtb.flow.staticcheck import run_static_checks
+from rtb.flow.staticcheck import _run_limit_verification_static_checks, run_static_checks
 from rtb.flow.workspace_paths import (
     _check_no_symlink_ancestor,
     _is_symlink_or_junction,
@@ -971,20 +971,27 @@ def _read_compile_receipt(
     return value
 
 
+def _require_native_limit_adapter(adapter: object):
+    from rtb.flow.adapters import _LimitedAdapter
+
+    if type(adapter) is not _LimitedAdapter:
+        raise VerificationError("LIMIT verification receipt requires a native adapter")
+    return adapter
+
+
 def _select_limit_adapter(
     design_root: Path, design_id: str, design: StrategyDesign,
     mq5_path: Path, ex5_path: Path, adapter: object,
 ):
-    """Prepare a v2-bound adapter with the verified authored lifecycle layout.
+    """Prepare the adapter and identify the exact authored build snapshot.
 
-    This private helper is not wired to a dispatch path. Ordinary static
-    validity, kernel integrity and authority to execute are separate.
+    Ordinary static validity, kernel integrity and authority to execute are
+    separate and must be checked before using the adapter.
     """
-    from rtb.flow.adapters import _LimitedAdapter
     from rtb.flow.errors import GenerationConfigError
+    from rtb.tester.pending_registry import PendingRegistryRefusal
 
-    if type(adapter) is not _LimitedAdapter:
-        raise VerificationError("LIMIT verification requires the native adapter")
+    native = _require_native_limit_adapter(adapter)
     if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
         raise _stale_receipt("LIMIT source is missing or aliased")
     if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
@@ -1000,17 +1007,32 @@ def _select_limit_adapter(
         evidence = bind_limit_lifecycle(design, raw)
     except (TypeError, ValueError) as exc:
         raise _stale_receipt("LIMIT source lifecycle preflight failed") from exc
+    compiled_sha256 = _hash_ex5(ex5_path)
     if (
         evidence.design_sha256 != receipt["limit_design_sha256"]
         or evidence.source_sha256 != receipt["source_sha256"]
         or hash_ea_source(mq5_path) != receipt["source_sha256"]
-        or _hash_ex5(ex5_path) != receipt["ex5_sha256"]
+        or compiled_sha256 != receipt["ex5_sha256"]
     ):
         raise _stale_receipt("LIMIT receipt does not match the current design and artifacts")
     try:
-        return adapter.with_limit_completion()
-    except GenerationConfigError as exc:
-        raise VerificationError("LIMIT verification requires captured pending custody") from exc
+        return native.with_limit_completion(compiled_sha256), receipt, raw
+    except (GenerationConfigError, PendingRegistryRefusal) as exc:
+        raise VerificationError(
+            "LIMIT verification requires current captured pending custody"
+        ) from exc
+
+
+def _prepare_limit_verification(
+    design_root: Path, design_id: str, design: StrategyDesign,
+    mq5_path: Path, ex5_path: Path, adapter: object,
+):
+    selected, receipt, raw = _select_limit_adapter(
+        design_root, design_id, design, mq5_path, ex5_path, adapter,
+    )
+    if not _run_limit_verification_static_checks(raw, design).passed:
+        raise VerificationError("LIMIT verification refused by the authored static checks")
+    return selected, receipt
 
 
 def _require_fresh_receipt(
@@ -1189,13 +1211,8 @@ def _hash_ex5(path: str | Path) -> str:
     return code_sha256
 
 
-def _refuse_unbound_limit(design: StrategyDesign) -> None:
-    """Keep LIMIT verification closed until built receipts and dispatch are bound."""
-    if any(cap.name == TESTER_LIMIT_CAPABILITY for cap in design.required_capabilities):
-        raise VerificationError(
-            "LIMIT verification requires a source-bound build receipt and mandatory "
-            "completion dispatch; this path is not yet available"
-        )
+def _requires_limit_verification(design: StrategyDesign) -> bool:
+    return any(cap.name == TESTER_LIMIT_CAPABILITY for cap in design.required_capabilities)
 
 
 def verify_compile(
@@ -1453,7 +1470,9 @@ def verify_smoke(
     if type(diagnostic) is not bool:
         raise ValueError("diagnostic must be a boolean")
     record, design = _load_design(workspace.conn, design_id)
-    _refuse_unbound_limit(design)
+    require_limit = _requires_limit_verification(design)
+    if require_limit:
+        _require_native_limit_adapter(getattr(deps, "smoke_fn", None))
     # Resolved BEFORE the run when an evidence sink is present: a design whose
     # campaign row cannot be read must fail before a backtest is spent, not
     # after. `KeyError` is converted because the MCP adapter maps that type to
@@ -1488,16 +1507,20 @@ def verify_smoke(
     _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
     # D3 (design.md § "close the channel: receipt-gate the verify
     # tools") -- see `_require_fresh_receipt`'s own docstring.
-    _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
+    if not require_limit:
+        _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
-    # The PRE-run subject. `_require_fresh_receipt()` above already proved this
-    # receipt describes the current pair, so this read is the same authority
-    # re-stated as values the observation can carry.
-    pre_receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    smoke_fn = deps.smoke_fn
+    if require_limit:
+        smoke_fn, pre_receipt = _prepare_limit_verification(
+            design_root, design_id, design, mq5_path, ex5_path, smoke_fn,
+        )
+    else:
+        pre_receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
     pre_source_sha256 = hash_ea_source(mq5_path)
     pre_ex5_sha256 = _hash_ex5(ex5_path)
     if (
@@ -1558,7 +1581,7 @@ def verify_smoke(
             )
         )
 
-    report = deps.smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=diagnostic))
+    report = smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=diagnostic))
 
     # The POST-run subject, and the point of the pair. A run whose artifacts
     # changed underneath it is evidence about neither state.
@@ -1572,10 +1595,13 @@ def verify_smoke(
             "neither state with certainty, so no evidence can be bound to it -- run "
             "run_smoke again"
         )
-    post_receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    post_receipt = _read_compile_receipt(
+        design_root, design_id, design.strategy_id, require_limit=require_limit,
+    )
     if (
         post_receipt["source_sha256"] != post_source_sha256
         or post_receipt["ex5_sha256"] != post_ex5_sha256
+        or (require_limit and post_receipt != pre_receipt)
     ):
         raise _stale_receipt(
             "the trusted compile receipt no longer describes the artifacts this smoke run "
@@ -1650,7 +1676,9 @@ def verify_semantic(
     propagates unchanged; the MCP adapter maps it to a structured error
     result. Returns the `SemanticEvaluation` verdict as data."""
     _record, design = _load_design(workspace.conn, design_id)
-    _refuse_unbound_limit(design)
+    require_limit = _requires_limit_verification(design)
+    if require_limit:
+        _require_native_limit_adapter(getattr(deps, "diagnostic_backtest_fn", None))
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
@@ -1668,17 +1696,28 @@ def verify_semantic(
     _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
     # D3 (design.md § "close the channel: receipt-gate the verify
     # tools") -- see `_require_fresh_receipt`'s own docstring.
-    _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
+    if not require_limit:
+        _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
-
-    raw_log = deps.diagnostic_backtest_fn(
-        ex5_path, build_authoring_input_map(design, diagnostic=True)
-    )
+    diagnostic_fn = deps.diagnostic_backtest_fn
+    verified_receipt = None
+    if require_limit:
+        diagnostic_fn, verified_receipt = _prepare_limit_verification(
+            design_root, design_id, design, mq5_path, ex5_path, diagnostic_fn,
+        )
+    raw_log = diagnostic_fn(ex5_path, build_authoring_input_map(design, diagnostic=True))
+    if verified_receipt is not None and (
+        _read_compile_receipt(design_root, design_id, design.strategy_id, require_limit=True)
+        != verified_receipt
+        or hash_ea_source(mq5_path) != verified_receipt["source_sha256"]
+        or _hash_ex5(ex5_path) != verified_receipt["ex5_sha256"]
+    ):
+        raise _stale_receipt("LIMIT build changed during semantic verification")
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
     evaluation = evaluate_semantics(design, signal_evals)

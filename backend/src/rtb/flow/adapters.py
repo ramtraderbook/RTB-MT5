@@ -361,26 +361,61 @@ class _LimitedAdapter[T]:
 
     _run: Callable[..., T]
     limits: TesterRunLimits = DEFAULT_TESTER_RUN_LIMITS
-    _has_pending_custody: bool = False
-    _requires_limit_completion: bool = False
+    _pending_custody_recheck: Callable[[], None] | None = None
+    _expected_ex5_sha256: str | None = None
+
+    @property
+    def _requires_limit_completion(self) -> bool:
+        return self._expected_ex5_sha256 is not None
 
     def __call__(self, ex5_path: Path, inputs: AuthoringInputMap) -> T:
         if self._requires_limit_completion:
-            return self._run(ex5_path, inputs, self.limits, require_limit_completion=True)
+            return self._run(
+                ex5_path, inputs, self.limits, require_limit_completion=True,
+                expected_ex5_sha256=self._expected_ex5_sha256,
+            )
         return self._run(ex5_path, inputs, self.limits)
 
     def with_limits(self, limits: TesterRunLimits) -> _LimitedAdapter[T]:
         if type(limits) is not TesterRunLimits:
             raise GenerationConfigError("limits must be a canonical TesterRunLimits value")
         return _LimitedAdapter(
-            self._run, limits, self._has_pending_custody, self._requires_limit_completion,
+            self._run, limits, self._pending_custody_recheck, self._expected_ex5_sha256,
         )
 
-    def with_limit_completion(self) -> _LimitedAdapter[T]:
-        """Arm the native report gate; the caller must authenticate the build first."""
-        if not self._has_pending_custody:
+    def with_limit_completion(self, expected_ex5_sha256: str) -> _LimitedAdapter[T]:
+        """Arm the gate for the caller-authenticated build, not an arbitrary staged copy."""
+        if self._pending_custody_recheck is None:
             raise GenerationConfigError("LIMIT verification requires captured pending custody")
-        return _LimitedAdapter(self._run, self.limits, True, True)
+        if (type(expected_ex5_sha256) is not str or len(expected_ex5_sha256) != 64
+                or any(c not in "0123456789abcdef" for c in expected_ex5_sha256)):
+            raise GenerationConfigError("LIMIT verification requires an exact EX5 digest")
+        self._pending_custody_recheck()
+        return _LimitedAdapter(
+            self._run, self.limits, self._pending_custody_recheck, expected_ex5_sha256,
+        )
+
+    def with_before_run(self, before: Callable[[], None]) -> _LimitedAdapter[T]:
+        """Compose a reservation without hiding the native adapter's build/custody policy."""
+        def guarded(ex5_path, inputs, limits, **kwargs):
+            before()
+            return self._run(ex5_path, inputs, limits, **kwargs)
+
+        return _LimitedAdapter(
+            guarded, self.limits, self._pending_custody_recheck, self._expected_ex5_sha256,
+        )
+
+
+def _require_staged_limit_binary(staged: Path, expected: str | None) -> None:
+    try:
+        if staged.is_symlink() or staged.is_junction() or not staged.is_file():
+            raise OSError("not a regular staged binary")
+        with staged.open("rb") as stream:
+            measured = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as exc:
+        raise GenerationConfigError("LIMIT staged expert is unavailable") from exc
+    if measured != expected:
+        raise GenerationConfigError("LIMIT staged expert differs from the verified build")
 
 
 _SMOKE_LOG_LIMIT = 8 * 1024 * 1024
@@ -613,7 +648,7 @@ def make_real_smoke_fn(
 
     def _smoke(
         ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits,
-        *, require_limit_completion: bool = False,
+        *, require_limit_completion: bool = False, expected_ex5_sha256: str | None = None,
     ) -> SmokeReport:
         _reject_pending_namespace(inputs)
         custody = {"require_limit_completion": True} if require_limit_completion else {}
@@ -626,8 +661,14 @@ def make_real_smoke_fn(
         experts_staging_root = staged_candidate_dir.parent
         capture = inputs.get("InpDiagnosticMode") is True
         before = _smoke_log_snapshot(approved) if capture else None
-        binary_sha256 = hashlib.sha256(ex5_path.read_bytes()).hexdigest() if capture else None
+        binary_sha256 = (
+            hashlib.sha256(ex5_path.read_bytes()).hexdigest()
+            if capture and not require_limit_completion else None
+        )
         try:
+            if require_limit_completion:
+                _require_staged_limit_binary(staged_ex5_path, expected_ex5_sha256)
+                binary_sha256 = expected_ex5_sha256 if capture else None
             report_path = run_backtest(
                 approved,
                 staged_ex5_path,
@@ -662,7 +703,11 @@ def make_real_smoke_fn(
         return SmokeReport(passed=passed, trades=trades, messages=messages,
                            diagnostics=diagnostics)
 
-    return _LimitedAdapter(_smoke, _has_pending_custody=pending_registry_authority is not None)
+    return _LimitedAdapter(
+        _smoke, _pending_custody_recheck=(
+            pending_registry_authority.recheck if pending_registry_authority is not None else None
+        ),
+    )
 
 
 # MT5 likely writes tester `Print()`/`PrintFormat()` output under
@@ -951,7 +996,7 @@ def make_real_diagnostic_fn(
 
     def _diagnostic(
         ex5_path: Path, inputs: AuthoringInputMap, limits: TesterRunLimits,
-        *, require_limit_completion: bool = False,
+        *, require_limit_completion: bool = False, expected_ex5_sha256: str | None = None,
     ) -> str:
         _reject_pending_namespace(inputs)
         custody = {"require_limit_completion": True} if require_limit_completion else {}
@@ -966,6 +1011,8 @@ def make_real_diagnostic_fn(
             pre_run_snapshots = _smoke_log_snapshot(approved)
             if pre_run_snapshots is None:
                 raise GenerationConfigError("diagnostic capture refused: snapshot unavailable")
+            if require_limit_completion:
+                _require_staged_limit_binary(staged_ex5_path, expected_ex5_sha256)
             report_path = run_backtest(
                 approved,
                 staged_ex5_path,
@@ -1019,7 +1066,9 @@ def make_real_diagnostic_fn(
         )
 
     return _LimitedAdapter(
-        _diagnostic, _has_pending_custody=pending_registry_authority is not None,
+        _diagnostic, _pending_custody_recheck=(
+            pending_registry_authority.recheck if pending_registry_authority is not None else None
+        ),
     )
 
 

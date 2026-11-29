@@ -112,6 +112,7 @@ from rtb.flow.verification import (
     VerificationWorkspace,
     _hash_ex5,
     _read_compile_receipt,
+    _requires_limit_verification,
     _resolve_artifact_paths,
     freeze_and_mint,
     verify_compile,
@@ -366,7 +367,12 @@ def _reserve_mission_model1_dispatch(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         ctx.workspace.workspace_root, design_id, design.strategy_id
     )
-    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    limit_verification = (
+        operation in {"run_smoke", "run_semantic"} and _requires_limit_verification(design)
+    )
+    receipt = _read_compile_receipt(
+        design_root, design_id, design.strategy_id, require_limit=limit_verification,
+    )
     source_sha256 = hash_ea_source(mq5_path)
     ex5_sha256 = _hash_ex5(ex5_path)
     if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
@@ -418,7 +424,19 @@ def _with_mission_model1_reservation(
     limits: TesterRunLimits | None = None,
 ) -> VerificationDeps:
     """Wrap exactly one tester seam so preflight failures spend no capacity."""
+    from rtb.flow.adapters import _LimitedAdapter
+
     deps = ctx.deps if deps is None else deps
+
+    def reserve() -> None:
+        _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)
+
+    if operation == "run_smoke" and type(deps.smoke_fn) is _LimitedAdapter:
+        return replace(deps, smoke_fn=deps.smoke_fn.with_before_run(reserve))
+    if operation == "run_semantic" and type(deps.diagnostic_backtest_fn) is _LimitedAdapter:
+        return replace(
+            deps, diagnostic_backtest_fn=deps.diagnostic_backtest_fn.with_before_run(reserve),
+        )
     if operation == "run_smoke":
         def smoke(ex5_path, input_map):
             _reserve_mission_model1_dispatch(ctx, arguments, operation=operation, limits=limits)

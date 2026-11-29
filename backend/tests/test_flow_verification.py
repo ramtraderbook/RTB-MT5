@@ -555,7 +555,7 @@ def test_limit_v2_bound_adapter_selection_and_substitution(conn, tmp_path):
     root = binary.parent.parent
     calls = []
     adapter = _LimitedAdapter(
-        lambda *args, **kwargs: calls.append(kwargs), _has_pending_custody=True
+        lambda *args, **kwargs: calls.append(kwargs), _pending_custody_recheck=lambda: None,
     )
 
     def select(*, candidate=design, candidate_adapter=adapter):
@@ -563,9 +563,12 @@ def test_limit_v2_bound_adapter_selection_and_substitution(conn, tmp_path):
             root, design_id, candidate, source_path, binary, candidate_adapter
         )
 
-    selected = select()
+    selected, _receipt, _raw_source = select()
     selected(binary, {})
-    assert calls == [{"require_limit_completion": True}]
+    assert calls == [{
+        "require_limit_completion": True,
+        "expected_ex5_sha256": verification_module._hash_ex5(binary),
+    }]
     assert adapter._requires_limit_completion is False
     with pytest.raises(VerificationError):
         select(candidate_adapter=lambda *a: None)
@@ -594,6 +597,104 @@ def test_limit_v2_bound_adapter_selection_and_substitution(conn, tmp_path):
     with pytest.raises(VerificationError, match="lifecycle"):
         select()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("stage", ("smoke", "semantic"))
+@pytest.mark.parametrize(
+    "receipt_state", ("missing", "v1", "stale", "bad-static", "stale-custody", "current"),
+)
+def test_premint_limit_verification_requires_an_armed_exact_build(
+    conn, tmp_path, monkeypatch, stage, receipt_state,
+):
+    from types import SimpleNamespace
+
+    from rtb.flow.adapters import _LimitedAdapter
+    from rtb.flow.limit_requirements import TESTER_LIMIT_CAPABILITY
+    from rtb.mcp import verification as mcp_verification
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    design = StrategyDesign.model_validate({
+        "schema_version": 1,
+        "assumptions": [],
+        "strategy_id": "ea08-setforget-r1",
+        "market": {"symbol": "EURUSD", "timeframe": "M15"},
+        "declared_directions": ["long", "short"],
+        "behavior": "Closed-bar rejection at a confirmed swing.",
+        "signals": {"entry_description": "Pin or engulfing", "exit_description": "Stop or 2R"},
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50.0, "min_lot": 0.01},
+        "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+        "required_capabilities": [
+            {"name": TESTER_LIMIT_CAPABILITY, "tier": "audited", "rationale": "Tester only"},
+        ],
+        "parameters": [{"name": "AtrPeriod", "type": "int", "default": 14,
+                        "minimum": 12, "maximum": 16, "step": 2, "optimizable": True}],
+        "acceptance_examples": [{"example_id": "ex-1", "given": "Confirmed pin",
+                                 "expect": "Protected midpoint LIMIT"}],
+    })
+    source = (Path(__file__).resolve().parents[1] /
+              "mql5/strategies/ea08_setforget/ea08_setforget.mq5").read_text(encoding="utf-8")
+    if receipt_state == "bad-static":
+        source = source.replace(
+            "if(Context_IsNewBar(ctx))",
+            "RtbPending_service_ready = true;\n   if(Context_IsNewBar(ctx))",
+        )
+    design_id = "design-ea08-premint-01"
+    _register_and_author(conn, tmp_path, design=design, design_id=design_id, source=source)
+    workspace = _verification_workspace(conn, tmp_path)
+    calls = []
+
+    def run(expert, inputs, limits, **kwargs):
+        calls.append((expert, kwargs))
+        if stage == "smoke":
+            return _default_smoke_fn(expert, inputs)
+        return _default_diagnostic_fn(expert, inputs)
+
+    def recheck_custody():
+        if receipt_state == "stale-custody":
+            raise PendingRegistryRefusal("stale fixture custody")
+
+    adapter = _LimitedAdapter(run, _pending_custody_recheck=recheck_custody)
+    deps = _make_deps(smoke_fn=adapter, diagnostic_fn=adapter)
+    reservations = []
+    monkeypatch.setattr(mcp_verification, "_reserve_mission_model1_dispatch",
+                        lambda *_args, **kwargs: reservations.append(kwargs["operation"]))
+    operation = f"run_{stage}"
+    deps = mcp_verification._with_mission_model1_reservation(
+        SimpleNamespace(deps=deps), {"design_id": design_id}, operation=operation,
+    )
+    compiled = verify_compile(workspace, deps, design_id=design_id)
+    expert = Path(compiled["ex5_path"])
+    receipt_path = verification_module._receipt_path(expert.parent.parent)
+    if receipt_state == "missing":
+        receipt_path.unlink()
+    elif receipt_state == "v1":
+        document = json.loads(receipt_path.read_text(encoding="utf-8"))
+        document["schema_version"] = 1
+        document.pop("limit_design_sha256")
+        receipt_path.write_text(json.dumps(document), encoding="utf-8")
+    elif receipt_state == "stale":
+        expert.write_bytes(b"substituted after the compile receipt")
+    verify = verify_smoke if stage == "smoke" else verify_semantic
+    if receipt_state != "current":
+        def no_claim(*_args, **_kwargs):
+            pytest.fail("a refused LIMIT verification must not persist a claim")
+
+        options = {"evidence_sink": no_claim} if stage == "smoke" else {}
+        reason = {"bad-static": "static checks", "stale-custody": "custody"}.get(
+            receipt_state, "receipt",
+        )
+        with pytest.raises(VerificationError, match=reason):
+            verify(workspace, deps, design_id=design_id, **options)
+        assert calls == reservations == []
+        return
+
+    assert verify(workspace, deps, design_id=design_id)["status"] == "ok"
+    assert reservations == [operation]
+    assert calls == [(expert, {
+        "require_limit_completion": True,
+        "expected_ex5_sha256": verification_module._hash_ex5(expert),
+    })]
+    assert verify_static(workspace, design_id=design_id)["passed"] is False
 
 
 class TestVerifyCompile:
