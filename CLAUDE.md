@@ -450,6 +450,11 @@ new schema changes need a new migration. Every new migration must pass:
 ./.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py
 ```
 
+That gate creates temporary on-disk databases, exercises the sanctioned
+`python -m rtb.api --db <temporary-path> --init-db` entrypoint, and requires a
+fresh database and an upgrade from the previous version to reach the same
+attested schema. It never migrates `research.db`.
+
 Rollback means restoring an offline verified backup, never down-migrating in
 place. Do not mutate historical evidence to make a new feature appear complete.
 
@@ -476,7 +481,9 @@ Test temporaries belong in system temp; passing `tmp_path` directories are
 removed, while failures may retain evidence. Never set a permanent basetemp
 under the repository. Do not reflexively ignore `test_mcp_server.py`: MCP is a
 project dependency. `ruff check` is the lint gate; `ruff format` is not adopted.
-Local gates are the ordinary authority; GitHub Actions is disabled.
+Local gates are the sole ordinary authority; GitHub is source-code backup only
+and hosted Actions is intentionally disabled. The full gate list is in
+`README.md` (Testing and local quality gates).
 
 ## Working rules
 

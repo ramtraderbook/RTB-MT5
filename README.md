@@ -131,18 +131,31 @@ docs/              Guides, references, diagrams and archive
 openspec/, odd/    Capability specifications and development history
 ```
 
-## Testing
+## Testing and local quality gates
+
+The commands below are the sole ordinary verification authority. GitHub is used as
+source-code backup only; hosted Actions is intentionally disabled.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m ruff check .
+uv lock --check
+uv sync --locked --all-extras
+uv run --locked --all-extras python -m pytest -q backend/tests/test_local_migration_gates.py
+uv run --locked --all-extras python -m pytest -q
+uv run --locked --all-extras ruff check backend/src backend/tests
+uv run --locked --all-extras pyright --project pyproject.toml
 Push-Location frontend
+npm ci
 npm test
+npm run lint
+npm run build
+npm run test:e2e
 Pop-Location
 ```
 
-Tests that need a real MT5 terminal (`mt5live`, `real_terminal`) are excluded by default and
-require explicit opt-in.
+The migration gate is mandatory before committing a new migration: it creates temporary
+on-disk databases and proves that a clean bootstrap and an upgrade converge on the same
+attested schema. Tests that need a real MT5 terminal (`mt5live`, `real_terminal`) are
+excluded by default and require explicit opt-in.
 
 ## Contributing and security
 
