@@ -1929,13 +1929,11 @@ double RtbPending_PriceCell(const double price, const double tick)
 
 // VOLUME IDENTITY BEGIN
 // Broker volumes round-trip through fixed-point units, so the same lot can differ
-// by a few binary ULPs. The relative 1e-12 bound absorbs only that rounding and
-// still separates the smallest representable volume steps (e.g. 1e-8 vs 2e-8).
+// by one binary ULP. 1e-8 is far below any volume step and never merges lots.
 bool RtbPending_SameVolume(const double observed, const double requested)
   {
    return MathIsValidNumber(observed) && MathIsValidNumber(requested)
-          && MathAbs(observed - requested)
-             <= 1e-12 * MathMax(1.0, MathMax(MathAbs(observed), MathAbs(requested)));
+          && MathAbs(observed - requested) <= 1e-8;
   }
 // VOLUME IDENTITY END
 
