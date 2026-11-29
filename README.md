@@ -152,6 +152,11 @@ npm run test:e2e
 Pop-Location
 ```
 
+`npm run test:e2e` covers the Vite shell. The final-results report suites need their own
+server: run `F3 controlled` against the tracked preview fixture, and `FRC-05` against an
+isolated API with registered real sources, as described in
+[`frontend/report/README.md`](frontend/report/README.md).
+
 The migration gate is mandatory before committing a new migration: it creates temporary
 on-disk databases and proves that a clean bootstrap and an upgrade converge on the same
 attested schema. Tests that need a real MT5 terminal (`mt5live`, `real_terminal`) are

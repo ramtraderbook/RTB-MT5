@@ -9,6 +9,8 @@ const ownedBaseURL = process.env.RTB_F3_BASE_URL?.trim();
 
 export default defineConfig({
   testDir: "./e2e",
+  // The final-results report suites need their own preview or isolated API; see report/README.md.
+  testIgnore: ownedBaseURL ? undefined : "final-results-report.spec.ts",
   outputDir: process.env.PLAYWRIGHT_OUTPUT_DIR ?? "test-results",
   fullyParallel: false,
   use: { baseURL: ownedBaseURL || baseURL, trace: "retain-on-failure" },
