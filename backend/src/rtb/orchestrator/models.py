@@ -381,6 +381,8 @@ class CandidateArtifacts:
     required field would force them to invent a value; `RunIdentity`
     renders an absent id as an explicit dash rather than a guess."""
 
+    verified_limit_ex5_sha256: str | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class SmokeConfig:

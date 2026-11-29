@@ -30,6 +30,7 @@ from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_co
 from rtb.optimization.profile_config import AutomaticProfileConfig
 from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.orchestrator.models import (
+    CandidateArtifacts,
     OperatorDecisionRequiredError,
     TrueWalkForwardInconclusiveError,
     WinnerRevalidationTechnicalInconclusiveError,
@@ -705,6 +706,21 @@ def build_optimization_producer(
     return produce
 
 
+def _limit_dispatch_kwargs(artifacts: CandidateArtifacts, custody: dict) -> dict:
+    """Transport an already-selected build pin without granting proof authority."""
+    from rtb.tester.pending_registry import PendingRegistryRefusal
+
+    expected = getattr(artifacts, "verified_limit_ex5_sha256", None)
+    if expected is None:
+        return {}
+    if (type(expected) is not str or len(expected) != 64
+            or any(c not in "0123456789abcdef" for c in expected)):
+        raise PendingRegistryRefusal("LIMIT dispatch has an invalid verified EX5 digest")
+    if custody.get("pending_registry_authority") is None:
+        raise PendingRegistryRefusal("LIMIT dispatch requires captured pending custody")
+    return {"require_limit_completion": True, "expected_limit_ex5_sha256": expected}
+
+
 class OwnedMt5ProfessionalBoundary:
     """Concrete MT5 boundary; missing independent observations fail closed."""
 
@@ -807,6 +823,7 @@ class OwnedMt5ProfessionalBoundary:
         if _kwargs.get("pending_registry_authority") is not None:
             pending_kwargs["pending_registry_authority"] = _kwargs["pending_registry_authority"]
         tester_backtest._bind_profile_pending_authority(professional_profile, pending_kwargs)
+        limit_kwargs = _limit_dispatch_kwargs(artifacts, pending_kwargs)
 
         start = datetime.combine(from_date, datetime.min.time(), tzinfo=UTC)
         end = datetime.combine(to_date + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
@@ -866,6 +883,7 @@ class OwnedMt5ProfessionalBoundary:
                 timeout=self._m1_tester_timeout_seconds,
                 cwd=work_root / "exploratory" / dispatch.dispatch_id,
                 **pending_kwargs,
+                **limit_kwargs,
             )
 
         def owned_evidence():
@@ -921,6 +939,7 @@ class OwnedMt5ProfessionalBoundary:
         if _kwargs.get("pending_registry_authority") is not None:
             pending_kwargs["pending_registry_authority"] = _kwargs["pending_registry_authority"]
         _bind_profile_pending_authority(profile, pending_kwargs)
+        limit_kwargs = _limit_dispatch_kwargs(artifacts, pending_kwargs)
         if before_prepare is not None:
             before_prepare()
         attempt_id = _kwargs.get("attempt_id")
@@ -1001,7 +1020,7 @@ class OwnedMt5ProfessionalBoundary:
                     total_units=1,
                 )
             report_path = __import__("rtb.tester.backtest", fromlist=["run_backtest"]).run_backtest(
-                *args, **kwargs, runner=runner, cwd=work_dir
+                *args, **kwargs, runner=runner, cwd=work_dir, **limit_kwargs,
             )
             if self.progress is not None:
                 self.progress.advance(1, total_units=1)
