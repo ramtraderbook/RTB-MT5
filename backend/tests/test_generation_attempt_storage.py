@@ -147,11 +147,16 @@ def _exercise_limit_driver_binding(conn, monkeypatch, tmp_path, key, design, bak
                               require_professional_decisive=lambda: None)
     monkeypatch.setattr(ExecutionProfileRepository, "runtime_projection",
                         lambda *_args: SimpleNamespace(runtime_profile=profile))
-    design_row = SimpleNamespace(campaign_id=1, design_id="design",
+    # The minted code digest lives on the design row; storage Candidate has none.
+    design_row = SimpleNamespace(campaign_id=1, design_id="design", code_sha256=digest,
                                  design_json=design.model_dump_json())
     monkeypatch.setattr(StrategyDesignRepository, "get_by_candidate", lambda *_args: design_row)
     target = SimpleNamespace(path=str(terminal / "terminal64.exe"), terminal_id="research_01")
-    candidate = SimpleNamespace(id=1, candidate_id=key, campaign_id=1, code_sha256=digest)
+    from rtb.storage.campaigns import Candidate
+    candidate = Candidate(id=1, campaign_id=1, candidate_id=key, state="GENERATED",
+                          params_json="{}", lineage_strategy_id=None, generation=1,
+                          optimization_passes=0, parameter_count=1, complexity_score=1.0,
+                          created_at_utc="2026-11-29T00:00:00Z")
     artifacts = CandidateArtifacts(expert, "EURUSD", "H1", digest, mq5_path=source,
                                    design_id="design")
     deps = TesterDeps(run_backtest_fn=lambda *args, **kwargs: started.append((args, kwargs)))

@@ -107,7 +107,7 @@ def verify_limit_dispatch_admission(
         if (record.campaign_id != candidate.campaign_id or record.design_id != artifacts.design_id
                 or design.market.symbol != artifacts.symbol
                 or design.market.timeframe != artifacts.period
-                or candidate.code_sha256 != artifacts.code_sha256):
+                or record.code_sha256 is None or record.code_sha256 != artifacts.code_sha256):
             raise ValueError("LIMIT candidate, market and staged design authority disagree")
         profiles = ExecutionProfileRepository(conn)
         profile_id = profiles.project_for_campaign(candidate.campaign_id).profile_id
@@ -138,7 +138,7 @@ def verify_limit_dispatch_admission(
             staged_ex5_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         pin = verify_selected_limit_build(
             GenerationAttemptRepository(conn), design, candidate_key=candidate.candidate_id,
-            design_id=record.design_id, candidate_ex5_sha256=candidate.code_sha256,
+            design_id=record.design_id, candidate_ex5_sha256=record.code_sha256,
             staged_source=staged_source, staged_ex5_sha256=staged_ex5_sha256,
         )
     except (OSError, PendingRegistryRefusal, TypeError, ValueError) as exc:
