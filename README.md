@@ -21,7 +21,9 @@ is the single source of truth for account, history and market data.
 **Safety invariant.** No trade or order-mutation tool exists for research or audit terminals.
 This is structural, not a runtime flag: the MT5 client defines no order method, the
 capability enum cannot represent one, the MCP server builds tools only from a terminal's
-declared mode, and a source-scan test forbids order symbols anywhere in the backend.
+declared mode, and a source-scan test forbids MT5 order symbols anywhere in the Python
+backend (`backend/src/rtb/`). The MQL5 kernel that generated EAs run inside the Strategy
+Tester is separate and lives in `backend/mql5/`.
 
 **Responsibility split.** The user owns the idea, asset, timeframe, risk and windows; the AI
 translates that intent into a typed design and MQL5 subject to native validation; the
@@ -33,25 +35,27 @@ program owns stage selection, execution and calculated outcomes.
    against an audited kernel, then compiled, statically checked, smoke-tested and
    semantically verified against acceptance examples before a candidate is minted.
 2. **Model1 exploration.** In-sample backtests and a bounded optimization grid on
-   1-minute OHLC data select an ordered two-point shortlist.
+   1-minute OHLC data select an ordered shortlist of up to two points.
 3. **Pre-OOS robustness.** Sensitivity, walk-forward and Monte Carlo resampling with a
    frozen risk policy and mandatory cost stress.
 4. **Model4 revalidation.** The shortlisted point is re-measured on real ticks.
 5. **One final out-of-sample look.** A single, write-once Model4 run on a reserved slice of
    past data decides `APPROVED_FOR_DEMO`, `CANDIDATE_POSITIVE_INCONCLUSIVE` or rejection.
 
-Every stage writes a self-contained HTML report and stores its evidence in SQLite with
-append-only migrations and an attestation ledger. See the
+Measurements are stored as evidence in SQLite with append-only migrations and an
+attestation ledger; measurement stages also emit self-contained HTML reports
+(best-effort, and optional with `--no-report`). See the
 [pipeline diagrams](docs/diagrams/pipeline-atlas.html) and
 [backtesting reference](docs/BACKTESTING.md).
 
 ## Research results
 
-The [research ledger](research/README.md) lists every candidate that reached the final
-out-of-sample evaluation: **32 evaluations - 5 `APPROVED_FOR_DEMO`, 3 positive but
-inconclusive, 24 rejected** (snapshot of the persisted catalogue), plus links to the
+The [research ledger](research/README.md) lists every evaluation in the persisted
+final-results catalogue: **32 final out-of-sample evaluations - 5 `APPROVED_FOR_DEMO`,
+3 positive but inconclusive, 24 rejected** (catalogue snapshot), plus links to the
 run-by-run closures of ideas rejected earlier. EA sources are published under
-[`strategies/`](strategies/) and [`backend/mql5/`](backend/mql5/).
+[`strategies/`](strategies/), [`research/approved-sources/`](research/approved-sources/)
+and [`backend/mql5/`](backend/mql5/); the ledger links each result to its source.
 
 ## Screenshots
 
@@ -94,9 +98,10 @@ Pop-Location
 .\.venv\Scripts\python.exe scripts\dev.py                          # start API + UI
 ```
 
-Open the operator UI at <http://localhost:5183/> and the report index at
-<http://127.0.0.1:8010/reports/index.html>. The API listens on IPv4 loopback port 8010 and
-the UI on port 5183.
+Open the operator UI at <http://localhost:5183/>. The API listens on IPv4 loopback port
+8010 and the UI on port 5183. The report index at
+<http://127.0.0.1:8010/reports/index.html> exists once the first report has been generated
+(it returns 404 on a fresh installation).
 
 Before preparing or driving research, read the operator guide.
 
