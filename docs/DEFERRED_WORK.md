@@ -190,9 +190,9 @@ Source locations are document sections; old line numbers and runtime counts are 
 | S1 | [Author-intent task and original D1-D5 lineage](../odd/tasks/author-intent-confirmation.md), Engram mirror #8997 |
 | S2 | [Declared non-goals and reopening rationale](NON-GOALS.md), entries 1-7 |
 | S3 | [Reusable strategy library](../odd/tasks/reusable-strategy-library.md), related work, deferred risks and local closure; Engram #9150/#9151 |
-| S4 | [Unified IS/OOS result evidence plan](plans/model1-is-results.md), approved scope and explicit deferrals |
-| S5 | [Results-interpretation closure](plans/ui-results-interpretation/README.md), [design](plans/ui-results-interpretation/design.md) and [verification](plans/ui-results-interpretation/verification.md) |
-| S6 | [Improvement-handoff exclusions](improvement-handoff/proposal.md) and [final acceptance](improvement-handoff/reports/07-final-acceptance.md); Engram #7882 |
+| S4 | [Unified IS/OOS result evidence plan](archive/plans/model1-is-results.md), approved scope and explicit deferrals |
+| S5 | [Results-interpretation closure](archive/plans/ui-results-interpretation/README.md), [design](archive/plans/ui-results-interpretation/design.md) and [verification](archive/plans/ui-results-interpretation/verification.md) |
+| S6 | [Improvement-handoff exclusions](archive/improvement-handoff/proposal.md) and [final acceptance](archive/improvement-handoff/reports/07-final-acceptance.md); Engram #7882 |
 | S7 | [Protected Pi operations](../odd/tasks/protected-pi-operations.md), deferred/unverified status |
 | S8 | [Roadmap](ROADMAP.md), delivered history and dated corrections |
 | S9 | [Operator guide](GUIA_DE_USO.md), section 8; separately owned local record `odd/tasks/strategy-library-operational-activation.md` is untracked at consolidation and not included in this delivery |

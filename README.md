@@ -52,7 +52,7 @@ attestation ledger; measurement stages also emit self-contained HTML reports
 
 The [research ledger](research/README.md) lists every evaluation in the persisted
 final-results catalogue: **32 final out-of-sample evaluations - 5 `APPROVED_FOR_DEMO`,
-3 positive but inconclusive, 24 rejected** (catalogue snapshot), plus links to the
+3 positive but inconclusive, 24 rejected** (catalogue snapshot at 1.0.0, 2026-11-30), plus links to the
 run-by-run closures of ideas rejected earlier. EA sources are published under
 [`strategies/`](strategies/), [`research/approved-sources/`](research/approved-sources/)
 and [`backend/mql5/`](backend/mql5/); the ledger links each result to its source.

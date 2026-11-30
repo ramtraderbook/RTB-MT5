@@ -28,7 +28,7 @@ Read this before quoting any number below as "verified".
 
 No claim in this document is a profitability guarantee, a prediction, or a
 statement about a strategy's future behaviour. The planning document
-(`plans/model1-is-results.md`) records scope and design intent; it is not runtime
+(`archive/plans/model1-is-results.md`) records scope and design intent; it is not runtime
 proof and is not a substitute for measurement.
 
 ---
@@ -1759,7 +1759,7 @@ Paths are relative to the repository root; from `docs/` the code links are `../<
 
 Related documents in this folder: [ROADMAP.md](ROADMAP.md),
 [ARCHITECTURE.md](ARCHITECTURE.md), [DEFERRED_WORK.md](DEFERRED_WORK.md),
-[NON-GOALS.md](NON-GOALS.md), the [approved plan](plans/model1-is-results.md), and the
+[NON-GOALS.md](NON-GOALS.md), the [approved plan](archive/plans/model1-is-results.md), and the
 general operator guide [GUIA_DE_USO.md](GUIA_DE_USO.md).
 
 

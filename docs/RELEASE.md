@@ -1,18 +1,28 @@
-# Public release checklist
+# Releases
 
-Publication requires a separate user decision; preparing this checklist does not authorize it.
+## Release record
 
-- [ ] Decide whether to publish a fresh-history snapshot or rewrite history. Inspect both the selected tree and all history that would be published.
-- [ ] Review research results, EA sources, fixtures, screenshots, metadata and commit authors for private information. Search for broker and server identifiers, account logins, private paths and email addresses; review matches rather than assuming a search proves absence. For example, using Git Bash:
+| Version | Date | Tag | Notes |
+|---|---|---|---|
+| 1.0.0 | 2026-11-30 | `v1.0.0` | First public release; see [CHANGELOG](../CHANGELOG.md). |
 
-  ```sh
-  git grep -inE 'broker|server|login|account'
-  git grep -inE '[A-Za-z]:[/\\\\]Users[/\\\\]'
-  git grep -inE '[[:alnum:]._%+-]+@[[:alnum:].-]+\\.[[:alpha:]]{2,}'
-  ```
+Version 1.0.0 published this same repository with its full development history; no history
+rewrite was needed. Before publication, a secret scan of all history and a privacy review of
+issue and pull request texts found nothing serious. Known limitation: the `FRC-05` browser
+check against real registered sources needs an isolated API with those sources and was not
+run for 1.0.0; the controlled `F3` checks passed.
 
-  Search for known specific identifiers separately without placing them in public output; inspect history and binary assets separately. Avoid exposing matching private values in shared logs.
-- [ ] Run backend tests and lint: `.venv/Scripts/python.exe -m pytest -q` and `.venv/Scripts/python.exe -m ruff check .`.
-- [ ] Run `npm test` from `frontend/`.
-- [ ] Verify the lockfile, license, changelog, version and release artifacts. Bump and tag `v1.0.0` only when authorized.
-- [ ] Create a GitHub release only after publication is explicitly approved.
+## Checklist for the next release
+
+- [ ] Update `CHANGELOG.md`: move entries under the new version and date it.
+- [ ] Bump the version in `pyproject.toml`, `backend/src/rtb/__init__.py`, `uv.lock` and
+      `frontend/package.json`.
+- [ ] Run the local gates from the [README](../README.md#testing-and-local-quality-gates), including the
+      final-results browser suites described in
+      [frontend/report/README.md](../frontend/report/README.md).
+- [ ] Privacy: `backend/tests/test_public_privacy.py` must pass. Commits use the GitHub
+      `noreply` email. Review new docs, fixtures and screenshots for account, broker-account
+      or machine data that the test cannot recognize.
+- [ ] Optional secret scan of new history, for example `gitleaks git . --log-opts="--all"`.
+- [ ] Create an annotated tag `vX.Y.Z` on `main`, push it, and publish a GitHub release whose
+      notes come from the changelog entry.

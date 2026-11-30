@@ -29,4 +29,5 @@ Current guidance is grouped by audience; documents may serve more than one group
 - [Capability specifications](../openspec/specs) — English: canonical capability specifications.
 - [Archived changes](../openspec/changes/archive) — English: development history.
 - [Task records](../odd/tasks) — English and Spanish: development and research history.
+- [Releases](RELEASE.md) — English: release record and checklist for the next release.
 - [Documentation archive](archive/README.md) — English: historical completed-work records.
