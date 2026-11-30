@@ -12,8 +12,9 @@ Structurally Absent, Not Flag-Disabled").
 declared here as PERMISSIONS ONLY in this phase — they are not wired
 to any tester/compiler/optimizer implementation yet (spec
 `terminal-permissions`, requirement "research Mode Declares
-Compile/Backtest/Optimize, No Execution"). Wiring them to a real
-tester runner is deferred to a later phase (see docs/ROADMAP.md).
+Compile/Backtest/Optimize, No Execution"). The generic MCP tools stay
+declaration-only; real execution goes through the specific authoring
+and verification tools and the orchestrator (see CLAUDE.md).
 
 `MODE_CAPABILITIES` MUST always be looked up with direct `mapping[key]`
 indexing — NEVER `.get(mode, default)`. An unmapped mode must raise,
@@ -55,9 +56,9 @@ class Capability(StrEnum):
     READ_HISTORY = "read_history"
     READ_MARKET = "read_market"
 
-    # Research-analysis capabilities — permission declarations only in
-    # this phase. Not wired to any compiler/tester/optimizer execution
-    # path yet; see docs/ROADMAP.md for when that lands.
+    # Research-analysis capabilities — permission declarations only.
+    # The generic tools never execute; the specific authoring and
+    # verification tools own real compile/backtest work.
     COMPILE = "compile"
     BACKTEST = "backtest"
     OPTIMIZE = "optimize"

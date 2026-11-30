@@ -16,13 +16,12 @@ Current guidance is grouped by audience; documents may serve more than one group
 - [Backtesting](BACKTESTING.md) — Spanish: backtest results, measurements and interpretation.
 - [Sensitivity analysis](SENSITIVITY-ANALYSIS.md) — English: sensitivity methodology and evidence.
 - [EA lifecycle verification](EA_LIFECYCLE_VERIFICATION.md) — English: lifecycle verification contract.
-- [Professional proof](PROFESSIONAL_PROOF.md) — English: professional evidence and verification.
 - [EA and results ledger](../research/README.md) — English: historical research outcomes.
 
 ## Contributors
 
 - [Architecture](ARCHITECTURE.md) — English: system boundaries and design.
-- [Roadmap](ROADMAP.md) — English: project phases and delivery status.
+- [Roadmap](ROADMAP.md) — English: delivered phases and capabilities at 1.0.0.
 - [Non-goals](NON-GOALS.md) — English: deliberately excluded capabilities.
 - [Deferred work](DEFERRED_WORK.md) — English: deferred work and its boundaries.
 - [Pipeline diagrams](diagrams/pipeline-atlas.html) — English: navigable workflow diagrams.

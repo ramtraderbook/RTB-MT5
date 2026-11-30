@@ -12,21 +12,9 @@ metric semantics and [architecture](ARCHITECTURE.md) for the System A/B boundary
 3. Read distributions and neighbour support before treating a maximum as representative.
 4. Keep the native gate verdict separate from every descriptive statistic below.
 
-## Automatic-profile resume correction (bounded compatibility checked)
+## Automatic-profile resume
 
-Automatic-profile preflight and driver resume now reconstruct their baseline from
-fresh effective parameters and, for linked reuse, the persisted design subject and
-authenticated native input contracts. Both share the native conflict-checking
-dispatch overlay; neither copies a frozen baseline or relaxes frozen-plan identity.
-Ordinary/unlinked candidates retain bare effective parameters. Source, compiled
-artifact, receipt and native execution gates remain unchanged. Baseline identity
-acceptance is not operational resume authority: an intentionally halted, claimed
-attempt with no committed outcome is refused as `INCOMPLETE_CLAIMED`, requiring
-audited recovery rather than another external dispatch. Recovery is not authorized
-by this correction. Earlier failed runs remain historical evidence. Eight focused
-DIRECT R1 cases passed; the new full two-module compatibility run passed 97 cases
-with zero failures, errors or skips and was independently accepted by the root.
-This is bounded software compatibility, not operational resume qualification.
+Preflight and resume reconstruct the baseline from effective parameters and authenticated input contracts. An incomplete claimed attempt is refused as `INCOMPLETE_CLAIMED`; recovery is separate from resume.
 
 ## Purpose and production order
 
@@ -55,16 +43,7 @@ prefixes of `train_start_utc` and `oos_start_utc`, normalized to UTC midnight `Z
 with an exclusive end, matching the producer. Campaign declarations using `Z`,
 bare dates or `+00:00` therefore bind equivalently; the binder leaves persisted
 bytes unchanged. The existing Model4 inclusive previous-day-end branch remains
-distinct. Seven focused DIRECT R2 cases passed; the new full binding-module run
-passed 87 cases with zero failures, errors or skips, including those seven inputs.
-Final independent root receipt/source acceptance is COMPLETE, scoped ACCEPTED
-(R1 97/97; R2-03 87/87); recorded final seven-path diff exit 0, four CRLF warnings.
-This selected evidence is not whole-feature or current full-backend assurance. The unrelated observational OAT
-case at test line 513 uses genuine `unittest.TestCase().assertLogs` for
-`rtb.orchestrator.driver` at ERROR around the same production call; diagnostic,
-result-immutability and no-page assertions remain unchanged. No logging plugin,
-validator replacement or guard relaxation was needed. Earlier missing-fixture and
-pre-pytest phase-metadata failures remain preserved, not product failures.
+distinct.
 
 ## Prerequisites and frozen controls
 
@@ -282,24 +261,11 @@ HTML label, Boolean or coordinate shape alone supplies no authority or new appro
 Population-window endpoint pairs display as `from → to`, preserving the exact source
 strings, timezone offsets, non-midnight times and fractional precision. This is display
 only: stage, raw payload, source-plan hash and evaluation endpoints remain unchanged.
-JSDOM full/narrow-state tests are simulated DOM checks, not browser/visual proof.
 
-The shared [OAT JSON contract candidate](../backend/tests/fixtures/profile-evidence/sensitivity-oat.json)
-is source-derived; its unchanged UNVERIFIED marker records preparation-time status.
-The [real-binder comparison](../backend/tests/test_profile_evidence_contract_fixture.py)
-now passed under separate admission without rewriting the fixture. It describes synthetic input/window provenance as
-`partial_provenance`, not attested MT5 completion. Public-field/schema drift checks
-never rewrite the fixture; plan integrity is not a receipt and JS performs no
-cryptographic authentication. F1 PI-002 new-only OAT reservation storage is authorized
-and implemented: focused GREEN36 and selected synthetic compatibility52 passed.
-The first compatibility collection failure is retained; the clean-database launcher gate
-and Root delivery acceptance remain separate pending checks.
-The bounded F2/F4 REDs and authenticated legacy compatibility RED were observed;
-Corrective backend compatibility, focused window checks, real-binder equality and
-shared renderer/drift checks passed under separate admission. Root's scoped
-independent raw-evidence verification passed; final acceptance and commits remain
-Root-owned. The earlier legacy run used a folder
-named `backend-green`, but established RED, not GREEN.
+
+The [OAT JSON fixture](../backend/tests/fixtures/profile-evidence/sensitivity-oat.json)
+contains synthetic input and partial provenance, not attested MT5 completion. Plan
+integrity is not a receipt, and the renderer performs no cryptographic authentication.
 
 ## New-only OAT reservation storage
 
@@ -315,16 +281,7 @@ regenerating a plan from current configuration or depending on a report sink. Re
 IDs, caller intent digests and budget counts do not change. Missing, foreign or corrupt
 references refuse replay. Factoring and the reservation commit in the same mission
 transaction. UTF-8 payload reduction is a logical-byte measurement, not SQLite file-size
-compression or a runtime benchmark. The synthetic fixture measured 25,076 logical UTF-8
-payload bytes versus 81,403 bytes of repeated subjects.
-
-The [migration regressions](../backend/tests/test_storage_schema_migration_093.py) and
-[budget regressions](../backend/tests/test_unattended_mission_budgets.py) observed RED and
-passed focused GREEN and selected compatibility after an explicit installed-PyWin32 path
-repair. These tests preserve supplied IDs/intents; they are not native execution identity
-E2E, physical SQLite containment, or an actual SHA-collision proof. This storage change grants
-no campaign, job, database-operation, MT5 or OOS authority. Recovery uses a trusted,
-verified offline backup, never an in-place down-migration or rewriting immutable rows.
+compression or a runtime benchmark. Recovery uses a trusted, verified offline backup, never an in-place down-migration or rewriting immutable rows.
 
 ## Tested software scope and pending work
 
@@ -336,19 +293,6 @@ Focused contracts are exercised by [plan tests](../backend/tests/test_optimizati
 also has [backend tests](../backend/tests/test_reporting.py), [renderer tests](../frontend/report/shared/profile-evidence.test.js)
 and [fixture E2E tests](../frontend/e2e/results-interpretation.spec.ts).
 
-The controlled T5 software checks passed; seven documented CORE-only heavy-capture
-cases remain skipped because pages/narrative/lifecycle capture evidence is absent.
-The earlier independent notifier-network incident remains partial/failed evidence;
-a clean rerun is not a new independent source review or a global network audit.
-The historical controlled full-backend matrix passed: 10,156 tests, one skipped backend
-publisher, 14 native live-test exclusions and 1,635 warnings. CORE-only scope does not
-admit the full publisher capture. [The task record](../odd/tasks/optimization-profile-spp.md)
-owns the exact current local commit/acceptance evidence and preserved incident history.
-No fresh full backend, frontend or browser suite was run for these corrections;
-compatibility deselection counts are unknown. Current native telemetry is bounded
-to three casts and three closed resources in docs-owned temporary/synthetic fixtures,
-not MT5 operations. It grants no demo/OOS or operational-database authority.
-Synthetic no-provider controls prove the scoped deterministic path, not global no-AI
-compliance, real MT5/Model4/OOS operation, calibration, profitability or future robustness.
-The mission, intent confirmation, human OOS/trading authority and safety rules in
-[CLAUDE.md](../CLAUDE.md) remain unchanged. This guide grants no operational authority.
+Synthetic software tests do not establish native MT5 execution, profitability, calibration or future robustness. This guide grants no operational authority; the safety and human authority rules in [CLAUDE.md](../CLAUDE.md) remain in force.
+
+Dated implementation and test evidence is retained in the [history](archive/sensitivity-analysis-history.md).
