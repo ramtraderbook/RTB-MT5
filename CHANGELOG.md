@@ -4,7 +4,7 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-11-30
 
 First public release. It packages the capabilities developed privately since the project
 started; detailed history lives in [docs/ROADMAP.md](docs/ROADMAP.md),
