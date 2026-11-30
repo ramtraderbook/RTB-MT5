@@ -62,12 +62,12 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| T1 | S1,S6 | inline | pending | — | Prior-attempt check (read-only research.db) |
-| T2 | S4 | inline | pending | — | EURUSD cost research + frozen cost_stress |
-| T3 | S2,S6 | inline | pending | — | Author portable EA11 source + source tests |
-| T4 | S1,S3,S6 | inline | pending | — | M15 mission: profile, prepare, run, closure |
-| T5 | S1,S3,S6 | inline | pending | — | H1 mission (library reuse): prepare, run, closure |
-| T6 | S5 | inline | pending | — | Cumulative per-EA summary table from mission DBs |
+| T1 | S1,S6 | inline | done | — | Prior-attempt check (read-only research.db) |
+| T2 | S4 | inline | done | — | EURUSD cost research + frozen cost_stress |
+| T3 | S2,S6 | inline | done | — | Author portable EA11 source + source tests |
+| T4 | S1,S3,S6 | inline | done | — | M15 mission: profile, prepare, run, closure |
+| T5 | S1,S3,S6 | inline | done | — | H1 mission (library reuse): prepare, run, closure |
+| T6 | S5 | inline | done | — | Cumulative per-EA summary table from mission DBs |
 
 ## Log
 
@@ -75,3 +75,6 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 - L2 (user, 2026-11-29): "si" — approves the S6 interpretation as presented.
 
 - L3: Operator selected “ADX < 20 fijo (recomendado)”. 9 BB configurations. T1 verified M15/H1 measured_count=0; T3 commit 4e82f6da. No native execution.
+- L4: M15-001 REJECTED at optimization: all 9 BB points unprofitable with >=30 trades; IS -1,132.35 USD, PF 0.84, 189 trades, DD 17.40%, win 36.0%. No Model4/OOS.
+- L5: Exact version v-c0e489d08fc96367858d922941663179 (manifest 97cb0668...) registered once and technically qualified. First registration attempt refused client-side by input kind schema; evidence retained.
+- L6: H1-001 library reuse REJECTED at walk-forward: max_fold_profit_share 0.8352 > 0.65; sensitivity passed; IS +906.27 USD, PF 1.45, 70 trades, DD 4.07%, win 47.1%. No Model4/OOS. First launch refused in preflight by M15 design timeframe, no campaign; evidence retained.
