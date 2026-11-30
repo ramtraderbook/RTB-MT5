@@ -3,7 +3,7 @@
  * The last of the three generated pages to get a runtime test, and it
  * arrived the way the other two did: a blind review round pointed out
  * that the biggest page in this directory had new control flow nobody
- * was running. `frontend/report/README.md` records the incident that
+ * was running. `docs/archive/report-readme-history.md` records the incident that
  * made this the standard — a source-text assertion passed while the page
  * threw on line one. NAMING A SYMBOL IS NOT RUNNING IT.
  *

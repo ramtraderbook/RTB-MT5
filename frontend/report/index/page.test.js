@@ -1,7 +1,7 @@
 /* The report index page, EXECUTED.
  *
  * Every other guard on these pages is a source-text check, because
- * `frontend/report/README.md` records that they have no JS runner. That
+ * `docs/archive/report-readme-history.md` recorded that they had no JS runner. That
  * was true and it stopped being true the moment this file existed, and
  * the reason it had to exist is worth stating plainly.
  *
