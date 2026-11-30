@@ -42,7 +42,7 @@ def test_no_fixed_market_or_dates():
 def test_approved_rule_contract():
     source = SOURCE.read_text(encoding="utf-8")
     for fragment in (
-        "StochLevel = 40", "MinCounterBars = 3", "StochPeriod = 14", "StochSmooth = 7",
+        "StochLevel = 40", "MinCounterBars = 4", "StochPeriod = 14", "StochSmooth = 7",
         "StochSignal = 3", "SlLookback = 5", "SlAtrBuffer = 0.1", "RewardRisk = 2.0",
         "CooldownBars = 6", "VolatileAtrMult = 1.8", "VolatileLookback = 100",
         "InpRiskPerTrade = 50.0", "HA_WARMUP = 300",

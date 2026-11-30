@@ -52,7 +52,7 @@
     {
       "name": "MinCounterBars",
       "type": "int",
-      "default": 3,
+      "default": 4,
       "minimum": 3,
       "maximum": 5,
       "step": 1,
