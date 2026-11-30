@@ -66,11 +66,11 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 |---|---|---|---|---|
 | T0 | S6 | ask | done | — | User approval of S6 interpretation |
 | T1 | S1,S6 | inline | done | — | Prior-attempt check (read-only) |
-| T2 | S4 | inline | pending | — | EURUSD cost research + frozen cost_stress |
-| T3 | S2,S6 | inline | done | (this commit) | Author portable EA13 source + source tests |
-| T4 | S1,S3,S6 | inline | pending | — | M15 mission: profile, prepare, run, closure |
-| T5 | S1,S3,S6 | inline | pending | — | H1 mission (library reuse): prepare, run, closure |
-| T6 | S5 | inline | pending | — | Cumulative per-EA summary table from mission DBs |
+| T2 | S4 | inline | done | — | EURUSD cost research + frozen cost_stress |
+| T3 | S2,S6 | inline | done | 12beae18, c78baffd, 94c5dd56 | Author portable EA13 source + source tests |
+| T4 | S1,S3,S6 | inline | done | — | M15 mission: profile, prepare, run, closure |
+| T5 | S1,S3,S6 | inline | done | — | H1 mission (library reuse): prepare, run, closure |
+| T6 | S5 | inline | done | — | Cumulative per-EA summary table from mission DBs |
 
 ## Log
 
@@ -80,3 +80,5 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 - L4: M15-001 cost freeze passed (fresh profile spread 5 pts, swaps -8.5/+1.5 pts; approved stress 0..4 pts / 0..8.4 USD frozen). Compile/static/smoke/semantic/mint passed; drive refused at admission before the config was bound: the optimization grid is centred on the candidate's own value, so MinCounterBars default 3 produced 2..4 (2 < declared min 3). Decision (agent, S1 "si te falta alguna condicion"): base MinCounterBars = 4 so the approved grid {3,4,5} is the centred grid; rules, bounds and grid unchanged. Fresh mission M15-002; -001 retained as technical stop evidence (no IS measured).
 - L5: M15-002 (fresh profile spread 4 pts, swaps -8.5/+1.5; same frozen stress) passed compile/static/smoke/semantic (examples VERIFIED: long-reversal 1433, short-counter-run 9273, stoch-not-oversold 2 matches) but mint refused: "diagnostic capture refused: incomplete or changed log (log identity changed)" — MetaTester agent log recreated mid-capture (known; Tester/logs at ~1.04 GB after same-day EA10 runs). Recovery per prior practice: fresh mission M15-003, no change.
 - L6: M15-003 (spread 2 pts, swaps -8.5/+1.5; same frozen stress) passed compile through mint/generation; drive refused at admission before config binding: sensitivity perturbation of grid point StochLevel 50 gave 52 > declared max 49. Also the source rejected StochLevel >= 50, which would have failed grid point 50 at INIT. Fix (agent): source accepts StochLevel 1..60 (raw_buy and raw_sell stay exclusive because they need opposite HA patterns), design maximum 60, sensitivity max_value 60. Rules and approved grid unchanged. New offline check backend/var/missions/ea13_grid_check.py reproduces the 003 refusal and passes on the fixed config. Fresh mission M15-004.
+- L7: M15-004 (fresh profile spread 2 pts, swaps -8.4/+1.3 pts; same frozen stress) REJECTED at optimization: all 9 points unprofitable with >=30 trades (optimization:rejected:all_points_unprofitable:points=9:min_trades=30). IS base (StochLevel 40, MinCounterBars 4): net -9,130.99 USD, PF 0.87, 1891 trades / 3782 deals, DD 10,126.00 USD 92.23%, win 32.0%, avg win 98.53 / avg loss -49.24, payoff -4.83, stagnation 1114 d, final 869.01, traded 2022-01-03..2025-10-30. No Model4/OOS. Version v-048d012ff353cf1a06699864247dc648 (manifest d0908fbf...) registered once and qualified. H1-001 launched in library mode (StochLevel 40, MinCounterBars 4, CooldownBars 6).
+- L8: H1-001 library reuse of v-048d012f... (fresh profile spread 3 pts, swaps -8.4/+1.3; same frozen stress). IS base (StochLevel 40, MinCounterBars 4): net -62.37 USD, PF 1.00, 721 trades / 1442 deals, DD 2,581.04 USD 21.80%, win 34.7%, avg win 97.34 / avg loss -48.66, payoff -0.09, stagnation 630 d, final 9,937.63, traded 2022-01-03..2025-10-30. Optimization passed (selected StochLevel 30, MinCounterBars 4: net 886.72, PF 1.04, 645 trades). REJECTED at sensitivity: profitable neighbour fraction 0.75 < 0.8 (MinCounterBars 5 neighbour -140.49). No Model4/OOS. Cumulative table via backend/var/missions/ea13_cumulative_table.py. All T done.
