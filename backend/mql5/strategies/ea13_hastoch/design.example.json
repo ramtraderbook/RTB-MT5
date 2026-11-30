@@ -45,7 +45,7 @@
       "type": "int",
       "default": 40,
       "minimum": 30,
-      "maximum": 50,
+      "maximum": 60,
       "step": 10,
       "optimizable": true
     },

@@ -63,7 +63,7 @@ int OnInit()
   {
    if(InpMaxPositions != 1 || InpFixedLot != 0.0 ||
       !MathIsValidNumber(InpRiskPerTrade) || InpRiskPerTrade <= 0.0 ||
-      StochLevel < 1 || StochLevel >= 50 || MinCounterBars < 1 || MinCounterBars > 50 ||
+      StochLevel < 1 || StochLevel > 60 || MinCounterBars < 1 || MinCounterBars > 50 ||
       StochPeriod < 1 || StochPeriod > 100 || StochSmooth < 1 || StochSmooth > 100 ||
       StochSignal < 1 || StochSignal > 100 || SlLookback < 1 || SlLookback > 100 ||
       !MathIsValidNumber(SlAtrBuffer) || SlAtrBuffer < 0.0 ||

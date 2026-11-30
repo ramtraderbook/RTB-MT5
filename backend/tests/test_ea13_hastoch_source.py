@@ -45,7 +45,7 @@ def test_approved_rule_contract():
         "StochLevel = 40", "MinCounterBars = 4", "StochPeriod = 14", "StochSmooth = 7",
         "StochSignal = 3", "SlLookback = 5", "SlAtrBuffer = 0.1", "RewardRisk = 2.0",
         "CooldownBars = 6", "VolatileAtrMult = 1.8", "VolatileLookback = 100",
-        "InpRiskPerTrade = 50.0", "HA_WARMUP = 300",
+        "InpRiskPerTrade = 50.0", "HA_WARMUP = 300", "StochLevel > 60",
         "(bars[h].open + bars[h].high + bars[h].low + bars[h].close) / 4.0",
         "ha_open = (ha_open + ha_close) / 2.0",
         "(bars[HA_WARMUP - 1].open + bars[HA_WARMUP - 1].close) / 2.0",
