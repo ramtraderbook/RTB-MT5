@@ -1364,17 +1364,13 @@ implementation.
 
 | Module | Relationship to this manual | Where it is documented today |
 | --- | --- | --- |
-| Sensitivity | A robustness screen over parameter perturbations, run on Model1. Its result is selection evidence, never approval evidence. The final-results page shows its section inside `#recorrido` | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas); [ROADMAP.md Phase 5](ROADMAP.md#phase-5--robustness-engines---complete) |
-| Walk-forward (classic and true) | Classic walk-forward splits the training window into folds on Model1; the true walk-forward re-optimises per window under the decisive profile. Distinct from the reserved out-of-sample look | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas) and [§ 12](GUIA_DE_USO.md#12-interpretar-el-resultado); [ROADMAP.md Phase 5](ROADMAP.md#phase-5--robustness-engines---complete) |
-| Monte Carlo | Resamples **already persisted deals**; it runs no backtest. Its percentile ladders are a separate result family, and its persisted visualization artifact is what the React dossier's fan chart reads | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas); [ARCHITECTURE.md](ARCHITECTURE.md#persisted-monte-carlo-visualization-evidence), "Persisted Monte Carlo visualization evidence"; [ROADMAP.md](ROADMAP.md#migration-030--persisted-monte-carlo-fan-chart-evidence-), migration 030 |
+| Sensitivity | A robustness screen over parameter perturbations, run on Model1. Its result is selection evidence, never approval evidence. The final-results page shows its section inside `#recorrido` | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas); [ROADMAP.md Phase 5](archive/roadmap-history.md#phase-5--robustness-engines---complete) |
+| Walk-forward (classic and true) | Classic walk-forward splits the training window into folds on Model1; the true walk-forward re-optimises per window under the decisive profile. Distinct from the reserved out-of-sample look | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas) and [§ 12](GUIA_DE_USO.md#12-interpretar-el-resultado); [ROADMAP.md Phase 5](archive/roadmap-history.md#phase-5--robustness-engines---complete) |
+| Monte Carlo | Resamples **already persisted deals**; it runs no backtest. Its percentile ladders are a separate result family, and its persisted visualization artifact is what the React dossier's fan chart reads | [GUIA_DE_USO.md § 11](GUIA_DE_USO.md#11-comprender-las-pruebas); [ARCHITECTURE.md](ARCHITECTURE.md#persisted-monte-carlo-visualization-evidence), "Persisted Monte Carlo visualization evidence"; [ROADMAP.md](archive/roadmap-history.md#migration-030--persisted-monte-carlo-fan-chart-evidence-), migration 030 |
 
-These links point to the existing reference sections used for this delivery; this
-manual does not create a separate sensitivity, robustness or Monte Carlo guide. The
-sensitivity-phase guide and its concise agent reference are separately approved work
-whose documentation/link requirement is still pending in
-[DEFERRED_WORK.md](DEFERRED_WORK.md), row A1. They are not an already-delivered manual
-and are not part of this delivery. The register owns their status and distinguishes
-that approved work from deferred expansions and monitoring.
+The sensitivity methodology, its population accounting and its limits are documented in
+[SENSITIVITY-ANALYSIS.md](SENSITIVITY-ANALYSIS.md). Open sensitivity and robustness
+expansions are tracked in [DEFERRED_WORK.md](DEFERRED_WORK.md).
 
 The boundaries between the modules and this one, worth keeping straight:
 

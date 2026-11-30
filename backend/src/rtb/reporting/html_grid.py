@@ -98,7 +98,7 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
         # per-fold/per-point results do carry `expected_payoff`, but not
         # the other four, so mapping what they have would light four
         # columns of dashes -- the exact failure this flag prevents.
-        # Closing that needs a per-column gate; see `docs/ROADMAP.md`.
+        # Closing that needs a per-column gate; see `docs/DEFERRED_WORK.md`, U7.
         "has_detail": any(
             point.expected_payoff is not None or point.win_rate_percent is not None
             for point in summary.points
