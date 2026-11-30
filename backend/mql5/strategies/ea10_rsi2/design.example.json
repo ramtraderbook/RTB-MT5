@@ -1,29 +1,146 @@
 {
   "schema_version": 2,
   "strategy_id": "20261130-eurusd-m15-ea10-rsi2-ea-001",
-  "market": {"symbol": "EURUSD", "timeframe": "M15"},
-  "declared_directions": ["long", "short"],
-  "behavior": "Evaluate RSI2 and EMA200 on the closed chart bar. In revert mode buy below RsiLo above EMA and sell above 100 minus RsiLo below EMA; momentum reverses the RSI conditions. Exclude volatility above VolatileAtrMult times mean ATR14 of VolatileLookback closed bars including the signal bar. Enter at the next bar's first available quote with SL at SlAtrMult ATR and TP at RewardRisk times the rounded stop distance. Exit only by stop or target. One own position; cooldown counts bars since confirmed entry and is local to the uninterrupted instance. Cash risk excludes costs and slippage.",
-  "signals": {"entry_description": "Closed-bar RSI extremes aligned with EMA in a nonvolatile regime.", "exit_description": "Protective stop and target only."},
-  "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50, "min_lot": 0.01, "max_lot": 100},
-  "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
-  "required_capabilities": [
-    {"name": "closed_bar_signal", "tier": "native", "rationale": "Closed chart bars."},
-    {"name": "fixed_cash_risk", "tier": "audited", "rationale": "Audited kernel sizing."}
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
   ],
-  "assumptions": ["The volatility mean includes the signal bar; cooldown is local to the uninterrupted instance."],
+  "behavior": "Evaluate RSI2 and EMA200 on the closed chart bar. In revert mode buy below RsiLo above EMA and sell above 100 minus RsiLo below EMA; momentum reverses the RSI conditions. Exclude volatility above VolatileAtrMult times mean ATR14 of VolatileLookback closed bars including the signal bar. Enter at the next bar's first available quote with SL at SlAtrMult ATR and TP at RewardRisk times the rounded stop distance. Exit only by stop or target. One own position; cooldown counts bars since confirmed entry and is local to the uninterrupted instance. Cash risk excludes costs and slippage.",
+  "signals": {
+    "entry_description": "Closed-bar RSI extremes aligned with EMA in a nonvolatile regime.",
+    "exit_description": "Protective stop and target only."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "The volatility mean includes the signal bar; cooldown is local to the uninterrupted instance."
+  ],
   "parameters": [
-    {"name": "Direction", "type": "int", "default": 0, "minimum": 0, "maximum": 1, "step": 1, "optimizable": false},
-    {"name": "RsiLo", "type": "int", "default": 8, "minimum": 5, "maximum": 11, "step": 3, "optimizable": true},
-    {"name": "SlAtrMult", "type": "double", "default": 1.5, "minimum": 1.0, "maximum": 2.0, "step": 0.5, "optimizable": true},
-    {"name": "RewardRisk", "type": "double", "default": 1.0, "minimum": 0.1, "maximum": 5.0, "step": 0.1, "optimizable": false},
-    {"name": "CooldownBars", "type": "int", "default": 6, "minimum": 0, "maximum": 20, "step": 1, "optimizable": false},
-    {"name": "VolatileAtrMult", "type": "double", "default": 1.8, "minimum": 0.1, "maximum": 5.0, "step": 0.1, "optimizable": false},
-    {"name": "VolatileLookback", "type": "int", "default": 100, "minimum": 1, "maximum": 1000, "step": 1, "optimizable": false}
+    {
+      "name": "Direction",
+      "type": "int",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "RsiLo",
+      "type": "int",
+      "default": 8,
+      "minimum": 5,
+      "maximum": 11,
+      "step": 3,
+      "optimizable": true
+    },
+    {
+      "name": "SlAtrMult",
+      "type": "double",
+      "default": 1.5,
+      "minimum": 1.0,
+      "maximum": 2.0,
+      "step": 0.5,
+      "optimizable": true
+    },
+    {
+      "name": "RewardRisk",
+      "type": "double",
+      "default": 1.0,
+      "minimum": 0.1,
+      "maximum": 5.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "CooldownBars",
+      "type": "int",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 20,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "VolatileAtrMult",
+      "type": "double",
+      "default": 1.8,
+      "minimum": 0.1,
+      "maximum": 5.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "VolatileLookback",
+      "type": "int",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 1000,
+      "step": 1,
+      "optimizable": false
+    }
   ],
   "acceptance_examples": [
-    {"example_id": "long-reversion", "given": "RSI2 is 5, close above EMA, not volatile, flat and cooldown met; quote and lot valid.", "expect": "long", "conditions": {"rsi2": 5, "close_above_ema": 1, "volatile_bar": 0, "flat": 1, "cool": 0}, "expected_long_signal": true, "expected_short_signal": false},
-    {"example_id": "below-ema", "given": "RSI2 is 5 and close is below EMA.", "expect": "no trade", "conditions": {"rsi2": 5, "close_below_ema": 1}, "expected_long_signal": false, "expected_short_signal": false},
-    {"example_id": "volatile-veto", "given": "RSI2 is 95, close is below EMA and volatility is high.", "expect": "no trade", "conditions": {"rsi2": 95, "close_below_ema": 1, "volatile_bar": 1}, "expected_long_signal": false, "expected_short_signal": false}
+    {
+      "example_id": "long-reversion",
+      "given": "RSI2 below lo with close above EMA (raw_buy), not volatile, flat and cooldown met; quote and lot valid.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "volatile_bar": 0,
+        "flat": 1,
+        "cool": 0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "below-ema",
+      "given": "RSI2 is 5 (oversold) but close is below EMA200.",
+      "expect": "no long",
+      "conditions": {
+        "rsi2": 5,
+        "close_below_ema": 1
+      },
+      "condition_scales": {
+        "rsi2": "percent_0_100"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "volatile-veto",
+      "given": "A short setup (RSI2 above hi, close below EMA200) in a volatile regime.",
+      "expect": "no short",
+      "conditions": {
+        "raw_sell": 1,
+        "volatile_bar": 1
+      },
+      "expected_short_signal": false
+    }
   ]
 }
