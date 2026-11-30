@@ -17,14 +17,9 @@ methodology.
 
 ## Status of the evidence behind this document
 
-Read this before quoting any number below as "verified".
-
-| Kind of statement | How it is established | What it does not mean |
-| --- | --- | --- |
-| Metric definitions, units, populations, availability vocabulary, registry membership and counts | Read directly from the versioned contract modules listed in the source map | Definitions are not measurements |
-| Persistence, identity, replay and conflict rules | Read from the storage modules, and exercised by the project's controlled test suites | A unit test is not a live MT5 run |
-| A three-role end-to-end chain (initial in-sample, selected revalidation, final out-of-sample) | One captured chain produced by the standard driver in which **only the external MT5 boundaries were doubles**; its temporary database was closed and reopened, and both read endpoints were driven through the real HTTP surface | Not live-MT5 evidence, not a real campaign, not an out-of-sample spend |
-| Visual layout, mobile viewport and accessibility behaviour | **Not established.** Those checks are deferred by the user | They are pending, never passed |
+Definitions are not measurements. Controlled tests and captures with doubled MT5
+boundaries are not live-MT5 evidence. Visual layout and accessibility acceptance
+remain unestablished.
 
 No claim in this document is a profitability guarantee, a prediction, or a
 statement about a strategy's future behaviour. The planning document
@@ -737,7 +732,7 @@ never draws a chart of dashes where an analysis was impossible.
 | `by_weekday` | Per weekday | buckets | All seven weekdays including the weekend pair, so an empty Saturday is visible rather than assumed |
 | `by_duration` | Per holding band | buckets | Fixed bands (`<=1d`, `1-2d`, `2-3d`, `3-5d`, `5-10d`, `10-30d`, `>30d`), fixed rather than derived so two runs stay comparable |
 | `by_side` | Per direction | buckets | Net, count and wins per direction |
-| `monthly` | Per month present in the sample | buckets | The **existing** monthly breakdown. This delivery adds no new monthly series, rates, averages or normalisation |
+| `monthly` | Per month present in the sample | buckets | The monthly breakdown; no additional monthly series, rates, averages or normalisation |
 | `net_result_distribution` | Paired net result distribution | distribution | Equal-width bins over the observed paired net results |
 | `paired_net_significance` | Sampling error of the paired net edge | significance | Flags: `normal_approximation_adequate`, `interval_contains_breakeven` |
 | `declared_cost_scenario` | Theoretical slippage scenario | costs | Reported vs net-of-declared-slippage net, mean cost per slice, total cost. Flags: `declared_cost_model`, `charges_survive_costs`, `unchargeable_volume_present` |
@@ -1090,7 +1085,7 @@ misleading "improvement".
 ### 8.2 Why a cumulative difference is refused
 
 `net_profit`, `completed_trade_count` and `orphan_count` accumulate over the
-observation window, and this delivery cannot prove a **matched observation basis** for
+observation window, and the evidence does not prove a **matched observation basis** for
 them. Their difference is therefore refused with
 `observation_basis_not_proven`, and both original values remain on the page.
 
@@ -1199,7 +1194,7 @@ a timestamp is not subtracted.
 | A fourth backtest or a combined account | It is a read-only view of two results already persisted |
 
 A predicted range, a control band, a new edge-loss statistical engine and new
-suspension or approval thresholds are all outside this delivery and require the
+suspension or approval thresholds are not implemented and require the
 prerequisites plus explicit future approval described in the deferred-work register.
 
 ---
@@ -1291,20 +1286,11 @@ equity series. Therefore:
 
 ### 9.5 Reproducibility and verification limits
 
-- The retained raw report bytes are stored with the extension, with their own digest
-  and byte length, so what was parsed can be identified later without rerunning the
-  test.
-- The extension's content digest deliberately excludes its creation timestamp, so an
-  identical replay is recognised as the same evidence while a changed identity, metric
-  value or raw digest is not.
-- **Reproducing a number does not reproduce the market.** A rerun is a new measurement
-  with its own identity; ticking, spread and broker conditions can differ. Re-running
-  is never a way to "fix" a stored result.
-- No live-MT5 reproduction is claimed for the captured chain described in the status
-  table: the external MT5 boundaries in that capture were doubles.
-- Visual and accessibility acceptance (desktop and mobile viewports, screenshots,
-  keyboard and focus behaviour) is **user-deferred and pending**. It was not executed
-  for this delivery and must not be reported as passed.
+- Retained raw report bytes carry a digest and byte length; the extension's content
+  digest excludes its creation timestamp, so identical replay is recognized.
+- A rerun is a new measurement, not a reconstruction of market conditions or a
+  repair of stored evidence.
+- Visual and accessibility acceptance remains unestablished.
 
 ---
 
@@ -1359,8 +1345,9 @@ deferred, each with its own reopening condition.
 ## 11. Separate modules: sensitivity, robustness and Monte Carlo
 
 These are distinct modules with their own documentation and their own implementation.
-This manual links to them and does not restate their methodology or expand their
-implementation.
+This manual links to them and describes their relationship to backtest evidence.
+
+[Delivery-status history](archive/backtesting-section-11-history.md) is archived separately.
 
 | Module | Relationship to this manual | Where it is documented today |
 | --- | --- | --- |
@@ -1380,9 +1367,8 @@ The boundaries between the modules and this one, worth keeping straight:
 - The optimization grid is the only producer of the aggregate grid page, and its
   sidecar carries the **selected point's** headline metrics — that point is a real
   measured backtest and it is what advances to the next stage.
-- Uniform rich snapshots for every optimization grid point are **not** part of this
-  delivery. Only the selected/revalidated execution receives the professional run
-  roles described here.
+- Uniform rich snapshots for every optimization grid point are **not** available.
+  Only the selected/revalidated execution receives the professional run roles described here.
 
 ### 11.1 Declared Monte Carlo risk policy (partial slice)
 
@@ -1412,7 +1398,7 @@ unchanged.
 - The persisted reason is `montecarlo:policy-v1:passed` or
   `montecarlo:policy-v1:rejected:<checks>`, and a caller-supplied criterion is refused.
   Stored results and historical verdicts are never recomputed.
-- Implemented today (local, verified by tests): the pipeline profile and `--config`
+- Configuration and presentation: the pipeline profile and `--config`
   loaders, the strict optional `monte_carlo.risk_policy` of the HTTP/MCP campaign
   request, the pinned canonical config, the gate and driver, and the generated Monte
   Carlo page. That page shows the policy rows with their own labels and replaces the
@@ -1424,7 +1410,7 @@ unchanged.
   stored pin, so a policy campaign's page shows the same policy rows and verdict the gate
   recorded. A malformed, explicitly null or unknown-version pinned policy is refused
   (exit 4) rather than read as legacy; a pin without a policy recalls exactly as before.
-- New work requires a declared policy (T2b, backend). Production campaign creation
+- New work requires a declared policy. Production campaign creation
   (HTTP, MCP, mission admission) refuses a missing policy before any write, the mission
   preview reports it as a conflict for never-authorized digests (an already-authorized
   bundle still replays), and professional capture refuses before profile preparation.
@@ -1434,12 +1420,12 @@ unchanged.
   staged job (queued included), or a mission authorization binding. A saved pin,
   a candidate row or a date is never evidence. A malformed pinned policy is refused,
   never downgraded. Old records and their pins are left unchanged.
-- The guided creation form offers the policy (T2c). Every risk value starts empty, the
+- The guided creation form offers the policy. Every risk value starts empty, the
   drawdown level is a choice among the persisted levels and the ruin limit is an
   unanswered/yes/no choice; "no" sends both ruin values as explicit nulls. The format
   version is fixed metadata from the backend, never typed. The advanced raw JSON editor
   still accepts a hand-written policy; any guided edit replaces it, as the page states.
-- Native cost facts (T3a, local): profile capture records the symbol's `trade_calc_mode`,
+- Native cost facts: profile capture records the symbol's `trade_calc_mode`,
   `currency_profit`, `currency_margin`, `swap_mode` and `swap_rollover3days`
   (a weekday, not an hour) as
   observed terminal evidence when the SDK exposes a supported value; absent ones stay
@@ -1451,7 +1437,7 @@ unchanged.
   refuse capture. This supplies current margin-currency context for monetary swap modes,
   not historical swap-currency evidence or an automatic currency conversion. Its absence
   does not add a new gate or change old profiles, receipts or results.
-- Declared cost stress (T3b, verified offline; design Log L47): an optional
+- Declared cost stress: an optional
   versioned `monte_carlo.cost_stress` declares the account currency, additional spread
   points per trade (min–max), an additional account-currency swap charge per lot and
   charge-night (min–max), `clock_basis` `broker_server`, an `HH:MM` rollover cutoff,
@@ -1466,7 +1452,7 @@ unchanged.
   - Spread cash is `points x point x contract size x volume`, only for calc modes
     0/2/3/4/5 with profit currency equal to the account currency. The recorded swap
     stays inside the original net result and is never stressed or credited.
-  - Historical currency conversion (T2 subunit FX1, offline core): when the profit
+  - Historical currency conversion: when the profit
     currency differs from the account currency, the extra spread cash can be converted
     by `rtb.robustness.conversion` with the quote in effect at each trade's close: the
     latest quote at or before the close, at most 60 seconds old (one limit for every
@@ -1493,13 +1479,11 @@ unchanged.
     spread is converted: net P&L and the declared account-currency swap are not. A
     converted result retains model `additional_adverse_cost_v2` with the evidence digest,
     policy, route and per-trade selected quotes; the operator declaration stays version
-    1 and same-currency bytes are unchanged. Storage of this evidence is FX2 below;
-    admission, capture and reporting remain later units, so production still refuses
-    unequal currencies.
-  - Stored conversion evidence (T2 subunit FX2, migration 096): closes exist only after
+    1 and same-currency bytes are unchanged. The evidence is stored and authenticated as described below.
+  - Stored conversion evidence: closes exist only after
     each evaluated run, so evidence is one immutable batch per evaluated Monte Carlo
     input, never a campaign-wide quote set frozen in advance nor a raw tick window.
-    `cost_conversion_evidence` keeps the FX1 document (its sha256 checked by SQL),
+    `cost_conversion_evidence` keeps the conversion document (its sha256 checked by SQL),
     the bound profile and currencies, provenance and a program evidence-authority
     signature; `cost_conversion_evidence_bindings` attaches one batch to the candidate
     and the backtest whose deals Monte Carlo resamples. `rtb.storage.cost_conversion`
@@ -1517,9 +1501,8 @@ unchanged.
     genuine broker data, which only the later capture may sign. The two inserts are one
     savepoint unit: on the autocommit connection with no outer transaction it commits
     on success, while inside `db.transaction(conn)` or an explicit `BEGIN` the caller's
-    rollback undoes both rows. Monte Carlo use is FX3 below; admission and capture remain
-    later units.
-  - Monte Carlo use of the evidence (T2 subunit FX3): the driver measurement, the driver
+    rollback undoes both rows. Monte Carlo use is described below.
+  - Monte Carlo use of the evidence: the driver measurement, the driver
     reload and the gate re-derive all obtain their cost inputs from
     `rtb.robustness.input.cost_inputs_for_evaluation`, with the candidate and its
     `sensitivity_stage(0)` baseline (the candidate must belong to the campaign and the
@@ -1528,13 +1511,12 @@ unchanged.
     or authority. An unequal currency loads the authenticated evidence bound to that
     exact input; without it the stage stops INCONCLUSIVE at `SENSITIVITY_PASSED` with no
     Monte Carlo row or OOS work, a resumable preparation pause rather than a strategy
-    verdict. Until FX4c below, admission refused unequal currencies, so no production
-    campaign reached this path.
-  - Route capability at preparation (T2 subunit FX4a): when a captured profile's observed
+    verdict.
+  - Route capability at preparation: when a captured profile's observed
     profit currency differs from its account currency, the existing owned profile child
     (same exclusivity, deadline and terminal identity checks) also reads the broker's
     symbol catalog and stores one optional observed fact, `currency_conversion_route`:
-    the FX1 route (one or two instruments with their base/profit currency and calc mode),
+    the conversion route (one or two instruments with their base/profit currency and calc mode),
     resolved by the same metadata-only resolver that evidence uses. It is never declared
     or operator-corrected, is validated as exactly the resolver's route between the
     profile's own currencies, and is omitted when the currencies match or no route
@@ -1542,7 +1524,7 @@ unchanged.
     unavailable catalog or a mistyped entry blocks the capture; unsupported values are
     left out, never guessed. The fact is route metadata only, not proof of historical
     ticks or close-time coverage.
-  - Automatic exact-close capture (T2 subunit FX4b): immediately before Monte Carlo, a
+  - Automatic exact-close capture: immediately before Monte Carlo, a
     declared stress on an unequal-currency profile whose evaluated input has no bound
     evidence captures it, once per measurement, with no manual step and no per-asset
     setting. `rtb.storage.cost_conversion.conversion_capture_target` derives the exact
@@ -1555,8 +1537,7 @@ unchanged.
     it the worker freshly observes the account currency, company, server and terminal
     build (never the login) and rechecks each route instrument's native metadata;
     any difference is an invariant refusal. MetaTrader 5 reads `copy_ticks_range` bounds
-    and stamps tick `time_msc` in broker-server wall time (measured on the owned terminal
-    2026-11-05: live tick = system UTC + 2.000 h), so the request carries the bound
+    and stamps tick `time_msc` in broker-server wall time, so the request carries the bound
     profile's clock (`server_clock`, the `BrokerClock.reference()`), every requested bound
     is converted to server wall time and every returned tick back to true UTC before any
     selection. One shift serves a window only when both bounds share their offset and
@@ -1569,25 +1550,25 @@ unchanged.
     in `(close, close + 60 s]` and selects the latest prior valid quote within 96 hours
     (the quote-pause rule above); the later tick is proof only, never the price, and a
     close that does not qualify keeps exactly the strict refusal code. Only those quotes, deduplicated,
-    become one batch recorded by FX2 with the
+    become one batch recorded by the storage path with the
     observed identity and capture time as provenance; an identical document already
     recorded for that profile (equal closes and quotes) is bound with the provenance it
     was first recorded with. A worker reporting another identity or route metadata than
     requested is an invariant refusal, not missing data. When the profile carries a route,
     stored evidence must resolve to exactly that route; profiles without the field keep
-    the FX2 rule. An unavailable terminal or provider, a timeout or a missing or stale
+    the existing evidence rule. An unavailable terminal or provider, a timeout or a missing or stale
     quote stops the stage INCONCLUSIVE with nothing recorded, no Monte Carlo row and no
     OOS work; a later authorized drive captures again. Existing bound evidence is
     reused, never recaptured or replaced, and a forged binding fails closed. No stress
     or the same currency reads, launches and records nothing new. In the driver this
     measurement is the pre-OOS Monte Carlo inside the `OPTIMIZED` step (a
     `SENSITIVITY_PASSED` entry only replays a stored result).
-  - Admission (T2 subunit FX4c): campaign creation, mission preview, doctor capture and
+  - Admission: campaign creation, mission preview, doctor capture and
     drive admission accept an unequal-currency profile only when it is a schema-v2
     capture whose `currency_conversion_route` field is observed by its own terminal and
     verified. A profile without the route keeps the prior refusal unchanged. The route
-    is metadata; the exact-close quotes captured by FX4b are the price evidence.
-  - Reporting (T2 subunit FX5): the Monte Carlo page's cost panel, the report index and
+    is metadata; the captured exact-close quotes are the price evidence.
+  - Reporting: the Monte Carlo page's cost panel, the report index and
     the final-results journey add one compact, labelled conversion summary to a converted
     (`additional_adverse_cost_v2`) record: profit and account currencies, each route leg
     with its base/profit currency and the price it pays (`ask` or `1/bid`), the recorded
@@ -1605,7 +1586,7 @@ unchanged.
     enters the input hash; the stored result keeps declaration, instrument facts,
     coverage and limitations, shown on the backend page and in recall without
     recomputation. It is a bounded approximation, not a historical reconstruction.
-- Mandatory cost preparation (T3c, locally committed `98fb5e85`, independently verified): new
+- Mandatory cost preparation: new
   campaign creation (HTTP and MCP), a never-authorized mission preview, doctor
   capture, drive admission and the driver's first pin refuse, before any write, a
   config without both `risk_policy` and `cost_stress`. With a selected or bound
@@ -1619,10 +1600,9 @@ unchanged.
   keep their behavior; a never-started pin lacking either declaration is refused with
   its rows unchanged. A declaration that is present is always validated first, so a
   malformed `risk_policy` is refused even when `cost_stress` is absent and the campaign
-  already started; only an omitted key reads as legacy. The targeted independent
-  recheck passed; the final closure passed 1,531 tests with four live-only exclusions.
+  already started; only an omitted key reads as legacy.
   Trade exits are still checked when exposure is bound.
-- Monte Carlo metric distribution (T4.2, verified, merged; runtime refresh pending):
+- Monte Carlo metric distribution:
   every new result keeps `distribution` (version 1), computed once from the same
   simulation matrix, keep mask, equity, drawdown and streak arrays; no new random
   draw, MT5 run, gate or scalar change. Per simulation, before any quantile: net
@@ -1646,20 +1626,14 @@ unchanged.
   separate `.monte-carlo.json` sidecar that never feeds the backtest scalar columns,
   identical in the embedded snapshot and `GET /reports`), and in the final-results
   Monte Carlo section, with the frozen risk policy and the retained cost record.
-  T4.4 (verified, merged; runtime refresh pending): in the index and final-results the
+  In the index and final-results the
   retained cost record uses the same Spanish labels as the Monte Carlo page, with units
   (extra spread points per trade, swap in the account currency per lot and charge-night),
   the cutoff multipliers named Monday to Sunday in order, and the known limitation codes
   explained. A field or code without a label is still shown, marked as unlabelled; the
   stored record and the `.monte-carlo.json` sidecar are unchanged.
   Currency is named only from the run's own evidence.
-- Verification: independent metric arithmetic, persistence/recall and historical-byte
-  compatibility checks passed. The explicit-null correction passed its bounded recheck
-  and 69 parent-rerun tests. Isolated Chromium fixtures exercised both report pages at
-  1280/390 widths with new and legacy results; no deployment to the active service.
-  Synthetic 1,000-simulation runs at 500/2,000 trades measured about 18% more engine
-  time, 19% more traced memory and 8% more gate-path time, without extra tester calls.
-- Guided cost entry (T4.3, verified, merged; runtime refresh pending): the campaign
+- Guided cost entry: the campaign
   creation form now offers the `cost_stress` declaration field by field, from the same
   domain dataclass the backend validates. Only the format version (1) and the clock basis
   (`broker_server`) are fixed; every range, the account currency, the cutoff, the validity
@@ -1668,43 +1642,7 @@ unchanged.
   until a value is entered, a calendar with any blank weekday is left out instead of being
   shifted or zero-filled, and an incomplete declaration is refused by the backend before
   any write. The raw robustness JSON stays an advanced override; a guided edit replaces it.
-- Whole-drive proof (T5, independently verified; runtime refresh pending):
-  `test_production_path_integration.py::test_the_whole_drive_retains_and_reports_the_monte_carlo_distribution`
-  drives one minted candidate through the real `_drive` (only MT5, the compiler and the
-  tester faked, real report writer confined to a temporary root). The real
-  `_measure_monte_carlo` runs once, before any out-of-sample row exists and without a
-  tester call; the stored result carries the validated distribution and the frozen cost
-  record, reloads to the same bytes, and reaches the Monte Carlo page, its sidecar, the
-  index and `GET /reports` unchanged. On that synthetic fixture (100 simulations) the
-  stage took about 16 ms before the distribution and 25 ms after, and the whole drive
-  about 1.07 s in both, with 12 tester calls in both. Independent measurement at
-  1,000 simulations and 40 closed trades: stage medians 22.752 -> 32.198 ms; whole
-  drive 1.064809 -> 1.058996 s (noise, not evidence of a speedup); whole traced peak
-  4.18 -> 4.19 MiB and MC-phase peak 2.335 -> 2.513 MiB. Tester calls remain 12.
-  The real gate consumed the policy frozen in the immutable pin. Candidate integration
-  tests: 2 passed; baseline: 1 expected missing-distribution failure and 1 passed, with
-  imported source roots asserted. Closure: 552 passed, 3 live exclusions. Read-only
-  report/API probes preserved the WAL-aware logical database hash. This is not live-MT5
-  timing; the external execution boundaries are fake.
-- **Git delivery:** verified implementation f8c85071 was merged into main and both
-  branches pushed on 2026-10-24; post-merge whole-drive smoke passed (2 tests).
-- **Local activation:** separately authorized on 2026-10-24: restart only API 8010
-  and refresh index.html from saved reports. Independent browser checks passed on
-  both report pages at desktop/mobile widths with no console errors. The logical
-  database and all 2,595 non-index report files remained identical; the frontend
-  service was untouched. No new RUN, historical recalculation or broker access.
-  Legacy results without retained distributions correctly show "Distribución no
-  registrada", not invented values. See the task document L68 for evidence.
-- **Audit follow-up (T8, independently verified, merged, pushed and active locally):**
-  ruin wording, retained account currency, capital provenance and the dossier rule now
-  describe what was actually applied, with no engine, stored-value, schema or verdict
-  change. Differential probes against 66883dac on identical synthetic inputs changed only
-  those labels; engine `result_json`, report payloads/sidecar source and logical database
-  hashes stayed identical. T9 activated the API and refreshed only the saved index;
-  independent live desktop/mobile checks preserved the database and all 2,595 other report
-  files. Historical distributions remain explicitly unrecorded. See task log L75.
-- **Pending:** a representative whole-pipeline timing budget is still unconfirmed. The synthetic
-  engine/gate benchmark is not a whole-pipeline or live-trading measurement.
+- A representative whole-pipeline timing budget is not established.
 
 ---
 
@@ -1712,11 +1650,10 @@ unchanged.
 
 | Category | Contents |
 | --- | --- |
-| **Implemented and exercised by controlled tests** | The 64-metric contract per role; the 19-field summary section and its time context; the nine structured panels; lifecycle counting and its refusals; availability and domain enforcement; the additive persistence, identity and replay rules; the read model and its scope refusals; the three role attachments; the per-metric comparison policy; the retained-extension panel and the three role cards; the React dossier role block |
-| **Captured end to end once, with MT5 boundaries doubled** | One initial-IS + selected-IS + final-OOS chain, database closed and reopened, both endpoints read through the real HTTP surface. Not live-MT5 evidence |
-| **Legacy, preserved unchanged** | The 8 persisted scalars, historical rows without the extension, a historical selected-IS fallback reported as documented rather than authenticated |
-| **Explicitly not measured here** | Visual layout, mobile viewport, screenshots and accessibility acceptance: user-deferred and pending |
-| **Deferred, with its own authority and reopening condition** | Expanded joint-parameter robustness; uniform rich snapshots for every grid point; predictive/control bands, an edge-loss engine and new thresholds; System B raw-deal retention redesign and demo/live comparison enhancements; mark-to-market equity telemetry and annualised risk-adjusted calculations; R-multiple and live slippage instrumentation; the separately approved sensitivity-phase guide |
+| **Current** | The metric and summary contracts, structured panels, lifecycle refusals, persistence and identity rules, role attachments, comparison policy and report surfaces described above |
+| **Legacy** | Persisted scalars and historical rows without the extension; documented historical fallbacks are not authenticated |
+| **Not established** | Visual layout, mobile viewport, screenshots and accessibility acceptance |
+| **Deferred** | Expanded joint-parameter robustness; uniform grid-point snapshots; predictive/control bands, edge-loss engine and new thresholds; System B retention and demo/live comparison enhancements; equity telemetry and annualised risk-adjusted calculations; R-multiple and live slippage instrumentation; sensitivity-phase guide |
 
 The deferred-work register is the authority for the last row. This document states each
 item's boundary so a reader does not mistake a deferral for a missing feature or a

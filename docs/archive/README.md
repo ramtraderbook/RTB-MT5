@@ -9,6 +9,7 @@ These are historical records of completed work, not current operating guidance. 
 - [Report README history](report-readme-history.md) — report redesign and delivery notes frozen at 1.0.0.
 - [MQL5 strategies README history](mql5-strategies-readme-history.md) — earlier per-revision strategy contracts.
 - [Config README history](config-readme-history.md) — configuration README at 1.0.0.
+- [Backtesting delivery history](backtesting-section-11-history.md) — delivery status removed from the Backtesting manual.
 - [Improvement handoff](improvement-handoff/README.md) — historical handoff, prompts and reports.
 - [Plans](plans/) — completed pilot and results-interpretation plans.
 - [Delivery](delivery/) — completed delivery records.
