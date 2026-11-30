@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261129-eurusd-m15-ea11-bbrevert-ea-001",
+  "market": {"symbol": "EURUSD", "timeframe": "M15"},
+  "declared_directions": ["long", "short"],
+  "behavior": "Closed-bar Bollinger mean reversion on the attached chart. Buy after the low crosses the lower band and the close returns above it but below the middle, with RSI below RsiBuyMax; sell mirrors above the upper band. ADX must be below AdxMax and ATR must not exceed VolatileAtrMult times the mean of VolatileLookback closed ATR values, including the signal bar. Use the next bar's first available quote, an outward-rounded stop beyond the signal extreme by SlAtrBuffer ATR, and the middle band rounded to the trade tick as target. Reject wrong-side targets, risk outside MinRiskAtr to MaxRiskAtr, or reward/risk below MinRR. Exit only by stop or target. One own position and CooldownBars skipped signal bars after a confirmed entry, tracked within this instance. Cash risk is projected before costs, not a realized-loss guarantee.",
+  "signals": {"entry_description": "Closed-bar band reversion in a nonvolatile ranging regime.", "exit_description": "Protective stop beyond signal extreme and target at Bollinger middle; no other exit."},
+  "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50, "min_lot": 0.01, "max_lot": 100},
+  "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+  "required_capabilities": [
+    {"name": "closed_bar_signal", "tier": "native", "rationale": "Closed chart bars."},
+    {"name": "fixed_cash_risk", "tier": "audited", "rationale": "Audited kernel sizing."}
+  ],
+  "assumptions": ["The volatility mean includes the signal bar; cooldown is local to the uninterrupted instance."],
+  "parameters": [
+    {"name": "BbPeriod", "type": "int", "default": 20, "minimum": 15, "maximum": 25, "step": 5, "optimizable": true},
+    {"name": "BbDeviation", "type": "double", "default": 2.0, "minimum": 1.8, "maximum": 2.2, "step": 0.2, "optimizable": true},
+    {"name": "AdxMax", "type": "double", "default": 20.0, "minimum": 18.0, "maximum": 25.0, "step": 1.0, "optimizable": false},
+    {"name": "CooldownBars", "type": "int", "default": 6, "minimum": 0, "maximum": 20, "step": 1, "optimizable": false},
+    {"name": "VolatileAtrMult", "type": "double", "default": 1.5, "minimum": 0.1, "maximum": 5.0, "step": 0.1, "optimizable": false},
+    {"name": "VolatileLookback", "type": "int", "default": 100, "minimum": 1, "maximum": 1000, "step": 1, "optimizable": false},
+    {"name": "RsiBuyMax", "type": "double", "default": 40.0, "minimum": 1.0, "maximum": 100.0, "step": 1.0, "optimizable": false},
+    {"name": "RsiSellMin", "type": "double", "default": 60.0, "minimum": 0.0, "maximum": 99.0, "step": 1.0, "optimizable": false},
+    {"name": "SlAtrBuffer", "type": "double", "default": 0.3, "minimum": 0.0, "maximum": 3.0, "step": 0.1, "optimizable": false},
+    {"name": "MinRiskAtr", "type": "double", "default": 0.5, "minimum": 0.1, "maximum": 3.0, "step": 0.1, "optimizable": false},
+    {"name": "MaxRiskAtr", "type": "double", "default": 3.0, "minimum": 0.1, "maximum": 10.0, "step": 0.1, "optimizable": false},
+    {"name": "MinRR", "type": "double", "default": 1.0, "minimum": 0.1, "maximum": 5.0, "step": 0.1, "optimizable": false}
+  ],
+  "acceptance_examples": [
+    {"example_id": "long-reversion", "given": "A valid long setup with acceptable market quote, risk, target and lot; flat and no cooldown.", "expect": "long", "conditions": {"raw_buy": 1, "raw_sell": 0, "trend": 0, "volatile_bar": 0, "flat": 1, "cool": 0}, "expected_long_signal": true, "expected_short_signal": false},
+    {"example_id": "volatile-veto", "given": "A long setup in a volatile regime.", "expect": "no trade", "conditions": {"raw_buy": 1, "volatile_bar": 1}, "expected_long_signal": false}
+  ]
+}
