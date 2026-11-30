@@ -81,3 +81,5 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 - L7 (user): "tun XAUUSD  XTIUSD  GBPUSD USDJPY  15m"
 - T7 [pending] S1,S3,S4,S5 — Four M15 library-reuse RUNs of v-c0e489d0... (XAUUSD, XTIUSD, GBPUSD, USDJPY), fresh profiles, approved per-asset cost scenarios as EA09, CooldownBars 6.
 - L8: T7 batch: XAUUSD paused before campaign: fresh spread 51 > approved ceiling 46 (swaps within 114.6); new cost approval required. XTIUSD REJECTED optimization (IS -1,759.70, PF 0.65, 141 trades, DD 22.50%); GBPUSD REJECTED optimization (-1,794.45, PF 0.73, 177, DD 20.92%); USDJPY REJECTED optimization (-853.17, PF 0.88, 188, DD 10.78%). No Model4/OOS.
+- L9 (user): "Aprobar techo de spread 51 y correrlo" — XAUUSD M15 spread ceiling 46 -> 51 for this RUN only, approved before any result; scenario values unchanged.
+- L10: XAUUSD M15 REJECTED at optimization (9 points unprofitable); IS -2,763.06 USD, PF 0.54, 153 trades, DD 28.89%. No Model4/OOS.
