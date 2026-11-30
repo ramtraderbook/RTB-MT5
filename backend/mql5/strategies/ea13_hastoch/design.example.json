@@ -1,0 +1,181 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261130-eurusd-m15-ea13-hastoch-ea-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "Compute Heikin-Ashi candles on the chart period from real OHLC (haClose=(O+H+L+C)/4, haOpen=(prev haOpen+prev haClose)/2, first haOpen=(O+C)/2 over a fixed 300-bar warmup) and a stochastic %K as SMA(StochSmooth) of the raw StochPeriod stochastic of real prices. On the closed bar i, buy when at least MinCounterBars consecutive bearish HA candles end at i-2, HA i-1 and i are bullish and %K of bar i-2 is at most StochLevel; sell on the mirror with %K at least 100 minus StochLevel. Exclude volatility above VolatileAtrMult times mean ATR14 of VolatileLookback closed bars including the signal bar. Enter at the next bar's first available quote with SL at the real low or high extreme of the last SlLookback closed bars buffered by SlAtrBuffer ATR and TP at RewardRisk times the rounded stop distance. Exit only by stop or target. One own position; cooldown counts bars since confirmed entry and is local to the uninterrupted instance. Cash risk excludes costs and slippage.",
+  "signals": {
+    "entry_description": "Closed-bar Heikin-Ashi two-candle reversal after a counter run, confirmed by a stochastic extreme at i-2, in a nonvolatile regime.",
+    "exit_description": "Protective stop and target only."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "Heikin-Ashi is seeded 300 closed bars back; the volatility mean includes the signal bar; a zero stochastic range counts as 50; cooldown is local to the uninterrupted instance."
+  ],
+  "parameters": [
+    {
+      "name": "StochLevel",
+      "type": "int",
+      "default": 40,
+      "minimum": 30,
+      "maximum": 50,
+      "step": 10,
+      "optimizable": true
+    },
+    {
+      "name": "MinCounterBars",
+      "type": "int",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 5,
+      "step": 1,
+      "optimizable": true
+    },
+    {
+      "name": "StochPeriod",
+      "type": "int",
+      "default": 14,
+      "minimum": 1,
+      "maximum": 100,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "StochSmooth",
+      "type": "int",
+      "default": 7,
+      "minimum": 1,
+      "maximum": 100,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "StochSignal",
+      "type": "int",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 100,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "SlLookback",
+      "type": "int",
+      "default": 5,
+      "minimum": 1,
+      "maximum": 100,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "SlAtrBuffer",
+      "type": "double",
+      "default": 0.1,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "RewardRisk",
+      "type": "double",
+      "default": 2.0,
+      "minimum": 0.1,
+      "maximum": 5.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "CooldownBars",
+      "type": "int",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 20,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "VolatileAtrMult",
+      "type": "double",
+      "default": 1.8,
+      "minimum": 0.1,
+      "maximum": 5.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "VolatileLookback",
+      "type": "int",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 1000,
+      "step": 1,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "long-reversal",
+      "given": "Three or more bearish HA candles end at i-2, HA i-1 and i bullish, %K(i-2) at most StochLevel (raw_buy), not volatile, flat and cooldown met; quote and lot valid.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "volatile_bar": 0,
+        "flat": 1,
+        "cool": 0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "stoch-not-oversold",
+      "given": "The HA buy pattern is present but %K of bar i-2 is 55.",
+      "expect": "no long",
+      "conditions": {
+        "buy_pattern": 1,
+        "stoch_k": 55
+      },
+      "condition_scales": {
+        "stoch_k": "percent_0_100"
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "short-counter-run",
+      "given": "Only two bearish HA candles end at i-2.",
+      "expect": "no long",
+      "conditions": {
+        "bear_run": 2
+      },
+      "expected_long_signal": false
+    }
+  ]
+}

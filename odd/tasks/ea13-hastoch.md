@@ -1,0 +1,79 @@
+# EA13 hastoch — EURUSD M15 and H1
+Research preparation and evaluation of one portable EA version in two isolated unattended missions.
+The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact library version.
+
+## Specs
+
+### S1 — Objective and RUN parameters
+
+> El objetivo del RUN es buscar EDGE.
+> Periodo IS 2022-01-01 a 2025-10-31, OOS 2025-11-01 a 2026-08-30
+> TimeFrame:  M15, 1 hora
+> Activo: EURUSD
+> Riesgo: maximo de perdida aceptada 50$ por operacion (puede ser 50$ + comisiones+fees+swap..)
+> Si a continuacion, se detalla un activo, diferente, o timeframes diferentes o riesgo diferente, pues lo vas a obviar y vas a utilizar lo detallado anteriormente.
+> Si te falta alguna condicion o logica, pues tu la estableces segun el contexto dado..
+> Todo el flujo/pipeline, correlo de manera desantendida/automatica. Solo cuando el riesgo es grande pues te detienes a preguntar...
+> Toda EA debe ser creada de una manera general para que puede ser utilizada en cualquier RUN, en cualquier rango de tiempo. Es decir no debe estar atada a ningun Activo o timeframe o rango de tiempo de evaluacion.
+> No te confudas o bloquees por periodos de teimpo utilizados para OS, recuerda que aunque ya hayamos RUN con un activo en un deterimado rango de tiempo, si utilizamos EA diferentes, los resultados seran diferentes, asi que no importa que utilicemos un rango de tiempo OOS que ya hayamos utilizado.
+
+### S2 — Strategy
+
+> Estrategia en lenguaje natural/o referencia a EA de la biblioteca (http://localhost:5183/strategies): ### EA13 `hastoch` — giro Heikin-Ashi con estocástico
+>
+> **Modos:** swing H4 RR2 cooldown6; daily D1 RR2 cooldown4. Calcular velas Heikin-Ashi con `HAclose=(O+H+L+C)/4`, `HAopen=(HAopen_prev+HAclose_prev)/2` (primera vela `(O+C)/2`). Usar estocástico `K_raw=(C-lowestL14)/(highestH14-lowestL14)*100`, suavizar K por SMA7 y D por SMA3 (D no participa en entrada). **BUY:** al menos 3 velas HA bajistas consecutivas hasta `i-2`, HA `i-1` e `i` alcistas, %K de la barra `i-2` ≤40; SELL inverso con %K≥60. SL=extremo real de Low/High de últimas 5 velas ±0.1ATR; TP2R; no VOLATILE. Entrada al cierre de la segunda HA opuesta, no orden stop varios pips arriba del precio.
+
+### S3 — Monte Carlo
+
+> Montecarlo:
+> Caída máxima aceptable: 25%
+> Beneficio mínimo del escenario pesimista: El beneficio neto del escenario pesimista P10 debe alcanzar al menos el porcentaje definido (1%)
+> Límite de ruina:  75% del capital inicial, 5% de las simulaciones.
+
+### S4 — Costs
+
+> Antes de evaluar estrategias, investigá los costos del activo para el bróker y cuenta del RUN. Proponé variaciones justificadas, registrando fuentes, fecha y unidades. Aplicá únicamente criterios previamente autorizados; señalá cualquier dato faltante. No ajustes los costos después de conocer los resultados.
+
+### S5 — Closure summary
+
+> Al cerrar cada RUN, además del cierre normal, mostrame UNA tabla resumen acumulada
+>    con todos los RUN de la misma EA/versión (activos y timeframes anteriores incluidos),
+>    calculada desde la base de cada misión, nunca copiada a mano:
+>
+>    | Activo | TF | Resultado | Etapa del rechazo | Profit IS (USD) | PF | Trades | DD máx | Win rate |
+>
+>    - Marcá el RUN nuevo con ▶ y los pendientes como "en curso".
+>    - Si algún RUN llega a OOS, agregá columnas "Neto OOS" y "PF OOS" y "Trades"
+>    - Debajo, 2-3 líneas de lectura; sin elegir parámetros a partir de la tabla.
+
+### S6 — Confirmed interpretation (approved "Aprobado tal cual", see L2)
+
+- Identifier `ea13-hastoch` rev1, experiment `hastoch-reversal`. Two RUNs: EURUSD M15 (authors and publishes once) and EURUSD H1 (exact library reuse), Darwinex-Demo, 10000 USD, IS 2022-01-01..2025-10-31, OOS 2025-11-01..2026-08-30, `desatendido`, no screening, OOS spend pre-authorized, isolated empty DB per RUN; measured structural-family rerun pre-authorized.
+- Portable EA: no symbol/timeframe/date literals; all calculations on `_Period`; presets are inputs.
+- Heikin-Ashi on chart TF from real OHLC: HAclose=(O+H+L+C)/4, HAopen=(HAopen_prev+HAclose_prev)/2, seeded with (O+C)/2 at a fixed 300-bar warmup start. Bullish HAclose>HAopen, bearish HAclose<HAopen; equal is neither.
+- Stochastic from real prices: K_raw=(C−lowestLow14)/(highestHigh14−lowestLow14)×100 (zero range → K_raw 50); %K = SMA7(K_raw); %D = SMA3(%K) computed but unused.
+- Closed bars: i = bar 1, i−1 = bar 2, i−2 = bar 3. BUY: HA bars 3..(2+N) bearish with N ≥ MinCounterBars (default 3), HA bars 2 and 1 bullish, %K(bar 3) ≤ StochLevel (default 40). SELL mirror: bullish run, bars 2 and 1 bearish, %K(bar 3) ≥ 100 − StochLevel. Market entry at next bar open (no stop order).
+- SL: BUY = lowest real Low of bars 1..5 − 0.1×ATR(14); SELL = highest real High + 0.1×ATR(14). TP = 2R (RR 2.0).
+- VOLATILE := ATR(14) > 1.8 × mean(ATR(14) over last 100 bars); no entry when VOLATILE.
+- Cooldown 6 bars since last entry (swing preset; H4/D1 modes are not the requested TFs). One position at a time; fixed cash risk 50 USD (costs on top). Exit only by SL/TP.
+- Optimization grid (9 points): StochLevel ∈ {30, 40, 50} × MinCounterBars ∈ {3, 4, 5}; RR fixed 2.0.
+- MC: DD P95 ≤ 25%, P10 net ≥ 1%, ruin 75% loss ≤ 5% of simulations.
+- Costs: fresh native profile; freeze stress with the previously approved EURUSD method (0..4 spread points, 0..8.4 USD/lot/night); recompute with the same method and disclose if native swap changed; never adjusted after results.
+
+## Tasks
+
+| ID | Specs | Route | Status | Commit |
+|---|---|---|---|---|
+| T0 | S6 | ask | done | — | User approval of S6 interpretation |
+| T1 | S1,S6 | inline | done | — | Prior-attempt check (read-only) |
+| T2 | S4 | inline | pending | — | EURUSD cost research + frozen cost_stress |
+| T3 | S2,S6 | inline | done | (this commit) | Author portable EA13 source + source tests |
+| T4 | S1,S3,S6 | inline | pending | — | M15 mission: profile, prepare, run, closure |
+| T5 | S1,S3,S6 | inline | pending | — | H1 mission (library reuse): prepare, run, closure |
+| T6 | S5 | inline | pending | — | Cumulative per-EA summary table from mission DBs |
+
+## Log
+
+- L1 (user): original request verbatim is quoted in S1-S5 above.
+- L2 (user): "Aprobado tal cual" — approves the S6 interpretation as presented (examples: BUY with HA bearish 5,4,3, bullish 2,1, %K(3)=32; no-trade %K(3)=55; no-trade with only 2 prior bearish).
+- L3: T1 fingerprint 4bfdc019... scanned 611 databases (operational + all mission DBs, read-only): prior_trial 0 / measured 0. T3 source backend/mql5/strategies/ea13_hastoch/ (stochastic and HA computed in code; only ATR14 indicator dependency); 5 source tests + ruff pass (not native evidence).
