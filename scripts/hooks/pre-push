@@ -1,5 +1,5 @@
 #!/bin/sh
-# Block a push when tracked text contains machine-specific private data.
+# Block a push when added lines contain machine-specific private data.
 # Install once per clone: git config core.hooksPath scripts/hooks
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
@@ -12,7 +12,8 @@ else
   echo "pre-push: create it with 'uv sync --locked --all-extras' or push with --no-verify." >&2
   exit 1
 fi
-if ! "$python" -m pytest -q -p no:cacheprovider --no-header backend/tests/test_public_privacy.py; then
+if ! "$python" -m pytest -q -p no:cacheprovider --no-header backend/tests/test_public_privacy.py </dev/null \
+   || ! "$python" scripts/check_push_privacy.py; then
   echo "pre-push: privacy check failed; replace the reported values with placeholders such as <USER_HOME> or <HOST>." >&2
   exit 1
 fi

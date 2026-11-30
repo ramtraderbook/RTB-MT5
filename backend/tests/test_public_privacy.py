@@ -7,26 +7,17 @@ MT5 account logins. Use placeholders such as ``<USER_HOME>`` or ``<HOST>``.
 
 from __future__ import annotations
 
-import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
-_RULES = {
-    "personal home path": re.compile(
-        r"(?i)(?:\b[a-z]:[\\/]+|(?<![\w.])/[a-z]/)users[\\/]+"
-        r"(?!<|\{|%|\$|\.\.\.|(?:public|private|secret|operator|example|user|username|x)\b)"
-        r"[a-z0-9_~-]+"
-    ),
-    "windows host name": re.compile(r"\bWIN-[A-Z0-9]{11}\b"),
-    # 123456 and 12345678 are the documented placeholder logins.
-    "mt5 account login": re.compile(
-        r"(?i)\b(?:mt5[_ -]?)?login\b[\"']?\s*[:=]\s*[\"']?(?!(?:123456|12345678)\b)\d{5,}"
-    ),
-}
+sys.path.insert(0, str(REPO / "scripts"))
+from check_push_privacy import _RULES  # noqa: E402
+
 _TEXT_SUFFIXES = {
     ".md", ".py", ".ts", ".tsx", ".js", ".mjs", ".json", ".jsonl", ".yaml", ".yml",
     ".toml", ".txt", ".html", ".css", ".mq5", ".mqh", ".in", ".set", ".ini", ".cfg",
