@@ -4,6 +4,8 @@ Historical phase-by-phase delivery log, frozen at 1.0.0 (2026-11-30); not curren
 
 # Roadmap
 
+> Relative links in this copy resolve from `docs/`, where the text originally lived.
+
 For current deferred work, accepted followups and unresolved decisions, use the
 [canonical status register](DEFERRED_WORK.md). Dated phase notes below remain history,
 not an independent active backlog or permission to resume work.

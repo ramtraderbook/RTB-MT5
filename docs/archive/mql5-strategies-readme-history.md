@@ -1,5 +1,7 @@
 # MACD RSI Daily Trend — technical revision 3
 
+> Relative links in this copy resolve from `backend/mql5/strategies/`, where the text originally lived.
+
 `MacdRsiDailyTrend.mq5` preserves revision 2's trading rules and input defaults.
 It is an authored source, not a compiled expert or a qualified library version.
 

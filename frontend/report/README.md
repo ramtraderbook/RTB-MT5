@@ -71,6 +71,8 @@ gate agreement. Historical design and delivery notes are preserved in the
   `npx playwright test -c playwright.final-results.config.ts --grep "FRC-05"`.
   Set `RTB_FINAL_RESULTS_EXPECTED_TOTAL` and
   `RTB_FINAL_RESULTS_EXPECTED_SOURCES` to match the isolated source registry.
+  The spec expects every result on the first catalogue page, which loads 25 items,
+  so the isolated registry must hold at most 25 results.
 
 The default `npm run test:e2e` excludes `final-results-report.spec.ts` unless
 `RTB_F3_BASE_URL` is set. Select the appropriate suite for its server; the

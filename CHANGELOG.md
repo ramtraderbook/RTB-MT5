@@ -7,7 +7,7 @@ All notable changes to this project are documented here, following
 ## [1.0.0] - 2026-11-30
 
 First public release. It packages the capabilities developed privately since the project
-started; detailed history lives in [docs/ROADMAP.md](docs/ROADMAP.md),
+started; detailed history lives in [docs/archive/roadmap-history.md](docs/archive/roadmap-history.md),
 [openspec/changes/archive](openspec/changes/archive) and [odd/tasks](odd/tasks).
 
 ### Added

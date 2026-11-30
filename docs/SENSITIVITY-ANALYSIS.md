@@ -14,7 +14,7 @@ metric semantics and [architecture](ARCHITECTURE.md) for the System A/B boundary
 
 ## Automatic-profile resume
 
-Preflight and resume reconstruct the baseline from effective parameters and authenticated input contracts. An incomplete claimed attempt is refused as `INCOMPLETE_CLAIMED`; recovery is separate from resume.
+Preflight and resume reconstruct the baseline from the effective parameters; for a linked library reuse they also authenticate the input contracts of that link. An incomplete claimed attempt is refused as `INCOMPLETE_CLAIMED`; recovery is separate from resume.
 
 ## Purpose and production order
 

@@ -13,7 +13,7 @@ Current guidance is grouped by audience; documents may serve more than one group
 
 ## Researchers
 
-- [Backtesting](BACKTESTING.md) — Spanish: backtest results, measurements and interpretation.
+- [Backtesting](BACKTESTING.md) — English: backtest results, measurements and interpretation.
 - [Sensitivity analysis](SENSITIVITY-ANALYSIS.md) — English: sensitivity methodology and evidence.
 - [EA lifecycle verification](EA_LIFECYCLE_VERIFICATION.md) — English: lifecycle verification contract.
 - [EA and results ledger](../research/README.md) — English: historical research outcomes.

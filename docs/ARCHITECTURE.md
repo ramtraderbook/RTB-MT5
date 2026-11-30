@@ -74,9 +74,11 @@ reading the code, and both are structural rather than stylistic:
    are the entire surface. The guard is deliberately not weakened to
    accommodate this — registering the MT5-launched PID as our own would
    turn a fast refusal into a timeout.
-2. **A research-mode server is bound to exactly one campaign.**
-   `--campaign-id` is REQUIRED for `research` and REFUSED for
-   `audit_readonly`. The launcher refuses at startup when the declared
+2. **A research-mode server is bound to at most one campaign.**
+   Binding values come from the flags or `config/active-research.json`;
+   a research server with all binding values omitted starts unbound for
+   mission preparation only, and `bind_campaign` binds it later.
+   `--campaign-id` is REFUSED for `audit_readonly`. The launcher refuses at startup when the declared
    evidence window overlaps that campaign's closed
    `[oos_start_utc, oos_end_utc]` interval, and every design-keyed tool
    refuses a design whose own `strategy_designs.campaign_id` is not the
@@ -123,8 +125,8 @@ from default pytest and requires explicit environment opt-in.
 A separate program-level coverage gap survives: hedged,
 simultaneously-opposing position classification in `rtb.analytics.pairing`
 has fake-only coverage, because the hedging demo account has zero trades
-and this codebase structurally cannot open any. See `docs/ROADMAP.md`,
-"Standing follow-ups".
+and this codebase structurally cannot open any. See
+`docs/archive/roadmap-history.md`, "Standing follow-ups".
 
 ### System B — user-controlled demo/real trading
 
@@ -224,9 +226,10 @@ Campaign creation may explicitly opt into a pre-Model4 checkpoint; it is off by 
 
 The standard `rtb.orchestrator.driver.run_candidate_pipeline()` composition
 writes the complete profile-bound evidence set. Under the closed `funnel-v1`
-policy, Model1 explores and runs robustness, then freezes an ordered shortlist
-of two. Model4 revalidates the first member and tries the predeclared second
-only after a failure; the accepted revalidation supplies causal evidence in the
+policy, Model1 exploration freezes an ordered shortlist (up to the policy's two
+members) during optimization, before pre-OOS robustness runs on Model1. Model4
+revalidates the first member and tries the predeclared next one only after a
+failure; the accepted revalidation supplies causal evidence in the
 same execution. If neither passes, the candidate is rejected without OOS. Final
 OOS and approval remain Model4. Canonical receipts, every attempted shortlist
 member, final OOS binding, approval-summary lineage, and package freezing remain

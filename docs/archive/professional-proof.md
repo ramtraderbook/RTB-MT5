@@ -1,5 +1,7 @@
 # Professional approval proof
 
+> Relative links in this copy resolve from `docs/`, where the text originally lived.
+
 This document names the vertical proof boundary for a profile-bound candidate. A
 test seam may replace an external operating-system or terminal process, but it
 must not replace the application composition root, driver, persistence, evidence

@@ -1933,7 +1933,7 @@ class TestThePageAndTheTerminalAgree:
     def test_every_finding_field_is_read_by_the_page(self) -> None:
         # A SOURCE-TEXT check, deliberately, and it is the honest tool
         # here: these pages have no JS runner (see
-        # `frontend/report/README.md`), so what can be asserted is that
+        # `docs/archive/report-readme-history.md`), so what can be asserted is that
         # the renderer names the field at all. It catches the whole class
         # -- a field added to `has_findings` and never wired to the page
         # -- which is exactly how the defect above shipped.

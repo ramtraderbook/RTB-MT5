@@ -77,19 +77,12 @@ admits, that pattern already admitted.
 
 ## Why ASCII is part of the rule rather than a style note
 
-`RunIdentity.slug` sanitises a report directory name with
-`character.isalnum()`, which is UNICODE-AWARE: it rewrites punctuation
-to `-` and passes `ñ`, `é` and every other Unicode letter through
-unchanged. `rtb.api.routes.reports._SAFE_SEGMENT` is ASCII-only and is
-applied when SERVING, not when listing. So a campaign
-`20260804-eurusd-d1-señal-001` yields a report directory the index lists
-with a clickable link that then 404s.
-
-That mismatch is pre-existing and is NOT closed here (see
-`docs/archive/roadmap-history.md`, "Standing follow-ups") -- closing it is a behaviour
-decision that renames directories already on disk. Requiring ASCII at
-the creation gate keeps new campaigns, designs and candidates out of the
-trap without touching the ones already in it.
+Report directory names are sanitised by `RunIdentity.slug` against
+`rtb.reports_root.is_servable_segment`, the rule the serve route also uses,
+so every listed report is servable. The sanitiser REWRITES rather than
+refuses: `señal` would become `se-al`, and two ids differing only in
+accents would share one directory. Requiring ASCII at the creation gate
+keeps the identifier and its directory the same string.
 """
 
 from __future__ import annotations

@@ -3,6 +3,8 @@
 Not current status; retained verbatim below.
 # Deferred work: canonical project status
 
+> Relative links in this copy resolve from `docs/`, where the text originally lived.
+
 **Updated:** 2026-10-13. **Authority:** this is the project-wide current-status register.
 It consolidates existing decisions; it does not authorize implementation or runtime activity.
 

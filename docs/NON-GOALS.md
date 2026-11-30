@@ -1,9 +1,9 @@
 # Declared non-goals
 
 This file preserves detailed rationale for things this codebase **deliberately
-does not do**. Each entry was a decision, not an oversight. The
-[canonical project status register](DEFERRED_WORK.md) indexes these conditional
-non-goals alongside deferrals, accepted work and unresolved decisions; maintain current status there.
+does not do**. Each entry was a decision, not an oversight. This file is the
+canonical home of conditional exclusions; open deferrals live in the
+[project status register](DEFERRED_WORK.md).
 
 ## How to read this file
 
@@ -329,3 +329,21 @@ entry: it asserts an absence that no longer holds.
 as happened to entry 5 — correct the rationale and keep the decision, or
 withdraw the decision. Do not leave a live entry resting on a premise
 that is known to be stale.
+
+## Further conditional exclusions
+
+These exclusions came from the former status register. Each needs its reopening condition and
+separate authorization; none has an implied priority. Source codes refer to the
+[historical register](archive/deferred-work-history.md).
+
+| ID | Topic | Reopening condition / qualification | Source |
+| --- | --- | --- | --- |
+| N8 | Production static hosting/preview-proxy and OpenAPI type codegen | New explicit delivery/client requirement; generic old claims that charts or pagination do not exist are superseded. | S8, Phase 8b |
+| N9 | MLflow dependency weight, Model Registry, SQLite tracking backend, automatic campaign instrumentation | New explicit tracking requirement. Tracking integration exists but is opt-in; missing-orchestrator rationale is obsolete. | S8, Phase 8c status correction |
+| N10 | Per-asset concentration/turnover constraints and walk-forward portfolio rebalancing | Explicit advisory portfolio scope and evidence of need; no trade execution. | S8, Phase 8d |
+| N11 | Every verified example must clear the distinct-bar floor | Data-informed policy decision; the current shared predicate requires any qualifying example. | S8, evidence-floor followup; backend/src/rtb/flow/semantics.py |
+| N12 | Real simultaneous-opposing-position hedging proof | Separately authorized genuine evidence; do not infer today's account/trade state from historical notes or authorize orders. | S8, gated-E2E residual |
+| N13 | Retroactive SDD artifacts for four shipped fix rounds | Optional bookkeeping request only; roadmap remains historical evidence. | S8, migration-attestation bookkeeping note |
+| N14 | New engines/platforms/agents, another state machine/analytics DB, unmeasured multisymbol/parallelism, complex statistics without demonstrated need | A separately authorized, evidence-backed proposal; these are not automatic later stages. | S6; Engram #7882 |
+
+**Not backlog and not relaxed by any register or document:** research order execution, weakening acceptance to obtain approval, OOS replay/gaming, security removal merely as excessive, arbitrary retry reductions or shorter test windows to avoid inconclusive evidence.

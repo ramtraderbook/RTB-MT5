@@ -1,5 +1,7 @@
 # Sensitivity Analysis
 
+> Relative links in this copy resolve from `docs/`, where the text originally lived.
+
 Use this guide to interpret the existing optimization-grid and sensitivity Reports.
 It describes shipped, tested parameter-profile behavior, not permission to run a
 campaign, spend OOS, change a gate or trade. See [Backtesting](BACKTESTING.md) for

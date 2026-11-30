@@ -3,6 +3,8 @@ Frozen at 1.0.0 (2026-11-30).
 Historical design and delivery notes.
 # `frontend/report` — presentation layer for generated report pages
 
+> Relative links in this copy resolve from `frontend/report/`, where the text originally lived.
+
 This is the source of truth for how a generated RTB-MT5 report **looks**.
 It is deliberately separate from `frontend/src` (the React + Vite operator
 shell): those are two different frontends with two different runtimes.
