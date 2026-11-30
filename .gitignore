@@ -166,3 +166,14 @@ config/profile-*.json
 # Per-machine research binding: which campaign the MCP server binds to.
 # Machine state, like .mcp.json above it, not a project decision.
 config/active-research.json
+
+# --- Machine-local agent tooling and scratch output ---
+# Installed agent skills and their lock file describe this workstation, not
+# the project. Worktrees, Playwright MCP captures and visual-check gate output
+# are per-session scratch.
+.agents/
+.claude/skills/
+skills-lock.json
+.worktrees/
+.playwright-mcp/
+.rtb-oos-visual-check/
