@@ -78,3 +78,6 @@ The M15 RUN authors and registers the EA once; the H1 RUN reuses that exact libr
 - L4: M15-001 REJECTED at optimization: all 9 BB points unprofitable with >=30 trades; IS -1,132.35 USD, PF 0.84, 189 trades, DD 17.40%, win 36.0%. No Model4/OOS.
 - L5: Exact version v-c0e489d08fc96367858d922941663179 (manifest 97cb0668...) registered once and technically qualified. First registration attempt refused client-side by input kind schema; evidence retained.
 - L6: H1-001 library reuse REJECTED at walk-forward: max_fold_profit_share 0.8352 > 0.65; sensitivity passed; IS +906.27 USD, PF 1.45, 70 trades, DD 4.07%, win 47.1%. No Model4/OOS. First launch refused in preflight by M15 design timeframe, no campaign; evidence retained.
+- L7 (user): "tun XAUUSD  XTIUSD  GBPUSD USDJPY  15m"
+- T7 [pending] S1,S3,S4,S5 — Four M15 library-reuse RUNs of v-c0e489d0... (XAUUSD, XTIUSD, GBPUSD, USDJPY), fresh profiles, approved per-asset cost scenarios as EA09, CooldownBars 6.
+- L8: T7 batch: XAUUSD paused before campaign: fresh spread 51 > approved ceiling 46 (swaps within 114.6); new cost approval required. XTIUSD REJECTED optimization (IS -1,759.70, PF 0.65, 141 trades, DD 22.50%); GBPUSD REJECTED optimization (-1,794.45, PF 0.73, 177, DD 20.92%); USDJPY REJECTED optimization (-853.17, PF 0.88, 188, DD 10.78%). No Model4/OOS.
