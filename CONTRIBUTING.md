@@ -17,4 +17,6 @@ Pop-Location
 
 This repository is public. Commit with your GitHub `noreply` email, and never commit secrets, account logins, personal home paths or host names. Use placeholders such as `<USER_HOME>` and `<HOST>`. `backend/tests/test_public_privacy.py` fails when tracked text contains such machine-specific data; databases, terminals and operational evidence stay outside Git.
 
+Install the push guard once per clone: `git config core.hooksPath scripts/hooks`. The `pre-push` hook runs that privacy test and blocks the push when it fails.
+
 The safety invariant is structural: never add trade or order-mutation tools to research or audit terminals. See [architecture](docs/ARCHITECTURE.md) and the [documentation index](docs/README.md).

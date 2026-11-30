@@ -14,3 +14,5 @@ frontend/report/final-results/vendor-lightweight-charts.mjs -text
 # Exported strategy bundles are digest-pinned: keep every byte verbatim on
 # checkout, overriding the *.mq5 eol rule above.
 strategies/** -text
+# Git hooks run through sh: keep LF so the shebang works on every platform.
+scripts/hooks/* text eol=lf
