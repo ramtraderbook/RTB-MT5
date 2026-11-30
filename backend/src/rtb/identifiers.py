@@ -86,7 +86,7 @@ applied when SERVING, not when listing. So a campaign
 with a clickable link that then 404s.
 
 That mismatch is pre-existing and is NOT closed here (see
-`docs/ROADMAP.md`, "Standing follow-ups") -- closing it is a behaviour
+`docs/archive/roadmap-history.md`, "Standing follow-ups") -- closing it is a behaviour
 decision that renames directories already on disk. Requiring ASCII at
 the creation gate keeps new campaigns, designs and candidates out of the
 trap without touching the ones already in it.

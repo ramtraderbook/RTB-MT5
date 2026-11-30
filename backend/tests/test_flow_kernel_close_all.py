@@ -19,7 +19,7 @@ below exists to catch that drift as cheaply as possible by pinning the exact
 source substrings the mirror models; keep both in sync.
 
 Real behaviour of the compiled kernel is verified only via the gated
-real-terminal E2E path (see `docs/ROADMAP.md`), never by this file.
+real-terminal E2E path (see `docs/archive/roadmap-history.md`), never by this file.
 
 Out of scope, explicitly: `_mirror_close_all_own()` models no log channel
 at all. It returns only `(closed_count, trade_calls)` -- the traversal's

@@ -106,7 +106,7 @@ its `(campaign, symbol)` pair, and every later drive must match it.
 2026-07-30 the whole `IDEA -> APPROVED_FOR_DEMO` path was driven end to
 end for the first time — which found, and closed, two defects that made
 the terminal state structurally unreachable in production (see
-`docs/ROADMAP.md`, "The production path, walked end to end"). Those tests
+`docs/archive/roadmap-history.md`, "The production path, walked end to end"). Those tests
 remain GATED by default because they need a real MT5 install; gated and
 unexecuted are different words. RTB-Flow is COMPLETE (Slices 1-5,
 including the generation-memory anti-repetition fingerprint). That 2026-07-30
@@ -369,7 +369,7 @@ research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 with its live version derived by `rtb.storage.schema.latest_version()`). The
 executable migration authority is the
 append-only `schema.MIGRATIONS` tuple in `backend/src/rtb/storage/schema.py`;
-`docs/ROADMAP.md` is its human-readable summary, not an execution ledger. Deal
+`docs/archive/roadmap-history.md` keeps the historical migration narrative. Deal
 analytics remain deterministic in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
@@ -663,7 +663,7 @@ revalidates authenticated attempts, causal evidence, checkpoint-derived true
 walk-forward evidence, and approval-summary lineage. Missing, substituted, or
 malformed evidence is projected as `INCONCLUSIVE`; neither FastAPI nor React
 repairs evidence or launches a decisive terminal run while reading a dossier.
-See `docs/PROFESSIONAL_PROOF.md` for the producer/persistence/verifier matrix.
+See the historical [professional proof record](archive/professional-proof.md) for the producer/persistence/verifier matrix.
 
 ### Screening fidelity declaration
 

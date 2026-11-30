@@ -186,7 +186,7 @@ different problem from allocation across hundreds. The load-bearing
 reason is that the package is simply **not wired into the orchestrator** —
 so "live" is not a tuning question, it is an integration that has not
 been built. (The earlier justification, "no orchestrator exists", has
-been false since Phase 9a; see `docs/ROADMAP.md`, "Status correction
+been false since Phase 9a; see `docs/archive/roadmap-history.md`, "Status correction
 (`phase-8-round2`)".)
 
 **What would reopen it.** A decision to have `rtb.orchestrator` consume

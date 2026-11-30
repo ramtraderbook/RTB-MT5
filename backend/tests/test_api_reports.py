@@ -415,7 +415,7 @@ class TestTheListingNeverAdvertisesAnUnservableLink:
     LETTER straight through. The serve route gates on an ASCII allow-list.
     So `20260804-eurusd-d1-señal-001` produced a directory that
     `GET /reports` listed with a clickable URL, and `GET /reports/<slug>/
-    <name>` then refused -- the exact shape `docs/ROADMAP.md` carried as a
+    <name>` then refused -- the exact shape `docs/archive/roadmap-history.md` carried as a
     standing follow-up.
 
     Both sides now read ONE predicate from `rtb.reports_root`, so this

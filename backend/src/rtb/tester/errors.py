@@ -345,7 +345,7 @@ class BacktestLaunchError(BacktestError):
 
     It is NOT raised for the "process exited cleanly but no report
     appeared" case, even though that is the case the MT5-LiveUpdate
-    incident actually produced (`docs/ROADMAP.md`, "Backtest report
+    incident actually produced (`docs/archive/roadmap-history.md`, "Backtest report
     detection is not restart-safe"). That omission is the whole point of
     this docstring, because the omission looks like a gap and is not:
 

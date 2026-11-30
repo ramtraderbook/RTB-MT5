@@ -503,7 +503,7 @@ its scope to databases, reports or market data.
 
 - [docs/README.md](docs/README.md): documentation index.
 - [research/README.md](research/README.md): research and EA inventory.
-- [docs/ROADMAP.md](docs/ROADMAP.md): current phase status and plan.
+- [docs/ROADMAP.md](docs/ROADMAP.md): delivered phases and capabilities; open work lives in docs/DEFERRED_WORK.md.
 - [openspec/specs](openspec/specs): canonical specifications.
 - [odd/tasks](odd/tasks): feature documents and task evidence.
 - Engineering history: [docs/archive/claude-md-history.md](docs/archive/claude-md-history.md).
