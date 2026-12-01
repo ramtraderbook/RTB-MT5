@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 _RULES = {
     "personal home path": re.compile(
@@ -37,7 +38,40 @@ def git(*args: str) -> bytes:
     return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
 
 
+TEXT_SUFFIXES = {
+    ".md", ".py", ".ts", ".tsx", ".js", ".mjs", ".json", ".jsonl", ".yaml", ".yml",
+    ".toml", ".txt", ".html", ".css", ".mq5", ".mqh", ".in", ".set", ".ini", ".cfg",
+}
+
+
+def scan_tree(repo: Path) -> list[str]:
+    """Return `path:line: rule` for every match in tracked working-tree text."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=True
+    ).stdout.decode("utf-8").split("\0")
+    findings: list[str] = []
+    for name in listed:
+        path = repo / name
+        if (not name or name in _EXEMPT_PATHS or Path(name).suffix.lower() not in TEXT_SUFFIXES
+                or not path.is_file()):
+            continue
+        text = _decode(path.read_bytes())
+        for rule, pattern in _RULES.items():
+            for match in pattern.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                # The matched value is deliberately not reported.
+                findings.append(f"{name}:{line}: {rule}")
+    return findings
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--tree"]:
+        root = Path(git("rev-parse", "--show-toplevel").decode().strip())
+        tree_findings = scan_tree(root)
+        if tree_findings:
+            print("\n".join(tree_findings), file=sys.stderr)
+            return 1
+        return 0
     commits: set[str] = set()
     for line in sys.stdin:
         _local_ref, local_sha, _remote_ref, remote_sha = line.split()

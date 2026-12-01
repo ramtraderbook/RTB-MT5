@@ -7,7 +7,6 @@ MT5 account logins. Use placeholders such as ``<USER_HOME>`` or ``<HOST>``.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -16,25 +15,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(REPO / "scripts"))
-from check_push_privacy import _RULES  # noqa: E402
-
-_TEXT_SUFFIXES = {
-    ".md", ".py", ".ts", ".tsx", ".js", ".mjs", ".json", ".jsonl", ".yaml", ".yml",
-    ".toml", ".txt", ".html", ".css", ".mq5", ".mqh", ".in", ".set", ".ini", ".cfg",
-}
-
-
-def _tracked_text_files() -> list[Path]:
-    listed = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=REPO, capture_output=True, check=True
-    ).stdout.decode("utf-8").split("\0")
-    return [REPO / name for name in listed if Path(name).suffix.lower() in _TEXT_SUFFIXES]
-
-
-def _decode(raw: bytes) -> str:
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16", errors="replace")
-    return raw.decode("utf-8", errors="replace")
+from check_push_privacy import _RULES, scan_tree  # noqa: E402
 
 
 @pytest.mark.parametrize("text", [
@@ -54,15 +35,5 @@ def test_rules_accept_placeholders(text: str) -> None:
 
 
 def test_tracked_text_contains_no_machine_specific_private_data() -> None:
-    this_file = Path(__file__).resolve()
-    findings: list[str] = []
-    for path in _tracked_text_files():
-        if path.resolve() == this_file or not path.is_file():
-            continue
-        text = _decode(path.read_bytes())
-        for rule, pattern in _RULES.items():
-            for match in pattern.finditer(text):
-                line = text.count("\n", 0, match.start()) + 1
-                # The matched value is deliberately not reported.
-                findings.append(f"{path.relative_to(REPO).as_posix()}:{line}: {rule}")
+    findings = scan_tree(REPO)
     assert findings == [], "private data in tracked files:\n" + "\n".join(findings)
