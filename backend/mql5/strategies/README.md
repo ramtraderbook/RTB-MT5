@@ -15,6 +15,7 @@ Authored sources are not qualified library versions; each requires its own verif
 - [ea09_failbreak](ea09_failbreak/)
 - [ea10_rsi2](ea10_rsi2/)
 - [ea11_bbrevert](ea11_bbrevert/)
+- [ea13_hastoch](ea13_hastoch/)
 - [ema4_13_50_stoch_sequence](ema4_13_50_stoch_sequence/)
 - [four_uj_sma48_atr_cross](four_uj_sma48_atr_cross/)
 - [nr7](nr7/)
