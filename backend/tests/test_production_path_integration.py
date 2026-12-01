@@ -99,6 +99,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import rtb.m1_capacity as m1_capacity
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
@@ -5032,6 +5033,25 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
 
 
 
+
+def _isolate_research_terminal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep drive admission off the machine's real research terminal.
+
+    Inventory reports no attached terminal, so a run another session drives on
+    the same machine cannot refuse this test, and the real MaxBars parser reads
+    a test-owned common.ini instead of the installed terminal's.
+    """
+    import rtb.operator_jobs.admission as admission
+
+    owned = tmp_path / "isolated-common.ini"
+    owned.write_text("[Charts]\nMaxBars=5000000\n", encoding="utf-16")
+    real_declared_capacity = m1_capacity._declared_capacity
+    monkeypatch.setattr(admission, "list_terminal_processes", lambda: ())
+    monkeypatch.setattr(
+        m1_capacity, "_declared_capacity", lambda _path: real_declared_capacity(owned)
+    )
+
+
 def test_mission_persisted_job_drives_real_launcher_and_replays(
     fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -5068,6 +5088,7 @@ def test_mission_persisted_job_drives_real_launcher_and_replays(
     object.__setattr__(context, "launch_fn", lambda *args: launches.append(args))
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
     monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
+    _isolate_research_terminal(monkeypatch, tmp_path)
     validations: list[str] = []
     original = orchestrator_main._MissionExecutionAuthority.validate_before_prepare
     def validating(self, kind: str, attempt_id: str) -> None:
@@ -5407,6 +5428,7 @@ def test_unattended_client_materializes_and_mints_library_version_through_real_d
     object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
 
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
+    _isolate_research_terminal(monkeypatch, tmp_path)
     tester = _full_chain_tester(professional=True, symbol=target_symbol)
     professional_calls = _patch_orchestrator_boundaries(
         monkeypatch,

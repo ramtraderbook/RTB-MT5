@@ -1358,6 +1358,8 @@ def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_
         encoding="utf-8",
     )
     marker = tmp_path / "launch.marker"
+    common_ini = tmp_path / "common.ini"
+    common_ini.write_text("[Charts]\nMaxBars=5000000\n", encoding="utf-16")
     site_dir = tmp_path / "site"
     site_dir.mkdir()
     (site_dir / "sitecustomize.py").write_text(
@@ -1460,6 +1462,17 @@ adapters.make_real_compile_fn = compile_factory
 adapters.make_real_smoke_fn = smoke_factory
 adapters.make_real_diagnostic_fn = diagnostic_factory
 supervisor.launch_job = fake_launch
+
+# The research terminal is an external boundary. A real run elsewhere on this
+# machine must not decide the test: inventory sees no attached terminal, and
+# the real MaxBars parser reads a test-owned common.ini, not C:/MT5.
+from rtb import m1_capacity
+from rtb.operator_jobs import admission
+admission.list_terminal_processes = lambda: ()
+_real_declared_capacity = m1_capacity._declared_capacity
+m1_capacity._declared_capacity = lambda _path: _real_declared_capacity(
+    Path(os.environ['RTB_RUNNER_COMMON_INI'])
+)
 
 # Root-only relocation: `python -m rtb.mcp` passes this constant explicitly as
 # its library_artifact_root, and this runs before that module's import reads it.
@@ -1573,6 +1586,7 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
                 (str(site_dir), str(checkout / "backend" / "src"), str(checkout / "backend"))
             ),
             "RTB_RUNNER_LAUNCH_MARKER": str(marker),
+            "RTB_RUNNER_COMMON_INI": str(common_ini),
             "RTB_RUNNER_LIBRARY_ROOT": str(library_root),
             "RTB_PROFESSIONAL_EVIDENCE_KEY": "ab" * 32,
         },
