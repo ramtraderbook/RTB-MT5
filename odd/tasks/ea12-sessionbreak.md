@@ -97,3 +97,5 @@ L5: "Hasta 8,40 USD adicionales por lote y noche" — same incremental ceiling b
 L6: Doctor capture started on fresh M15 isolated DB. Profile declaration lists weekday trading ending 16:59:50 NY and Friday close 16:55 NY, both before the approved 17:00 flatten. No guarantee of execution at cutoff or no weekend gap; resolve close rule before authoring. No EA or backtest yet.
 
 L7: "Intentar salir 5 minutos antes del cierre (recomendado)". Rule supersedes 17:00 flatten. M15 native Darwinex-Demo 2026-12-01: spread 4 pts, swaps -8.4/+1.3 pts (100000 units x 0.00001 USD = 1 USD/point/lot); commission 2.5 declared, not independently observed. Native validation froze approved incremental scenarios against profile 1 with zero campaigns.
+
+L8: "50 USD proyectados; aceptar slippage en simulación". Initial quote-based risk; not a fill-to-stop guarantee. Five source, registration and portability contracts passed, ruff passed. M15 native runner launched; no verdict inferred.

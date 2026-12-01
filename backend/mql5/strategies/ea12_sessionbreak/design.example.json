@@ -1,0 +1,119 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261201-eurusd-m15-ea12-sessionbreak-ea-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "Literal V0 on the chart period. Use New York civil time: Forex day 17:00 to 17:00; Asia range 19:00 to 00:00 is available only after completion. Eligible signal closes occur from 02:00 to 05:00 or 07:00 to 10:00. Exclude ATR14 above 1.5 times the mean of 100 closed ATR values. Require range between MinRangeATR and MaxRangeATR times ATR14. Buy on a close above Asia high by at most MaxDisplacementATR ATR; sell below Asia low analogously. There is no prior-bar crossing condition. Consume the first eligible daily candidate per side even if not filled. One own position, stop at the range midpoint, target RewardRisk times entry-to-stop distance. Attempt to flatten on each tick from 16:54:50 New York on weekdays or 16:50 on Friday. Risk excludes costs and slippage.",
+  "signals": {
+    "entry_description": "Completed Asian range breakout at a qualifying closed chart bar in a New York killzone, with range and volatility filters.",
+    "exit_description": "Protective stop, target, or per-tick pre-close flatten attempt."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "The market is an example binding, not a source restriction. Broker time is required to follow the verified NY+7 server convention. Exit requests cannot guarantee a fill. Candidate consumption is instance-local unless durable reconstruction is implemented. Uncertain partial startup days suppress new entries. Only periods partitioning the complete five-hour range are admitted."
+  ],
+  "parameters": [
+    {
+      "name": "RewardRisk",
+      "type": "double",
+      "default": 1.5,
+      "minimum": 0.9,
+      "maximum": 2.1,
+      "step": 0.5,
+      "optimizable": true
+    },
+    {
+      "name": "MaxDisplacementATR",
+      "type": "double",
+      "default": 1.0,
+      "minimum": 0.4,
+      "maximum": 1.6,
+      "step": 0.5,
+      "optimizable": true
+    },
+    {
+      "name": "MinRangeATR",
+      "type": "double",
+      "default": 3.0,
+      "minimum": 1.75,
+      "maximum": 4.25,
+      "step": 1.0,
+      "optimizable": true
+    },
+    {
+      "name": "MaxRangeATR",
+      "type": "double",
+      "default": 16.0,
+      "minimum": 11.0,
+      "maximum": 21.0,
+      "step": 4.0,
+      "optimizable": true
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long",
+      "given": "The first long candidate has a completed valid range, is in a killzone, not volatile and flat, with an eligible breakout and valid quote and lot.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "volatile_bar": 0,
+        "flat": 1,
+        "buy_consumed": 0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "volatile",
+      "given": "The ATR volatility exclusion is active.",
+      "expect": "no long",
+      "conditions": {
+        "volatile_bar": 1
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "eligible-short",
+      "given": "First eligible downside breakout with valid quote and lot, flat, not volatile.",
+      "expect": "short",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "volatile_bar": 0,
+        "flat": 1,
+        "sell_consumed": 0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    }
+  ]
+}
