@@ -54,9 +54,9 @@ ea12-sessionbreak rev1, literal V0, chart-relative. 10000 USD. ATR14 > 1.5 times
 
 - T1 S1,S2,S6 — intent and family lookup; parent; done.
 - T2 S3,S4 — M15 profile and costs frozen; repeat fresh capture at T5; parent; done.
-- T3 S2,S6 — portable source, typed design and tests; in progress.
-- T4 S1,S3,S5 — M15 mission and closure; parent; pending.
-- T5 S1,S3,S5 — H1 exact reuse and cumulative closure; parent; pending.
+- T3 S2,S6 — portable source, typed design and tests; done (878cb5ea; native compile/static/smoke/semantic/mint passed in M15).
+- T4 S1,S3,S5 — M15 mission and closure; parent; done (REJECTED optimization).
+- T5 S1,S3,S5 — H1 exact reuse and cumulative closure; parent; done (INSUFFICIENT_EVIDENCE).
 
 ## Log
 
@@ -99,3 +99,7 @@ L6: Doctor capture started on fresh M15 isolated DB. Profile declaration lists w
 L7: "Intentar salir 5 minutos antes del cierre (recomendado)". Rule supersedes 17:00 flatten. M15 native Darwinex-Demo 2026-12-01: spread 4 pts, swaps -8.4/+1.3 pts (100000 units x 0.00001 USD = 1 USD/point/lot); commission 2.5 declared, not independently observed. Native validation froze approved incremental scenarios against profile 1 with zero campaigns.
 
 L8: "50 USD proyectados; aceptar slippage en simulación". Initial quote-based risk; not a fill-to-stop guarantee. Five source, registration and portability contracts passed, ruff passed. M15 native runner launched; no verdict inferred.
+
+L9: M15-001 REJECTED at optimization: all 81 points unprofitable with >=30 trades (optimization:rejected:all_points_unprofitable:points=81:min_trades=30). Compile/static/smoke/semantic/mint/generation/IS passed. IS base (RewardRisk 1.5, MaxDisplacementATR 1.0, MinRangeATR 3, MaxRangeATR 16): net -6,781.60 USD, PF 0.74, 775 trades / 1550 deals, DD 7,323.10 USD 69.96%, win 34.8%, avg win 71.41 / avg loss -48.21, payoff -8.75, stagnation 1372 d, final 3,218.40, traded 2022-01-03..2025-10-30. No Model4/OOS. Registration of exact version for H1 reuse started.
+L10: Exact version v-b5390671a28bab38010a99f22f101403 (manifest d3e30127...) registered and qualified from M15-001. H1-001 fresh profile 2026-12-01T16:50Z: spread 3 pts, swaps -8.4/+1.3; same frozen stress. H1 launched in library mode with default inputs.
+L11: H1 first launch refused by runner before campaign creation (bundle design timeframe M15 vs request H1; 0 campaigns); bundle rebuilt with design timeframe H1 as in EA13 H1; evidence retained as *-refused-timeframe*. H1-001 then: compile..mint, IS and optimization passed; drive stopped INCONCLUSIVE at OPTIMIZED (outcome INSUFFICIENT_EVIDENCE): InsufficientPointTradesError grid point 6 (MinRangeATR, offset 1) 26 trades < 30; retry_hint retry-will-not-help. IS base: net 167.21 USD, PF 1.14, 47 trades / 94 deals, DD 261.14 USD 2.57%, win 46.8%, avg win 62.69 / avg loss -46.07, payoff 3.56, stagnation 674 d, final 10,167.21, traded 2022-01-10..2025-10-29. No Model4/OOS; holdout not spent. Cumulative table via backend/var/missions/ea12_cumulative_table.py.
