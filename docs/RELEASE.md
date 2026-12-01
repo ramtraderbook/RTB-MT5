@@ -8,9 +8,12 @@
 
 Version 1.0.0 published this same repository with its full development history; no history
 rewrite was needed. Before publication, a secret scan of all history and a privacy review of
-issue and pull request texts found nothing serious. Known limitation: the `FRC-05` browser
-check against real registered sources needs an isolated API with those sources and was not
-run for 1.0.0; the controlled `F3` checks passed.
+issue and pull request texts found nothing serious. The controlled `F3` checks passed at release time.
+
+**Post-release verification (2026-12-01):** FRC-05 passed on Chromium against `7fedc8ae`
+using a separate loopback API and SQLite snapshots of the operational database and Turtle
+Donchian pilot 006 (six evaluations total). The optional historical-rejection check had no
+matching record and was not exercised. This run did not use the operational API or launch MT5.
 
 ## Checklist for the next release
 
