@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261202-eurusd-m15-ea31337-rsi-ea-001",
+  "market": {"symbol": "EURUSD", "timeframe": "M15"},
+  "declared_directions": ["long", "short"],
+  "behavior": "On each new chart bar use RSI of the three most recently closed chart bars. Buy below 50 minus OpenLevel when rising and percentage change exceeds OpenLevel/10. Sell above 50 plus OpenLevel when falling and percentage change is below positive OpenLevel/10. Opposite CloseLevel signal, opposite entry signal, or CloseTimeBars exits the own position. An opposite entry signal reverses after a confirmed close. Protective broker stop and target use the configured pip distances. Suppress entries above MaxSpreadPips and risk at most RiskUsd at the quoted stop, excluding slippage and costs.",
+  "signals": {"entry_description": "Closed chart-bar RSI level, direction and percentage change.", "exit_description": "Opposite RSI signal, bar time limit, broker stop or target."},
+  "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50, "min_lot": 0.01, "max_lot": 100},
+  "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+  "required_capabilities": [
+    {"name": "closed_bar_signal", "tier": "native", "rationale": "Closed chart bars."},
+    {"name": "fixed_cash_risk", "tier": "audited", "rationale": "Audited kernel sizing."}
+  ],
+  "assumptions": ["The market is an example binding, not a source restriction. The account deposit currency must be USD. Entry bar age is instance-local: an owned position whose age is unknown after restart is closed on the first new bar. Stop fills and reversal execution are not guaranteed; costs and slippage are outside the quoted risk."],
+  "parameters": [
+    {"name": "RsiPeriod", "type": "int", "default": 16, "minimum": 12, "maximum": 20, "step": 4, "optimizable": true},
+    {"name": "OpenLevel", "type": "int", "default": 24, "minimum": 20, "maximum": 28, "step": 4, "optimizable": true},
+    {"name": "CloseLossPips", "type": "int", "default": 80, "minimum": 40, "maximum": 120, "step": 40, "optimizable": true},
+    {"name": "CloseTimeBars", "type": "int", "default": 30, "minimum": 20, "maximum": 40, "step": 10, "optimizable": true},
+    {"name": "RsiAppliedPrice", "type": "int", "default": 6, "minimum": 6, "maximum": 6, "step": 1, "optimizable": false},
+    {"name": "CloseLevel", "type": "int", "default": 24, "minimum": 24, "maximum": 24, "step": 1, "optimizable": false},
+    {"name": "CloseProfitPips", "type": "int", "default": 80, "minimum": 80, "maximum": 80, "step": 1, "optimizable": false},
+    {"name": "MaxSpreadPips", "type": "double", "default": 4, "minimum": 4, "maximum": 4, "step": 1, "optimizable": false},
+    {"name": "RiskUsd", "type": "double", "default": 50, "minimum": 50, "maximum": 50, "step": 1, "optimizable": false}
+  ],
+  "acceptance_examples": [
+    {"example_id": "eligible-long", "given": "A valid rising RSI satisfies the buy level and percentage change, and the book is flat.", "expect": "long", "conditions": {"raw_buy": 1, "raw_sell": 0}, "expected_long_signal": true, "expected_short_signal": false},
+    {"example_id": "eligible-short", "given": "A valid falling RSI satisfies the sell level and percentage change, and the book is flat.", "expect": "short", "conditions": {"raw_buy": 0, "raw_sell": 1}, "expected_long_signal": false, "expected_short_signal": true}
+  ]
+}

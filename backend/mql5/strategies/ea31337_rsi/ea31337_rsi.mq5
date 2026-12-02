@@ -1,0 +1,120 @@
+#property strict
+#include "../Include/RTB/StrategyContext.mqh"
+#include "../Include/RTB/PositionOwnership.mqh"
+#include "../Include/RTB/RiskSizing.mqh"
+#include "../Include/RTB/TradeManagement.mqh"
+#include "../Include/RTB/SignalLogger.mqh"
+
+// RTB_DEPENDENCY rsi PERIOD_CURRENT g_rsi 0 1 3
+input long InpMagicNumber = 2026120231;
+input int InpMaxPositions = 1;
+input double InpRiskPerTrade = 50.0;
+input double InpFixedLot = 0.0;
+input bool InpDiagnosticMode = false;
+input int RsiPeriod = 16;
+input int RsiAppliedPrice = PRICE_WEIGHTED;
+input int OpenLevel = 24;
+input int CloseLevel = 24;
+input int CloseLossPips = 80;
+input int CloseProfitPips = 80;
+input int CloseTimeBars = 30;
+input double MaxSpreadPips = 4;
+input double RiskUsd = 50;
+
+SStrategyContext g_ctx;
+int g_rsi = INVALID_HANDLE;
+datetime g_bar = 0;
+// Volatile entry age is intentionally not reconstructed after restart. An own
+// position with unknown age is closed at the first new bar, conservatively.
+datetime g_entry_bar = 0;
+long g_entry_identifier = 0;
+bool g_fault = false;
+
+int OnInit()
+  {
+   if(RsiPeriod<2 || RsiAppliedPrice<0 || RsiAppliedPrice>6 || OpenLevel<=0 || OpenLevel>=50 || CloseLevel<=0 || CloseLevel>=50 || CloseLossPips<=0 || CloseProfitPips<=0 || CloseTimeBars<=0 || MaxSpreadPips<0 || RiskUsd<=0 || InpMaxPositions!=1 || InpFixedLot!=0 || RiskUsd!=InpRiskPerTrade) return INIT_PARAMETERS_INCORRECT;
+   if(AccountInfoString(ACCOUNT_CURRENCY)!="USD") return INIT_PARAMETERS_INCORRECT;
+   if(!Context_Init(g_ctx,InpMagicNumber,_Symbol,_Period,InpMaxPositions,InpDiagnosticMode)) return INIT_FAILED;
+   g_rsi=iRSI(_Symbol,_Period,RsiPeriod,(ENUM_APPLIED_PRICE)RsiAppliedPrice);
+   return g_rsi==INVALID_HANDLE ? INIT_FAILED : INIT_SUCCEEDED;
+  }
+void OnDeinit(const int reason)
+  {
+   if(g_rsi!=INVALID_HANDLE) IndicatorRelease(g_rsi);
+  }
+void OnTick()
+  {
+   MqlRates bars[];
+   if(CopyRates(_Symbol,_Period,0,1,bars)!=1 || bars[0].time<=g_bar) return;
+   const datetime previous=g_bar;
+   g_bar=bars[0].time;
+   if(previous==0 || !Context_IsNewBar(g_ctx)) return;
+   int own=0,pending=0;
+   if(!Trade_ReadOwnBook(g_ctx,own,pending) || own>1) return;
+   STradePositionIdentity identity;
+   if(own==1)
+     {
+      if(!Trade_ReadOwnIdentityAt(g_ctx,0,identity)) return;
+      if(g_entry_bar==0 || identity.identifier!=g_entry_identifier)
+        {
+         if(Trade_CloseAllOwn(g_ctx)!=1) return;
+         g_entry_bar=0; g_entry_identifier=0;
+         return;
+        }
+     }
+   else {g_entry_bar=0; g_entry_identifier=0;}
+   if(g_fault) return;
+   int held=0;
+   if(own==1)
+     {
+      held=iBarShift(_Symbol,_Period,g_entry_bar,true);
+      if(held<0) return;
+     }
+   double rsi[]; ArraySetAsSeries(rsi,true);
+   bool valid=CopyBuffer(g_rsi,0,1,3,rsi)==3;
+   if(valid) for(int i=0;i<3;i++) if(!MathIsValidNumber(rsi[i]) || rsi[i]==EMPTY_VALUE || rsi[i]<0 || rsi[i]>100) valid=false;
+   if(!valid)
+     {
+      if(own==1 && held>=CloseTimeBars && Trade_CloseAllOwn(g_ctx)==1) {g_entry_bar=0; g_entry_identifier=0;}
+      return;
+     }
+   const double change=rsi[2]==0 ? (rsi[0]==0 ? 0 : 100) : (rsi[0]==0 ? -100 : (rsi[0]/rsi[2]-1)*100);
+   const bool buy=rsi[0]<50-OpenLevel && rsi[0]>rsi[1] && change>OpenLevel/10.0;
+   const bool sell=rsi[0]>50+OpenLevel && rsi[0]<rsi[1] && change<OpenLevel/10.0;
+   const bool close_buy=rsi[0]>50+CloseLevel && rsi[0]<rsi[1] && change<CloseLevel/10.0;
+   const bool close_sell=rsi[0]<50-CloseLevel && rsi[0]>rsi[1] && change>CloseLevel/10.0;
+   if(own==1)
+     {
+      const bool opposite=identity.side==POSITION_TYPE_BUY ? sell : buy;
+      const bool close_signal=identity.side==POSITION_TYPE_BUY ? close_buy : close_sell;
+      if(close_signal || opposite || held>=CloseTimeBars)
+        {
+         if(Trade_CloseAllOwn(g_ctx)!=1 || !Trade_ReadOwnBook(g_ctx,own,pending) || own!=0 || pending!=0) return;
+         g_entry_bar=0; g_entry_identifier=0;
+         if(!opposite) return;
+        }
+      else return;
+     }
+   if(pending!=0 || Trade_IsBlocked()) return;
+   int side=buy ? 1 : (sell ? -1 : 0);
+   if(side==0) return;
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol,tick) || tick.bid<=0 || tick.ask<tick.bid || _Point<=0) return;
+   const double pip=(_Digits==3 || _Digits==5) ? 10*_Point : _Point;
+   if(tick.ask-tick.bid>MaxSpreadPips*pip) return;
+   const double ticksize=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
+   if(ticksize<=0) return;
+   const double entry=side==1 ? tick.ask : tick.bid;
+   const double sl=NormalizeDouble(MathRound((entry-side*CloseLossPips*pip)/ticksize)*ticksize,_Digits);
+   const double tp=NormalizeDouble(MathRound((entry+side*CloseProfitPips*pip)/ticksize)*ticksize,_Digits);
+   const double distance=side*(entry-sl);
+   if(distance<=0 || side*(tp-entry)<=0) return;
+   const double tickvalue=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE);
+   const double lossvalue=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(!MathIsValidNumber(tickvalue) || !MathIsValidNumber(lossvalue) || tickvalue<=0 || lossvalue<=0) return;
+   const double lot=Risk_LotForCashRisk(g_ctx,RiskUsd*tickvalue/lossvalue,distance/_Point);
+   if(lot<=0 || !MathIsValidNumber(lot)) return;
+   if(InpDiagnosticMode) Signal_Log(g_ctx,"SIGNAL_EVAL",StringFormat("bar_time=%s;shift=1;signal=%s;raw_buy=%d;raw_sell=%d",TimeToString(previous,TIME_DATE|TIME_SECONDS),side==1 ? "long" : "short",(int)buy,(int)sell));
+   if(side==1){const ENUM_TRADE_MARKET_RESULT result=Trade_OpenLongChecked(g_ctx,lot,sl,tp); if(result==TRADE_MARKET_FILLED){g_entry_bar=iTime(_Symbol,_Period,0); if(g_entry_bar!=g_bar || !Trade_ReadOwnIdentityAt(g_ctx,0,identity)) g_entry_bar=0; else g_entry_identifier=identity.identifier;} if(result==TRADE_MARKET_UNCERTAIN || result==TRADE_MARKET_REFUSED_BLOCKED) g_fault=true;}
+   if(side==-1){const ENUM_TRADE_MARKET_RESULT result=Trade_OpenShortChecked(g_ctx,lot,sl,tp); if(result==TRADE_MARKET_FILLED){g_entry_bar=iTime(_Symbol,_Period,0); if(g_entry_bar!=g_bar || !Trade_ReadOwnIdentityAt(g_ctx,0,identity)) g_entry_bar=0; else g_entry_identifier=identity.identifier;} if(result==TRADE_MARKET_UNCERTAIN || result==TRADE_MARKET_REFUSED_BLOCKED) g_fault=true;}
+  }
