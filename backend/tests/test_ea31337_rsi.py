@@ -1,5 +1,4 @@
 """EA31337 contracts; native execution requires separate verification."""
-import math
 import re
 from pathlib import Path
 
@@ -15,6 +14,9 @@ from rtb.flow.models import StrategyDesign
 from rtb.flow.semantics import ExampleVerdict, evaluate_semantics
 from rtb.flow.staticcheck import run_static_checks
 from rtb.flow.validator import validate_strategy_design_for_registration
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.tester.attestation import parse_mql_dependency_plan
 
 SOURCE = Path(__file__).parents[1] / "mql5/strategies/ea31337_rsi/ea31337_rsi.mq5"
@@ -34,12 +36,30 @@ def test_design_and_static_gate():
     assert {p.name for p in design.parameters if p.optimizable} == {
         "RsiPeriod", "OpenLevel", "CloseLossPips", "CloseTimeBars"
     }
-    assert math.prod(int((p.maximum - p.minimum) / p.step) + 1
-                     for p in design.parameters if p.optimizable) == 81
     validate_strategy_design_for_registration(design)
     report = run_static_checks(SOURCE.read_text(encoding="utf-8"), design,
                                require_dependency_declarations=True)
     assert report.passed, report
+
+
+def test_every_optimization_point_supports_sensitivity():
+    design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
+    params = {p.name: p.default for p in design.parameters}
+    pipeline = (Path(__file__).parents[1] / "var/missions/"
+                "20261202-eurusd-m15-ea31337-rsi-003/config/pipeline.json")
+    configs = load_pipeline_config_file(pipeline)
+    points = generate_optimization_grid(params, configs.optimization)
+    assert len(points) == 81
+    expected = {"RsiPeriod": {12, 16, 20}, "OpenLevel": {20, 24, 28},
+                "CloseLossPips": {40, 80, 120}, "CloseTimeBars": {20, 30, 40}}
+    assert {name: {point.params[name] for point in points} for name in expected} == expected
+    bounds = {p.name: (p.minimum, p.maximum) for p in design.parameters}
+    for point in points:
+        grid = generate_perturbation_grid(point.params, configs.sensitivity)
+        assert len(grid) == 9
+        for neighbor in grid:
+            assert all(bounds[name][0] <= neighbor.params[name] <= bounds[name][1]
+                       for name in expected)
 
 
 def test_source_contract():
