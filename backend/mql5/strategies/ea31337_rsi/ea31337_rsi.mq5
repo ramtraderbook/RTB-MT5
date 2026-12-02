@@ -30,6 +30,11 @@ datetime g_entry_bar = 0;
 long g_entry_identifier = 0;
 bool g_fault = false;
 
+void LogEvaluation(const datetime bar,const int own,const int side,const double lot,const bool buy,const bool sell)
+  {
+   if(InpDiagnosticMode) Signal_Log(g_ctx,"SIGNAL_EVAL",StringFormat("bar_time=%s;shift=1;signal=%s;own_count=%d;max_positions=%d;lot=%.8f;raw_buy=%d;raw_sell=%d;flat=%d;entry_ready=%d",TimeToString(bar,TIME_DATE|TIME_SECONDS),side==1 ? "long" : (side==-1 ? "short" : "none"),own,InpMaxPositions,lot,(int)buy,(int)sell,(int)(own==0),(int)(side!=0 && lot>0)));
+  }
+
 int OnInit()
   {
    if(RsiPeriod<2 || RsiAppliedPrice<0 || RsiAppliedPrice>6 || OpenLevel<=0 || OpenLevel>=50 || CloseLevel<=0 || CloseLevel>=50 || CloseLossPips<=0 || CloseProfitPips<=0 || CloseTimeBars<=0 || MaxSpreadPips<0 || RiskUsd<=0 || InpMaxPositions!=1 || InpFixedLot!=0 || RiskUsd!=InpRiskPerTrade) return INIT_PARAMETERS_INCORRECT;
@@ -83,6 +88,8 @@ void OnTick()
    const bool sell=rsi[0]>50+OpenLevel && rsi[0]<rsi[1] && change<OpenLevel/10.0;
    const bool close_buy=rsi[0]>50+CloseLevel && rsi[0]<rsi[1] && change<CloseLevel/10.0;
    const bool close_sell=rsi[0]<50-CloseLevel && rsi[0]>rsi[1] && change>CloseLevel/10.0;
+   const bool logged_early=own==1 || pending!=0 || Trade_IsBlocked() || (!buy && !sell);
+   if(logged_early) LogEvaluation(previous,own,0,0,buy,sell);
    if(own==1)
      {
       const bool opposite=identity.side==POSITION_TYPE_BUY ? sell : buy;
@@ -99,22 +106,22 @@ void OnTick()
    int side=buy ? 1 : (sell ? -1 : 0);
    if(side==0) return;
    MqlTick tick;
-   if(!SymbolInfoTick(_Symbol,tick) || tick.bid<=0 || tick.ask<tick.bid || _Point<=0) return;
+   if(!SymbolInfoTick(_Symbol,tick) || tick.bid<=0 || tick.ask<tick.bid || _Point<=0) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
    const double pip=(_Digits==3 || _Digits==5) ? 10*_Point : _Point;
-   if(tick.ask-tick.bid>MaxSpreadPips*pip) return;
+   if(tick.ask-tick.bid>MaxSpreadPips*pip) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
    const double ticksize=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
-   if(ticksize<=0) return;
+   if(ticksize<=0) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
    const double entry=side==1 ? tick.ask : tick.bid;
    const double sl=NormalizeDouble(MathRound((entry-side*CloseLossPips*pip)/ticksize)*ticksize,_Digits);
    const double tp=NormalizeDouble(MathRound((entry+side*CloseProfitPips*pip)/ticksize)*ticksize,_Digits);
    const double distance=side*(entry-sl);
-   if(distance<=0 || side*(tp-entry)<=0) return;
+   if(distance<=0 || side*(tp-entry)<=0) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
    const double tickvalue=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE);
    const double lossvalue=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE_LOSS);
-   if(!MathIsValidNumber(tickvalue) || !MathIsValidNumber(lossvalue) || tickvalue<=0 || lossvalue<=0) return;
+   if(!MathIsValidNumber(tickvalue) || !MathIsValidNumber(lossvalue) || tickvalue<=0 || lossvalue<=0) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
    const double lot=Risk_LotForCashRisk(g_ctx,RiskUsd*tickvalue/lossvalue,distance/_Point);
-   if(lot<=0 || !MathIsValidNumber(lot)) return;
-   if(InpDiagnosticMode) Signal_Log(g_ctx,"SIGNAL_EVAL",StringFormat("bar_time=%s;shift=1;signal=%s;raw_buy=%d;raw_sell=%d",TimeToString(previous,TIME_DATE|TIME_SECONDS),side==1 ? "long" : "short",(int)buy,(int)sell));
+   if(lot<=0 || !MathIsValidNumber(lot)) {if(!logged_early) LogEvaluation(previous,own,0,0,buy,sell); return;}
+   LogEvaluation(previous,own,side,lot,buy,sell);
    if(side==1){const ENUM_TRADE_MARKET_RESULT result=Trade_OpenLongChecked(g_ctx,lot,sl,tp); if(result==TRADE_MARKET_FILLED){g_entry_bar=iTime(_Symbol,_Period,0); if(g_entry_bar!=g_bar || !Trade_ReadOwnIdentityAt(g_ctx,0,identity)) g_entry_bar=0; else g_entry_identifier=identity.identifier;} if(result==TRADE_MARKET_UNCERTAIN || result==TRADE_MARKET_REFUSED_BLOCKED) g_fault=true;}
    if(side==-1){const ENUM_TRADE_MARKET_RESULT result=Trade_OpenShortChecked(g_ctx,lot,sl,tp); if(result==TRADE_MARKET_FILLED){g_entry_bar=iTime(_Symbol,_Period,0); if(g_entry_bar!=g_bar || !Trade_ReadOwnIdentityAt(g_ctx,0,identity)) g_entry_bar=0; else g_entry_identifier=identity.identifier;} if(result==TRADE_MARKET_UNCERTAIN || result==TRADE_MARKET_REFUSED_BLOCKED) g_fault=true;}
   }

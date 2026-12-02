@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from rtb.dependency_timeframes import timeframe_portable
+from rtb.flow.diagnostics import (
+    _RESERVED_SIGNAL_EVAL_KEYS,
+    extract_signal_evals,
+    parse_diagnostic_log,
+)
 from rtb.flow.models import StrategyDesign
+from rtb.flow.semantics import ExampleVerdict, evaluate_semantics
 from rtb.flow.staticcheck import run_static_checks
 from rtb.flow.validator import validate_strategy_design_for_registration
 from rtb.tester.attestation import parse_mql_dependency_plan
@@ -56,6 +62,50 @@ def test_restart_and_bar_age_source_contract():
     assert not re.search(
         r"\b(?:PositionSelectByTicket|PositionGetInteger|GlobalVariable\w*)\s*\(", source
     )
+
+
+def test_signal_eval_diagnostic_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    match = re.search(r'Signal_Log\(g_ctx,"SIGNAL_EVAL",StringFormat\("([^"]+)"', source)
+    assert match
+    template = match.group(1)
+    assert set(_RESERVED_SIGNAL_EVAL_KEYS) <= set(re.findall(r'(?:^|;)(\w+)=', template))
+    values = iter(("2022.01.03 05:30:00", "none", "0", "1", "0.00000000", "0", "0", "1", "0"))
+    payload = re.sub(r'%[.0-9]*[sdf]', lambda _: next(values), template)
+    records = parse_diagnostic_log(
+        f"RTB|1.3.0|SIGNAL_EVAL|{payload};end=1", expected_kernel_version="1.3.0"
+    )
+    assert extract_signal_evals(records)[0].signal == "none"
+    assert source.index('if(logged_early) LogEvaluation', source.index('const bool close_sell')) < (
+        source.index('if(own==1)', source.index('const bool close_sell'))
+    )
+
+
+def test_acceptance_examples_ignore_blocked_raw_signals():
+    design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
+    samples = [
+        ("long", 0, 0.1, 1, 0, 1, 1),
+        ("short", 0, 0.1, 0, 1, 1, 1),
+        ("none", 1, 0, 1, 0, 0, 0),
+        ("none", 0, 0, 1, 0, 1, 0),
+        ("none", 0, 0, 0, 1, 1, 0),
+        ("none", 0, 0, 0, 0, 1, 0),
+    ]
+    lines = []
+    for i, (signal, own, lot, buy, sell, flat, ready) in enumerate(samples, 1):
+        lines.append(
+            f"RTB|1.3.0|SIGNAL_EVAL|bar_time=2022.01.03 05:{i:02d}:00;shift=1;"
+            f"signal={signal};own_count={own};max_positions=1;lot={lot};"
+            f"raw_buy={buy};raw_sell={sell};flat={flat};entry_ready={ready};end=1"
+        )
+    records = extract_signal_evals(parse_diagnostic_log(
+        "\n".join(lines), expected_kernel_version="1.3.0"
+    ))
+    result = evaluate_semantics(design, records)
+    assert ExampleVerdict.REFUTED not in result.example_verdicts.values()
+    assert result.example_matched_sequences["eligible-long"] == (1,)
+    assert result.example_matched_sequences["eligible-short"] == (2,)
+    assert result.example_matched_sequences["no-raw-signal"] == (6,)
 
 
 def test_signal_and_execution_source_contract():

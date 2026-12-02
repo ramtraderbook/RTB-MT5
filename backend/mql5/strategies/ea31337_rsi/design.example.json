@@ -24,7 +24,9 @@
     {"name": "RiskUsd", "type": "double", "default": 50, "minimum": 50, "maximum": 50, "step": 1, "optimizable": false}
   ],
   "acceptance_examples": [
-    {"example_id": "eligible-long", "given": "A valid rising RSI satisfies the buy level and percentage change, and the book is flat.", "expect": "long", "conditions": {"raw_buy": 1, "raw_sell": 0}, "expected_long_signal": true, "expected_short_signal": false},
-    {"example_id": "eligible-short", "given": "A valid falling RSI satisfies the sell level and percentage change, and the book is flat.", "expect": "short", "conditions": {"raw_buy": 0, "raw_sell": 1}, "expected_long_signal": false, "expected_short_signal": true}
+    {"example_id": "eligible-long", "given": "A valid rising RSI satisfies the buy signal, the book is flat and entry preparation including spread and lot succeeds.", "expect": "long", "conditions": {"raw_buy": 1, "raw_sell": 0, "flat": 1, "entry_ready": 1}, "expected_long_signal": true, "expected_short_signal": false},
+    {"example_id": "eligible-short", "given": "A valid falling RSI satisfies the sell signal, the book is flat and entry preparation including spread and lot succeeds.", "expect": "short", "conditions": {"raw_buy": 0, "raw_sell": 1, "flat": 1, "entry_ready": 1}, "expected_long_signal": false, "expected_short_signal": true},
+    {"example_id": "no-raw-signal", "given": "Neither raw RSI entry signal is present.", "expect": "no long entry", "conditions": {"raw_buy": 0, "raw_sell": 0}, "expected_long_signal": false},
+    {"example_id": "no-raw-short", "given": "Neither raw RSI entry signal is present.", "expect": "no short entry", "conditions": {"raw_buy": 0, "raw_sell": 0}, "expected_short_signal": false}
   ]
 }
