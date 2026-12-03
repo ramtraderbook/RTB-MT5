@@ -226,16 +226,21 @@ class UnattendedMissionClient:
                     total = raw_total
                 invalid = not (total_valid and rows_valid and unverified_valid)
                 if cross["configured"]:
+                    checked = cross.get("sources_checked")
                     invalid |= not all(key in cross for key in (
-                        "total_measured_count", "matches", "unverified_sources"
+                        "sources_checked", "total_measured_count", "matches", "unverified_sources"
                     ))
+                    invalid |= type(checked) is not int or checked < 0
+                    if rows_valid and type(checked) is int:
+                        invalid |= checked < len(matches)
                     if rows_valid and total_valid:
                         invalid |= total != sum(row["measured_count"] for row in matches)
                 else:
                     invalid |= any(key in cross for key in (
-                        "total_measured_count", "matches", "unverified_sources"
+                        "sources_checked", "total_measured_count", "matches", "unverified_sources"
                     ))
-        matching = [row for row in matches if row["measured_count"] > 0]
+        matching = [row for row in matches if row["measured_count"] > 0
+                    or (measured and row["prior_count"] > 0)]
         known_total = total if isinstance(cross, dict) and cross.get("configured") is True else 0
         if (measured_stop and (measured or known_total or matching)
                 and (not invalid and not unverified or invalid and bad_unverified)):
@@ -245,8 +250,8 @@ class UnattendedMissionClient:
             self._fail("prior_attempts", "check_prior_attempts", reason)
         if unverified_stop and (invalid or unverified):
             reason = "prior_family_unverified: "
-            reason += "invalid cross_source" if invalid else _bounded_sources(unverified)
-            if matching:
+            reason += "invalid cross_source" if invalid else _bounded_sources(unverified + matching)
+            if invalid and matching:
                 reason += "; matches: " + _bounded_sources(matching)
             self._fail("prior_attempts", "check_prior_attempts", reason)
         if measured_stop and (measured or known_total or matching):

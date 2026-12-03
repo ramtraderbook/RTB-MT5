@@ -188,6 +188,28 @@ def _compact_config(
     }
 
 
+@pytest.mark.parametrize("field", ["db", "active_binding", "workspace_root", "kernel_root",
+                                   "evidence_path", "stderr_path"])
+def test_existing_compact_null_path_keeps_default(tmp_path, monkeypatch, field):
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    original = _write_config(tmp_path, body, create_kernel=False)
+    expected = runner.load_config(original)
+    body["prepare"]["paths"][field] = None
+    observed = runner.load_config(_write_config(tmp_path, body, create_kernel=False))
+    assert observed == expected
+
+
+def test_existing_compact_null_db_keeps_default(tmp_path, monkeypatch):
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    body["prepare"]["paths"]["db"] = None
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    path = _write_config(tmp_path, body, create_kernel=False)
+    assert runner.load_config(path).server.db == tmp_path / "mission root" / "pilot.db"
+
+
 @pytest.mark.parametrize("field", ["prior_sources", "operational_db"])
 def test_compact_prior_lookup_paths_reject_null(tmp_path, monkeypatch, field):
     runner = _runner()

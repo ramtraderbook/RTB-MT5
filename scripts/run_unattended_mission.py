@@ -200,7 +200,9 @@ def _validate_compact_bundle(bundle: dict[str, object]) -> tuple[dict[str, objec
 
 def _compact_path(base: Path, value: dict[str, object], name: str, default: Path) -> Path:
     configured = value.get(name)
-    if name not in value:
+    if configured is None and (name not in value or name not in {
+        "prior_sources", "operational_db"
+    }):
         return default.resolve(strict=False)
     if not isinstance(configured, str) or not configured:
         raise ConfigError(f"paths.{name} must be a non-empty string")
