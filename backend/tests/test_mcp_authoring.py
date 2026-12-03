@@ -955,21 +955,30 @@ class TestCheckPriorAttemptsTool:
         }
 
     def test_prior_sources_cli_default_and_override(self, tmp_path):
-        from rtb.mcp.__main__ import _REPO_ROOT, _build_parser
+        from rtb.mcp.__main__ import _build_parser
 
         parser = _build_parser()
         base = ["--terminal-id", "research", "--db", "unused.db", "--registry", "unused.yaml"]
-        assert Path(parser.parse_args(base).prior_sources) == (
-            _REPO_ROOT / "config" / "final-results-sources.json"
-        )
+        # Defaults are resolved only for research bootstrap, after mode validation.
+        assert parser.parse_args(base).prior_sources is None
         override = tmp_path / "sources.json"
         assert parser.parse_args(base + ["--prior-sources", str(override)]).prior_sources == str(
             override
         )
-        assert Path(parser.parse_args(base).operational_db) == _REPO_ROOT / "research.db"
+        assert parser.parse_args(base).operational_db is None
         assert parser.parse_args(base + ["--operational-db", str(override)]).operational_db == str(
             override
         )
+
+    def test_check_prior_attempts_description_names_independent_policies(self, conn, tmp_path):
+        from rtb.mcp.authoring import build_authoring_tool_definitions
+
+        definitions = build_authoring_tool_definitions(_authoring_context(conn, tmp_path))
+        description = next(item.tool.description for item in definitions
+                           if item.tool.name == "check_prior_attempts")
+        assert "prior_family_policy" in description
+        assert "prior_family_unverified_policy" in description
+        assert "does not allow the other" in description
 
     def test_check_prior_attempts_includes_cross_source(self, fake_mt5, conn, tmp_path):
         _make_campaign(conn)

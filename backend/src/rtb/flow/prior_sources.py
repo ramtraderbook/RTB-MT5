@@ -29,6 +29,8 @@ def _digest(path: Path) -> bytes:
 
 
 def _wal_present(wal: Path) -> bool:
+    if wal.name.endswith("-wal") and wal.is_symlink():
+        raise RuntimeError("WAL sidecar is a symlink")
     try:
         wal.stat()
     except FileNotFoundError:
@@ -47,6 +49,7 @@ def _reject_duplicate_members(pairs: list[tuple[str, object]]) -> dict[str, obje
 
 def _load_sources(
     parsed: object, *, repo_root: Path, operational_db_path: Path | None,
+    unverified: list[dict[str, str]],
 ) -> tuple[FinalResultsSource, ...]:
     if not isinstance(parsed, dict):
         raise FinalResultsSourceError("final-results registry must be an object")
@@ -104,6 +107,7 @@ def _load_sources(
             try:
                 root_mode = discovery_root.stat().st_mode
             except FileNotFoundError:
+                unverified.append({"path": str(discovery_root), "reason": "discovery root missing"})
                 continue
             if not stat.S_ISDIR(root_mode):
                 raise FinalResultsSourceError("discovery root is not a directory")
@@ -139,11 +143,16 @@ def _load_sources(
 
 def _snapshot(source: Path, temporary: Path) -> Path:
     wal = Path(str(source) + "-wal")
+    journal = Path(str(source) + "-journal")
     for index in range(3):
+        if _wal_present(journal):
+            raise RuntimeError("rollback journal present")
         attempt_dir = temporary / str(index)
         attempt_dir.mkdir()
         destination = attempt_dir / "snapshot.db"
         wal_exists = _wal_present(wal)
+        if wal_exists and wal.resolve().parent != source.parent:
+            raise RuntimeError("WAL sidecar escapes source directory")
         originals = [source, wal] if wal_exists else [source]
         targets = [destination, Path(str(destination) + "-wal")] if wal_exists else [destination]
         try:
@@ -156,13 +165,11 @@ def _snapshot(source: Path, temporary: Path) -> Path:
             if not source.exists():
                 raise
             continue
+        if _wal_present(journal):
+            raise RuntimeError("rollback journal present")
         if before == copied == after and _wal_present(wal) == wal_exists:
             return destination
     raise RuntimeError("unstable snapshot")
-
-
-def _identity(attempt: object) -> tuple[str, str, str | None]:
-    return (attempt.campaign_id, attempt.design_id, attempt.candidate_id)
 
 
 def read_prior_sources(
@@ -190,13 +197,13 @@ def read_prior_sources(
             registry.read_bytes().decode("utf-8"), object_pairs_hook=_reject_duplicate_members
         )
         sources = _load_sources(
-            parsed, operational_db_path=operational_db_path, repo_root=repo_root
+            parsed, operational_db_path=operational_db_path, repo_root=repo_root,
+            unverified=result["unverified_sources"],
         )
     except (ValueError, OSError, TypeError, UnicodeDecodeError) as exc:
         result["unverified_sources"].append({"path": str(registry), "reason": str(exc)})
         return result
-    measured = {_identity(a) for a in current_memory.attempts if a.spent_measurement}
-    external_measured: set[tuple[str, str, str | None]] = set()
+    external_measured = 0
     for source in sources:
         if current_path is not None and source.path == current_path:
             continue
@@ -204,15 +211,15 @@ def read_prior_sources(
             with tempfile.TemporaryDirectory(prefix="rtb-prior-") as temporary:
                 snapshot = _snapshot(source.path, Path(temporary))
                 with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro", uri=True)) as copy:
-                    copy.execute("PRAGMA query_only=ON")
-                    copy.execute("BEGIN")
-                    prior = StrategyDesignRepository(copy).prior_attempts_for(fingerprint)
-                    memory = AttemptMemoryRepository(copy).family_memory(fingerprint)
+                    try:
+                        copy.execute("PRAGMA query_only=ON")
+                        copy.execute("BEGIN")
+                        prior = StrategyDesignRepository(copy).prior_attempts_for(fingerprint)
+                        memory = AttemptMemoryRepository(copy).family_memory(fingerprint)
+                    except Exception as exc:
+                        raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
             result["sources_checked"] += 1
-            for attempt in memory.attempts:
-                key = _identity(attempt)
-                if attempt.spent_measurement and key not in measured:
-                    external_measured.add(key)
+            external_measured += memory.measured_count
             if prior or memory.measured_count:
                 result["matches"].append({
                     "path": str(source.path), "prior_count": len(prior),
@@ -220,5 +227,9 @@ def read_prior_sources(
                 })
         except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
             result["unverified_sources"].append({"path": str(source.path), "reason": str(exc)})
-    result["total_measured_count"] = len(external_measured)
+    result["total_measured_count"] = external_measured
+    if not result["sources_checked"] and not result["unverified_sources"]:
+        result["unverified_sources"].append({
+            "path": str(registry), "reason": "no sources checked",
+        })
     return result

@@ -274,7 +274,7 @@ def _config(**changes: object) -> MissionRunConfig:
     ("cross", "reason"),
     [
         ({"configured": True, "total_measured_count": 1,
-          "matches": [{"path": "other.db", "measured_count": 1}],
+          "matches": [{"path": "other.db", "prior_count": 1, "measured_count": 1}],
           "unverified_sources": []}, "other.db"),
         ({"configured": True, "total_measured_count": 0, "matches": [],
           "unverified_sources": [{"path": "old.db", "reason": "missing table"}]},
@@ -318,16 +318,169 @@ def test_cross_source_allow_preserves_existing_authorization_behavior():
     payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
     payload["cross_source"] = {
         "configured": True, "total_measured_count": 1,
-        "matches": [{"path": "other.db", "measured_count": 1}],
+        "matches": [{"path": "other.db", "prior_count": 1, "measured_count": 1}],
         "unverified_sources": [{"path": "old.db", "reason": "missing table"}],
     }
     replies["check_prior_attempts"] = [_result(payload)]
     session = FakeSession(replies)
-    authorization = {"expires_at_utc": "2099-01-01T00:00:00Z", "prior_family_policy": "allow"}
+    authorization = {"expires_at_utc": "2099-01-01T00:00:00Z", "prior_family_policy": "allow",
+                     "prior_family_unverified_policy": "allow"}
     outcome = asyncio.run(
         UnattendedMissionClient(session).run(_config(authorization=authorization))
     )
     assert outcome["job_state"] == "succeeded"
+
+
+@pytest.mark.parametrize("cross", [None, [], "bad", {
+    "configured": True, "total_measured_count": False, "matches": [], "unverified_sources": [],
+}, {"configured": True, "total_measured_count": "0", "matches": [], "unverified_sources": []}])
+def test_invalid_cross_source_is_unverified(cross):
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = cross
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="prior_family_unverified"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+
+
+def test_external_measured_stop_limits_source_names():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {
+        "configured": True, "sources_checked": 6, "total_measured_count": 6,
+        "matches": [{"path": f"source-{i}.db", "prior_count": 1, "measured_count": 1}
+                    for i in range(6)], "unverified_sources": [],
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError) as exc:
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+    reason = str(exc.value)
+    assert all(f"source-{i}.db" in reason for i in range(5))
+    assert "source-5.db" not in reason
+    assert "and 1 more" in reason
+
+
+def test_mixed_stop_limits_each_source_list():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {
+        "configured": True, "total_measured_count": 6,
+        "matches": [{"path": f"match-{i}", "prior_count": 1, "measured_count": 1}
+                    for i in range(6)],
+        "unverified_sources": [{"path": f"unknown-{i}", "reason": "missing"}
+                               for i in range(6)],
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError) as exc:
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+    reason = str(exc.value)
+    assert "match-5" not in reason and "unknown-5" not in reason
+    assert reason.count("and 1 more") == 2
+
+
+@pytest.mark.parametrize("field,value", [("total_measured_count", 0), ("matches", []),
+                                        ("unverified_sources", [])])
+def test_unconfigured_cross_source_has_no_evidence_fields(field, value):
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {"configured": False, field: value}
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="prior_family_unverified"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+
+
+def test_current_only_stop_keeps_baseline_reason():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["family_memory"]["measured_count"] = 1
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError) as exc:
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+    assert exc.value.original_error == "prior family requires allow"
+
+
+@pytest.mark.parametrize("row", [
+    {"path": 1, "prior_count": 1, "measured_count": 1},
+    {"path": "source", "prior_count": True, "measured_count": 1},
+    {"path": "source", "prior_count": 1, "measured_count": False},
+])
+def test_invalid_match_row_is_unverified(row):
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {"configured": True, "total_measured_count": 1,
+                               "matches": [row], "unverified_sources": []}
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="prior_family_unverified"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+
+
+def test_false_cross_source_cannot_claim_a_measured_match():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {"configured": False, "total_measured_count": 1}
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="prior_family_unverified"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+
+
+def test_malformed_unverified_cannot_hide_measured_match():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {"configured": True, "total_measured_count": 1,
+        "matches": [{"path": "measured.db", "prior_count": 1, "measured_count": 1}],
+        "unverified_sources": "invalid"}
+    replies["check_prior_attempts"] = [_result(payload)]
+    authorization = {"expires_at_utc": "2099-01-01T00:00:00Z",
+                     "prior_family_unverified_policy": "allow"}
+    with pytest.raises(MissionClientError, match="measured.db"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(
+            _config(authorization=authorization)))
+
+
+def test_current_and_external_measured_family_names_external_source():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["family_memory"]["measured_count"] = 1
+    payload["cross_source"] = {
+        "configured": True, "total_measured_count": 1,
+        "matches": [{"path": "copy.db", "prior_count": 1, "measured_count": 1}],
+        "unverified_sources": [],
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="copy.db"):
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+
+
+def test_unverified_allow_does_not_allow_measured_family():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {
+        "configured": True, "total_measured_count": 1,
+        "matches": [{"path": "other.db", "prior_count": 1, "measured_count": 1}],
+        "unverified_sources": [{"path": "old.db", "reason": "missing"}],
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    session = FakeSession(replies)
+    authorization = {"expires_at_utc": "2099-01-01T00:00:00Z",
+                     "prior_family_unverified_policy": "allow"}
+    with pytest.raises(MissionClientError, match="other.db"):
+        asyncio.run(UnattendedMissionClient(session).run(_config(authorization=authorization)))
+    assert "advance_research_request" not in [name for name, _ in session.calls]
+
+
+def test_unverified_allow_without_measured_match_continues():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["cross_source"] = {
+        "configured": True, "total_measured_count": 0, "matches": [],
+        "unverified_sources": [{"path": "old.db", "reason": "missing"}],
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    authorization = {"expires_at_utc": "2099-01-01T00:00:00Z",
+                     "prior_family_unverified_policy": "allow"}
+    assert asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(
+        _config(authorization=authorization)
+    ))["job_state"] == "succeeded"
 
 
 async def _sleep(_: float) -> None:

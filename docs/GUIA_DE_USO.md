@@ -333,8 +333,16 @@ persona. `cross_source` informa además las fuentes configuradas y cualquier
 fuente no verificada; una fuente no verificada no equivale a cero. La ruta
 predeterminada es `config/final-results-sources.json`; MCP admite otra con
 `--prior-sources`. Sin archivo, `configured: false` indica que solo se consultó
-la base actual. Las copias de un mismo intento se deduplican por la identidad
-pública de campaña, diseño y candidato; cada fuente conserva sus propios conteos.
+la base actual. Los conteos medidos se suman por fuente, incluso si dos bases
+contienen los mismos identificadores públicos; cada fuente conserva sus propios
+conteos. En ejecución desatendida, `prior_family_policy` decide si detenerse por
+coincidencias medidas (`stop` por defecto o `allow`); el campo independiente
+`prior_family_unverified_policy` decide sobre fuentes no verificadas (`stop` si
+falta o es null, o `allow`). Permitir una condición no permite la otra. El runner
+acepta `prior_sources` y `operational_db` en `server` o en `prepare.paths`,
+confinados a `local_root`. La consulta retiene el bloqueo de dispatch mientras
+copia y consulta las fuentes, por lo que numerosas fuentes pueden demorar otras
+operaciones.
 
 ```text
 Revisa la memoria disponible y llama a check_prior_attempts con el diseño

@@ -207,6 +207,9 @@ class MissionAuthorization(BaseModel):
     expires_at_utc: str
     allow_final_oos: bool = False
     prior_family_policy: Literal["stop", "allow"] = "stop"
+    prior_family_unverified_policy: Literal["stop", "allow"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     screening_policy: Literal["pause", "continue"] = "pause"
     divergence_policy: Literal["needs_decision", "reject"] = "needs_decision"
     retry_budget: int = Field(default=0, ge=0)

@@ -622,13 +622,14 @@ def check_prior_attempts(
         "family_memory": _family_memory_payload(family_memory),
     }
     if sources_path is not None:
+        if repo_root is None:
+            raise ValueError("repo_root is required with sources_path")
         from rtb.flow.prior_sources import read_prior_sources
 
         result["cross_source"] = read_prior_sources(
             workspace.conn, fingerprint, family_memory, registry=Path(sources_path),
             operational_db_path=operational_db_path,
-            repo_root=(Path(repo_root) if repo_root is not None
-                       else Path(sources_path).parent.parent),
+            repo_root=Path(repo_root),
         )
     if campaign is not None:
         result["pre_mint_structural_complexity"] = pre_mint_structural_complexity_preview(
