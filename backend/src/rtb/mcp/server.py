@@ -511,6 +511,7 @@ class RtbMcpServer:
         live_session: LiveResearchSessionRef[LiveResearchSession] | None = None,
         prior_sources_path: Path | None = None,
         prior_sources_repo_root: Path | None = None,
+        operational_db_path: Path | None = None,
     ) -> None:
         self._cfg = cfg
         self._connection = connection
@@ -605,6 +606,7 @@ class RtbMcpServer:
                     prior_attempts_workspace=prior_attempts_workspace,
                     sources_path=prior_sources_path,
                     repo_root=prior_sources_repo_root,
+                    operational_db_path=operational_db_path,
                 ):
                     tool_definitions[definition.tool.name] = _ToolDefinition(
                         definition.tool, require_bound(definition.handler)

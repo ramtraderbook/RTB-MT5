@@ -587,6 +587,7 @@ def check_prior_attempts(
     campaign: Campaign | None = None,
     sources_path: Path | None = None,
     repo_root: Path | None = None,
+    operational_db_path: Path | None = None,
 ) -> dict[str, object]:
     """PURELY ADVISORY, read-only anti-repetition check (change
     `rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.2): parse
@@ -625,6 +626,7 @@ def check_prior_attempts(
 
         result["cross_source"] = read_prior_sources(
             workspace.conn, fingerprint, family_memory, registry=Path(sources_path),
+            operational_db_path=operational_db_path,
             repo_root=(Path(repo_root) if repo_root is not None
                        else Path(sources_path).parent.parent),
         )

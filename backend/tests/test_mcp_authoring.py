@@ -966,6 +966,10 @@ class TestCheckPriorAttemptsTool:
         assert parser.parse_args(base + ["--prior-sources", str(override)]).prior_sources == str(
             override
         )
+        assert Path(parser.parse_args(base).operational_db) == _REPO_ROOT / "research.db"
+        assert parser.parse_args(base + ["--operational-db", str(override)]).operational_db == str(
+            override
+        )
 
     def test_check_prior_attempts_includes_cross_source(self, fake_mt5, conn, tmp_path):
         _make_campaign(conn)
@@ -982,6 +986,32 @@ class TestCheckPriorAttemptsTool:
             "check_prior_attempts", {"design": _design_payload("check-cross-source")}
         ))
         assert result["cross_source"] == {"configured": False}
+
+    def test_check_prior_attempts_uses_server_operational_path(self, fake_mt5, conn, tmp_path):
+        from rtb.storage import db
+
+        _make_campaign(conn)
+        operational_path = tmp_path / "operational.db"
+        operational = db.connect(operational_path)
+        operational.close()
+        registry = tmp_path / "sources.json"
+        registry.write_text(json.dumps({
+            "schema_version": 2,
+            "sources": [{"id": "api", "label": "Operational", "database": "api"}],
+            "discovery_roots": [],
+        }), encoding="utf-8")
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "check-operational"), _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=_verification_context(conn, tmp_path),
+            prior_sources_path=registry, prior_sources_repo_root=tmp_path,
+            operational_db_path=operational_path,
+        )
+        result = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-operational")}
+        ))
+        assert result["cross_source"]["sources_checked"] == 1
+        assert not result["cross_source"]["unverified_sources"]
 
     @pytest.mark.parametrize("raw", [b'{"schema_version": [], "sources": []}', b"\xff"])
     def test_bad_prior_registry_is_reported_as_unverified(self, fake_mt5, conn, tmp_path, raw):

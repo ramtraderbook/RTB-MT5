@@ -533,6 +533,10 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
+    parser.add_argument(
+        "--operational-db", default=str(_REPO_ROOT / "research.db"),
+        help="Operational API database for cross-mission prior lookup.",
+    )
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
         "--prior-sources", default=str(_REPO_ROOT / "config" / "final-results-sources.json"),
@@ -1650,6 +1654,7 @@ def _bootstrap(
             authoring_context=authoring_context,
             prior_sources_path=Path(args.prior_sources),
             prior_sources_repo_root=_REPO_ROOT,
+            operational_db_path=Path(args.operational_db),
             request_context=request_context,
             verification_context=verification_context,
             research_workflow_context=(

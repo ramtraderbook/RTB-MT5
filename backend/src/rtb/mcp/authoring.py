@@ -438,7 +438,7 @@ def _bound_campaign_complexity_preview(
 
 def _make_check_handler(
     current_session: Callable[[], AuthoringContext], workspace: AuthoringWorkspace,
-    sources_path: Path | None, repo_root: Path | None,
+    sources_path: Path | None, repo_root: Path | None, operational_db_path: Path | None,
 ) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
@@ -448,7 +448,8 @@ def _make_check_handler(
             ctx = current_session()
             campaign, unavailable_preview = _bound_campaign_complexity_preview(ctx)
             source_options = (
-                {"sources_path": sources_path, "repo_root": repo_root}
+                {"sources_path": sources_path, "repo_root": repo_root,
+                 "operational_db_path": operational_db_path}
                 if sources_path is not None else {}
             )
             result = check_prior_attempts(
@@ -663,6 +664,7 @@ def build_authoring_tool_definitions(
     prior_attempts_workspace: AuthoringWorkspace | None = None,
     sources_path: Path | None = None,
     repo_root: Path | None = None,
+    operational_db_path: Path | None = None,
 ) -> tuple[_AuthoringToolDefinition, ...]:
     """Build the five `AUTHOR_STRATEGY` tool definitions -- schema +
     handler closure -- for one MCP server's `authoring_context`. Every
@@ -692,7 +694,7 @@ def build_authoring_tool_definitions(
         _AuthoringToolDefinition(
             tool=_CHECK_TOOL,
             handler=_map_database_error(_make_check_handler(
-                current_session, workspace, sources_path, repo_root
+                current_session, workspace, sources_path, repo_root, operational_db_path
             )),
         ),
     )

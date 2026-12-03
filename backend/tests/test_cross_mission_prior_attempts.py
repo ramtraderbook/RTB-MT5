@@ -58,6 +58,18 @@ def test_other_mission_measurement_is_reported_without_mutating_sources(tmp_path
     assert result["cross_source"]["matches"][0]["path"] == str(other_path.resolve())
     assert result["cross_source"]["sources_checked"] == 2
     assert len(result["cross_source"]["matches"]) == 2
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [{"id": "api", "label": "Operational", "database": "api"}],
+        "discovery_roots": [],
+    }), encoding="utf-8")
+    api_cross = check_prior_attempts(
+        workspace, design=design, sources_path=registry, repo_root=tmp_path,
+        operational_db_path=other_path,
+    )["cross_source"]
+    assert api_cross["total_measured_count"] == 1
+    assert api_cross["sources_checked"] == 1
+    assert not api_cross["unverified_sources"]
     assert (other_path.read_bytes(), other_path.stat().st_mtime_ns) == before
     assert not Path(str(other_path) + "-wal").exists()
     assert not Path(str(other_path) + "-shm").exists()
@@ -90,6 +102,177 @@ def test_live_wal_snapshot_does_not_change_original_files(tmp_path: Path):
                 for path in tmp_path.iterdir() if path.is_file()} == before
     finally:
         source.close()
+        current.close()
+
+
+def test_duplicate_registry_members_are_unverified(tmp_path: Path):
+    current = db.connect(tmp_path / "current.db")
+    registry = tmp_path / "sources.json"
+    registry.write_text(
+        '{"schema_version":2,"sources":[{"id":"lost","label":"Lost",'
+        '"database":"lost.db"}],"sources":[],"discovery_roots":[]}', encoding="utf-8"
+    )
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path
+        )["cross_source"]
+        assert cross["unverified_sources"]
+    finally:
+        current.close()
+
+
+def test_registry_is_read_once(tmp_path: Path, monkeypatch):
+    current = db.connect(tmp_path / "current.db")
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2, "sources": [], "discovery_roots": [],
+    }), encoding="utf-8")
+    original_read = Path.read_bytes
+    reads = []
+
+    def counted_read(path, *args, **kwargs):
+        if path == registry:
+            reads.append(path)
+            if len(reads) > 1:
+                raise AssertionError("registry reloaded")
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read)
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path
+        )["cross_source"]
+        assert not cross["unverified_sources"]
+        assert len(reads) == 1
+    finally:
+        current.close()
+
+
+def test_wal_stat_access_failure_is_unverified(tmp_path: Path, monkeypatch):
+    current = db.connect(tmp_path / "current.db")
+    other = db.connect(tmp_path / "other.db")
+    other.close()
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [{"id": "other", "label": "Other", "database": "other.db"}],
+        "discovery_roots": [],
+    }), encoding="utf-8")
+    original_stat = Path.stat
+
+    def denied_stat(path, *args, **kwargs):
+        if path.name == "other.db-wal":
+            raise PermissionError("WAL metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied_stat)
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path
+        )["cross_source"]
+        assert cross["sources_checked"] == 0
+        assert cross["unverified_sources"]
+    finally:
+        current.close()
+
+
+def test_api_entry_uses_operational_database_not_current(tmp_path: Path):
+    current = db.connect(tmp_path / "current.db")
+    operational = db.connect(tmp_path / "operational.db")
+    operational.close()
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [{"id": "api", "label": "Operational", "database": "api"}],
+        "discovery_roots": [],
+    }), encoding="utf-8")
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path,
+            operational_db_path=tmp_path / "operational.db",
+        )["cross_source"]
+        assert cross["sources_checked"] == 1
+        assert not cross["unverified_sources"]
+        unknown = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path,
+        )["cross_source"]
+        assert unknown["unverified_sources"]
+    finally:
+        current.close()
+
+
+def test_invalid_discovery_root_is_unverified(tmp_path: Path):
+    current = db.connect(tmp_path / "current.db")
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2, "sources": [],
+        "discovery_roots": [{"root": "bad\u0000root", "database": "research.db"}],
+    }), encoding="utf-8")
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path,
+        )["cross_source"]
+        assert cross["unverified_sources"]
+    finally:
+        current.close()
+
+
+def test_discovery_stat_error_is_unverified(tmp_path: Path, monkeypatch):
+    current = db.connect(tmp_path / "current.db")
+    root = tmp_path / "missions"
+    root.mkdir()
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2, "sources": [],
+        "discovery_roots": [{"root": "missions", "database": "research.db"}],
+    }), encoding="utf-8")
+    original_stat = Path.stat
+
+    def denied_stat(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError("discovery denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied_stat)
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path,
+        )["cross_source"]
+        assert cross["unverified_sources"]
+    finally:
+        current.close()
+
+
+def test_discovery_iteration_error_is_unverified(tmp_path: Path, monkeypatch):
+    current = db.connect(tmp_path / "current.db")
+    root = tmp_path / "missions"
+    root.mkdir()
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2, "sources": [],
+        "discovery_roots": [{"root": "missions", "database": "research.db"}],
+    }), encoding="utf-8")
+    original_iterdir = Path.iterdir
+
+    def denied_iterdir(path):
+        if path == root:
+            raise PermissionError("iteration denied")
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", denied_iterdir)
+    try:
+        workspace = AuthoringWorkspace(current, tmp_path, DEFAULT_KERNEL_ROOT)
+        cross = check_prior_attempts(
+            workspace, design=_design(), sources_path=registry, repo_root=tmp_path,
+        )["cross_source"]
+        assert cross["unverified_sources"]
+    finally:
         current.close()
 
 
