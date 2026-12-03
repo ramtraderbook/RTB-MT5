@@ -250,7 +250,7 @@ class UnattendedMissionClient:
             self._fail("prior_attempts", "check_prior_attempts", reason)
         if unverified_stop and (invalid or unverified):
             reason = "prior_family_unverified: "
-            reason += "invalid cross_source" if invalid else _bounded_sources(unverified + matching)
+            reason += "invalid cross_source" if invalid else _bounded_sources(matching + unverified)
             if invalid and matching:
                 reason += "; matches: " + _bounded_sources(matching)
             self._fail("prior_attempts", "check_prior_attempts", reason)

@@ -313,6 +313,26 @@ def test_unverified_stop_names_confirmed_matches_too():
     assert "advance_research_request" not in [name for name, _ in session.calls]
 
 
+def test_current_measured_stop_names_match_with_five_unverified_sources():
+    replies = _success()
+    payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
+    payload["family_memory"]["measured_count"] = 1
+    unverified = [{"path": f"online-mission-{i}.db", "reason": "unstable snapshot"}
+                  for i in range(5)]
+    payload["cross_source"] = {
+        "configured": True, "sources_checked": 1, "total_measured_count": 1,
+        "matches": [{"path": "qualified-history.db", "prior_count": 1, "measured_count": 1}],
+        "unverified_sources": unverified,
+    }
+    replies["check_prior_attempts"] = [_result(payload)]
+    with pytest.raises(MissionClientError, match="prior_family_unverified") as exc:
+        asyncio.run(UnattendedMissionClient(FakeSession(replies)).run(_config()))
+    reason = str(exc.value)
+    assert "qualified-history.db" in reason
+    assert sum(row["path"] in reason for row in unverified) == 4
+    assert "1 more" in reason
+
+
 def test_cross_source_allow_preserves_existing_authorization_behavior():
     replies = _success()
     payload = json.loads(replies["check_prior_attempts"][0].content[0].text)
