@@ -138,6 +138,14 @@ def _last_error_code(value: object) -> int | None:
     return value[0] if isinstance(value, tuple) and type(value[0]) is int else None
 
 
+def _is_transient_mt5_error(value: object) -> bool:
+    return _last_error_code(value) in _TRANSIENT_MT5_CODES or (
+        isinstance(value, tuple) and len(value) >= 2
+        and type(value[0]) is int and value[0] == -1
+        and value[1] == "Terminal: Call failed"
+    )
+
+
 def _error_detail(value: object) -> str:
     return sanitized_mt5_last_error(lambda: value)
 
@@ -176,8 +184,7 @@ def acquire_market_data_chunk(
     for attempt in range(1, policy.attempts + 1):
         if symbol_select(symbol, True) is not True:
             error = _read_last_error(last_error)
-            code = _last_error_code(error)
-            if code not in _TRANSIENT_MT5_CODES:
+            if not _is_transient_mt5_error(error):
                 raise MarketDataAcquisitionError(
                     f"owned market-data symbol is unavailable ({context}, attempts={attempt}, "
                     f"{_error_detail(error)})"
@@ -198,8 +205,7 @@ def acquire_market_data_chunk(
                     f"{_error_detail(_read_last_error(last_error))})"
                 )
             error = _read_last_error(last_error)
-            code = _last_error_code(error)
-            if code not in _TRANSIENT_MT5_CODES:
+            if not _is_transient_mt5_error(error):
                 raise MarketDataAcquisitionError(
                     f"owned market-data provider failure ({context}, attempts={attempt}, "
                     f"{_error_detail(error)})"
