@@ -223,7 +223,12 @@ Root modules (same directory):
 
 Before authoring, call `check_prior_attempts`; its `measured_count`, not its
 registration count, identifies a structurally matching family that spent
-measurement. Report its identity, outcome and swept coverage without reading
+measurement. Also inspect `cross_source`: a nonzero `total_measured_count`
+requires the same decision, and unverified sources require a stop rather than
+an assumption of no prior measurement. The research MCP reads the checkout's
+`config/final-results-sources.json` by default; `--prior-sources` overrides it.
+An absent registry reports `configured: false` and limits the lookup to the
+current database. Report identity, outcome and swept coverage without reading
 prior results to tune the new design. Before preparing MQL5 for a new or
 materially changed interpretation, present its exact identifier and revision,
 with action and no-trade examples, and obtain explicit human approval as

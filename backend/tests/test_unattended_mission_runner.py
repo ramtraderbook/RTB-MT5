@@ -1365,7 +1365,13 @@ def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_
     (site_dir / "sitecustomize.py").write_text(
         """
 import os
+import sys
 from pathlib import Path
+
+# Isolate only the spawned MCP server from the checkout's historical registry.
+if '--no-active-binding' in sys.argv and '--terminal-id' in sys.argv:
+    sys.argv.extend(['--prior-sources', os.environ['RTB_RUNNER_PRIOR_SOURCES']])
+
 from rtb.flow import adapters
 from rtb.flow.deps import SmokeReport
 from rtb.operator_jobs import supervisor
@@ -1588,6 +1594,7 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
             "RTB_RUNNER_LAUNCH_MARKER": str(marker),
             "RTB_RUNNER_COMMON_INI": str(common_ini),
             "RTB_RUNNER_LIBRARY_ROOT": str(library_root),
+            "RTB_RUNNER_PRIOR_SOURCES": str(tmp_path / "absent-prior-sources.json"),
             "RTB_PROFESSIONAL_EVIDENCE_KEY": "ab" * 32,
         },
         capture_output=True,

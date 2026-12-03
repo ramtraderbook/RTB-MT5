@@ -191,8 +191,31 @@ class UnattendedMissionClient:
         measured = self._nonnegative_int(
             family, "measured_count", "prior_attempts", "check_prior_attempts"
         )
-        if measured and authorization.get("prior_family_policy") != "allow":
-            self._fail("prior_attempts", "check_prior_attempts", "prior family requires allow")
+        if authorization.get("prior_family_policy") != "allow":
+            cross = attempts.get("cross_source")
+            if cross is not None:
+                if not isinstance(cross, dict) or type(cross.get("configured")) is not bool:
+                    self._fail("prior_attempts", "check_prior_attempts", "invalid cross_source")
+                if cross["configured"]:
+                    unverified = cross.get("unverified_sources")
+                    matches = cross.get("matches")
+                    total = self._nonnegative_int(
+                        cross, "total_measured_count", "prior_attempts", "check_prior_attempts"
+                    )
+                    if not isinstance(unverified, list) or not isinstance(matches, list):
+                        self._fail("prior_attempts", "check_prior_attempts", "invalid cross_source")
+                    if unverified:
+                        self._fail(
+                            "prior_attempts", "check_prior_attempts",
+                            f"prior_family_unverified: {unverified}; matches: {matches}",
+                        )
+                    if total:
+                        self._fail(
+                            "prior_attempts", "check_prior_attempts",
+                            f"prior family requires allow: {matches}",
+                        )
+            if measured:
+                self._fail("prior_attempts", "check_prior_attempts", "prior family requires allow")
         complexity = self._complexity(attempts, maximum)
 
         author_pending = await self._pending(

@@ -954,6 +954,62 @@ class TestCheckPriorAttemptsTool:
             "check_prior_attempts",
         }
 
+    def test_prior_sources_cli_default_and_override(self, tmp_path):
+        from rtb.mcp.__main__ import _REPO_ROOT, _build_parser
+
+        parser = _build_parser()
+        base = ["--terminal-id", "research", "--db", "unused.db", "--registry", "unused.yaml"]
+        assert Path(parser.parse_args(base).prior_sources) == (
+            _REPO_ROOT / "config" / "final-results-sources.json"
+        )
+        override = tmp_path / "sources.json"
+        assert parser.parse_args(base + ["--prior-sources", str(override)]).prior_sources == str(
+            override
+        )
+
+    def test_check_prior_attempts_includes_cross_source(self, fake_mt5, conn, tmp_path):
+        _make_campaign(conn)
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "check-cross-source"),
+            _connected(fake_mt5),
+            authoring_context=ctx,
+            verification_context=_verification_context(conn, tmp_path),
+            prior_sources_path=tmp_path / "absent.json",
+            prior_sources_repo_root=tmp_path,
+        )
+        result = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-cross-source")}
+        ))
+        assert result["cross_source"] == {"configured": False}
+
+    @pytest.mark.parametrize("raw", [b'{"schema_version": [], "sources": []}', b"\xff"])
+    def test_bad_prior_registry_is_reported_as_unverified(self, fake_mt5, conn, tmp_path, raw):
+        _make_campaign(conn)
+        registry = tmp_path / "sources.json"
+        registry.write_bytes(raw)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "check-malformed-source"),
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=_verification_context(conn, tmp_path),
+            prior_sources_path=registry,
+            prior_sources_repo_root=tmp_path,
+        )
+        result = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-malformed-source")}
+        ))
+        assert result["ok"] is True
+        cross = result["cross_source"]
+        assert cross["configured"] is True
+        assert cross["sources_checked"] == 0
+        assert cross["total_measured_count"] == 0
+        assert cross["matches"] == []
+        assert len(cross["unverified_sources"]) == 1
+        assert cross["unverified_sources"][0]["path"] == str(registry.resolve())
+        assert cross["unverified_sources"][0]["reason"]
+        assert registry.read_bytes() == raw
+
     def test_check_prior_attempts_previews_bound_campaign_complexity_before_mint(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:

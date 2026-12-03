@@ -535,6 +535,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
+        "--prior-sources", default=str(_REPO_ROOT / "config" / "final-results-sources.json"),
+        help="Prior-attempt source registry (default: checkout config/final-results-sources.json).",
+    )
+    parser.add_argument(
         "--report-base-url",
         default=DEFAULT_REPORT_BASE_URL,
         help=(
@@ -1644,6 +1648,8 @@ def _bootstrap(
             cfg,
             connection,
             authoring_context=authoring_context,
+            prior_sources_path=Path(args.prior_sources),
+            prior_sources_repo_root=_REPO_ROOT,
             request_context=request_context,
             verification_context=verification_context,
             research_workflow_context=(

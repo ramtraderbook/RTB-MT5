@@ -143,7 +143,7 @@ Every design-keyed request, authoring, compile, static, smoke, diagnostic, seman
 
 ### Requirement: Campaign-spanning prior-attempt memory
 
-The `check_prior_attempts` operation MUST remain a campaign-spanning advisory lookup by structural fingerprint across all campaigns. It MUST NOT dereference or filter by the current campaign binding, and a successful rebind MUST NOT narrow its prior-attempt or family-memory results to the newly bound campaign.
+The `check_prior_attempts` operation MUST remain a campaign-spanning advisory lookup by structural fingerprint across all campaigns. It MUST NOT dereference or filter by the current campaign binding, and a successful rebind MUST NOT narrow its prior-attempt or family-memory results to the newly bound campaign. When a prior-source registry is configured, it MUST additionally report cross-source matching counts and unverified sources without changing the current database's existing results. Each other source MUST be queried from a hash-verified temporary database and WAL snapshot, never by opening the original with SQLite. The unattended stop policy MUST stop for measured cross-source matches or unverified sources.
 
 #### Scenario: Rebind preserves cross-campaign fingerprint results
 

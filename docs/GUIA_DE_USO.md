@@ -329,7 +329,12 @@ El LLM debe revisar:
 misma estructura cuenta como la misma familia. Informa cobertura, estados y
 costo de búsqueda, pero no métricas de mercado anteriores. Una coincidencia no
 bloquea por sí sola; si existen intentos medidos, la decisión vuelve a la
-persona.
+persona. `cross_source` informa además las fuentes configuradas y cualquier
+fuente no verificada; una fuente no verificada no equivale a cero. La ruta
+predeterminada es `config/final-results-sources.json`; MCP admite otra con
+`--prior-sources`. Sin archivo, `configured: false` indica que solo se consultó
+la base actual. Las copias de un mismo intento se deduplican por la identidad
+pública de campaña, diseño y candidato; cada fuente conserva sus propios conteos.
 
 ```text
 Revisa la memoria disponible y llama a check_prior_attempts con el diseño
