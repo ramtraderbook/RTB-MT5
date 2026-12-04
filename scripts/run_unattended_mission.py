@@ -53,6 +53,8 @@ class ServerConfig:
     workspace_root: Path
     kernel_root: Path
     profile: str
+    prior_sources: Path | None = None
+    operational_db: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,7 @@ _PREPARE_REQUIRED = _PREPARE - {
 }
 _PREPARE_PATHS = frozenset({
     "db", "active_binding", "workspace_root", "kernel_root", "evidence_path", "stderr_path",
+    "prior_sources", "operational_db",
 })
 _SERVER = frozenset(
     {
@@ -90,6 +93,8 @@ _SERVER = frozenset(
         "workspace_root",
         "kernel_root",
         "profile",
+        "prior_sources",
+        "operational_db",
     }
 )
 _MISSION = frozenset({
@@ -195,7 +200,9 @@ def _validate_compact_bundle(bundle: dict[str, object]) -> tuple[dict[str, objec
 
 def _compact_path(base: Path, value: dict[str, object], name: str, default: Path) -> Path:
     configured = value.get(name)
-    if configured is None:
+    if configured is None and (name not in value or name not in {
+        "prior_sources", "operational_db"
+    }):
         return default.resolve(strict=False)
     if not isinstance(configured, str) or not configured:
         raise ConfigError(f"paths.{name} must be a non-empty string")
@@ -295,6 +302,8 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
                 _compact_path(local_root, paths, "kernel_root", DEFAULT_KERNEL_ROOT)
             ),
             "profile": str(pipeline_profile),
+            **{name: path_value(name, local_root / name) for name in
+               ("prior_sources", "operational_db") if name in paths},
         },
         "mission": {
             "bundle": bundle,
@@ -352,7 +361,7 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
     server_body = _object(root["server"], "server")
     mission_body = _object(root["mission"], "mission")
     output_body = _object(root["output"], "output")
-    _closed(server_body, _SERVER, "server")
+    _closed(server_body, _SERVER, "server", required=_SERVER - {"prior_sources", "operational_db"})
     _closed(mission_body, _MISSION, "mission", required=_MISSION_REQUIRED)
     _closed(output_body, _OUTPUT, "output")
     limits = _verification_limits(mission_body)
@@ -400,6 +409,12 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         workspace_root=workspace_root,
         kernel_root=kernel_root,
         profile=str(_path(base, server_body, "profile")),
+        prior_sources=(_require_local(_path(base, server_body, "prior_sources"), local_root,
+                                      "prior_sources") if "prior_sources" in server_body else None),
+        operational_db=(
+            _require_local(_path(base, server_body, "operational_db"), local_root, "operational_db")
+            if "operational_db" in server_body else None
+        ),
     )
     design_id = _string(mission_body, "design_id")
     source_mode = mission_body.get("source_mode", "authored")
@@ -630,6 +645,8 @@ def _server_parameters(config: ServerConfig) -> StdioServerParameters:
             "--no-active-binding", "--active-binding", str(config.active_binding),
             "--workspace-root", str(config.workspace_root),
             "--kernel-root", str(config.kernel_root), "--no-report",
+            *(["--prior-sources", str(config.prior_sources)] if config.prior_sources else []),
+            *(["--operational-db", str(config.operational_db)] if config.operational_db else []),
         ],
         env=dict(os.environ),
     )

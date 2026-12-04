@@ -127,6 +127,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
@@ -508,6 +509,9 @@ class RtbMcpServer:
         research_workflow_context: ResearchWorkflowContext | None = None,
         professional_claim_recovery_context: ProfessionalClaimRecoveryContext | None = None,
         live_session: LiveResearchSessionRef[LiveResearchSession] | None = None,
+        prior_sources_path: Path | None = None,
+        prior_sources_repo_root: Path | None = None,
+        operational_db_path: Path | None = None,
     ) -> None:
         self._cfg = cfg
         self._connection = connection
@@ -600,6 +604,9 @@ class RtbMcpServer:
                 for definition in build_authoring_tool_definitions(
                     current_authoring_context,
                     prior_attempts_workspace=prior_attempts_workspace,
+                    sources_path=prior_sources_path,
+                    repo_root=prior_sources_repo_root,
+                    operational_db_path=operational_db_path,
                 ):
                     tool_definitions[definition.tool.name] = _ToolDefinition(
                         definition.tool, require_bound(definition.handler)

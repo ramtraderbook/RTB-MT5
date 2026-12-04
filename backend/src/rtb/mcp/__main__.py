@@ -533,7 +533,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
+    parser.add_argument(
+        "--operational-db", default=None,
+        help="Operational API database for cross-mission prior lookup.",
+    )
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
+    parser.add_argument(
+        "--prior-sources", default=None,
+        help="Prior-attempt source registry (default: checkout config/final-results-sources.json).",
+    )
     parser.add_argument(
         "--report-base-url",
         default=DEFAULT_REPORT_BASE_URL,
@@ -619,11 +627,17 @@ def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argpar
     `_validate_cross_flags()` can later call `parser.error()` against
     the SAME parser (consistent `prog`/usage text)."""
     parser = _build_parser()
-    return parser, parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.prior_sources == "":
+        parser.error("--prior-sources must be a non-empty path")
+    if args.operational_db == "":
+        parser.error("--operational-db must be a non-empty path")
+    return parser, args
 
 
 def _validate_cross_flags(
-    parser: argparse.ArgumentParser, args: argparse.Namespace, mode: Mode
+    parser: argparse.ArgumentParser, args: argparse.Namespace, mode: Mode,
+    *, prior_sources: str | None = None, operational_db: str | None = None,
 ) -> None:
     """Enforce the mode-conditional flag rule (design.md Decision 4) via
     `parser.error()` -- usage text + `SystemExit(2)`, matching
@@ -659,6 +673,10 @@ def _validate_cross_flags(
             )
         return
     forbidden = [flag for flag, dest in _RESEARCH_ONLY_FLAGS if values[dest] is not None]
+    if prior_sources is not None:
+        forbidden.append("--prior-sources")
+    if operational_db is not None:
+        forbidden.append("--operational-db")
     if forbidden:
         parser.error(
             "--terminal-id names an audit_readonly-mode terminal, which must not receive "
@@ -1543,7 +1561,8 @@ def _bootstrap(
     # which is the case that rule was written for.
     if cfg.mode is Mode.RESEARCH:
         _apply_active_binding_or_exit(parser, args)
-    _validate_cross_flags(parser, args, cfg.mode)
+    _validate_cross_flags(parser, args, cfg.mode, prior_sources=args.prior_sources,
+                          operational_db=args.operational_db)
 
     authoring_context: AuthoringContext | None = None
     request_context: ResearchRequestContext | None = None
@@ -1644,6 +1663,11 @@ def _bootstrap(
             cfg,
             connection,
             authoring_context=authoring_context,
+            prior_sources_path=Path(
+                args.prior_sources or _REPO_ROOT / "config" / "final-results-sources.json"
+            ),
+            prior_sources_repo_root=_REPO_ROOT,
+            operational_db_path=Path(args.operational_db or _REPO_ROOT / "research.db"),
             request_context=request_context,
             verification_context=verification_context,
             research_workflow_context=(

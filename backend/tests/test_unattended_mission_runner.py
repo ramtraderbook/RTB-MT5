@@ -188,6 +188,52 @@ def _compact_config(
     }
 
 
+@pytest.mark.parametrize("field", ["db", "active_binding", "workspace_root", "kernel_root",
+                                   "evidence_path", "stderr_path"])
+def test_existing_compact_null_path_keeps_default(tmp_path, monkeypatch, field):
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    original = _write_config(tmp_path, body, create_kernel=False)
+    expected = runner.load_config(original)
+    body["prepare"]["paths"][field] = None
+    observed = runner.load_config(_write_config(tmp_path, body, create_kernel=False))
+    assert observed == expected
+
+
+def test_existing_compact_null_db_keeps_default(tmp_path, monkeypatch):
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    body["prepare"]["paths"]["db"] = None
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    path = _write_config(tmp_path, body, create_kernel=False)
+    assert runner.load_config(path).server.db == tmp_path / "mission root" / "pilot.db"
+
+
+@pytest.mark.parametrize("field", ["prior_sources", "operational_db"])
+def test_compact_prior_lookup_paths_reject_null(tmp_path, monkeypatch, field):
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    body["prepare"]["paths"][field] = None
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    path = _write_config(tmp_path, body, create_kernel=False)
+    with pytest.raises(runner.ConfigError, match=field):
+        runner.load_config(path)
+
+
+def test_prior_source_paths_are_confined_and_forwarded(tmp_path):
+    runner = _runner()
+    body = _config()
+    body["server"].update(prior_sources="prior.json", operational_db="operational.db")
+    config = runner.load_config(_write_config(tmp_path, body))
+    args = runner._server_parameters(config.server).args
+    assert args[args.index("--prior-sources") + 1] == str(tmp_path / "prior.json")
+    assert args[args.index("--operational-db") + 1] == str(tmp_path / "operational.db")
+    body["server"]["prior_sources"] = "../outside.json"
+    with pytest.raises(runner.ConfigError, match="within local_root"):
+        runner.load_config(_write_config(tmp_path, body))
+
+
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("limits", [
     {}, {"tester_timeout_seconds": 300, "diagnostic_capture_limit_bytes": 8388608},
@@ -1344,8 +1390,9 @@ def _assert_single_origin_for(library_root: Path, database: Path) -> None:
 
 
 @pytest.mark.parametrize("config_form", ("full", "compact"))
+@pytest.mark.parametrize("measured", (False, True))
 def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_fake(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_form: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_form: str, measured: bool
 ) -> None:
     database = tmp_path / "mission.sqlite3"
     db.connect(database).close()
@@ -1365,7 +1412,9 @@ def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_
     (site_dir / "sitecustomize.py").write_text(
         """
 import os
+import sys
 from pathlib import Path
+
 from rtb.flow import adapters
 from rtb.flow.deps import SmokeReport
 from rtb.operator_jobs import supervisor
@@ -1491,6 +1540,7 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
             "local_root": str(tmp_path),
             "db": str(database),
             "registry": str(registry),
+            "prior_sources": str(tmp_path / "absent-prior-sources.json"),
             "active_binding": "active-research.json",
             "workspace_root": "generation",
             "kernel_root": str(checkout / "backend" / "mql5" / "kernel"),
@@ -1531,6 +1581,38 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
         },
         "output": {"evidence_path": "evidence.json", "stderr_path": "server.stderr"},
     }
+    prior_path = tmp_path / "absent-prior-sources.json"
+    operational_path = tmp_path / "other.db"
+    if measured:
+        from backend.tests.test_flow_authoring import _make_campaign
+
+        from rtb.flow.fingerprint import strategy_fingerprint
+        from rtb.flow.models import StrategyDesign
+        from rtb.storage.campaigns import CandidateRepository
+        from rtb.storage.strategy_designs import StrategyDesignRepository
+
+        source = db.connect(operational_path)
+        design = StrategyDesign.model_validate(bundle["strategy_design"])
+        campaign = _make_campaign(source)
+        designs = StrategyDesignRepository(source)
+        designs.draft(campaign_id=campaign.id, design_id="other-design",
+                      design_json=design.model_dump_json(), created_at_utc="2020-02-01T00:00:00Z",
+                      fingerprint=strategy_fingerprint(design))
+        candidate = CandidateRepository(source).create(
+            campaign_id=campaign.id, candidate_id="other-candidate", params_json="{}",
+            generation=1, parameter_count=1, complexity_score=1.0,
+            created_at_utc="2020-02-02T00:00:00Z",
+        )
+        source.execute("UPDATE candidates SET state='GENERATED' WHERE id=?", (candidate.id,))
+        source.commit()
+        designs.finalize_generated(design_id="other-design", candidate_id=candidate.id,
+                                   code_sha256="a" * 64, finalized_at_utc="2020-02-02T00:00:00Z")
+        source.execute("UPDATE candidates SET state='BACKTESTED' WHERE id=?", (candidate.id,))
+        source.commit()
+        source.close()
+        prior_path.write_text(json.dumps({"schema_version": 2, "sources": [
+            {"id": "api", "label": "Other", "database": "api"}], "discovery_roots": []}))
+        config["server"]["operational_db"] = str(operational_path)
     config_path = tmp_path / "mission.json"
     if config_form == "compact":
         declarations = tmp_path / "declarations"
@@ -1560,6 +1642,8 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
                 "poll_interval_seconds": 0,
                 "paths": {
                     "db": str(database),
+                    "prior_sources": str(tmp_path / "absent-prior-sources.json"),
+                    **({"operational_db": str(operational_path)} if measured else {}),
                     "active_binding": str(tmp_path / "active-research.json"),
                     "workspace_root": str(tmp_path / "generation"),
                     "kernel_root": str(checkout / "backend" / "mql5" / "kernel"),
@@ -1594,6 +1678,13 @@ session.DEFAULT_STRATEGY_LIBRARY_ROOT = Path(os.environ['RTB_RUNNER_LIBRARY_ROOT
         text=True,
         timeout=30,
     )
+    if measured:
+        assert completed.returncode == 1, completed.stderr
+        evidence = json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))
+        assert evidence["stage"] == "prior_attempts"
+        assert "other.db" in evidence["original_error"]
+        assert not marker.exists()
+        return
     assert completed.returncode == 0, completed.stderr
     _assert_single_origin_for(library_root, database)
     evidence = json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))

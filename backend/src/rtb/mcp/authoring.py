@@ -61,6 +61,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NamedTuple
 
 from mcp import types
@@ -436,7 +437,8 @@ def _bound_campaign_complexity_preview(
 
 
 def _make_check_handler(
-    current_session: Callable[[], AuthoringContext], workspace: AuthoringWorkspace
+    current_session: Callable[[], AuthoringContext], workspace: AuthoringWorkspace,
+    sources_path: Path | None, repo_root: Path | None, operational_db_path: Path | None,
 ) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
@@ -445,7 +447,14 @@ def _make_check_handler(
         try:
             ctx = current_session()
             campaign, unavailable_preview = _bound_campaign_complexity_preview(ctx)
-            result = check_prior_attempts(workspace, design=arguments["design"], campaign=campaign)
+            source_options = (
+                {"sources_path": sources_path, "repo_root": repo_root,
+                 "operational_db_path": operational_db_path}
+                if sources_path is not None else {}
+            )
+            result = check_prior_attempts(
+                workspace, design=arguments["design"], campaign=campaign, **source_options
+            )
             if unavailable_preview is not None:
                 result["pre_mint_structural_complexity"] = unavailable_preview
         except KeyError as exc:
@@ -588,7 +597,12 @@ _CHECK_TOOL = types.Tool(
         "design sharing that structural identity, across ALL campaigns. Returns "
         "`fingerprint`, `prior_attempts` (how each ended -- drafted / generated / "
         "generation-failed, plus the minted candidate's current research state) and "
-        "`family_memory`. `family_memory` carries `prior_trial_count`, "
+        "`family_memory`. When configured, `cross_source` reports checked sources, "
+        "matching measured counts and unverified sources. In unattended missions, "
+        "`prior_family_policy` controls measured matches and the independent "
+        "`prior_family_unverified_policy` controls unverified sources; both default to stop. "
+        "Allowing one does not allow the other. `family_memory` carries "
+        "`prior_trial_count`, "
         "`trial_count_for_deflation`, `approved_count`, `rejected_count`, "
         "`generation_failed_count`, `unfinished_count`, `measured_count`, "
         "`is_saturated`, "
@@ -649,6 +663,9 @@ def build_authoring_tool_definitions(
     ctx: AuthoringContext | Callable[[], AuthoringContext],
     *,
     prior_attempts_workspace: AuthoringWorkspace | None = None,
+    sources_path: Path | None = None,
+    repo_root: Path | None = None,
+    operational_db_path: Path | None = None,
 ) -> tuple[_AuthoringToolDefinition, ...]:
     """Build the five `AUTHOR_STRATEGY` tool definitions -- schema +
     handler closure -- for one MCP server's `authoring_context`. Every
@@ -677,6 +694,8 @@ def build_authoring_tool_definitions(
         ),
         _AuthoringToolDefinition(
             tool=_CHECK_TOOL,
-            handler=_map_database_error(_make_check_handler(current_session, workspace)),
+            handler=_map_database_error(_make_check_handler(
+                current_session, workspace, sources_path, repo_root, operational_db_path
+            )),
         ),
     )

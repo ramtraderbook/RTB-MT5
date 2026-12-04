@@ -22,6 +22,31 @@ from rtb.storage.schema import apply_migrations
 from rtb.tester.receipt import ReservationIdentity
 
 
+@pytest.mark.parametrize("flag", ["--prior-sources", "--operational-db"])
+def test_empty_prior_path_is_rejected(flag, capsys):
+    with pytest.raises(SystemExit) as exc:
+        mcp_main.main(["--terminal-id", "research_01", "--db", "unused",
+                       "--registry", "unused", flag, ""])
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--prior-sources", "--operational-db"])
+def test_audit_launch_refuses_prior_lookup_flags(tmp_path, capsys, flag):
+    database = tmp_path / "audit.db"
+    db.connect(database).close()
+    registry = tmp_path / "terminals.yaml"
+    registry.write_text(
+        "terminals:\n  - id: audit_01\n    path: C:/MT5/terminal64.exe\n"
+        "    mode: audit_readonly\n", encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as exc:
+        mcp_main.main(["--terminal-id", "audit_01", "--db", str(database),
+                       "--registry", str(registry), flag, str(tmp_path / "unused")])
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
 def _reservation() -> ReservationIdentity:
     return ReservationIdentity(
         candidate_id="cand-1",

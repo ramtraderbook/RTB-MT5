@@ -223,7 +223,19 @@ Root modules (same directory):
 
 Before authoring, call `check_prior_attempts`; its `measured_count`, not its
 registration count, identifies a structurally matching family that spent
-measurement. Report its identity, outcome and swept coverage without reading
+measurement. Also inspect `cross_source`: a nonzero `total_measured_count`
+requires the same decision, and unverified sources are not zero. Unattended
+`prior_family_policy` controls measured matches (`stop` by default); the separate
+`prior_family_unverified_policy` controls unverified evidence (`stop` when absent
+or null, or explicit `allow`). Allowing one does not allow the other. External
+counts are summed per source, including copies with identical public IDs.
+Runner `server.prior_sources` and `server.operational_db` (or compact `paths`)
+are optional paths confined to `local_root`. Cross-source lookup takes the
+existing dispatch lock while copying and querying snapshots; many sources can
+therefore delay other dispatches. The research MCP reads the checkout's
+`config/final-results-sources.json` by default; `--prior-sources` overrides it.
+An absent registry reports `configured: false` and limits the lookup to the
+current database. Report identity, outcome and swept coverage without reading
 prior results to tune the new design. Before preparing MQL5 for a new or
 materially changed interpretation, present its exact identifier and revision,
 with action and no-trade examples, and obtain explicit human approval as

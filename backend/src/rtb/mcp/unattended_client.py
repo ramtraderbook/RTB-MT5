@@ -35,6 +35,7 @@ _AUTHORIZATION_FIELDS = frozenset(
         "expires_at_utc",
         "allow_final_oos",
         "prior_family_policy",
+        "prior_family_unverified_policy",
         "screening_policy",
         "divergence_policy",
         "retry_budget",
@@ -191,8 +192,73 @@ class UnattendedMissionClient:
         measured = self._nonnegative_int(
             family, "measured_count", "prior_attempts", "check_prior_attempts"
         )
-        if measured and authorization.get("prior_family_policy") != "allow":
-            self._fail("prior_attempts", "check_prior_attempts", "prior family requires allow")
+        measured_stop = authorization.get("prior_family_policy") != "allow"
+        unverified_stop = authorization.get("prior_family_unverified_policy") != "allow"
+        cross = attempts.get("cross_source")
+        matches: list[object] = []
+        unverified: list[object] = []
+        total = 0
+        invalid = False
+        bad_unverified = False
+        if "cross_source" in attempts:
+            invalid = not isinstance(cross, dict) or type(cross.get("configured")) is not bool
+            if not invalid:
+                raw_total = cross.get("total_measured_count", 0)
+                raw_matches = cross.get("matches", [])
+                raw_unverified = cross.get("unverified_sources", [])
+                total_valid = type(raw_total) is int and raw_total >= 0
+                rows_valid = isinstance(raw_matches, list) and all(
+                    isinstance(row, dict) and isinstance(row.get("path"), str)
+                    and all(type(row.get(key)) is int and row[key] >= 0
+                            for key in ("prior_count", "measured_count"))
+                    for row in raw_matches
+                )
+                unverified_valid = isinstance(raw_unverified, list) and all(
+                    isinstance(row, dict) and isinstance(row.get("path"), str)
+                    and isinstance(row.get("reason"), str) for row in raw_unverified
+                )
+                bad_unverified = not unverified_valid
+                if rows_valid:
+                    matches = raw_matches
+                if unverified_valid:
+                    unverified = raw_unverified
+                if total_valid:
+                    total = raw_total
+                invalid = not (total_valid and rows_valid and unverified_valid)
+                if cross["configured"]:
+                    checked = cross.get("sources_checked")
+                    invalid |= not all(key in cross for key in (
+                        "sources_checked", "total_measured_count", "matches", "unverified_sources"
+                    ))
+                    invalid |= type(checked) is not int or checked < 0
+                    if rows_valid and type(checked) is int:
+                        invalid |= checked < len(matches)
+                    if rows_valid and total_valid:
+                        invalid |= total != sum(row["measured_count"] for row in matches)
+                else:
+                    invalid |= any(key in cross for key in (
+                        "sources_checked", "total_measured_count", "matches", "unverified_sources"
+                    ))
+        matching = [row for row in matches if row["measured_count"] > 0
+                    or (measured and row["prior_count"] > 0)]
+        known_total = total if isinstance(cross, dict) and cross.get("configured") is True else 0
+        if (measured_stop and (measured or known_total or matching)
+                and (not invalid and not unverified or invalid and bad_unverified)):
+            reason = "prior family requires allow"
+            if matching:
+                reason += ": " + _bounded_sources(matching)
+            self._fail("prior_attempts", "check_prior_attempts", reason)
+        if unverified_stop and (invalid or unverified):
+            reason = "prior_family_unverified: "
+            reason += "invalid cross_source" if invalid else _bounded_sources(matching + unverified)
+            if invalid and matching:
+                reason += "; matches: " + _bounded_sources(matching)
+            self._fail("prior_attempts", "check_prior_attempts", reason)
+        if measured_stop and (measured or known_total or matching):
+            reason = "prior family requires allow"
+            if matching:
+                reason += ": " + _bounded_sources(matching)
+            self._fail("prior_attempts", "check_prior_attempts", reason)
         complexity = self._complexity(attempts, maximum)
 
         author_pending = await self._pending(
@@ -817,6 +883,10 @@ class UnattendedMissionClient:
         ):
             self._fail("config", "run", "authorization.allow_final_oos must be boolean")
         self._validate_optional_policy(authorization, "prior_family_policy", {"stop", "allow"})
+        if authorization.get("prior_family_unverified_policy") is not None:
+            self._validate_optional_policy(
+                authorization, "prior_family_unverified_policy", {"stop", "allow"}
+            )
         self._validate_optional_policy(authorization, "screening_policy", {"pause", "continue"})
         self._validate_optional_policy(
             authorization, "divergence_policy", {"needs_decision", "reject"}
@@ -970,6 +1040,11 @@ class UnattendedMissionClient:
     def _fail(self, stage: str, tool: str, error: object) -> None:
         self._emit({"event": "error", "stage": stage, "tool": tool, "error": repr(error)})
         raise MissionClientError(stage, tool, error, self._events)
+
+
+def _bounded_sources(sources: list[object]) -> str:
+    suffix = f" and {len(sources) - 5} more" if len(sources) > 5 else ""
+    return f"{sources[:5]}{suffix}"
 
 
 def _finite(value: object) -> bool:

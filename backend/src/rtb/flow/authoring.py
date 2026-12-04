@@ -585,6 +585,9 @@ def check_prior_attempts(
     *,
     design: StrategyDesign | Mapping[str, object],
     campaign: Campaign | None = None,
+    sources_path: Path | None = None,
+    repo_root: Path | None = None,
+    operational_db_path: Path | None = None,
 ) -> dict[str, object]:
     """PURELY ADVISORY, read-only anti-repetition check (change
     `rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.2): parse
@@ -618,6 +621,16 @@ def check_prior_attempts(
         "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
         "family_memory": _family_memory_payload(family_memory),
     }
+    if sources_path is not None:
+        if repo_root is None:
+            raise ValueError("repo_root is required with sources_path")
+        from rtb.flow.prior_sources import read_prior_sources
+
+        result["cross_source"] = read_prior_sources(
+            workspace.conn, fingerprint, family_memory, registry=Path(sources_path),
+            operational_db_path=operational_db_path,
+            repo_root=Path(repo_root),
+        )
     if campaign is not None:
         result["pre_mint_structural_complexity"] = pre_mint_structural_complexity_preview(
             strategy_design, campaign=campaign
