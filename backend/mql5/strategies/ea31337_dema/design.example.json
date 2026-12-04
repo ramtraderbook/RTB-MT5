@@ -1,0 +1,156 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261204-eurusd-m15-ea31337-dema-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "On each new chart bar use DEMA of typical price on closed chart bars. Buy when DEMA0 > DEMA1 and percentage change from DEMA3 to DEMA0 exceeds OpenLevel; sell when DEMA0 < DEMA1 and change is below negative OpenLevel. Close on opposite CloseLevel signal or bar time limit and reverse only on an opposite entry signal after confirmed close. Broker stop and target use configured pip distances. Risk at most RiskUsd at the quoted stop excluding costs, gaps and slippage.",
+  "signals": {
+    "entry_description": "Closed chart-bar DEMA slope and strict percentage change.",
+    "exit_description": "Opposite DEMA close signal, bar time limit, broker stop or target."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "The market is an example binding, not a source restriction. The account deposit currency must be USD. Entry bar age is instance-local: an owned position whose age is unknown after restart is closed on the first new bar. Stop fills and reversal execution are not guaranteed; costs and slippage are outside the quoted risk.",
+    "DEMA shift zero is the last closed bar. CloseLevel remains separate and fixed during optimization."
+  ],
+  "parameters": [
+    {
+      "name": "DemaPeriod",
+      "type": "int",
+      "default": 25,
+      "minimum": 15,
+      "maximum": 35,
+      "step": 5,
+      "optimizable": true
+    },
+    {
+      "name": "OpenLevel",
+      "type": "double",
+      "default": 0.07,
+      "minimum": 0.02999999999999999,
+      "maximum": 0.11000000000000004,
+      "step": 0.02,
+      "optimizable": true
+    },
+    {
+      "name": "CloseLossPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 20,
+      "maximum": 140,
+      "step": 20,
+      "optimizable": true
+    },
+    {
+      "name": "CloseTimeBars",
+      "type": "int",
+      "default": 30,
+      "minimum": 10,
+      "maximum": 50,
+      "step": 10,
+      "optimizable": true
+    },
+    {
+      "name": "CloseLevel",
+      "type": "double",
+      "default": 0.07,
+      "minimum": 0.07,
+      "maximum": 0.07,
+      "step": 0.01,
+      "optimizable": false
+    },
+    {
+      "name": "CloseProfitPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 80,
+      "maximum": 80,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "RiskUsd",
+      "type": "double",
+      "default": 50,
+      "minimum": 50,
+      "maximum": 50,
+      "step": 1,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long",
+      "given": "A valid rising DEMA crosses the buy slope and change threshold, the book is flat and entry preparation including lot succeeds.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "eligible-short",
+      "given": "A valid falling DEMA crosses the sell slope and change threshold, the book is flat and entry preparation including lot succeeds.",
+      "expect": "short",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "no-raw-signal",
+      "given": "Neither raw DEMA entry signal is present.",
+      "expect": "no long entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "no-raw-short",
+      "given": "Neither raw DEMA entry signal is present.",
+      "expect": "no short entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_short_signal": false
+    }
+  ]
+}
