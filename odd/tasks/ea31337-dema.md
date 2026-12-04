@@ -54,11 +54,11 @@ Template: odd/tasks/ea31337-mfi.md, odd/tasks/ea31337-rsi.md and backend/var/mis
 
 ## Tasks
 
-- T1 [S1-S2,S4] Done — EA authoring + M15 preparation: `20261204-eurusd-m15-ea31337-dema-001`; prior check measured 0 (673 sources, 0 unverified); 4 offline preflight tests pass.
-- T2 [S1-S3] Done — M15 run and closure: REJECTED at optimization (L5).
-- T3 [S1-S2] Done — publication and H1 preparation: `20261204-eurusd-h1-ea31337-dema-001` (library reuse).
-- T4 [S1-S3] Done — H1 run and closure: REJECTED at optimization (L6).
-- T5 [S5] Done — cumulative table script `backend/var/missions/ea31337_dema_cumulative_table.py` (MFI regression output identical).
+- T1 [S1-S2,S4] Done — EA authoring + M15 preparation: `20261204-eurusd-m15-ea31337-dema-001`; prior check measured 0 (673 sources, 0 unverified); 4 offline preflight tests pass. Commit 3dd892d7.
+- T2 [S1-S3] Done — M15 run and closure: REJECTED at optimization (L5). Commit 3dd892d7.
+- T3 [S1-S2] Done — publication and H1 preparation: `20261204-eurusd-h1-ea31337-dema-001` (library reuse).; commit 3dd892d7.
+- T4 [S1-S3] Done — H1 run and closure: REJECTED at optimization (L6). Commit 3dd892d7.
+- T5 [S5] Done — cumulative table script `backend/var/missions/ea31337_dema_cumulative_table.py` (MFI regression output identical). Commit 3dd892d7.
 
 ## Log
 
