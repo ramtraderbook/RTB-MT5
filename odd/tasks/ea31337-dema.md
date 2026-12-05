@@ -59,6 +59,7 @@ Template: odd/tasks/ea31337-mfi.md, odd/tasks/ea31337-rsi.md and backend/var/mis
 - T3 [S1-S2] Done — publication and H1 preparation: `20261204-eurusd-h1-ea31337-dema-001` (library reuse).; commit 3dd892d7.
 - T4 [S1-S3] Done — H1 run and closure: REJECTED at optimization (L6). Commit 3dd892d7.
 - T5 [S5] Done — cumulative table script `backend/var/missions/ea31337_dema_cumulative_table.py` (MFI regression output identical). Commit 3dd892d7.
+- T6 [S1-S5] Done — H1 batch closure: XAUUSD insufficient evidence; USDJPY skipped by operator choice; GBPUSD and XTIUSD rejected at optimization (L7–L8).
 
 ## Log
 
@@ -92,3 +93,21 @@ Mission `20261204-eurusd-m15-ea31337-dema-001` ended REJECTED at optimization: `
 ### L6 — H1 closure
 
 Version `v-ed89eea6f049255695535ce41b86fde2`, manifest `3c3aa762a416b2596b26f3010ac4a99765a2ec0c16bdd89888f414b721b320d6`, source sha256 `997415f4c97e8e06cb28c7a7287de6f4fb1f65434e2b4a8e1984182e87f8733e`, registered qualified from M15 and reused unchanged by H1 (candidate link recorded). Mission `20261204-eurusd-h1-ea31337-dema-001` ended REJECTED at optimization: `all_points_unprofitable` (0/81 profitable, all with >= 30 trades; best -612.61 USD); no OOS spent. IS base: net -1140.39 USD, PF 0.91, 878 trades, DD 1922.62 USD (18.09%), win rate 43.39%, avg win 29.49 / avg loss -23.96, stagnation 1235.1 days, final balance 8859.61, traded 2022-01-03..2025-10-30. Cost freeze: approved scenario, spread 4 points, swaps -8.2/1.3. Both RUNs rejected; zero approved.
+
+### L7 — Operator request (verbatim)
+
+"Run XAUUSD USDJPY GBPUSD XTIUSD 1h"
+
+Interpretation: four new H1 library-reuse missions `20261204-{xauusd,usdjpy,gbpusd,xtiusd}-h1-ea31337-dema-001`, reusing unchanged `v-ed89eea6f049255695535ce41b86fde2` / manifest `3c3aa762a416b2596b26f3010ac4a99765a2ec0c16bdd89888f414b721b320d6`. Windows, USD 10000 capital, USD 50 risk, Monte Carlo policy, optimization axes, unattended funnel-v1 professional policy, disabled screening and OOS authorization unchanged. Apply the previously approved per-asset cost scenarios and ceilings used by the MFI/RSI H1 batch (including the XAUUSD 60-point spread ceiling, odd/tasks/ea31337-rsi.md L16), with fresh admission and refusal on mismatch; no adjustment after results.
+
+### L8 — H1 batch authorization and closure
+
+The operator authorized the XAUUSD 60-point spread ceiling for DEMA only. USDJPY was skipped by operator choice; the long stop example was USD 50.27 before costs.
+
+The missions reused the exact version identified in L6 and L7. Persisted outcomes:
+
+- GBPUSD: rejected at optimization; 0/81 eligible profitable points. IS net -2368.19 USD, PF 0.87.
+- XAUUSD: insufficient evidence, not a formal rejection; 0/81 points profitable, with 27 below 30 trades. IS net -4176.46 USD, PF 0.66.
+- XTIUSD: rejected at optimization after the rollover guard; no profitable eligible points out of 81. IS net -9682.47 USD, PF 0.86.
+
+No OOS was spent.
