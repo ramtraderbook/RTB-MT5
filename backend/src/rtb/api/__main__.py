@@ -269,7 +269,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--registry",
         default=None,
-        help="Path to config/terminals.yaml. Required unless --init-db is given.",
+        help="Path to config/terminals.yaml. Required when serving, not for maintenance.",
     )
     parser.add_argument(
         "--port",
@@ -304,9 +304,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--upgrade-isolated-databases",
         action="store_true",
         help=(
-            "Back up, migrate and verify every isolated mission/pilot database the "
-            "final-results page reads (never the --db database), then exit. A failed "
-            "upgrade restores its backup; busy, newer or foreign databases are skipped."
+            "Back up, migrate, backfill trade metrics and verify isolated mission/pilot "
+            "databases the final-results page reads (never the --db database), then exit. "
+            "Current databases with missing metrics use the same verified work-copy path. "
+            "A failed upgrade restores its backup; busy, newer or foreign databases are skipped."
+        ),
+    )
+    maintenance.add_argument(
+        "--backfill-trade-metrics",
+        action="store_true",
+        help=(
+            "Offline backfill of the latest-schema --db after a verified backup, then exit. "
+            "Stop the API, missions and every other writer first; sidecar and active-job "
+            "checks cannot prove that no writer can start concurrently."
         ),
     )
     maintenance.add_argument(
@@ -324,6 +334,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--owner-handoff-token requires --own-operator-job")
     if (
         not args.init_db
+        and not args.backfill_trade_metrics
         and not args.recover_operator_jobs
         and not args.upgrade_isolated_databases
         and not args.own_operator_job
@@ -331,7 +342,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         parser.error(
             "--registry is required (omit it only for --init-db, "
-            "--upgrade-isolated-databases or --recover-operator-jobs)"
+            "--upgrade-isolated-databases, --backfill-trade-metrics or "
+            "--recover-operator-jobs)"
         )
     return args
 
@@ -508,6 +520,19 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.upgrade_isolated_databases:
         _upgrade_isolated_databases(args.db)
+    if args.backfill_trade_metrics:
+        from rtb.storage.migration_cli import MigrationSafetyError
+        from rtb.storage.operational_trade_metrics import backfill_operational_trade_metrics
+
+        try:
+            backup, summary = backfill_operational_trade_metrics(args.db)
+        except (MigrationSafetyError, StorageError, sqlite3.Error, OSError) as exc:
+            raise SystemExit(f"python -m rtb.api: backfill refused or failed: {exc}") from exc
+        print(f"trade metrics backup: {backup}")
+        print("trade metrics: " + ", ".join(f"{key}={value}" for key, value in summary.items()))
+        if summary['failed']:
+            raise SystemExit(1)
+        return
     if args.own_operator_job:
         path = Path(args.db).resolve()
         if not path.is_file():

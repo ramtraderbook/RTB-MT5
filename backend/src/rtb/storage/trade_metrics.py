@@ -7,7 +7,7 @@ import logging
 import sqlite3
 from datetime import UTC, datetime
 
-from rtb.analytics.trade_metrics import compute_trade_metrics
+from rtb.analytics.trade_metrics import FORMULA_VERSION, compute_trade_metrics
 from rtb.storage.db import transaction
 
 _LOG = logging.getLogger(__name__)
@@ -142,6 +142,34 @@ def compute_and_store_trade_metrics(conn_or_factory, backtest_id: int) -> None:
     finally:
         if owned:
             conn.close()
+
+
+def backfill_trade_metrics(conn: sqlite3.Connection) -> dict[str, int]:
+    """Insert missing current-formula metrics, isolating individual failures."""
+    summary = dict(eligible=0, inserted=0, already_present=0, failed=0, skipped_no_deals=0)
+    rows = conn.execute(
+        "SELECT b.id, EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id), "
+        "EXISTS(SELECT 1 FROM backtest_trade_metrics m WHERE m.backtest_id=b.id "
+        "AND m.formula_version=?) FROM backtests b ORDER BY b.id", (FORMULA_VERSION,)
+    ).fetchall()
+    for backtest_id, has_deals, present in rows:
+        if not has_deals:
+            summary['skipped_no_deals'] += 1
+            continue
+        summary['eligible'] += 1
+        if present:
+            summary['already_present'] += 1
+            continue
+        try:
+            compute_and_store_trade_metrics(conn, backtest_id)
+            if TradeMetricsRepository(conn).get(backtest_id, FORMULA_VERSION) is None:
+                raise RuntimeError('metrics computation did not insert a row')
+        except Exception:
+            summary['failed'] += 1
+            _LOG.exception('trade metrics backfill failed for backtest %s', backtest_id)
+        else:
+            summary['inserted'] += 1
+    return summary
 
 
 class TradeMetricsConflictError(ValueError):

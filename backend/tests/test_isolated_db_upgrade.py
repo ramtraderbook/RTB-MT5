@@ -11,10 +11,13 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from backend.tests.test_trade_metrics_ingest import _binding, _report
 
 from rtb.final_results_sources import load_final_results_sources
 from rtb.storage import isolated_upgrade
+from rtb.storage.ingest import ingest_report
 from rtb.storage.isolated_upgrade import upgrade_isolated_databases
+from rtb.storage.repositories import StrategyRepository
 from rtb.storage.schema import apply_migrations, latest_version
 
 _NOW = "2026-11-02T18:00:00Z"
@@ -94,6 +97,161 @@ def _strategies(path: Path) -> list[tuple]:
         ).fetchall()
     finally:
         conn.close()
+
+
+def _database_with_deals(path: Path, *, version: int) -> int:
+    _old_database(path, version=version)
+    conn = sqlite3.connect(path)
+    try:
+        from rtb.storage.schema import register_sqlite_functions
+
+        register_sqlite_functions(conn)
+        StrategyRepository(conn).register(
+            strategy_id='ea_alpha', version=1, magic_number=100001,
+            symbol='EURUSD', timeframe='H1', created_at_utc='2026-01-01',
+        )
+        conn.commit()
+        conn.execute('BEGIN')
+        result = ingest_report(conn, _report(), _binding(), ingested_at_utc=_NOW)
+        conn.commit()
+        return result.backtest_id
+    finally:
+        conn.close()
+
+
+def _metrics_count(path: Path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute('SELECT COUNT(*) FROM backtest_trade_metrics').fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('version_delta', [0, -1], ids=['current', 'old'])
+def test_backfill_runs_on_verified_work_copy(tmp_path, monkeypatch, version_delta):
+    root = _repo(tmp_path)
+    db = root / 'backend/var/missions/20260101-metrics-001/research.db'
+    _database_with_deals(db, version=latest_version() + version_delta)
+    from rtb.storage import trade_metrics
+
+    original = trade_metrics.backfill_trade_metrics
+    seen = []
+
+    def observe(conn):
+        work = Path(conn.execute('PRAGMA database_list').fetchone()[2])
+        seen.append(work)
+        assert work.name == 'research.db.upgraded'
+        assert _version(db) == latest_version() + version_delta
+        return original(conn)
+
+    monkeypatch.setattr(isolated_upgrade, 'backfill_trade_metrics', observe, raising=False)
+    report = _run(root)
+    entry = _entry(report, '20260101-metrics-001')
+    assert entry.outcome == 'upgraded', entry.detail
+    assert report.exit_code == 0
+    assert len(seen) == 1
+    assert _metrics_count(db) == 1
+    assert entry.backup
+    if version_delta == 0:
+        assert _metrics_count(root / entry.backup) == 0
+    assert 'inserted=1' in entry.detail
+    assert any('inserted=1' in line for line in report.summary_lines())
+    next_entry = _entry(_run(root), '20260101-metrics-001')
+    assert next_entry.outcome == 'current'
+    assert next_entry.backup is None
+
+
+def test_backfill_failure_does_not_abort_upgrade(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    db = root / 'backend/var/missions/20260101-metrics-failure-001/research.db'
+    _database_with_deals(db, version=latest_version() - 1)
+    from rtb.storage import trade_metrics
+
+    def fail(*args):
+        raise ValueError('injected metrics error')
+
+    monkeypatch.setattr(trade_metrics, 'compute_and_store_trade_metrics', fail)
+    report = _run(root)
+    entry = _entry(report, '20260101-metrics-failure-001')
+    assert entry.outcome == 'upgraded', entry.detail
+    assert report.exit_code == 0
+    assert _version(db) == latest_version()
+    assert _metrics_count(db) == 0
+    assert 'failed=1' in entry.detail
+    assert any('failed=1' in line for line in report.summary_lines())
+    assert entry.backup
+
+
+def test_current_backfill_preserves_existing_metric_rows(tmp_path):
+    root = _repo(tmp_path)
+    db = root / 'backend/var/missions/20260101-metrics-existing-001/research.db'
+    first = _database_with_deals(db, version=latest_version())
+    from rtb.storage.db import connect
+    from rtb.storage.trade_metrics import compute_and_store_trade_metrics
+
+    conn = connect(db)
+    try:
+        compute_and_store_trade_metrics(conn, first)
+        before = conn.execute('SELECT * FROM backtest_trade_metrics').fetchall()
+        conn.execute('BEGIN')
+        second = ingest_report(conn, _report(21), _binding(), ingested_at_utc=_NOW).backtest_id
+        conn.commit()
+    finally:
+        conn.close()
+    entry = _entry(_run(root), '20260101-metrics-existing-001')
+    assert entry.outcome == 'upgraded', entry.detail
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute('SELECT * FROM backtest_trade_metrics ORDER BY backtest_id').fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 2
+    assert rows[0] == before[0]
+    assert rows[1][0] == second
+    assert 'already_present=1' in entry.detail
+
+
+def test_backfill_unexpected_exception_is_reported_without_failing_upgrade(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    db = root / 'backend/var/missions/20260101-backfill-error-001/research.db'
+    _database_with_deals(db, version=latest_version() - 1)
+
+    def fail(conn):
+        raise ValueError('injected backfill error')
+
+    monkeypatch.setattr(isolated_upgrade, 'backfill_trade_metrics', fail)
+    report = _run(root)
+    entry = _entry(report, '20260101-backfill-error-001')
+    assert entry.outcome == 'upgraded', entry.detail
+    assert report.exit_code == 0
+    assert _version(db) == latest_version()
+    assert _metrics_count(db) == 0
+    assert 'backfill failed: ValueError: injected backfill error' in entry.detail
+    assert any('injected backfill error' in line for line in report.summary_lines())
+
+
+def test_backfill_must_not_change_existing_rows(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    db = root / 'backend/var/missions/20260101-metrics-drift-001/research.db'
+    _database_with_deals(db, version=latest_version())
+    before = db.read_bytes()
+
+    def drift(conn):
+        conn.execute(
+            "INSERT INTO strategies(strategy_id,version,magic_number,symbol,timeframe,"
+            "created_at_utc) VALUES ('extra',1,99,'GBPUSD','H1',?)", (_NOW,),
+        )
+        conn.commit()
+        return {'inserted': 0}
+
+    monkeypatch.setattr(isolated_upgrade, 'backfill_trade_metrics', drift)
+    report = _run(root)
+    entry = _entry(report, '20260101-metrics-drift-001')
+    assert entry.outcome == 'failed'
+    assert 'strategies' in entry.detail
+    assert report.exit_code == 1
+    assert db.read_bytes() == before
+    assert entry.backup
 
 
 def _entry(report, name: str):

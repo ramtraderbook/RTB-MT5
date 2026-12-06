@@ -639,9 +639,8 @@ These points about the orphan family each have a way of being misread:
   twice: overlap can push the nominal percentage above 100%, and neither fraction is a
   share of wall-clock time that is marked. Partial exits stay separate slices and are
   not deduplicated back into one full lifecycle, so an operation closed in two pieces
-  contributes two entries to the sum. These two percentages are the only exposure
-  readings, and they are measured over paired net slices — never by walking the balance
-  series.
+  contributes two entries to the sum. These two percentages belong to the retained
+  snapshot; the separate trade-metrics exposure in section 5.7 uses an interval union.
 
 #### Native evidence and history (4)
 
@@ -754,8 +753,55 @@ Every registered metric declares `window_basis = full_report_window`. Global met
 therefore bind to the run's exact test window, and the supported temporal panels above
 are preserved as they already were. This module adds **no** monthly or annual
 averages, no time-normalised rate, no new monthly dashboard and no period
-normalisation. Regular mark-to-market equity telemetry, daily-return and annualised
-risk-adjusted calculations are separately deferred work.
+normalisation. This describes the retained snapshot; the separate trade-metrics record
+in section 5.7 adds monthly realized changes and annualized monthly Sharpe.
+
+### 5.7 Derived per-trade metrics
+
+`backtest_trade_metrics` is a separate, insert-only backend record per backtest and
+formula version. The current formula is `trade-metrics-v2`. Each row stores the input
+fingerprint, formula version, computed UTC timestamp and a JSON payload with values,
+availability reasons and input provenance. The fingerprint covers the formula version
+and canonicalized inputs; it is not authentication of the underlying evidence. An
+existing row is never overwritten. Missing or ambiguous inputs remain unavailable,
+not zero. This storage is implemented; the planned final-results API and summary
+presentation are separate work and are not claimed here.
+
+The calculation pairs persisted deals FIFO and uses profit plus commission and swap as
+net. It stores trade count, monthly realized net changes and annualized monthly Sharpe
+(risk-free rate zero; monthly change divided by initial capital), expectancy R (mean net
+per trade divided by evidenced `InpRiskPerTrade`), SQN (`sqrt(min(N,100))` times mean
+net divided by sample standard deviation), and the Wald–Wolfowitz runs Z-score and
+its two-sided probability. Exposure is the **union** of open intervals divided by the
+run window, unlike the snapshot's summed slice durations. Mean bars per trade counts
+chart-period bars during evidenced sessions; it is approximate because holidays are
+unknown. Ambiguous clock interpretations may exclude trades, and more than 5% excluded
+makes it unavailable. Required capital, window, risk, sessions and broker-clock facts
+come from persisted evidence, with their sources recorded in provenance.
+
+New ingests schedule computation after the helper-owned transaction commits; an
+externally owned transaction cannot notify that hook and is left for backfill. Computation
+failure never undoes the original ingest. The dev launcher upgrades isolated sources on
+verified backups and work copies, including current-schema sources missing rows. It
+reports per-backtest backfill failures without making an otherwise safe upgrade fail;
+the operational database is excluded from that launcher path.
+
+For an operational database, stop the API, missions and **every other writer** first,
+then explicitly run (replace the placeholder with the intended database):
+
+```bash
+./.venv/Scripts/python.exe -m rtb.api --db <path> --backfill-trade-metrics
+```
+
+The command refuses a missing or non-regular file, WAL/SHM sidecars, active queued or
+running jobs, schema other than the latest, and failed integrity or migration
+attestation. It does not migrate: use the sanctioned migration path separately when
+needed. Before writes it creates an integrity-checked SQLite backup beside the database,
+prints its path and counts (`eligible`, `inserted`, `already_present`, `failed`,
+`skipped_no_deals`), and exits. Individual failures leave other runs eligible for
+insertion and give a nonzero exit; reruns are insert-only. Sidecar and job checks cannot
+prove that another writer will not start concurrently, so stopping writers remains an
+operator responsibility. Backfill never launches MT5 or changes a verdict.
 
 ---
 
@@ -1227,8 +1273,9 @@ without parsing prose.
 | A run retained by a newer schema or calculation version | Reported unsupported rather than read as the newest, and never partially read through the fields it happens to share |
 | An `audit_readonly`/System-B audit context | Separate module, separate document. This manual does not describe it |
 
-Historical immutable rows are never migrated, repinned or backfilled, and an
-incomplete or corrupted historical context is never retrospectively authenticated.
+Historical immutable evidence rows are never rewritten or repinned; separate derived
+trade-metrics rows may be backfilled as described in section 5.7. An incomplete or
+corrupted historical context is never retrospectively authenticated.
 Rerunning an old campaign to populate missing fields is explicitly not authorised.
 
 ### 9.3 No trades, partial exits, still-open positions and ambiguity
@@ -1336,9 +1383,9 @@ implemented** and is not authorised by this document. It may be designed only af
 the sensitivity and robustness result improvements are complete **and** the user
 explicitly approves that future scope. Finishing the prerequisites would not
 automatically authorise it, and there is deliberately no count-only classifier.
-Regular mark-to-market equity telemetry, daily-return and annualised risk-adjusted
-calculations, R-multiple measurement and live slippage instrumentation are likewise
-deferred, each with its own reopening condition.
+Regular mark-to-market equity telemetry, daily-return analytics and live slippage
+instrumentation remain deferred. The realized monthly Sharpe and evidenced planned-risk
+expectancy in section 5.7 are narrower, separate calculations.
 
 ---
 
@@ -1653,7 +1700,7 @@ unchanged.
 | **Current** | The metric and summary contracts, structured panels, lifecycle refusals, persistence and identity rules, role attachments, comparison policy and report surfaces described above |
 | **Legacy** | Persisted scalars and historical rows without the extension; documented historical fallbacks are not authenticated |
 | **Not established** | Visual layout, mobile viewport, screenshots and accessibility acceptance |
-| **Deferred** | Expanded joint-parameter robustness; uniform grid-point snapshots; predictive/control bands, edge-loss engine and new thresholds; System B retention and demo/live comparison enhancements; equity telemetry and annualised risk-adjusted calculations; R-multiple and live slippage instrumentation; sensitivity-phase guide |
+| **Deferred** | Expanded joint-parameter robustness; uniform grid-point snapshots; predictive/control bands, edge-loss engine and new thresholds; System B retention and demo/live comparison enhancements; equity telemetry and broader risk-adjusted calculations; live slippage instrumentation; sensitivity-phase guide |
 
 The deferred-work register is the authority for the last row. This document states each
 item's boundary so a reader does not mistake a deferral for a missing feature or a

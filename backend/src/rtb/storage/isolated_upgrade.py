@@ -18,18 +18,17 @@ never migrated in place:
    exclusive create into a confined, non-aliased directory under
    ``backend/var/db-backups/isolated-upgrade-<UTC>/``;
 3. migrate a separate WORK COPY of that snapshot through the sanctioned
-   ``rtb.storage.db.connect()`` path, then verify its integrity, migration
-   attestation, and that every pre-existing table still holds the same rows
-   over its pre-existing columns;
+   ``rtb.storage.db.connect()`` path, verify it, backfill trade metrics on the
+   copy, and verify again, preserving every pre-existing row;
 4. swap: re-check jobs, move the original aside into the backup directory
    (Windows refuses while any process holds it open), require that its bytes
    still equal the fingerprint, and only then move the verified work copy into
    place. Any change or open handle puts the original back untouched and
    reports ``in_use``; it is retried on a later restart.
 
-A failure before the swap never changes the original. A database already at the
-latest schema is not opened for writing and gets no backup. Stored results are
-never edited: a migration that changed existing rows is a failure.
+A failure before the swap never changes the original. A current database gets
+no backup if it has no missing trade metrics; otherwise it takes the same
+backup, verification and swap path. Stored results are never edited.
 """
 
 from __future__ import annotations
@@ -42,13 +41,14 @@ import sqlite3
 import stat
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.db import connect as db_connect
 from rtb.storage.schema import latest_version, register_sqlite_functions
+from rtb.storage.trade_metrics import backfill_trade_metrics
 
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _ACTIVE_JOB_STATES = ("queued", "running")
@@ -223,13 +223,20 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
             label, shown, refused.outcome, refused.version, None, None, refused.detail
         )
     target = latest_version()
-    if version == target:
-        return IsolatedUpgradeEntry(label, shown, "current", version, version)
     if version > target:
         return IsolatedUpgradeEntry(
             label, shown, "newer", version, None, None,
             f"schema newer than this build ({target}); update the program; not changed",
         )
+    if version == target:
+        try:
+            if not _has_missing_trade_metrics(path):
+                return IsolatedUpgradeEntry(label, shown, "current", version, version)
+        except sqlite3.Error as exc:
+            return IsolatedUpgradeEntry(
+                label, shown, "unavailable", version, None, None,
+                f"cannot inspect trade metrics; not changed: {exc}",
+            )
     fingerprint = _fingerprint(path)
     try:
         directory = run.directory_for(path)
@@ -247,33 +254,50 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
     backup_shown = _display(backup, root)
     work = directory / f"{path.name}.upgraded"
     try:
-        reached = _migrate_work_copy(backup, work, version)
+        reached, metrics_detail = _migrate_work_copy(backup, work, version)
     except Exception as exc:
         _discard(work)
         return IsolatedUpgradeEntry(
             label, shown, "failed", version, None, backup_shown,
             f"upgrade failed; the original is unchanged: {type(exc).__name__}: {exc}",
         )
-    return _swap(label, shown, path, work, directory, fingerprint, version, reached, backup_shown)
+    entry = _swap(label, shown, path, work, directory, fingerprint, version, reached, backup_shown)
+    return replace(entry, detail='; '.join(filter(None, (entry.detail, metrics_detail))))
 
 
-def _open(path: Path, *, readonly: bool) -> sqlite3.Connection:
+def _has_missing_trade_metrics(path: Path) -> bool:
+    from rtb.analytics.trade_metrics import FORMULA_VERSION
+
+    conn = _open(path, readonly=True)
+    try:
+        return conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM backtests b "
+            "WHERE EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id) "
+            "AND NOT EXISTS(SELECT 1 FROM backtest_trade_metrics m "
+            "WHERE m.backtest_id=b.id AND m.formula_version=?))", (FORMULA_VERSION,),
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def _open(path: Path, *, readonly: bool, immutable: bool = False) -> sqlite3.Connection:
     """A plain connection with RTB's SQL functions, which its schema references."""
     conn = (
-        sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) if readonly else sqlite3.connect(path)
+        sqlite3.connect(f"{path.as_uri()}?mode=ro{'&immutable=1' if immutable else ''}", uri=True)
+        if readonly else sqlite3.connect(path)
     )
     register_sqlite_functions(conn)
     return conn
 
 
-def _inspect(path: Path) -> int:
+def _inspect(path: Path, *, immutable: bool = False) -> int:
     if not path.is_file():
         raise _Refused("unavailable", "database file is missing")
     with path.open("rb") as handle:
         if handle.read(16) != _SQLITE_HEADER:
             raise _Refused("unavailable", "not a SQLite database; not changed")
     try:
-        conn = _open(path, readonly=True)
+        conn = _open(path, readonly=True, immutable=immutable)
         try:
             conn.execute("PRAGMA query_only=ON")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -368,14 +392,14 @@ def _is_junction(path: Path) -> bool:
     return bool(is_junction()) if callable(is_junction) else False
 
 
-def _backup(path: Path, backup: Path) -> None:
+def _backup(path: Path, backup: Path, *, immutable: bool = False) -> None:
     """Write a logical snapshot to `backup` with an exclusive create.
 
     The snapshot is built in memory and written through one exclusively
     created handle, so a file that appears at `backup` is never overwritten and
     the backup is never reopened for writing.
     """
-    source = _open(path, readonly=True)
+    source = _open(path, readonly=True, immutable=immutable)
     try:
         memory = sqlite3.connect(":memory:")
         try:
@@ -399,12 +423,22 @@ def _backup(path: Path, backup: Path) -> None:
         check.close()
 
 
-def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> int:
+def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> tuple[int, str]:
     with backup.open("rb") as source, work.open("xb") as target:
         shutil.copyfileobj(source, target)
     conn = db_connect(work)
     try:
         _verify(conn, backup, from_version)
+        try:
+            summary = backfill_trade_metrics(conn)
+            metrics_detail = 'trade metrics: ' + ', '.join(
+                f'{name}={value}' for name, value in summary.items()
+            )
+        except Exception as exc:
+            if conn.in_transaction:
+                conn.rollback()
+            metrics_detail = f'trade metrics backfill failed: {type(exc).__name__}: {exc}'
+        _verify(conn, backup, from_version, allow_trade_metric_inserts=True)
         reached = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if reached != latest_version():
             raise RuntimeError(f"work copy reached schema {reached}, not {latest_version()}")
@@ -415,7 +449,7 @@ def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> int:
     for suffix in _SIDECARS:
         if _sidecar(work, suffix).exists():
             raise RuntimeError(f"work copy kept a {suffix} file after checkpoint")
-    return reached
+    return reached, metrics_detail
 
 
 def _swap(
@@ -503,7 +537,10 @@ def _put_back(moved: list[tuple[Path, Path]]) -> str | None:
     return None
 
 
-def _verify(conn: sqlite3.Connection, backup: Path, from_version: int) -> None:
+def _verify(
+    conn: sqlite3.Connection, backup: Path, from_version: int, *,
+    allow_trade_metric_inserts: bool = False,
+) -> None:
     if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise RuntimeError("integrity check failed after migration")
     report = verify_migration_attestation(conn)
@@ -511,13 +548,15 @@ def _verify(conn: sqlite3.Connection, backup: Path, from_version: int) -> None:
         raise RuntimeError(f"migration attestation is {getattr(report, 'verdict', None)!r}")
     reference = _open(backup, readonly=True)
     try:
-        _compare_rows(reference, conn, from_version, subset=False)
+        _compare_rows(reference, conn, from_version, subset=False,
+                      allow_trade_metric_inserts=allow_trade_metric_inserts)
     finally:
         reference.close()
 
 
 def _compare_rows(
-    reference: sqlite3.Connection, conn: sqlite3.Connection, from_version: int, *, subset: bool
+    reference: sqlite3.Connection, conn: sqlite3.Connection, from_version: int, *, subset: bool,
+    allow_trade_metric_inserts: bool = False,
 ) -> None:
     for table in _tables(reference):
         if not subset and table in _LEDGER_TABLES:
@@ -536,7 +575,11 @@ def _compare_rows(
         expected = _sanctioned(table, columns, before, after, from_version)
         expected_counts = Counter(map(repr, expected))
         actual_counts = Counter(map(repr, after))
-        if (expected_counts - actual_counts) if subset else (expected_counts != actual_counts):
+        allow_subset = subset or (allow_trade_metric_inserts and table == 'backtest_trade_metrics')
+        rows_changed = (expected_counts - actual_counts) if allow_subset else (
+            expected_counts != actual_counts
+        )
+        if rows_changed:
             raise RuntimeError(f"stored rows in table {table} changed during migration")
 
 
