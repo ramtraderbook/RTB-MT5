@@ -1,0 +1,183 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261205-eurusd-m15-ea31337-pinbar-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "On each new chart bar evaluate the EA31337 PatternCandle1 spinning top predicate (body < 30% of range, lower wick > 20%, upper wick > 20%, positive range) at PatternShift closed bars before the last closed bar (MT5 shift 2 when PatternShift=1), together with closed-bar RSI(RsiPeriod, PRICE_CLOSE) and CCI(CciPeriod, PRICE_TYPICAL) at MT5 shift 1. Buy on spinning top with RSI < RsiPeriod*OpenLevel and CCI < CciPeriod*OpenLevel; sell on spinning top with RSI > 100 - RsiPeriod*OpenLevel and CCI > CciPeriod*OpenLevel. Close buy on spinning top with RSI > 100 - RsiPeriod*CloseLevel and CCI > CciPeriod*CloseLevel; close sell on spinning top with RSI < RsiPeriod*CloseLevel and CCI < CciPeriod*CloseLevel. Also close on opposite entry signal or CloseTimeBars bar limit, reversing only on an opposite entry signal after confirmed close. Protective broker stop and target use configured pip distances. Suppress entries above MaxSpreadPips and risk at most RiskUsd at the quoted stop excluding costs, gaps and slippage.",
+  "signals": {
+    "entry_description": "Closed-bar spinning top candlestick pattern (1 bar prior) with closed-bar RSI and CCI method-2 open thresholds.",
+    "exit_description": "Spinning top with method-2 RSI/CCI close thresholds, opposite entry signal, bar time limit, broker stop or target."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "The market is an example binding, not a source restriction. The account deposit currency must be USD. Entry bar age is instance-local: an owned position whose age is unknown after restart is closed on the first new bar. Stop fills and reversal execution are not guaranteed; costs and slippage are outside the quoted risk.",
+    "Preserves the upstream EA31337 Stg_Pinbar relative displacement on closed bars: RSI/CCI read last closed bar (MT5 shift 1) and PATTERN_1CANDLE_IS_SPINNINGTOP reads MT5 shift 1 + PatternShift (shift 2 when PatternShift=1). With open_method=2 and close_method=2, ATR is inactive."
+  ],
+  "parameters": [
+    {
+      "name": "RsiPeriod",
+      "type": "int",
+      "default": 20,
+      "minimum": 14,
+      "maximum": 26,
+      "step": 2,
+      "optimizable": true
+    },
+    {
+      "name": "OpenLevel",
+      "type": "double",
+      "default": 1.6,
+      "minimum": 1.2,
+      "maximum": 2.0,
+      "step": 0.2,
+      "optimizable": true
+    },
+    {
+      "name": "CloseLossPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 20,
+      "maximum": 140,
+      "step": 20,
+      "optimizable": true
+    },
+    {
+      "name": "CloseTimeBars",
+      "type": "int",
+      "default": 30,
+      "minimum": 10,
+      "maximum": 50,
+      "step": 10,
+      "optimizable": true
+    },
+    {
+      "name": "CciPeriod",
+      "type": "int",
+      "default": 18,
+      "minimum": 18,
+      "maximum": 18,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "CloseLevel",
+      "type": "double",
+      "default": 2.4,
+      "minimum": 2.4,
+      "maximum": 2.4,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "PatternShift",
+      "type": "int",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "CloseProfitPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 80,
+      "maximum": 80,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "MaxSpreadPips",
+      "type": "double",
+      "default": 4.0,
+      "minimum": 4.0,
+      "maximum": 4.0,
+      "step": 1.0,
+      "optimizable": false
+    },
+    {
+      "name": "RiskUsd",
+      "type": "double",
+      "default": 50.0,
+      "minimum": 50.0,
+      "maximum": 50.0,
+      "step": 1.0,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long",
+      "given": "A valid spinning top on closed bar 2 (body < 30% of range, lower and upper wicks > 20%) with RSI[1] < RsiPeriod*OpenLevel and CCI[1] < CciPeriod*OpenLevel, flat book, valid spread and lot.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "eligible-short",
+      "given": "A valid spinning top on closed bar 2 (body < 30% of range, lower and upper wicks > 20%) with RSI[1] > 100 - RsiPeriod*OpenLevel and CCI[1] > CciPeriod*OpenLevel, flat book, valid spread and lot.",
+      "expect": "short",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "no-raw-signal",
+      "given": "No spinning top on closed bar 2 or RSI/CCI entry thresholds are not met.",
+      "expect": "no long entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "no-raw-short",
+      "given": "No spinning top on closed bar 2 or RSI/CCI entry thresholds are not met.",
+      "expect": "no short entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_short_signal": false
+    }
+  ]
+}
