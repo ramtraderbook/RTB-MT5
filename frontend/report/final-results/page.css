@@ -1020,6 +1020,7 @@ table.data-table {
 .stage-main { min-width: 0; }
 .stage-rail.recorded-stages { position: sticky; top: 16px; display: flex; flex-wrap: nowrap; flex-direction: column; gap: 5px; max-height: calc(100vh - 32px); overflow: auto; margin: 0; padding: 3px; border: 0; }
 .stage-rail h2 { margin: 0 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.stage-tablist { display: contents; }
 .stage-rail button { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--paper); }
 .stage-rail button strong, .stage-rail button small { display: block; }
 .stage-rail button small { color: var(--muted); font-size: 11px; }

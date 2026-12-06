@@ -20,7 +20,7 @@ export function routeFromUrl(url) {
   query.delete("candidate");
   const hash = parsed.hash || "";
   const fragment = decodeURIComponent(hash.slice(1));
-  const legacyId = hash && !SECTION_ANCHORS.has(fragment) && !fragment.startsWith("etapa-")
+  const legacyId = hash && !SECTION_ANCHORS.has(fragment) && !(candidateId && fragment.startsWith("etapa-"))
     ? fragment : null;
   return { sourceId, candidateId, detailId: sourceId && candidateId ? null : legacyId, hash, query };
 }

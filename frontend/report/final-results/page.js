@@ -925,7 +925,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const availableFact = (fact) => fact?.status === "available" && typeof fact.value === "string" && fact.value.trim() ? fact.value : null;
   const runCurrency = (run) => availableFact(run?.currency) || availableFact(run?.snapshot?.context?.currency) || availableFact(run?.receipt_context?.currency);
   const runClock = (run) => availableFact(run?.snapshot?.context?.observed_clock) || availableFact(run?.clock) || (isHistorical(run) ? availableFact(run?.window?.clock) : null);
-  const historicalAmount = (run, value) => number(value, runCurrency(run) ? ` ${runCurrency(run)}` : "");
+  // This formatter is used exclusively in HTML templates.
+  const historicalAmount = (run, value) => escape(number(value, runCurrency(run) ? ` ${runCurrency(run)}` : ""));
   const amountUnit = () => "Balance realizado";
   const currencyContext = (run) => runCurrency(run) ? `Divisa: ${runCurrency(run)}` : "Divisa no documentada";
   const chartOptions = (run, extra = {}) => {
@@ -1453,19 +1454,23 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<aside class="historical-oos-notice" role="note"><strong>OOS histórico documentado disponible</strong><span>Es una medición archivada separada; no autentica ni sustituye el OOS final profesional.</span><a href="#historical-oos-panel" data-focus-target="historical-oos-panel">Ver su panel de métricas y curva</a></aside>${historicalRunCard(run)}`;
   }
 
+  function chartStats(run, window, windowNote, balanceNote = "Resultado de balance realizado") {
+    return `<div class="chart-stats"><div class="context-block primary"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, run.metrics?.final_balance)}</strong><p>${balanceNote}</p></div><div class="context-block"><span class="kicker">Ventana</span><strong>${escape(windowText(window))}</strong><p>${windowNote}</p></div><div class="context-block secondary-evidence"><span class="kicker">Factor de beneficio</span><strong>${number(run.metrics?.profit_factor)}</strong></div></div>`;
+  }
+
   function historicalRunCard(run, phase = "oos") {
     if (!run?.available) return "";
     const window = runWindow(run);
     const isOos = phase === "oos";
     const title = isOos ? "OOS histórico documentado" : "IS histórico documentado";
     const relation = isOos ? "OOS registrado" : "IS seleccionado";
-    return `<section id="${isOos ? "historical-oos-panel" : "historical-is-panel"}" tabindex="-1" class="panel historical-run-card" data-historical-role="${isOos ? "final_oos" : "selected_is"}" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><div class="panel-heading"><div><h2>${title}</h2><p>${escape(windowText(window))} · ejecución separada de ${relation}</p></div><span class="chart-unit">${amountUnit(run)}</span></div><p class="selected-context">Este informe conserva su propia curva, ventana y métricas. No sustituye la ejecución registrada ni se combina con ella. Su identidad de bytes no autentica una ejecución; ${currencyContext(run)} · reloj original conservado.</p>${primarySummaryCards(run, title, phase, 3)}<div class="chart-layout"><div class="historical-run-chart-host" data-historical-kind="${escapeText(run.kind || "historical_reported")}"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, run.metrics?.final_balance)}</strong><p>Resultado del informe histórico</p></div><div class="context-block"><span class="kicker">Ventana propia</span><strong>${escape(windowText(window))}</strong><p>Identidad declarada por el informe · reloj original conservado</p></div></aside></div>${summaryTablesHtml(run, phase, title)}${documentedMetricsHtml(run, `Métricas históricas del ${isOos ? "OOS" : "IS"}`)}</section>`;
+    return `<section id="${isOos ? "historical-oos-panel" : "historical-is-panel"}" tabindex="-1" class="panel historical-run-card" data-historical-role="${isOos ? "final_oos" : "selected_is"}" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><div class="panel-heading"><div><h2>${title}</h2><p>${escape(windowText(window))} · ejecución separada de ${relation}</p></div><span class="chart-unit">${amountUnit(run)}</span></div><p class="selected-context">Este informe conserva su propia curva, ventana y métricas. No sustituye la ejecución registrada ni se combina con ella. Su identidad de bytes no autentica una ejecución; ${escape(currencyContext(run))} · reloj original conservado.</p>${primarySummaryCards(run, title, phase, 3)}<div class="chart-layout">${chartStats(run, window, "Identidad declarada por el informe · reloj original conservado", "Resultado del informe histórico")}<div class="historical-run-chart-host" data-historical-kind="${escapeText(run.kind || "historical_reported")}"></div></div>${summaryTablesHtml(run, phase, title)}${documentedMetricsHtml(run, `Métricas históricas del ${isOos ? "OOS" : "IS"}`)}</section>`;
   }
 
   function runCard(run, title, summary = null, phase = "is", documentedSibling = null) {
     const snapshotPhase = phase === "oos" ? "final-oos" : "selected-is";
     if (!run?.available) return `<section id="resultado" class="result-view">${phase === "oos" && documentedSibling?.available ? historicalOosContext(documentedSibling) : ""}<section class="panel result-panel"><h2>${escape(title)}</h2><p class="unavailable">${escape(runAvailabilityReason(run))} La evidencia ausente no se sustituye por ceros.</p>${phaseSnapshotHtml(snapshotPhase, run)}${rawDisclosure("Detalle de disponibilidad", run)}</section></section>`;
-    const metrics = run.metrics || {}, capital = run.capital || {}, context = run.receipt_context || {};
+    const capital = run.capital || {}, context = run.receipt_context || {};
     const window = runWindow(run);
     const separateHistoricalSibling = documentedSibling?.available && run.kind !== documentedSibling.kind;
     const deferRegisteredCurve = separateHistoricalSibling && hasCurve(run) && hasCurve(documentedSibling);
@@ -1474,7 +1479,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       : "Ver curva registrada sin autenticación · ejecución separada";
     return `<section id="resultado" class="result-view">${phase === "oos" && separateHistoricalSibling ? historicalOosContext(documentedSibling) : ""}<p class="selected-context">${escape(runProof(run))} · ${escape(windowText(window))} · ${escape(currencyContext(run))}${!context.available && !run.window && window ? " · fechas de las muestras" : ""}.</p>${primarySummaryCards(run, title, snapshotPhase)}
       ${deferRegisteredCurve ? `<details class="registered-curve-disclosure"><summary>${registeredCurveLabel}</summary>` : ""}<section class="panel chart-panel"><div class="panel-heading"><div><h2>${hasCurve(run) ? "El recorrido del balance" : "Resultado documentado"}</h2><p>${escape(title)} · ${escape(windowText(window))}</p></div><span class="chart-unit">${amountUnit(run)}</span></div>
-      ${hasCurve(run) ? `<div class="chart-legend"><span><i class="legend-line ${phase === "oos" ? "oos" : ""}"></i>${escape(title)}</span><span><i class="legend-line capital"></i>${escape(capitalLabel(run, true))}: ${historicalAmount(run, capital.initial)}</span></div><div class="chart-layout"><div class="chart-stats"><div class="context-block primary"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, metrics.final_balance)}</strong><p>Resultado de balance realizado</p></div><div class="context-block"><span class="kicker">Ventana</span><strong>${escape(windowText(window))}</strong><p>${context.available || run.window ? "Fechas de la ejecución registrada" : "Extremos de las muestras conservadas"}</p></div><div class="context-block secondary-evidence"><span class="kicker">Factor de beneficio</span><strong>${number(metrics.profit_factor)}</strong></div></div><div class="run-chart-host"></div></div>` : '<p class="unavailable">Hay métricas registradas, pero no muestras de balance vinculadas. No se dibuja una curva estimada.</p>'}
+      ${hasCurve(run) ? `<div class="chart-legend"><span><i class="legend-line ${phase === "oos" ? "oos" : ""}"></i>${escape(title)}</span><span><i class="legend-line capital"></i>${escape(capitalLabel(run, true))}: ${historicalAmount(run, capital.initial)}</span></div><div class="chart-layout">${chartStats(run, window, context.available || run.window ? "Fechas de la ejecución registrada" : "Extremos de las muestras conservadas")}<div class="run-chart-host"></div></div>` : '<p class="unavailable">Hay métricas registradas, pero no muestras de balance vinculadas. No se dibuja una curva estimada.</p>'}
       </section>${deferRegisteredCurve ? "</details>" : ""}${summaryTablesHtml(run, snapshotPhase, title)}${phaseSnapshotHtml(snapshotPhase, run)}${documentedMetricsHtml(run, title)}${parameterDisclosure(run)}${rawDisclosure("Evidencia técnica de la ejecución", run)}</section>${phase === "is" && separateHistoricalSibling ? historicalRunCard(documentedSibling, "is") : ""}</section>`;
   }
 
@@ -1600,12 +1605,22 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const verdict = positive ? "positive_inconclusive" : payload.verdict;
     const reason = positive ? payload.oos_outcome.reason_es : payload.recorded_reason || payload.verdict_reason || payload.reason;
     detail.hidden = false; byId("catalogue").hidden = true;
+    const railRows = [...(payload.journey || [])];
+    const resultRows = [
+      ['final_oos_m4', 'OOS final', payload.final_oos?.available || payload.historical_reported_oos?.available],
+      ['selected_model4_is', 'IS seleccionado', isRun?.available || payload.historical_reported_is?.available],
+    ];
+    for (const [key, label, available] of resultRows) {
+      if (!railRows.some((row) => row.key === key) && (available || key === 'final_oos_m4' && !railRows.some((row) => row.key === 'selected_model4_is'))) {
+        railRows.push({ key, label, kind: 'run', evidence: { available: Boolean(available) } });
+      }
+    }
     const title = strategyTitle(payload.identity);
     disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
       <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><div class="detail-meta"><span>${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</span>${sampleAdvisory(payload.oos_sample_advisory)}</div>${reason ? `<p class="verdict-reason"><strong>Motivo registrado</strong> · ${escape(reason)}</p>` : ""}</div><div class="detail-verdict">${badge(verdict).replace('class="badge', 'aria-describedby="verdict-description" class="badge')}<p class="verdict-caption">Evaluación para demo · no es recomendación de inversión</p><span id="verdict-description" class="visually-hidden">Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span></div></header>
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
-      ${recordedStages(payload.journey || [])}
+      ${recordedStages(railRows)}
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
@@ -1641,8 +1656,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const panel = makePanel(row.key, null); journeyBody.append(panel);
       const node = entries.get(row.key);
       const absent = row.available !== true && !row.attempts?.length;
-      if (absent || !node) { const label = [...rail.querySelectorAll('[data-stage-key]')].find((tab) => tab.dataset.stageKey === row.key)?.querySelector('strong')?.textContent || row.label; panel.innerHTML = `<section class="panel stage-empty"><h2>${escape(label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`; }
-      else { if (!node.querySelector('h2, h3')) { const heading = document.createElement('h2'); heading.textContent = row.label; panel.append(heading); } panel.append(node); }
+      if (!node) { const label = [...rail.querySelectorAll('[data-stage-key]')].find((tab) => tab.dataset.stageKey === row.key)?.querySelector('strong')?.textContent || row.label; panel.innerHTML = `<section class="panel stage-empty"><h2>${escape(label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`; }
+      else { if (!node.querySelector('h2, h3')) { const heading = document.createElement('h2'); heading.textContent = row.label; panel.append(heading); const oldHeading = node.querySelector('h4'); if (oldHeading) { const subheading = document.createElement('h3'); subheading.textContent = oldHeading.textContent; oldHeading.replaceWith(subheading); } } if (absent) { node.classList.add('panel', 'stage-empty'); const status = document.createElement('p'); status.textContent = row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'; node.prepend(status); } panel.append(node); }
     }
     const exploratoryRow = (payload.journey || []).find((row) => row.key === 'exploratory_is_m1');
     if (exploratoryRow && exploratoryRow.evidence?.available !== true) {
@@ -1662,7 +1677,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const button = selector.querySelector(`[data-view="${view}"]`);
       if (!displayable[key] && tabs.some((tab) => tab.dataset.stageKey === key)) {
         button.disabled = true;
-        button.textContent = tabs.find((tab) => tab.dataset.stageKey === key).querySelector('small')?.textContent || 'Sin registro disponible';
+        const tab = tabs.find((item) => item.dataset.stageKey === key);
+        button.textContent = `${tab.querySelector('strong')?.textContent || button.textContent} · ${tab.querySelector('small')?.textContent || 'Sin registro disponible'}`;
       }
     }
     const panelFor = (key) => resultKeys.includes(key) ? resultPanel : stagePanels.get(key);
@@ -1697,7 +1713,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         });
       }
     };
-    const select = (key, { focus = false, update = false, scroll = false, view = null } = {}) => {
+    const select = (key, { focus = false, update = false, replace = false, scroll = false, view = null } = {}) => {
       const tab = tabs.find((item) => item.dataset.stageKey === key);
       if (!tab) return;
       const panel = panelFor(key);
@@ -1716,33 +1732,34 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         const row = (payload.journey || []).find((item) => item.key === key);
         const absent = !displayable[key] && view !== 'combined';
         runview.hidden = Boolean(absent); resultEmpty.hidden = !absent;
-        if (absent) { disposeCharts(runview); resultEmpty.innerHTML = `<h2>${escape(tab.querySelector('strong')?.textContent || row.label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p>`; }
+        if (absent) { currentView = null; detail.querySelectorAll('[data-view]').forEach((button) => button.setAttribute('aria-pressed', 'false')); disposeCharts(runview); resultEmpty.innerHTML = `<h2>${escape(tab.querySelector('strong')?.textContent || row?.label)}</h2><p>${row?.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p>`; }
         else show(view || (key === 'selected_model4_is' ? 'is' : 'oos'));
       }
       else if (key === 'exploratory_is_m1' && changed && !executions.hidden) executions.querySelectorAll('.phase-mini-chart-host').forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: 'is' })); });
-      if (update) {
+      if (update && (changed || replace)) {
         const query = new URLSearchParams(location.search);
         const legacy = routeFromUrl(location.href).detailId;
         if (legacy && !query.has('candidate')) query.set('candidate', legacy);
-        history.pushState(null, '', `${location.pathname}${query.size ? `?${query}` : ''}#${key === 'como-opera' || key === 'evidencia' ? key : `etapa-${key}`}`);
+        history[replace ? 'replaceState' : 'pushState'](null, '', `${location.pathname}${query.size ? `?${query}` : ''}#${key === 'como-opera' || key === 'evidencia' ? key : `etapa-${key}`}`);
       }
       const narrow = Boolean(window.matchMedia?.('(max-width: 900px)').matches);
-      rail.setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
+      rail.querySelector('[role="tablist"]').setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
       position.textContent = `Etapa ${tabs.indexOf(tab) + 1} de ${tabs.length} · ${tab.querySelector('strong')?.textContent || ''}`;
       if (narrow) tab.scrollIntoView?.({ inline: 'center', block: 'nearest' });
       if (focus) tab.focus();
-      if (scroll) { const rect = main.getBoundingClientRect(); if (rect.top < 0 || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
+      if (scroll) { const rect = main.getBoundingClientRect(); const offset = narrow ? railContainer.getBoundingClientRect().height : 0; if (narrow) main.style.scrollMarginTop = `${offset}px`; else main.style.removeProperty('scroll-margin-top'); if (rect.top < offset || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
     };
     const keyFromHash = () => {
       const hash = decodeURIComponent(location.hash.slice(1));
-      if (hash.startsWith('etapa-')) return hash.slice(6);
-      if (hash === 'resultado') return 'final_oos_m4';
-      if (hash === 'ejecuciones') return 'exploratory_is_m1';
-      if (hash === 'recorrido') return (payload.journey || []).find((row) => row.kind !== 'run')?.key;
-      if (hash === 'como-opera' || hash === 'evidencia') return hash;
-      return activeKey || 'final_oos_m4';
+      const fallback = tabs.some((tab) => tab.dataset.stageKey === 'final_oos_m4') ? 'final_oos_m4' : 'selected_model4_is';
+      let key = fallback;
+      if (hash.startsWith('etapa-') && new URLSearchParams(location.search).has('candidate')) key = hash.slice(6);
+      else if (hash === 'ejecuciones') key = 'exploratory_is_m1';
+      else if (hash === 'recorrido') key = (payload.journey || []).find((row) => row.kind !== 'run')?.key;
+      else if (hash === 'como-opera' || hash === 'evidencia') key = hash;
+      return tabs.some((tab) => tab.dataset.stageKey === key) ? key : fallback;
     };
-    selectDetailHash = () => select(keyFromHash());
+    selectDetailHash = () => { const key = keyFromHash(); select(key, { view: key === activeKey && currentView === 'combined' ? 'combined' : null }); };
     tabs.forEach((tab, index) => {
       tab.onclick = () => select(tab.dataset.stageKey, { update: true, scroll: true });
       tab.onkeydown = (event) => {
@@ -1751,13 +1768,13 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
         if (event.key === 'Home') next = 0;
         if (event.key === 'End') next = tabs.length - 1;
-        if (next !== null) { event.preventDefault(); select(tabs[next].dataset.stageKey, { focus: true, update: true, scroll: true }); }
+        if (next !== null) { event.preventDefault(); select(tabs[next].dataset.stageKey, { focus: true, update: true, replace: true, scroll: true }); }
       };
     });
     detail.querySelectorAll("[data-view]").forEach((button) => { button.onclick = () => {
       const view = button.dataset.view;
       const key = view === 'oos' ? 'final_oos_m4' : view === 'is' ? 'selected_model4_is' : activeKey;
-      if (tabs.some((tab) => tab.dataset.stageKey === key)) select(key, { update: view !== 'combined', view }); else { runview.hidden = false; resultEmpty.hidden = true; show(view); }
+      if (tabs.some((tab) => tab.dataset.stageKey === key)) select(key, { update: view !== 'combined', replace: true, view }); else { runview.hidden = false; resultEmpty.hidden = true; show(view); }
     }; });
     detail.querySelectorAll("[data-open-view]").forEach((link) => { link.onclick = (event) => { event.preventDefault(); select(link.dataset.openView === 'is' ? 'selected_model4_is' : 'final_oos_m4', { update: true, scroll: true }); }; });
     detail.onclick = (event) => {
@@ -1812,7 +1829,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");
-    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
+    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; state.visibleDetailRoute = null; selectDetailHash = null; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
   }
 
   byId("filters").addEventListener("submit", (event) => { event.preventDefault(); state.query = catalogueQuery(new FormData(event.currentTarget)); state.items = []; updateUrl(); showRoute(); });

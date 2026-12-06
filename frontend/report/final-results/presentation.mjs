@@ -552,7 +552,7 @@ const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", cla
 // The strip lists every journey row in its recorded order and reads the same fields as the
 // journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
 export function recordedStages(rows) {
-  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas" role="tablist" aria-orientation="vertical"><h2>Etapas registradas</h2>${rows.map((row) => {
+  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical">${rows.map((row) => {
     const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
     // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
     if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");
@@ -570,7 +570,7 @@ export function recordedStages(rows) {
       ? passes.length > 1 ? passes.map((pass, index) => `Pasada ${index + 1}: ${stored(pass.passed)}`).join(" · ") : stored(passes[0]?.passed)
       : stored(row.passed);
     return stageLink(row, "#recorrido", text);
-  }).join("")}<div class="stage-divider"></div><button type="button" role="tab" data-stage-key="como-opera"><strong>Cómo opera</strong></button><button type="button" role="tab" data-stage-key="evidencia"><strong>Evidencia técnica</strong></button></nav>`;
+  }).join("")}<button type="button" role="tab" data-stage-key="como-opera"><strong>Cómo opera</strong></button><button type="button" role="tab" data-stage-key="evidencia"><strong>Evidencia técnica</strong></button></div><div class="stage-divider" aria-hidden="true"></div></nav>`;
 }
 
 function stageLink(row, target, text, state = "") {

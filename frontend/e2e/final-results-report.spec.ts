@@ -65,6 +65,17 @@ async function expectRenderedChart(frame: Locator): Promise<void> {
   await expect.poll(async () => frame.locator("canvas").evaluateAll(nodes => nodes.some(node => node.width > 0 && node.height > 0))).toBe(true);
 }
 
+async function expectSelectedStage(page: Page, key: string): Promise<void> {
+  const tab = page.locator(`[role="tab"][data-stage-key="${key}"]`);
+  await expect(tab).toBeVisible();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1);
+  const panelId = await tab.getAttribute("aria-controls");
+  expect(panelId).toBeTruthy();
+  await expect(page.locator(`[role="tabpanel"]#${panelId}`)).toBeVisible();
+  await expect(page.locator('[role="tabpanel"]:visible')).toHaveCount(1);
+}
+
 async function attachSummary(testInfo: TestInfo, summary: object): Promise<void> {
   const path = testInfo.outputPath("frc-05-summary.json");
   writeFileSync(path, `${JSON.stringify(summary, null, 2)}\n`);
@@ -107,7 +118,7 @@ test.describe("FRC-05", () => {
   if (expectedSources === 2) await expect(page.locator(".coverage-item")).toContainText(["Base operativa", "Piloto 006"]);
   else await expect(page.locator(".coverage-item").filter({ hasText: "Piloto 006" })).toHaveCount(1);
   await expect(page.locator("#status")).toContainText(`${expectedTotal} evaluaciones coincidentes`);
-  await expect(page.locator(".card")).toHaveCount(expectedTotal);
+  await expect(page.locator(".card")).toHaveCount(Math.min(expectedTotal, 25));
   await assertNoOverflow(page);
   await axe(page, "catalogue", axeResults);
   await capture(page, testInfo, "frc-05-catalogue-desktop");
@@ -220,14 +231,17 @@ test.describe("FRC-05", () => {
   expect(pilotPayload.selected_model4_is?.balance?.samples).toHaveLength(381);
   await expect(page.getByRole("button", { name: "IS revalidado M4 autenticado", exact: true })).toBeVisible();
   await expect(page.locator(".phase-card").filter({ hasText: "IS revalidado M4 autenticado" })).toContainText("Curva vinculada al intento y al informe del recibo autenticado.");
-  await page.locator('[data-stage-key="professional_attempts"]').click();
   const executionCoverage = page.locator('#stage-panel-professional_attempts');
+  await expect(executionCoverage).toBeHidden();
+  await page.locator('[data-stage-key="professional_attempts"]').click();
+  await expect(executionCoverage).toBeVisible();
   await expect(executionCoverage).toContainText("Verificación de ejecución");
   await expect(executionCoverage.locator(".attempt-chronology li")).toHaveText([
     "Revalidación IS · intento 1Superado · Recibo autenticado",
     "OOS final · intento 1Superado · Recibo autenticado",
   ]);
   await page.locator('[data-stage-key="final_oos_m4"]').click();
+  await expect(executionCoverage).toBeHidden();
   await axe(page, "pilot-detail", axeResults);
 
   const oosChart = page.locator(".run-chart-host .chart-frame");
@@ -278,6 +292,11 @@ test.describe("FRC-05", () => {
   await axe(page, "combined", axeResults);
   await capture(page, testInfo, "frc-05-combined");
 
+  // Start a fresh catalogue → detail → stage history chain. Earlier rail clicks intentionally
+  // created their own history entries and cannot stand in for the original catalogue return.
+  await page.goto(`${reportPath}?search=Turtle`, { waitUntil: "networkidle" });
+  await pilotCard.getByRole("link", { name: /Ver informe/ }).click();
+  await expectSelectedStage(page, "final_oos_m4");
   const candidateRequestCount = () => traffic.filter((item) => item.url.includes(`/final-results-report/sources/${pilotSource}/`)).length;
   const candidateRequestsBeforeAnchor = candidateRequestCount();
   await page.locator('[data-stage-key="optimization"]').click();
@@ -289,25 +308,30 @@ test.describe("FRC-05", () => {
   await expect(page).toHaveURL(/search=Turtle/);
   await expect(page).not.toHaveURL(/#etapa-optimization$/);
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
+  await expectSelectedStage(page, "final_oos_m4");
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
-  await page.goto(reportPath + '?search=Turtle', { waitUntil: "networkidle" });
+  await page.goBack({ waitUntil: "networkidle" });
   await expect(page.getByRole("heading", { name: "Resultados finales" })).toBeVisible();
   await expect(page.locator(".card")).toHaveCount(Math.min(searchedTotal, 25));
   await expect(page.locator("#filters input[name='search']")).toHaveValue("Turtle");
   await expect(page).toHaveURL(/search=Turtle/);
+  await expect(page.locator('[role="tab"]:visible')).toHaveCount(0);
+  await expect(page.locator('[role="tabpanel"]:visible')).toHaveCount(0);
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
   const detailResponseAfterForward = page.waitForResponse((response) => response.url().includes(`/final-results-report/sources/${pilotSource}/`) && response.status() === 200);
-  await page.goBack({ waitUntil: "networkidle" });
+  await page.goForward({ waitUntil: "networkidle" });
   await detailResponseAfterForward;
   await expect(page).toHaveURL(new RegExp(`search=Turtle.*source=${pilotSource}.*candidate=${pilotCandidate}`));
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
+  await expectSelectedStage(page, "final_oos_m4");
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor + 1);
 
-  await page.locator('[data-stage-key="optimization"]').click();
+  await page.goForward({ waitUntil: "networkidle" });
   await expect(page).toHaveURL(/search=Turtle.*#etapa-optimization$/);
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
+  await expectSelectedStage(page, "optimization");
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor + 1);
 
   // Find, among the real operational rejections, one whose final OOS is NOT M4-authenticated and
@@ -461,6 +485,33 @@ async function f3NoOverflow(page: Page): Promise<{ scrollWidth: number; clientWi
 }
 
 test.describe("F3 controlled", () => {
+  test("F3 controlled: catalogue and stage browser history and accessibility", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const axeResults: Record<string, number> = {};
+    await page.goto(reportPath, { waitUntil: "networkidle" });
+    const catalogueUrl = page.url();
+    await expect(page.locator('.card')).toHaveCount(1);
+    await page.locator('.card h3 a').click();
+    await expect(page).toHaveURL(new RegExp(`source=${f3Source}.*candidate=${f3Candidate}`));
+    const detailUrl = page.url();
+    await expectSelectedStage(page, 'final_oos_m4');
+    await axe(page, 'f3-detail', axeResults);
+    await page.locator('[data-stage-key="como-opera"]').click();
+    const stageUrl = `${detailUrl}#como-opera`;
+    await expect(page).toHaveURL(stageUrl);
+    await expectSelectedStage(page, 'como-opera');
+    await axe(page, 'f3-stage', axeResults);
+    await page.goBack({ waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'final_oos_m4');
+    await page.goBack({ waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(catalogueUrl); await expect(page.locator('.card')).toHaveCount(1);
+    await expect(page.locator('[role="tab"]:visible, [role="tabpanel"]:visible')).toHaveCount(0);
+    await page.goForward({ waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'final_oos_m4');
+    await page.goForward({ waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(stageUrl); await expectSelectedStage(page, 'como-opera');
+  });
+
   test("F3 controlled: desktop role views, keyboard/pointer inspection and the table", async ({ page }, testInfo) => {
     test.setTimeout(90_000);
     const baseURL = testInfo.project.use.baseURL;
