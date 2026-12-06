@@ -26,6 +26,7 @@ from rtb.mcp.session import (
     ResearchSessionInfrastructure,
 )
 from rtb.mcp.verification import VerificationContext
+from rtb.operator_jobs import admission
 from rtb.registry.loader import load_registry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
@@ -135,6 +136,8 @@ def _recording_launch(database: Path, record: Path):
 
 
 def _server(database: Path, generation_root: Path, registry_path: Path, profile_root: Path, launch_record: Path, diagnostic_record: Path | None = None) -> tuple[RtbMcpServer, object]:
+    # This subprocess uses a fake launcher and must not inspect real terminals.
+    admission.list_terminal_processes = lambda: ()
     conn = db.connect(database, check_same_thread=False)
     generation_root.mkdir(parents=True, exist_ok=True)
     kernel_root = Path(__file__).resolve().parents[3] / "backend" / "mql5" / "kernel"

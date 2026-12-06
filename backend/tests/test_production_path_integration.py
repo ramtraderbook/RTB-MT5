@@ -1671,7 +1671,7 @@ offset), and an append-only library timestamp is refused in any other form, so
             _mcp_argv(
                 db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id,
                 symbol=symbol, period=period,
-            ),
+            ) + ["--prior-sources", str(workspace_root.parent / "absent-prior-sources.json")],
             mt5_api_factory=lambda: fake_mt5,
         )
 

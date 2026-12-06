@@ -37,6 +37,18 @@ from tests.test_api_campaign_create import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_capture_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_available = service.require_profile_capture_available
+    monkeypatch.setattr(
+        service,
+        "require_profile_capture_available",
+        lambda conn, terminal, **kwargs: real_available(
+            conn, terminal, inventory=lambda: (), **kwargs
+        ),
+    )
+
+
 def _seed_product_profile(
     conn, *, complete: bool = True, v3: bool = True, symbol: str = "EURUSD"
 ) -> int:
