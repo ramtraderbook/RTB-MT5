@@ -18,8 +18,8 @@ Branch `feat/edge-reference-sheet`, worktree `.worktrees/edge-reference-sheet`.
 
 ## Tasks
 
-- [ ] T1 S3-S5,S7-S8 backend: shared trade-metric helpers (SQN, balance-curve R², payout ratio, stagnation in trades, max consecutive losses) + read-only Monte Carlo confidence table and band computation, with tests. Commit: —
-- [ ] T2 S2,S4,S7-S8 backend: sensitivity Original/Median/% table from persisted points and deals, with tests. Commit: —
+- [x] T1 S3-S5,S7-S8 backend: shared trade-metric helpers (SQN, balance-curve R², payout ratio, stagnation in trades, max consecutive losses) + read-only Monte Carlo confidence table and band computation, with tests. Commit: bb9c8493 (`analytics/series_metrics.py` `trade_metrics`; `robustness/reference.py` `build_monte_carlo_reference`, `load_monte_carlo_reference(conn, *, campaign_row_id, candidate_row_id)`; exact aggregate match else unavailable; 349 tests + ruff green). Slice boundary: T1 alone, 575 lines.
+- [x] T2 S2,S4,S7-S8 backend: sensitivity Original/Median/% table from persisted points and deals, with tests. Commit: see T2 commit on branch (`sensitivity/reference.py` `load_sensitivity_reference(conn, *, campaign_row_id, candidate_row_id)`; percent = 100 × median / original, unavailable when original not strictly positive/finite; DD% fallback only with evidenced capital; 10 + 329 tests + ruff green).
 - [ ] T3 S2-S8 API: expose both tables in the final-results detail payload. Commit: —
 - [ ] T4 S2-S6 UI: render both tables and the band chart in the final-results stage panels (new module, minimal page.js hook). Commit: —
 
@@ -30,4 +30,5 @@ Deferred by the user: joint multi-parameter SPP for approved strategies and Mont
 - L1 (user, 2026-12-06): "Me parece que acepto todo lo que está en el paso 1 y paso 2. El paso 3 ... pendiente or diferente ... todos estos resultados ... debes presentar ... la página donde agregamos el Riel nuevo a la izquierda hacia abajo. Es la página donde agregamos el resumen del backtesting nuevo" — plus 8 SQX Monte Carlo screenshots (trades manipulation table 50-100% with Original row, columns Max DD %, Profit factor, Stagnation, Winning percent, Ret/DD, SQN, Avg. trade, Max consecutive losses, Payout ratio, Expectancy, Max loss; equity paths chart; retest methods).
 - L2 (user): "nuestra pioridad es el pipeline que tenemos... y tener todo listo, la data lista para en el futuro poder comparar con los rsultados de oeprativa real/demo".
 - L3 (user): "aprobado a trabajar!!!! no interfiereas con las otras sesiones!! trabaja en worktree" — approved: unchanged pipeline, reference sheet (sensitivity + Monte Carlo SQX-style) stored/visible in final-results page; demo/real automatic comparison later.
+- L5 (coordinator decision): S2 percent column is `median_as_percent_of_original` = 100 × Median / Original, same direction as distribution-v1 `min_median_retention`.
 - L4 (coordinator): another session is editing final-results page in `.worktrees/resumen-polish` (branch fix/resumen-presentation, Resumen stage). T4 keeps new code in separate modules and a minimal hook into page.js to limit merge conflicts.
