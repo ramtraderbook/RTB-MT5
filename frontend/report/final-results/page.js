@@ -1594,7 +1594,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function renderDetail(payload) {
     const detail = byId("detail");
-    const isRun = selectedRun(payload);
+    const selected = selectedRun(payload);
+    const isRun = selected?.available ? selected : payload.historical_reported_is?.available ? payload.historical_reported_is : selected;
     const positive = payload.oos_outcome?.positive_inconclusive === true;
     const verdict = positive ? "positive_inconclusive" : payload.verdict;
     const reason = positive ? payload.oos_outcome.reason_es : payload.recorded_reason || payload.verdict_reason || payload.reason;
@@ -1651,6 +1652,17 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     makePanel('evidencia', byId('evidencia'));
     const tabs = [...rail.querySelectorAll('[role="tab"]')];
     const resultKeys = ['final_oos_m4', 'selected_model4_is'];
+    const displayable = {
+      final_oos_m4: Boolean(payload.final_oos?.available || payload.historical_reported_oos?.available),
+      selected_model4_is: Boolean(isRun?.available || payload.historical_reported_is?.available),
+    };
+    for (const [view, key] of [['oos', 'final_oos_m4'], ['is', 'selected_model4_is']]) {
+      const button = selector.querySelector(`[data-view="${view}"]`);
+      if (!displayable[key] && tabs.some((tab) => tab.dataset.stageKey === key)) {
+        button.disabled = true;
+        button.textContent = tabs.find((tab) => tab.dataset.stageKey === key).querySelector('small')?.textContent || 'Sin registro disponible';
+      }
+    }
     const panelFor = (key) => resultKeys.includes(key) ? resultPanel : stagePanels.get(key);
     tabs.forEach((tab, index) => { tab.id = `stage-tab-${index}`; tab.setAttribute('aria-controls', panelFor(tab.dataset.stageKey)?.id || resultPanel.id); });
     let activeKey = null;
@@ -1700,7 +1712,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       activeKey = key;
       if (resultKeys.includes(key)) {
         const row = (payload.journey || []).find((item) => item.key === key);
-        const absent = row && row.evidence?.available !== true && !view;
+        const absent = !displayable[key] && view !== 'combined';
         runview.hidden = Boolean(absent); resultEmpty.hidden = !absent;
         if (absent) { disposeCharts(runview); resultEmpty.innerHTML = `<h2>${escape(tab.querySelector('strong')?.textContent || row.label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p>`; }
         else show(view || (key === 'selected_model4_is' ? 'is' : 'oos'));

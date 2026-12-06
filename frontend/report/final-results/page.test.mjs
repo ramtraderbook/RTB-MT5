@@ -235,6 +235,45 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it.each(["oos", "is"])("keeps the absent %s rail row aligned with retained historical results", async (phase) => {
+    const payload = capturedApiDto();
+    const key = phase === "oos" ? "final_oos_m4" : "selected_model4_is";
+    const row = payload.journey.find((item) => item.key === key);
+    row.evidence = { available: false };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(`[data-stage-key='${key}']`)).not.toBeNull());
+      const tab = document.querySelector(`[data-stage-key='${key}']`);
+      tab.click();
+      expect(tab.querySelector('small').textContent).toBe('Sin registro disponible');
+      expect(tab.getAttribute('aria-selected')).toBe('true');
+      expect(document.querySelector(`[data-view='${phase}']`).getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('#runview').hidden).toBe(false);
+      expect(document.querySelector(`#runview [data-historical-kind='historical_reported_${phase}']`)).not.toBeNull();
+      expect(document.querySelector('.stage-empty').hidden).toBe(true);
+      expect(window.location.hash).toBe(`#etapa-${key}`);
+    });
+  });
+
+  it.each(["oos", "is"])("does not offer an absent %s phase without a result", async (phase) => {
+    const payload = capturedApiDto();
+    const key = phase === 'oos' ? 'final_oos_m4' : 'selected_model4_is';
+    payload.journey.find((row) => row.key === key).evidence = { available: false };
+    if (phase === 'oos') payload.final_oos = { available: false };
+    else { payload.selected_is = { available: false }; payload.selected_model4_is = { available: false }; }
+    payload[`historical_reported_${phase}`] = { available: false };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector(`[data-stage-key='${key}']`)).not.toBeNull());
+      document.querySelector(`[data-stage-key='${key}']`).click();
+      expect(document.querySelector('#runview').hidden).toBe(true);
+      expect(document.querySelector('#stage-result .stage-empty').textContent).toContain('Sin registro disponible');
+      expect(document.querySelector(`[data-view='${phase}']`).disabled).toBe(true);
+    });
+  });
+
   it("shows a persisted true walk-forward verdict in the strip without breaking the detail view", async () => {
     for (const [passed, label] of [[true, "Criterio superado"], [false, "Criterio no superado"]]) {
       const payload = capturedApiDto();
@@ -2910,9 +2949,7 @@ describe("final-results visual DOM contracts", () => {
     const phaseSelector = document.querySelector(".selector");
     expect(phaseSelector.getAttribute("role")).toBe("group");
     expect(phaseSelector.getAttribute("aria-label")).toBe("Seleccionar fase");
-    document.querySelector("[data-view='is']").click();
-    expect(document.querySelector("[data-view='is']").getAttribute("aria-pressed")).toBe("true");
-    expect(document.querySelector("[data-view='oos']").getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector("[data-view='is']").disabled).toBe(true);
     expect(document.querySelector("#runview .chart-frame")).toBeNull();
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelector("[data-view='combined']").getAttribute("aria-pressed")).toBe("true");
