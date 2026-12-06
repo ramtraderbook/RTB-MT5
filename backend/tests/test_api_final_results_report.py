@@ -1266,7 +1266,7 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     # These captures retain closing rows, not opening-lifecycle proof.
                     assert value["opened_operations"]["status"] == "unavailable"
                     assert value["opened_operations"]["value"] is None
-                additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory"}
+                additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory", "trade_metrics"}
                 if value.get("key") == "monte_carlo":
                     # T4.2 additive projection: these archives predate the stored
                     # distribution, so it reads as not recorded -- never recomputed.
@@ -1327,7 +1327,7 @@ def test_source_scoped_typed_detail_is_confined_and_keeps_operational_endpoints(
             "final_oos_recorded_at_utc", "strategy_id", "strategy_version", "symbol",
             "timeframe", "total_net_profit", "profit_factor", "return_to_max_drawdown",
             "max_drawdown", "max_drawdown_percent", "total_trades", "final_oos_metrics",
-            "artifacts", "oos_outcome", "oos_sample_advisory", "demo_package",
+            "artifacts", "oos_outcome", "oos_sample_advisory", "demo_package", "trade_metrics",
         }
         # Collision: one candidate id in two sources stays two distinct results.
         assert operational.json()["candidate_id"] == "cand_approved"

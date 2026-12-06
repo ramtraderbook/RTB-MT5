@@ -758,6 +758,14 @@ in section 5.7 adds monthly realized changes and annualized monthly Sharpe.
 
 ### 5.7 Derived per-trade metrics
 
+`GET /backtests/{backtest_id}/trade-metrics` exposes the current-formula metrics
+for a backtest in the API database (404 if unknown). Final-results report details
+include `trade_metrics` on `selected_is` and `final_oos`; typed final-results
+responses expose both under `trade_metrics`. Each includes formula version,
+input fingerprint, provenance, availability-tagged metrics and monthly returns.
+`origin` is `stored` or `computed_on_read`; the latter never writes to the source.
+A run without a resolvable backtest reports `status: unavailable` with a reason.
+
 `backtest_trade_metrics` is a separate, insert-only backend record per backtest and
 formula version. The current formula is `trade-metrics-v2`. Each row stores the input
 fingerprint, formula version, computed UTC timestamp and a JSON payload with values,

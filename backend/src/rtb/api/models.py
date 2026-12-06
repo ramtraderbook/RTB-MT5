@@ -363,7 +363,13 @@ class FinalResultDemoPackageResponse(BaseModel):
     export_command: str | None
 
 
+class TradeMetricRunsResponse(BaseModel):
+    selected_is: dict[str, Any]
+    final_oos: dict[str, Any]
+
+
 class FinalResultDetailResponse(FinalResultResponse):
+    trade_metrics: TradeMetricRunsResponse | None = None
     final_oos_metrics: dict[str, Any] | None
     artifacts: dict[str, FinalResultArtifactResponse]
     # Only for an approved verdict; null for rejected or inconclusive results.

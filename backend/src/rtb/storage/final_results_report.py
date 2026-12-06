@@ -44,6 +44,7 @@ from rtb.storage.final_results_evidence import (
     receipt_authentication,
 )
 from rtb.storage.schema import latest_version
+from rtb.storage.trade_metrics import read_trade_metrics
 
 
 def _json(value: object) -> Any:
@@ -1082,6 +1083,15 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         "window_to": report_window(campaign[3]) if campaign else None,
     })
     selected_display = selected if selected["available"] else historical if historical.get("available") else selected
+    for run in (selected, selected_display, final):
+        backtest_id = run.get("backtest_id")
+        if backtest_id is None:
+            run["trade_metrics"] = {"status": "unavailable", "reason": "bound backtest is unavailable"}
+        else:
+            try:
+                run["trade_metrics"] = read_trade_metrics(conn, backtest_id)
+            except KeyError:
+                run["trade_metrics"] = {"status": "unavailable", "reason": "bound backtest is unavailable"}
     entry = design.get("behavior", {}).get("entry_description", {})
     summary = entry.get("value") if entry.get("available") else None
     return {

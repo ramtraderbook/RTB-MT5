@@ -124,6 +124,20 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
     return inputs
 
 
+def read_trade_metrics(conn: sqlite3.Connection, backtest_id: int) -> dict:
+    """Project stored current-formula metrics or calculate without writing."""
+    if conn.execute("SELECT 1 FROM backtests WHERE id=?", (backtest_id,)).fetchone() is None:
+        raise KeyError(backtest_id)
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backtest_trade_metrics'"
+    ).fetchone()
+    row = TradeMetricsRepository(conn).get(backtest_id, FORMULA_VERSION) if has_table else None
+    if row is not None:
+        return {**json.loads(row[3]), "origin": "stored"}
+    result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
+    return {**result, "origin": "computed_on_read"}
+
+
 def compute_and_store_trade_metrics(conn_or_factory, backtest_id: int) -> None:
     """Compute and insert once, without changing an existing fingerprint."""
     owned = not isinstance(conn_or_factory, sqlite3.Connection)

@@ -16,6 +16,7 @@ from rtb.api.models import (
     FinalResultDetailResponse,
     FinalResultListResponse,
     FinalResultResponse,
+    TradeMetricRunsResponse,
 )
 from rtb.final_results_sources import (
     FinalResultsSource,
@@ -28,10 +29,12 @@ from rtb.storage.evaluation_read_model import (
     list_final_evaluations,
 )
 from rtb.storage.final_results_report import (
+    _detail,
     get_multi_source_report_detail,
     get_source_final_evaluation,
     list_multi_source_report_catalogue,
 )
+from rtb.storage.trade_metrics import read_trade_metrics
 
 router = APIRouter()
 
@@ -89,13 +92,17 @@ def _demo_package(
 
 
 def _detail_response(
-    item: FinalEvaluation, source_db: Path | None = None
+    item: FinalEvaluation, source_db: Path | None = None, detail: dict | None = None
 ) -> FinalResultDetailResponse:
     """One typed detail projection, shared by the operational and source routes."""
     return FinalResultDetailResponse(
         **_summary(item).model_dump(),
         demo_package=None if source_db is None else _demo_package(item, source_db),
         final_oos_metrics=item.final_oos_metrics,
+        trade_metrics=None if detail is None else TradeMetricRunsResponse(
+            selected_is=detail["selected_is"]["trade_metrics"],
+            final_oos=detail["final_oos"]["trade_metrics"],
+        ),
         artifacts={
             "approved_package": FinalResultArtifactResponse(
                 available=item.approved_package_available
@@ -105,6 +112,16 @@ def _detail_response(
             ),
         },
     )
+
+
+@router.get("/backtests/{backtest_id}/trade-metrics")
+def get_backtest_trade_metrics(
+    backtest_id: int, conn: Annotated[sqlite3.Connection, Depends(get_conn)]
+) -> dict:
+    try:
+        return read_trade_metrics(conn, backtest_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="backtest not found") from exc
 
 
 @router.get("/final-results", response_model=FinalResultListResponse)
@@ -221,7 +238,8 @@ def get_source_result(
     if item is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
     source = next(entry for entry in sources if entry.source_id == source_id)
-    return _detail_response(item, Path(source.path))
+    detail = get_multi_source_report_detail(sources, source_id, candidate_id)
+    return _detail_response(item, Path(source.path), detail)
 
 
 @router.get("/final-results/{candidate_id}", response_model=FinalResultDetailResponse)
@@ -233,4 +251,4 @@ def get_result(
     item = get_final_evaluation(conn, candidate_id)
     if item is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    return _detail_response(item, Path(settings.db_path))
+    return _detail_response(item, Path(settings.db_path), _detail(conn, item))
