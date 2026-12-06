@@ -198,6 +198,61 @@ def test_explicit_nonpositive_rowid_cannot_replace_trade_metrics(assembled_db, r
     ).fetchall() == [(rowid, "original-formula", "original-input")]
 
 
+def test_upgrade_from_99_with_legacy_minus_one_allows_omitted_id():
+    from contextlib import closing
+
+    from rtb.storage.attestation import verify_migration_attestation
+    from rtb.storage.schema import apply_migrations
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        apply_migrations(conn, target_version=99)
+        conn.execute("PRAGMA recursive_triggers=OFF")
+        conn.execute("INSERT INTO strategies VALUES (1,'s',1,1,'X','H1','now')")
+        conn.execute(
+            "INSERT INTO backtests VALUES (1,'hash','s',1,1,'X','H1','now',0,0,0,0,0,0,0,0)"
+        )
+        conn.execute(
+            "INSERT INTO backtest_trade_metrics VALUES (-1,1,'legacy','old','{}','now')"
+        )
+        insert = (
+            "INSERT INTO backtest_trade_metrics "
+            "(backtest_id,formula_version,input_fingerprint,metrics_json,computed_at_utc) "
+            "VALUES (1,?,'input','{}','now')"
+        )
+        conn.execute(insert, ("before-upgrade",))
+
+        apply_migrations(conn)
+        assert verify_migration_attestation(conn).verdict == "verified"
+        cursor = conn.execute(insert, ("after-upgrade",))
+        assert cursor.lastrowid > 0
+        assert conn.execute(
+            "SELECT input_fingerprint FROM backtest_trade_metrics WHERE formula_version='legacy'"
+        ).fetchone() == ("old",)
+
+
+def test_upgrade_preserves_legacy_rows_and_positive_ids():
+    from contextlib import closing
+
+    from rtb.storage.schema import apply_migrations
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        apply_migrations(conn, target_version=99)
+        conn.execute("PRAGMA recursive_triggers=OFF")
+        rows = [(-2, 1, 'a', 'finger-a', '{"a":1}', 'time-a'),
+                (0, 1, 'b', 'finger-b', '{"b":2}', 'time-b'),
+                (5, 1, 'c', 'finger-c', '{"c":3}', 'time-c')]
+        conn.executemany("INSERT INTO backtest_trade_metrics VALUES (?,?,?,?,?,?)", rows)
+        apply_migrations(conn)
+        actual = conn.execute(
+            "SELECT id, backtest_id, formula_version, input_fingerprint, metrics_json, "
+            "computed_at_utc FROM backtest_trade_metrics ORDER BY formula_version"
+        ).fetchall()
+        assert [row[1:] for row in actual] == [row[1:] for row in rows]
+        assert all(row[0] > 0 for row in actual)
+        assert actual[2][0] == 5
+        assert len({row[0] for row in actual}) == 3
+
+
 def test_trade_metrics_references_backtest() -> None:
     conn = connect(":memory:")
     try:
