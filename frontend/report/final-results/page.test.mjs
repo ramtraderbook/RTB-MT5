@@ -251,6 +251,32 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it.each(["currency", "clock", "capital", "comparable"])("uses the retained historical IS consistently in combined view: %s", async (difference) => {
+    const payload = capturedApiDto();
+    const historical = payload.historical_reported_is;
+    payload.selected_is = payload.selected_model4_is = { available: false };
+    historical.currency = { status: "available", value: "USD" };
+    historical.clock = { status: "available", value: "utc" };
+    if (historical.snapshot?.context) historical.snapshot.context.observed_clock = historical.clock;
+    historical.capital.initial = 1000;
+    payload.final_oos = mockAuthenticatedRegisteredRun();
+    payload.final_oos.receipt_context.currency.value = difference === "currency" ? "EUR" : "USD";
+    payload.final_oos.clock = { status: "available", value: difference === "clock" ? "broker" : "utc" };
+    payload.final_oos.capital.initial = difference === "capital" ? 2000 : 1000;
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector('[data-view="combined"]').click();
+      const view = document.querySelector("#runview");
+      expect(view.querySelector(".comparison-card").textContent).toContain("IS histórico documentado");
+      expect(view.querySelector(".comparison-card").textContent).not.toContain("Sin ejecución vinculada disponible");
+      expect(view.querySelector(".chart-panel h2").textContent).toBe("Balance IS y OOS");
+      expect(view.querySelectorAll(".combined-run-chart-host")).toHaveLength(difference === "comparable" ? 0 : 2);
+      expect(view.querySelectorAll(".combined-chart-host .chart-frame")).toHaveLength(difference === "comparable" ? 1 : 2);
+    });
+  });
+
   it.each(["oos", "is"])("keeps the absent %s rail row aligned with retained historical results", async (phase) => {
     const payload = capturedApiDto();
     const key = phase === "oos" ? "final_oos_m4" : "selected_model4_is";

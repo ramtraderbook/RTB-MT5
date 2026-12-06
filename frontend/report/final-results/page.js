@@ -1488,8 +1488,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       leftClock?.toUpperCase() === "UTC" && rightClock?.toUpperCase() === "UTC");
   }
 
-  function combined(payload) {
-    const runs = [[selectedTitle(selectedRun(payload)), selectedRun(payload)], [runTitle("OOS final", payload.final_oos), payload.final_oos]];
+  function combined(payload, isRun) {
+    const runs = [[selectedTitle(isRun), isRun], [runTitle("OOS final", payload.final_oos), payload.final_oos]];
     const curves = runs.filter(([, run]) => hasCurve(run));
     const separate = curves.length === 2 && (!comparableCurveUnits(curves[0][1], curves[1][1]) ||
       curves.every(([, run]) => Number.isFinite(run.capital?.initial)) && curves[0][1].capital.initial !== curves[1][1].capital.initial);
@@ -1674,7 +1674,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const selectedRun = view === "is" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, verdict: payload.verdict };
       detail.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === view)));
       disposeCharts(byId("runview"));
-      byId("runview").innerHTML = view === "combined" ? combined(payload) : runCard(selectedRun, view === "is" ? selectedTitle(selectedRun) : runTitle("OOS final", selectedRun), view === "oos" ? payload.recorded_summary : null, view, view === "oos" ? payload.historical_reported_oos : payload.historical_reported_is);
+      byId("runview").innerHTML = view === "combined" ? combined(payload, isRun) : runCard(selectedRun, view === "is" ? selectedTitle(selectedRun) : runTitle("OOS final", selectedRun), view === "oos" ? payload.recorded_summary : null, view, view === "oos" ? payload.historical_reported_oos : payload.historical_reported_is);
       if (view === "combined") {
         const host = detail.querySelector(".combined-chart-host");
         if (host.querySelector(".combined-run-chart-host")) host.querySelectorAll(".combined-run-chart-host").forEach((part) => { const run = part.dataset.runIndex === "0" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos), verdict: payload.verdict }; renderRunChart(part, run, chartOptions(run, { phase: part.dataset.runIndex === "0" ? "is" : "oos" })); });
