@@ -389,7 +389,7 @@ function renderLightweight(container, runs, { combined = false, phase = "is", cu
   const attribution = element("p", "chart-attribution");
   const attributionLink = element("a", "", { href: "https://www.tradingview.com/", target: "_blank", rel: "noopener noreferrer" });
   attributionLink.textContent = "TradingView Lightweight Charts™";
-  attribution.append("Gráficos: ", attributionLink, " Copyright (c) 2026 TradingView, Inc.");
+  attribution.append("Inspeccione con puntero, toque o teclado · ", clockLabel, ". Balance realizado, no equity flotante. · Gráficos: ", attributionLink, " Copyright (c) 2026 TradingView, Inc.");
   container.append(heading, frame, output, attribution, summary);
 
   const state = { chart: null, series: [], lines: [], markers: null, markerTime: null, boundaries: [], observer: null };

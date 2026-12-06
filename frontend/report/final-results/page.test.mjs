@@ -140,7 +140,13 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")?.textContent).toBe("Positivo no concluyente"));
       expect(document.querySelector(".detail-head .badge").classList.contains("verdict-positive_inconclusive")).toBe(true);
-      expect(document.querySelector(".notice").textContent).toContain("Motivo exacto del OOS");
+      expect(document.querySelector(".verdict-reason").textContent).toContain("Motivo exacto del OOS");
+      expect(document.querySelector("#detail > .notice:not(.quality-warning)")).toBeNull();
+      const badge = document.querySelector(".detail-head .badge");
+      const caption = document.querySelector(".verdict-caption");
+      expect(caption.textContent).toBe("Evaluación para demo · no es recomendación de inversión");
+      expect(badge.getAttribute("aria-describedby")).toBe("verdict-description");
+      expect(document.getElementById("verdict-description").textContent).toBe("Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.");
     });
   });
 
@@ -225,11 +231,11 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".sample-advisory")).not.toBeNull());
-      const text = document.querySelector(".sample-advisory").textContent;
-      expect(text).toContain("Probablemente no concluyente");
-      expect(text).toContain("esperadas 95,1");
-      expect(text).toContain("necesarias 391");
-      expect(text).toContain("Estimate from the optimized in-sample window.");
+      const advisory = document.querySelector(".detail-meta .sample-advisory");
+      expect(advisory.tagName).toBe("DETAILS");
+      expect(advisory.querySelector("summary").textContent).toContain("Muestra OOS · Probablemente no concluyente · 95,1 / 391 operaciones");
+      expect(advisory.querySelector(".sample-advisory-popover").textContent).toContain("Aviso previo de muestra OOS");
+      expect(advisory.querySelector(".sample-advisory-explanation").textContent).toBe("Estimate from the optimized in-sample window.");
     });
   });
 
@@ -1294,7 +1300,7 @@ describe("evidenced position-opening headlines", () => {
       expect(output).toContain("divisa no documentada");
       expect(output).toContain("reloj no documentado");
       expect(output).not.toMatch(/\bUTC\b|USD/);
-      expect(document.querySelector("#runview .chart-note").textContent).not.toContain("fechas UTC");
+      expect(document.querySelector("#runview .chart-attribution").textContent).not.toContain("fechas UTC");
       expect(document.querySelector("#runview").textContent).not.toContain("USD");
       expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Aperturas con evidencia de ciclo: 65");
     },
@@ -2505,7 +2511,7 @@ describe("final-results visual DOM contracts", () => {
     expect(parameterDisclosure.querySelectorAll("[data-parameter]")).toHaveLength(10);
     expect(document.querySelector(".recorded-summary").closest("details").open).toBe(false);
     expect(document.querySelector(".recorded-summary").closest("#evidencia")).not.toBeNull();
-    expect(document.querySelector(".notice").textContent).toContain("Motivo registrado");
+    expect(document.querySelector(".verdict-reason").textContent).toContain("Motivo registrado");
     expect(document.querySelector(".section-nav")).not.toBeNull();
     expect(document.querySelectorAll("#detail h1")).toHaveLength(1);
     expect(document.querySelectorAll(".phase-card .phase-mini-chart-host")).toHaveLength(1);
@@ -2635,7 +2641,14 @@ describe("final-results visual DOM contracts", () => {
       expect(summary.compareDocumentPosition(chart) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(chart.compareDocumentPosition(tables) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(document.querySelector(".chart-reading .context-block strong").textContent).toContain("13.240");
+    const chartStats = document.querySelector(".chart-stats");
+    expect(chartStats.querySelector(".context-block strong").textContent).toContain("13.240");
+    expect(chartStats.querySelector(".context-block").classList.contains("primary")).toBe(true);
+    expect(chartStats.compareDocumentPosition(document.querySelector(".run-chart-host")) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelector("aside.chart-reading")).toBeNull();
+    const footer = document.querySelector(".run-chart-host .chart-attribution");
+    expect(footer.querySelector('a[href="https://www.tradingview.com/"]')).not.toBeNull();
+    expect(footer.textContent).toContain("Inspeccione con puntero");
     expect(document.querySelector(".selected-context").textContent).toContain("Divisa no documentada");
     const visibleText = (root) => {
       const visit = (node) => {
