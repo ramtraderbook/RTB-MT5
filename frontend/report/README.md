@@ -43,7 +43,9 @@ unavailable values must not be presented as zero. Comparison links are supplied
 by the report writer. Robustness pages use their corresponding result views;
 the generated Monte Carlo page shows aggregate results, not a reconstructed
 simulation distribution. Final-results loads its catalogue and details from the
-API and displays recorded evidence without inventing missing measurements.
+API and displays recorded evidence without inventing missing measurements. The sensitivity
+and Monte Carlo stage panels also load descriptive reference tables on opening a detail;
+Monte Carlo includes percentile balance bands. These references are not gates or verdicts.
 
 ## Tests
 

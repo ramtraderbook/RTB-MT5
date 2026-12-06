@@ -177,6 +177,7 @@ describe("final-results routes and chart inspection", () => {
   it("recovers the original detail after a subsequent detail load fails", async () => {
     const payload = capturedApiDto(); let calls = 0;
     await withShell(() => vi.fn((url) => {
+      if (String(url).endsWith('/edge-reference')) return Promise.resolve(new Response(JSON.stringify({})));
       if (!String(url).includes('/final-results-report/sources/')) return Promise.resolve(new Response(JSON.stringify({ items: [], total: 0, groups: [] })));
       calls += 1; return calls === 2 ? Promise.reject(new Error('failed')) : Promise.resolve(new Response(JSON.stringify(payload)));
     }), async (document, window) => {
@@ -2808,11 +2809,11 @@ describe("final-results visual DOM contracts", () => {
     window.history.pushState(null, "", "/reports/final-results.html?source=pilot&candidate=candidate-1");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("Estrategia piloto"));
-    expect(fetch).toHaveBeenCalledTimes(requestsBeforeSourceChange + 1);
+    expect(fetch).toHaveBeenCalledTimes(requestsBeforeSourceChange + 2);
     window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=candidate-1#recorrido");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("Estrategia declarada"));
-    expect(fetch).toHaveBeenCalledTimes(requestsBeforeSourceChange + 2);
+    expect(fetch).toHaveBeenCalledTimes(requestsBeforeSourceChange + 3);
     document.querySelector('[data-stage-key="final_oos_m4"]')?.click();
     const parameterDisclosure = [...document.querySelectorAll("#runview details")].find((node) => node.querySelector("summary").textContent === "Parámetros completos de la ejecución");
     expect(parameterDisclosure.textContent).toContain("InpSmaPeriod");

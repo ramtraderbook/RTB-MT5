@@ -27,6 +27,8 @@ FINAL_RESULTS_ASSETS = frozenset(
     {
         "page.css",
         "page.js",
+        "edge-reference.mjs",
+        "edge-reference.css",
         "helpers.mjs",
         "charts.mjs",
         "catalogue.mjs",

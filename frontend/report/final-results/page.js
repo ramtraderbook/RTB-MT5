@@ -4,6 +4,7 @@ import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
+import { mountEdgeReference } from "./edge-reference.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
@@ -1843,6 +1844,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       state.visibleDetailRoute = detailRoute;
       setBusy("detail", false);
       renderDetail(payload);
+      if (payload.source?.id && payload.candidate_id) mountEdgeReference(byId("detail"), `${requestPath(location.pathname, new URLSearchParams(), payload.candidate_id, payload.source.id)}/edge-reference`);
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");

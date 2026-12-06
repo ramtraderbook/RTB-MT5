@@ -27,6 +27,22 @@ def _client(path: Path, tmp_path: Path) -> TestClient:
     return TestClient(app, base_url="http://127.0.0.1")
 
 
+def test_edge_reference_assets_are_served_with_correct_types(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+    for name, content_type in (("edge-reference.mjs", "text/javascript"),
+                               ("edge-reference.css", "text/css")):
+        response = client.get(f"/reports/final-results/{name}")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith(content_type)
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.text == final_results_report.report_asset(name)
+    unknown = client.get("/reports/final-results/edge-reference-unknown.mjs")
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "not found"}
+
+
 def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: Path) -> None:
     database = tmp_path / "catalog.db"
     _seed_catalog(database)

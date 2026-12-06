@@ -1,0 +1,17 @@
+.edge-reference { margin: 1.5rem 0; }
+.edge-reference h4 { margin-bottom: .5rem; }
+.edge-reference th small { display: block; font-weight: normal; }
+.edge-scroll { overflow-x: auto; max-width: 100%; }
+.edge-scroll table { width: max-content; min-width: 100%; }
+.edge-scroll th, .edge-scroll td { white-space: nowrap; }
+.edge-highlight { background: rgba(91, 150, 214, .22); }
+.edge-methods { border: 1px solid currentColor; padding: .8rem; margin: 1rem 0; }
+.edge-methods h5, .edge-methods p { margin: .25rem 0; }
+.edge-chart { margin: 1rem 0; }
+.edge-chart svg { display: block; width: 100%; max-width: 800px; height: auto; }
+.edge-chart svg line { stroke: currentColor; }
+.edge-chart svg text { fill: currentColor; font-size: 11px; }
+.edge-band-outer { fill: rgba(91, 150, 214, .2); }
+.edge-band-inner { fill: rgba(91, 150, 214, .4); }
+.edge-median { fill: none; stroke: #618aca; stroke-width: 2; }
+.edge-original { fill: none; stroke: #e58b34; stroke-width: 2.5; }
