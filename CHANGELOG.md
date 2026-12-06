@@ -4,6 +4,24 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+
+- Cross-mission prior-attempt checks across configured isolated databases, with unresolved sources handled fail-closed.
+- Portable research EAs: EA10 RSI2, EA11 BBRevert, EA13 HAStoch, EA31337-style RSI, DEMA and Pinbar, and chart-relative Asian range breakout.
+
+### Changed
+
+- Redesigned final-results reports with a stage rail, one panel per stage, a narrow-screen stage bar, and compact notes and chart statistics.
+- Refreshed the pipeline atlas and added a modules and phases guide to the README.
+
+### Fixed
+
+- Corrected final-results stage synchronization, combined-period in-sample selection and stage-panel presentation.
+- Retried transient tester IPC failures during market-data reads.
+- Fixed the privacy pre-push scan to examine the commits being pushed and run as a plain script.
+
 ## [1.0.0] - 2026-11-30
 
 First public release. It packages the capabilities developed privately since the project
