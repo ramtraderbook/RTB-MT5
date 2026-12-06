@@ -85,7 +85,7 @@ from dataclasses import dataclass
 
 from rtb.storage.backtest_snapshots import SnapshotWrite, record_snapshot
 from rtb.storage.campaigns import CandidateBacktestRepository
-from rtb.storage.db import transaction
+from rtb.storage.db import on_commit, transaction
 from rtb.storage.errors import CandidateBacktestConflictError, StrategyBindingMismatchError
 from rtb.storage.repositories import (
     BacktestOpeningRepository,
@@ -93,6 +93,7 @@ from rtb.storage.repositories import (
     DealRepository,
     StrategyRepository,
 )
+from rtb.storage.trade_metrics import compute_and_store_trade_metrics
 from rtb.tester.report import BacktestReport, TesterDeal
 
 __all__ = [
@@ -530,6 +531,7 @@ def ingest_report(
                     conn, backtest_id=backtest.id, candidate_stage=candidate_stage,
                     recorded_at_utc=ingested_at_utc, snapshot=snapshot,
                 )
+            on_commit(conn, lambda: compute_and_store_trade_metrics(conn, backtest.id))
     except sqlite3.IntegrityError:
         # A joined transaction still contains this call's partial writes. They
         # cannot be a concurrent winner; let the owning transaction roll back.

@@ -236,15 +236,19 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock):
 
 def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
                           chart_period, planned_risk=None, sessions=None, timezone=None,
-                          broker_clock=None):
+                          broker_clock=None, capital_conflict=False, provenance=None):
     """Compute availability-tagged results from chronological deal mappings."""
     inputs = dict(deals=deals, window_start=window_start, window_end=window_end,
                   initial_capital=initial_capital, chart_period=chart_period,
                   planned_risk=planned_risk, sessions=sessions, timezone=timezone,
-                  broker_clock=broker_clock)
-    fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":"),
-                                             default=str, allow_nan=False).encode()).hexdigest()
+                  broker_clock=broker_clock, capital_conflict=capital_conflict)
+    fingerprint = hashlib.sha256(json.dumps(
+        {"formula_version": FORMULA_VERSION, "inputs": inputs},
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
     result = {"formula_version": FORMULA_VERSION, "input_fingerprint": fingerprint}
+    if provenance is not None:
+        result["provenance"] = provenance
 
     def window_time(value, boundary):
         parsed = _dt(value)
@@ -376,4 +380,8 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
     except (ValueError, TypeError, KeyError) as exc:
         result["monthly_returns"] = _unavailable(str(exc))
         result["sharpe_monthly_annualized"] = _unavailable(str(exc), months_count=None)
+    if capital_conflict:
+        result["sharpe_monthly_annualized"] = _unavailable(
+            "capital en conflicto", months_count=result["sharpe_monthly_annualized"]["months_count"]
+        )
     return result

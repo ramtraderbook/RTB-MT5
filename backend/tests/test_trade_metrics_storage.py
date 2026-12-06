@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -7,6 +8,136 @@ import pytest
 from rtb.storage.db import connect
 
 _COLUMNS = "backtest_id,formula_version,input_fingerprint,metrics_json,computed_at_utc"
+
+
+@pytest.fixture
+def assembled_db():
+    conn = connect(':memory:')
+    conn.execute('PRAGMA foreign_keys=OFF')
+    conn.execute("INSERT INTO strategies VALUES (1,'s',1,1,'X','H1','now')")
+    conn.execute("INSERT INTO backtests VALUES (1,'hash','s',1,1,'X','H1','now',0,0,0,0,0,0,0,0)")
+    conn.execute("INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+                 "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+                 "created_at_utc) VALUES (1,'c','{}',?,'a','b','c','d','e','f','now')",
+                 (json.dumps({'max_candidates': 10, 'max_generations': 10,
+                              'max_optimization_passes': 10, 'max_campaign_runtime_seconds': 1000,
+                              'max_parameter_count': 10, 'max_strategy_complexity_score': 10}),))
+    conn.execute("INSERT INTO candidates (id,campaign_id,candidate_id,params_json,generation,"
+                 "parameter_count,complexity_score,created_at_utc) "
+                 "VALUES (1,1,'x','{}',1,1,1,'now')")
+    yield conn
+    conn.close()
+
+
+def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000):
+    profile = {}
+    for key, value in {'deposit': deposit, 'sessions': ['mon-fri:09:00-17:00'],
+                       'broker_clock': {'kind': 'iana', 'timezone': 'UTC'}}.items():
+        if key != missing and value is not None:
+            profile[key] = {'value': value, 'verification': 'verified'}
+    conn.execute('INSERT INTO tester_execution_profiles VALUES (1,2,4,?,?,?)',
+                 (json.dumps(profile), 'a'*64, 'now'))
+    conn.execute("INSERT INTO campaign_execution_profiles VALUES (1,1,1,'now')")
+    params = {} if missing == 'planned_risk' else {'InpRiskPerTrade': risk}
+    context = json.dumps({'parameters_json': json.dumps(params)})
+    start = None if missing == 'window' else '2024-01-01T00:00:00Z'
+    end = None if missing == 'window' else '2024-04-01T00:00:00Z'
+    if missing == 'window':
+        context = None
+    conn.execute("INSERT INTO candidate_backtests "
+                 "(id,candidate_id,stage,backtest_id,recorded_at_utc,inputs_json,"
+                 "evaluation_from_utc,evaluation_to_utc) VALUES (1,1,'run',1,'now',?,?,?)",
+                 (context, start, end))
+    if opening is not None:
+        conn.execute("INSERT INTO backtest_openings VALUES (1,1,?,'2024-01-01')", (opening,))
+    if missing != 'deals':
+        conn.execute("INSERT INTO deals VALUES (1,1,0,'2024-01-02T00:00:00',1,'X','buy',"
+                     "'in',1,1,1,0,0,0,10000,'')")
+        conn.execute("INSERT INTO deals VALUES (2,1,1,'2024-01-02T01:00:00',2,'X','sell',"
+                     "'out',1,1,2,0,0,10,10010,'')")
+
+
+def test_assembly_all_inputs_and_provenance(assembled_db):
+    from rtb.storage.trade_metrics import (
+        assemble_trade_metric_inputs,
+        compute_and_store_trade_metrics,
+    )
+
+    _populate(assembled_db)
+    inputs = assemble_trade_metric_inputs(assembled_db, 1)
+    assert inputs['initial_capital'] == 10000
+    assert inputs['planned_risk'] == 50
+    assert len(inputs['deals']) == 2
+    assert inputs['window_start'] and inputs['window_end']
+    assert inputs['sessions'] and inputs['broker_clock']
+    compute_and_store_trade_metrics(assembled_db, 1)
+    result = json.loads(
+        assembled_db.execute('SELECT metrics_json FROM backtest_trade_metrics').fetchone()[0]
+    )
+    assert all(result['provenance'][key] != 'absent' for key in
+               ('window', 'capital', 'planned_risk', 'sessions', 'broker_clock'))
+
+
+@pytest.mark.parametrize(
+    'missing', ['window', 'capital', 'planned_risk', 'sessions', 'broker_clock', 'deals']
+)
+def test_assembly_missing_pieces(assembled_db, missing):
+    from rtb.storage.trade_metrics import assemble_trade_metric_inputs
+
+    _populate(assembled_db, missing=missing, opening=None if missing == 'capital' else 10000,
+              deposit=None if missing == 'capital' else 10000)
+    inputs = assemble_trade_metric_inputs(assembled_db, 1)
+    key = {'window': 'window_start', 'capital': 'initial_capital', 'planned_risk': 'planned_risk',
+           'sessions': 'sessions', 'broker_clock': 'broker_clock', 'deals': 'deals'}[missing]
+    assert inputs[key] == ([] if missing == 'deals' else None)
+
+
+@pytest.mark.parametrize(('opening', 'deposit', 'expected', 'source'), [
+    (None, 10000, 10000, 'tester_execution_profiles.profile_json.deposit'),
+    (9000, None, 9000, 'backtest_openings.opening_balance'),
+])
+def test_capital_sources(assembled_db, opening, deposit, expected, source):
+    from rtb.storage.trade_metrics import assemble_trade_metric_inputs
+
+    _populate(assembled_db, opening=opening, deposit=deposit)
+    inputs = assemble_trade_metric_inputs(assembled_db, 1)
+    assert inputs['initial_capital'] == expected
+    assert inputs['provenance']['capital'] == source
+
+
+def test_capital_conflict_and_unparsable_risk(assembled_db):
+    from rtb.storage.trade_metrics import (
+        assemble_trade_metric_inputs,
+        compute_and_store_trade_metrics,
+    )
+
+    _populate(assembled_db, opening=9000, risk='not-a-number')
+    inputs = assemble_trade_metric_inputs(assembled_db, 1)
+    assert inputs['initial_capital'] is None
+    assert inputs['planned_risk'] is None
+    compute_and_store_trade_metrics(assembled_db, 1)
+    result = json.loads(
+        assembled_db.execute('SELECT metrics_json FROM backtest_trade_metrics').fetchone()[0]
+    )
+    assert result['sharpe_monthly_annualized']['reason'] == 'capital en conflicto'
+
+
+def test_fingerprint_covers_formula_and_each_input(monkeypatch):
+    from rtb.analytics.trade_metrics import compute_trade_metrics
+
+    inputs = dict(deals=[], window_start='2024-01-01', window_end='2024-04-01',
+                  initial_capital=10000, chart_period='H1', planned_risk=10, sessions=None,
+                  timezone=None, broker_clock=None)
+    original = compute_trade_metrics(**inputs)['input_fingerprint']
+    assert compute_trade_metrics(**inputs)['input_fingerprint'] == original
+    for key, value in dict(deals=[{'type': 'balance'}], window_start=None, window_end=None,
+                           initial_capital=1, chart_period='M1', planned_risk=None,
+                           sessions=['mon-fri:09:00-17:00'], timezone='broker',
+                           broker_clock={'kind': 'iana', 'timezone': 'UTC'}).items():
+        changed = {**inputs, key: value}
+        assert compute_trade_metrics(**changed)['input_fingerprint'] != original, key
+    monkeypatch.setattr('rtb.analytics.trade_metrics.FORMULA_VERSION', 'test-formula')
+    assert compute_trade_metrics(**inputs)['input_fingerprint'] != original
 
 
 def test_trade_metrics_rows_are_write_once() -> None:

@@ -20,14 +20,47 @@ pinned semantics and the two rejected alternatives.
 from __future__ import annotations
 
 import contextlib
+import logging
 import sqlite3
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from rtb.storage.errors import TransactionLockError
 from rtb.storage.schema import apply_migrations
 
-__all__ = ["connect", "transaction"]
+__all__ = ["connect", "on_commit", "transaction"]
+
+_logger = logging.getLogger(__name__)
+_callback_lock = threading.Lock()
+_callbacks: dict[sqlite3.Connection, list[Callable[[], None]]] = {}
+
+
+def _run_callback(callback: Callable[[], None]) -> None:
+    try:
+        callback()
+    except BaseException:
+        _logger.exception("after-commit callback failed")
+
+
+def on_commit(conn: sqlite3.Connection, callback: Callable[[], None]) -> None:
+    """Run after the helper-owned outer commit, or immediately in autocommit.
+
+    An externally owned transaction cannot notify this helper of its outcome;
+    skip the callback rather than interfering with its owner.
+    """
+    with _callback_lock:
+        pending = _callbacks.get(conn)
+        if pending is not None:
+            pending.append(callback)
+            return
+        external = conn.in_transaction
+    if external:
+        _logger.info(
+            "after-commit callback deferred to backfill/compute-on-read: external transaction"
+        )
+    else:
+        _run_callback(callback)
 
 
 def connect(
@@ -190,10 +223,21 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
                 f"could not acquire the write lock (BEGIN IMMEDIATE failed): {exc}"
             ) from exc
         raise
+    with _callback_lock:
+        _callbacks[conn] = []
     try:
-        yield
+        try:
+            yield
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
     except BaseException:
-        conn.rollback()
+        with _callback_lock:
+            _callbacks.pop(conn, None)
         raise
-    else:
-        conn.commit()
+    with _callback_lock:
+        pending = _callbacks.pop(conn)
+    for callback in pending:
+        _run_callback(callback)
