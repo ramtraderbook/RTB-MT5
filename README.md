@@ -48,6 +48,27 @@ attestation ledger; measurement stages also emit self-contained HTML reports
 [pipeline diagrams](docs/diagrams/pipeline-atlas.html) and
 [backtesting reference](docs/BACKTESTING.md).
 
+## Modules and phases
+
+The [atlas](docs/diagrams/pipeline-atlas.html) ([served](http://127.0.0.1:8010/pipeline-map/pipeline-atlas.html)) and [complete campaign](docs/diagrams/campaign-complete.html) ([served](http://127.0.0.1:8010/pipeline-map/campaign-complete.html)) show the standard funnel; diagrams describe the workflow, not a particular campaign's verdict.
+
+![Pipeline atlas](docs/images/05-pipeline-atlas.png)
+![Complete campaign](docs/images/07-campaign-complete.png)
+
+1. **Prepare the campaign.** Fix the windows, policy and authority, check readiness and bind the campaign. `campaign/` and `doctor/` support this preparation. [Diagram](docs/diagrams/campaign-setup.html) · [served](http://127.0.0.1:8010/pipeline-map/campaign-setup.html)
+2. **Author the candidate.** Check prior attempts across configured sources, then author and verify a design or select a published library version. `flow/` and `strategy_library/` support these paths. [Diagram](docs/diagrams/candidate-authoring.html) · [served](http://127.0.0.1:8010/pipeline-map/candidate-authoring.html)
+3. **Explore with Model 1.** Compile and smoke-test, measure in-sample, and select an ordered shortlist from the optimization grid. `tester/` and `optimization/` perform the work. [Diagram](docs/diagrams/model1-exploration.html) · [served](http://127.0.0.1:8010/pipeline-map/model1-exploration.html)
+4. **Check pre-OOS robustness.** Sensitivity and classic walk-forward use Model 1; Monte Carlo resamples persisted deals with declared risk and cost stress. An opted-in screening checkpoint occurs before Model 4. [Diagram](docs/diagrams/pre-oos-robustness.html) · [served](http://127.0.0.1:8010/pipeline-map/pre-oos-robustness.html)
+
+   ![Pre-OOS robustness](docs/images/08-pre-oos-robustness.png)
+   ![Example sensitivity evidence](docs/images/10-sensitivity.png)
+
+   The sensitivity image shows retained evidence for one candidate, not a general guarantee; see the [sensitivity guide](docs/SENSITIVITY-ANALYSIS.md).
+5. **Revalidate and evaluate OOS.** Model 4 revalidates the ordered shortlist on real ticks; an eligible candidate may then spend the campaign's single authorized OOS look. [Diagram](docs/diagrams/model4-oos.html) · [served](http://127.0.0.1:8010/pipeline-map/model4-oos.html)
+6. **Verdict and handoff.** Approval, rejection, terminal positive-inconclusive and technical stops are distinct; only approval admits a demo package. `orchestrator/`, `reporting/` and `approved/` handle progression, evidence and export. [Diagram](docs/diagrams/outcomes-handoff.html) · [served](http://127.0.0.1:8010/pipeline-map/outcomes-handoff.html)
+
+   ![Verdict and handoff](docs/images/09-outcomes-handoff.png)
+
 ## Research results
 
 The [research ledger](research/README.md) lists every evaluation in the persisted
@@ -68,10 +89,10 @@ and [`backend/mql5/`](backend/mql5/); the ledger links each result to its source
 ## Features
 
 - Typed strategy designs, audited MQL5 kernel, static and semantic verification.
-- Model1/Model4 execution-fidelity funnel with a single reserved OOS look per campaign.
-- Walk-forward, parameter sensitivity and Monte Carlo with versioned risk policy and cost stress.
-- Versioned strategy library with verified source reuse across campaigns.
-- Unattended mission runner bound to explicit authorization and budgets.
+- `funnel-v1` Model1/Model4 execution fidelity and a single reserved OOS look per campaign; new campaigns default to the professional v4 promotion pin, or explicitly select `none`.
+- Walk-forward, sensitivity with the required `distribution-v1` criterion for new campaigns, and Monte Carlo with versioned risk policy and cost stress.
+- Cross-source prior-attempt checks and versioned strategy reuse through `source_mode: library`.
+- Accompanied (`acompañado`) or unattended (`desatendido`) operation; `screening_opt_in` is fixed at creation, with unattended work bound to declared authorization and budgets.
 - React operator UI, candidate dossiers, final-results catalogue and self-contained reports.
 - Read-only System B audits against a frozen approved envelope.
 - MCP server so an LLM client can author and verify strategies under the same gates.
@@ -104,6 +125,12 @@ Open the operator UI at <http://localhost:5183/>. The API listens on IPv4 loopba
 (it returns 404 on a fresh installation).
 
 Before preparing or driving research, read the operator guide.
+
+## Troubleshooting
+
+- **Tester refuses a foreign terminal:** close only the specific research terminal identified by the readiness panel; do not terminate all MT5 processes.
+- **UI or API unavailable:** check the launcher status and the configured loopback ports 5183 and 8010; Vite uses a strict port.
+- **Reports index returns 404:** a fresh installation has no index until a report is generated.
 
 ## Documentation
 
