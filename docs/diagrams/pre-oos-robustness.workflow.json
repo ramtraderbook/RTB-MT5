@@ -32,7 +32,7 @@
       "dot": "cyan",
       "title": "Qué prueba cada etapa",
       "items": [
-        "Sensibilidad altera parámetros; walk-forward clásico usa varios tramos in-sample.",
+        "Sensibilidad usa el criterio de distribución declarado; walk-forward clásico usa tramos in-sample.",
         "Monte Carlo remuestrea operaciones persistidas; no ejecuta otro backtest de MT5."
       ]
     },
@@ -40,7 +40,7 @@
       "dot": "amber",
       "title": "Screening es opcional",
       "items": [
-        "Está apagado por defecto y aparece después de las tres pruebas de robustez.",
+        "screening_opt_in se fija al crear la campaña: true en acompañado, false en desatendido.",
         "continue habilita Model 4 en el siguiente drive autorizado; reject descarta sin ejecutar Model 4 ni consumir OOS."
       ]
     },

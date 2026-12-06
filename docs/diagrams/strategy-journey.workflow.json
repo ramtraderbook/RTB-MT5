@@ -21,7 +21,7 @@
     { "id": "mint", "lane": "authoring", "col": 3, "type": "backend", "label": "Crear candidato", "sublabel": "GENERATED", "width": 166 },
     { "id": "readiness", "lane": "operator", "col": 3, "type": "security", "label": "Readiness", "sublabel": "terminal y evidencia", "width": 166 },
     { "id": "drive", "lane": "research", "col": 4, "type": "backend", "label": "Investigar", "sublabel": "Model 1, Model 4, OOS", "width": 156 },
-    { "id": "verdict", "lane": "research", "col": 5, "type": "security", "label": "Resultado", "sublabel": "3 posibles desenlaces", "width": 156 },
+    { "id": "verdict", "lane": "research", "col": 5, "type": "security", "label": "Resultado", "sublabel": "veredicto o pausa", "width": 156 },
     { "id": "inspect", "lane": "inspection", "col": 5, "type": "frontend", "label": "Ver evidencia", "sublabel": "expediente; lista si se completó", "width": 178 }
   ],
   "edges": [
@@ -38,8 +38,8 @@
       "dot": "cyan",
       "title": "Dónde ver el resultado",
       "items": [
-        "El expediente muestra el resultado y la evidencia: aprobado, rechazado o inconcluso.",
-        "Final results muestra solo evaluaciones finales completas: aprobadas o rechazadas."
+        "Aprobación, rechazo y CANDIDATE_POSITIVE_INCONCLUSIVE son resultados distintos de una pausa técnica.",
+        "Final results muestra evaluaciones finales completas; el expediente conserva la evidencia disponible."
       ]
     },
     {

@@ -8,7 +8,8 @@
   "lanes": [
     { "id": "authority", "label": "Parámetros y autorización" },
     { "id": "decisive", "label": "Revalidación y rechazo pre-OOS" },
-    { "id": "holdout", "label": "Controles y única evaluación OOS" }
+    { "id": "holdout", "label": "Controles y única evaluación OOS" },
+    { "id": "outcomes", "label": "Resultado y consulta" }
   ],
   "mainPath": ["shortlist", "consent", "revalidation", "causality", "preflight", "oos", "gate"],
   "nodes": [
@@ -19,7 +20,10 @@
     { "id": "rejected", "lane": "decisive", "col": 4, "type": "security", "label": "Rechazo pre-OOS", "sublabel": "ambos puntos fallan", "width": 150 },
     { "id": "preflight", "lane": "holdout", "col": 3, "type": "security", "label": "Guard OOS", "sublabel": "identidad + evidencia", "width": 150 },
     { "id": "oos", "lane": "holdout", "col": 4, "type": "backend", "label": "Backtest OOS", "sublabel": "Model 4; ticks reales", "width": 150 },
-    { "id": "gate", "lane": "holdout", "col": 5, "type": "security", "label": "Gate final", "sublabel": "PASS / FAIL", "width": 150 }
+    { "id": "gate", "lane": "holdout", "col": 5, "type": "security", "label": "Gate final", "sublabel": "PASS / FAIL / positivo", "width": 170 },
+    { "id": "positive", "lane": "outcomes", "col": 3, "type": "security", "label": "Positivo inconcluso", "sublabel": "CANDIDATE_POSITIVE_INCONCLUSIVE", "width": 210 },
+    { "id": "technical", "lane": "outcomes", "col": 4, "type": "security", "label": "INCONCLUSIVE", "sublabel": "pausa técnica", "width": 150 },
+    { "id": "inspect", "lane": "outcomes", "col": 5, "type": "frontend", "label": "Ver expediente", "sublabel": "evidencia persistida", "width": 150 }
   ],
   "edges": [
     { "id": "shortlist_consent", "from": "shortlist", "to": "consent", "role": "main" },
@@ -28,7 +32,11 @@
     { "id": "revalidation_rejected", "from": "revalidation", "to": "rejected", "label": "ningún PASS", "role": "error", "variant": "security" },
     { "id": "causality_preflight", "from": "causality", "to": "preflight", "role": "main" },
     { "id": "preflight_oos", "from": "preflight", "to": "oos", "label": "OOS intacto", "role": "main" },
-    { "id": "oos_gate", "from": "oos", "to": "gate", "label": "evidencia única", "role": "main" }
+    { "id": "oos_gate", "from": "oos", "to": "gate", "label": "evidencia única", "role": "main" },
+    { "id": "gate_positive", "from": "gate", "to": "positive", "label": "solo cruza breakeven", "role": "branch" },
+    { "id": "positive_inspect", "from": "positive", "to": "inspect", "role": "branch" },
+    { "id": "gate_technical", "from": "gate", "to": "technical", "label": "pausa técnica", "role": "error", "variant": "security" },
+    { "id": "technical_inspect", "from": "technical", "to": "inspect", "role": "branch" }
   ],
   "cards": [
     {
@@ -51,8 +59,8 @@
       "dot": "rose",
       "title": "Qué pasa si falla",
       "items": [
-        "Dos revalidaciones fallidas rechazan sin gastar OOS; un FAIL en OOS consume la mirada de la campaña.",
-        "INCONCLUSIVE es un resultado operativo ante prueba insuficiente o error, no un tercer resultado del gate; se revisan failure y retry_hint."
+        "Sin PASS en la shortlist se rechaza antes de OOS. El OOS final consume la mirada reservada.",
+        "En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal, sin aprobación ni rechazo. Una pausa técnica es distinta."
       ]
     }
   ]

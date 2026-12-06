@@ -14,6 +14,7 @@
     { "id": "clarify", "lane": "request", "col": 2, "type": "external", "label": "Resolver dudas", "sublabel": "decisiones humanas", "width": 134 },
     { "id": "advance", "lane": "request", "col": 3, "type": "backend", "label": "Avanzar solicitud", "sublabel": "advance_research_request", "width": 140 },
     { "id": "intent", "lane": "request", "col": 4, "type": "external", "label": "Confirmar intención", "sublabel": "revisión + ejemplos", "width": 138 },
+    { "id": "library", "lane": "project", "col": 3, "type": "database", "label": "Versión publicada", "sublabel": "source_mode library", "width": 150 },
     { "id": "write", "lane": "project", "col": 4, "type": "backend", "label": "Diseñar y escribir", "sublabel": "MQL5 + archivos", "width": 138 },
     { "id": "verify", "lane": "project", "col": 5, "type": "security", "label": "Verificar proyecto", "sublabel": "compile / static / tests", "width": 140 },
     { "id": "mint", "lane": "candidate", "col": 5, "type": "database", "label": "Freeze and mint", "sublabel": "GENERATED", "width": 134 }
@@ -24,21 +25,23 @@
     { "id": "clarify_advance", "from": "clarify", "to": "advance", "role": "main" },
     { "id": "advance_intent", "from": "advance", "to": "intent", "label": "checkpoint", "role": "main" },
     { "id": "intent_write", "from": "intent", "to": "write", "label": "aprobación explícita", "role": "main" },
+    { "id": "advance_library", "from": "advance", "to": "library", "label": "library", "role": "branch" },
+    { "id": "library_verify", "from": "library", "to": "verify", "label": "materializar", "role": "branch" },
     { "id": "write_verify", "from": "write", "to": "verify", "label": "proyecto", "role": "main" },
     { "id": "verify_mint", "from": "verify", "to": "mint", "label": "PASS", "role": "main" }
   ],
   "cards": [
-    { "dot": "cyan", "title": "Secuencia de autoría", "items": [
-      "check_prior_attempts es consultivo y ocurre antes de registrar la solicitud cuando esta ruta lo permite.",
-      "submit_research_request, ambigüedades y advance_research_request conservan el diseño inmutable."
+    { "dot": "cyan", "title": "Intentos previos", "items": [
+      "check_prior_attempts revisa measured_count y cross_source.total_measured_count; fuentes no verificadas no equivalen a cero.",
+      "En desatendido, prior_family_policy y prior_family_unverified_policy gobiernan por separado las coincidencias medidas y fuentes no verificadas."
     ] },
     { "dot": "amber", "title": "Qué confirma la persona", "items": [
       "Antes de escribir MQL5, revisa la interpretación exacta, identificador, revisión y ejemplos de acción y no operación.",
       "Es un protocolo humano documentado; advance_research_request no registra esa aprobación y el backend no la exige."
     ] },
-    { "dot": "slate", "title": "Herramientas y límite", "items": [
-      "register_strategy_design y write_project_file escriben; compile_project, run_static_checks, run_smoke y run_semantic verifican.",
-      "freeze_and_mint crea GENERATED, no prueba rentabilidad ni consume OOS."
+    { "dot": "slate", "title": "Autoría o biblioteca", "items": [
+      "En la misión, source_mode authored crea una interpretación; library reutiliza una versión publicada elegida. Registrar el EA una vez y reutilizar su versión.",
+      "La ruta authored verifica compile, static, smoke y semantic; freeze_and_mint crea GENERATED sin consumir OOS."
     ] }
   ]
 }

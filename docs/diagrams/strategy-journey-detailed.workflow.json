@@ -45,7 +45,7 @@
       "title": "Cómo leer el recorrido",
       "items": [
         "Cada etapa exige controles; el OOS final no está garantizado.",
-        "Un fallo rechaza o detiene sin conclusión. OOS solo tras superar Model 4."
+        "OOS puede aprobar, rechazar o terminar en CANDIDATE_POSITIVE_INCONCLUSIVE; una pausa técnica es distinta."
       ]
     },
     {
@@ -53,7 +53,7 @@
       "title": "Dónde ver los resultados",
       "items": [
         "El expediente muestra el resultado y la evidencia.",
-        "Final results solo muestra evaluaciones completas aprobadas o rechazadas."
+        "Final results muestra las evaluaciones finales completas, también las positivas inconclusas."
       ]
     },
     {

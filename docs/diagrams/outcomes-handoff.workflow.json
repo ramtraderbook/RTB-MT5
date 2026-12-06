@@ -13,12 +13,13 @@
   ],
   "mainPath": ["oosGate", "wfReplay", "sensitivityReplay", "mcReplay", "freeze", "approved", "inspect"],
   "nodes": [
-    { "id": "oosGate", "lane": "replay", "col": 0, "type": "security", "label": "Gate OOS", "sublabel": "PASS / FAIL", "width": 150 },
+    { "id": "oosGate", "lane": "replay", "col": 0, "type": "security", "label": "Gate OOS", "sublabel": "PASS / FAIL / positivo", "width": 150 },
     { "id": "wfReplay", "lane": "replay", "col": 1, "type": "database", "label": "Estado WF", "sublabel": "relee evidencia", "width": 150 },
     { "id": "sensitivityReplay", "lane": "replay", "col": 2, "type": "database", "label": "Estado sensibilidad", "sublabel": "relee evidencia", "width": 150 },
     { "id": "mcReplay", "lane": "replay", "col": 3, "type": "database", "label": "Estado Monte Carlo", "sublabel": "relee evidencia", "width": 150 },
     { "id": "freeze", "lane": "replay", "col": 4, "type": "security", "label": "Congelar paquete", "sublabel": "código + configuración", "width": 150 },
     { "id": "rejected", "lane": "verdict", "col": 1, "type": "security", "label": "Rechazado en OOS", "sublabel": "campaña cerrada", "width": 150 },
+    { "id": "positive", "lane": "verdict", "col": 2, "type": "security", "label": "Positivo inconcluso", "sublabel": "CANDIDATE_POSITIVE_INCONCLUSIVE", "width": 210 },
     { "id": "approved", "lane": "verdict", "col": 4, "type": "backend", "label": "APPROVED_FOR_DEMO", "sublabel": "solo para demo", "width": 175 },
     { "id": "inconclusive", "lane": "reading", "col": 1, "type": "security", "label": "INCONCLUSIVE", "sublabel": "sin veredicto final", "width": 150 },
     { "id": "inspect", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver expediente", "sublabel": "Final results si completo", "width": 160 },
@@ -31,8 +32,10 @@
     { "id": "mc_freeze", "from": "mcReplay", "to": "freeze", "role": "main" },
     { "id": "freeze_approved", "from": "freeze", "to": "approved", "role": "main" },
     { "id": "approved_inspect", "from": "approved", "to": "inspect", "role": "main" },
-    { "id": "gate_rejected", "from": "oosGate", "to": "rejected", "label": "FAIL", "role": "error", "variant": "security" },
+    { "id": "gate_rejected", "from": "oosGate", "to": "rejected", "label": "rechazo", "role": "error", "variant": "security" },
     { "id": "rejected_inspect", "from": "rejected", "to": "inspect", "role": "branch" },
+    { "id": "gate_positive", "from": "oosGate", "to": "positive", "label": "solo cruza breakeven", "role": "branch" },
+    { "id": "positive_inspect", "from": "positive", "to": "inspect", "role": "branch" },
     { "id": "gate_inconclusive", "from": "oosGate", "to": "inconclusive", "label": "ejecución inconclusa", "role": "error", "variant": "security" },
     { "id": "inconclusive_inspect", "from": "inconclusive", "to": "inspect", "role": "branch" },
     { "id": "approved_handoff", "from": "approved", "to": "handoff", "label": "solo aprobado", "role": "branch" }
@@ -48,10 +51,10 @@
     },
     {
       "dot": "rose",
-      "title": "Tres salidas diferentes",
+      "title": "Veredictos y pausa técnica",
       "items": [
-        "FAIL OOS consume la mirada. INCONCLUSIVE no es un veredicto y puede surgir antes.",
-        "Final results lista solo finales completas; el expediente conserva los demás intentos."
+        "En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal, OOS gastado.",
+        "Sin aprobación, rechazo, paquete, exportación ni reanudación. La pausa técnica INCONCLUSIVE es distinta."
       ]
     },
     {

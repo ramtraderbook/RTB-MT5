@@ -5480,7 +5480,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Qué prueba cada etapa</h3>
         </div>
         <ul>
-          <li>&bull; Sensibilidad altera parámetros; walk-forward clásico usa varios tramos in-sample.</li>
+          <li>&bull; Sensibilidad usa el criterio de distribución declarado; walk-forward clásico usa tramos in-sample.</li>
           <li>&bull; Monte Carlo remuestrea operaciones persistidas; no ejecuta otro backtest de MT5.</li>
         </ul>
       </div>
@@ -5491,7 +5491,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Screening es opcional</h3>
         </div>
         <ul>
-          <li>&bull; Está apagado por defecto y aparece después de las tres pruebas de robustez.</li>
+          <li>&bull; screening_opt_in se fija al crear la campaña: true en acompañado, false en desatendido.</li>
           <li>&bull; continue habilita Model 4 en el siguiente drive autorizado; reject descarta sin ejecutar Model 4 ni consumir OOS.</li>
         </ul>
       </div>

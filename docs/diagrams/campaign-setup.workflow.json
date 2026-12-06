@@ -31,8 +31,8 @@
       "dot": "cyan",
       "title": "Qué queda fijado",
       "items": [
-        "Doctor valida el perfil profesional y los ticks reales; la campaña fija ventanas y límites.",
-        "El período OOS es reservado y solo puede consumirse una vez por campaña."
+        "La creación fija ventanas, límites, funnel-v1, criterio de sensibilidad y pin OOS professional v4 o none explícito.",
+        "El OOS se reserva una sola vez; screening_opt_in queda inmutable desde la creación."
       ]
     },
     {
@@ -47,8 +47,8 @@
       "dot": "slate",
       "title": "Límite de responsabilidad",
       "items": [
-        "La persona autoriza la campaña; React no escribe el EA ni consume OOS.",
-        "El siguiente tramo registra y verifica el candidato mediante MCP."
+        "Acompañado: checkpoints humanos, screening_opt_in=true y confirmación OOS por drive.",
+        "Desatendido: screening_opt_in=false; decisiones, OOS, pins y presupuestos anticipados; scripts/run_unattended_mission.py."
       ]
     }
   ]
