@@ -47,6 +47,19 @@ const themedDocument = (theme) => {
   return dom.window.document;
 };
 
+describe("summary sign contrast", () => {
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    it(`${name}: sign text stays AA on paper and all monthly tint levels`, () => {
+      for (const [ink, ground] of [["green", "positive-ground"], ["red", "negative-ground"]]) {
+        for (const share of [0, 0.4, 0.7, 1]) {
+          const background = rgb(theme.paper).map((channel, index) => channel * (1 - share) + rgb(theme[ground])[index] * share);
+          expect(contrast(rgb(theme[ink]), background), `${ink}/${share}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
+  }
+});
+
 describe("coherent report foreground palette", () => {
   it("preserves every established dark surface, including control and status backgrounds", () => {
     expect(dark).toMatchObject({ ground: "#0c1520", paper: "#142131", surface: "#1a2b3e", navy: "#e2edf8", "positive-ground": "#18372d", "negative-ground": "#392d27" });

@@ -15,6 +15,44 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it("marks signed economics and monthly magnitude while preserving neutral zero", () => {
+    const sample = { ...oos, summaryData: { values: [summaryItem('net_profit', -30), summaryItem('gross_profit', 20), summaryItem('gross_loss', -10)] }, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 1, net_change: 10 }, { year: 2025, month: 2, net_change: -100 }, { year: 2025, month: 3, net_change: 0 }]) } };
+    const doc = documentFor(renderSummary(is, sample));
+    expect(doc.querySelector('.summary-hero .sign-negative').textContent).toContain('-30,00');
+    expect(doc.querySelector('.summary-statistics .sign-positive').textContent).toContain('+20,00');
+    expect(doc.querySelector('.summary-statistics .sign-negative').textContent).toContain('-10,00');
+    const entries = doc.querySelectorAll('.monthly-entry');
+    expect(entries[0].className).toContain('sign-positive');
+    expect(entries[1].className).toContain('sign-negative');
+    expect(entries[0].dataset.magnitude).not.toBe(entries[1].dataset.magnitude);
+    expect(entries[2].className).not.toMatch(/sign-positive|sign-negative/);
+    expect(doc.querySelector('.monthly-ytd .sign-negative')).not.toBeNull();
+  });
+  it("colors comparison by metric direction, leaving counts neutral", () => {
+    const a = { ...is, summaryData: { values: [summaryItem('max_drawdown', 20), summaryItem('gross_loss', -20), summaryItem('profit_factor', 1)] } };
+    const b = { ...oos, summaryData: { values: [summaryItem('max_drawdown', 10), summaryItem('gross_loss', -10), summaryItem('profit_factor', 2)] } };
+    const doc = documentFor(renderSummary(a, b, 'comparativo'));
+    const cell = (label) => [...doc.querySelectorAll('tr')].find(row => row.cells[0]?.textContent === label).cells[3];
+    for (const label of ['DD monetario máximo', 'Pérdida bruta', 'Operaciones MT5', 'Beneficio neto']) {
+      expect(cell(label).className).not.toMatch(/sign-positive|sign-negative/);
+      expect(cell(label).textContent).not.toMatch(/favorable|desfavorable/);
+    }
+    expect(cell('Factor de beneficio').className).toContain('sign-positive');
+    expect(cell('Factor de beneficio').textContent).toContain('favorable');
+  });
+  it("keeps window-dependent extremes and duration neutral while directing average loss", () => {
+    const fields = (factor) => ['max_stagnation_days', 'extremes.largest_win', 'extremes.largest_loss', 'extremes.max_win_streak', 'extremes.max_loss_streak', 'extremes.average_hold_days', 'average_loss'].map(field => summaryItem(field, field === 'average_loss' ? -10 * factor : 10 * factor));
+    const a = { ...is, summaryData: { values: fields(2) } }, b = { ...oos, summaryData: { values: fields(1) } };
+    const doc = documentFor(renderSummary(a, b, 'comparativo'));
+    const cell = (label) => [...doc.querySelectorAll('tr')].find(row => row.cells[0]?.textContent === label).cells[3];
+    for (const label of ['Estancamiento', 'Mayor ganancia neta por tramo', 'Mayor pérdida neta por tramo', 'Racha ganadora por tramo', 'Racha perdedora por tramo', 'Duración media por tramo']) {
+      expect(cell(label).className).not.toMatch(/sign-positive|sign-negative/);
+      expect(cell(label).textContent).not.toMatch(/favorable|desfavorable/);
+      expect(cell(label).textContent).toContain('-');
+    }
+    expect(cell('Pérdida media').className).toContain('sign-positive');
+    expect(cell('Pérdida media').textContent).toContain('favorable');
+  });
   it("shows run context, signed differences, units and two-decimal monthly totals", () => {
     const a = { ...is, summaryLabel: 'IS revalidado M4 autenticado', summaryWindow: '01 ene 2022 → 31 oct 2025', currency: { status: 'available', value: 'USD' }, capital: { available: true, initial: 10000 }, summaryData: { values: [summaryItem('profit_factor', 1.24), summaryItem('return_to_max_drawdown', 5.18), summaryItem('win_rate_percent', 25)] }, trade_metrics: { ...is.trade_metrics, monthly_returns: metric([{ year: 2025, month: 10, net_change: -351 }]) } };
     const b = { ...oos, summaryLabel: 'OOS final M4 autenticado', summaryWindow: '01 nov 2025 → 31 oct 2026', currency: { status: 'available', value: 'USD' }, capital: { available: true, initial: 10000 }, summaryData: { values: [summaryItem('profit_factor', 1.65), summaryItem('return_to_max_drawdown', 2.39), summaryItem('win_rate_percent', 31)] }, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 11, net_change: 311.2 }, { year: 2025, month: 12, net_change: 54.1 }]) } };
