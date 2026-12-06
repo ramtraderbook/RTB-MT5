@@ -189,6 +189,22 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it("announces the current stage position and brings the selected narrow-screen tab into view", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.matchMedia = vi.fn(() => ({ matches: true }));
+      window.HTMLElement.prototype.scrollIntoView = vi.fn();
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector('.stage-rail [role="tab"]')).not.toBeNull());
+      const tabs = [...document.querySelectorAll('.stage-rail [role="tab"]')];
+      tabs.at(-1).click();
+      expect(document.querySelector('.stage-position').textContent).toBe(`Etapa ${tabs.length} de ${tabs.length} · ${tabs.at(-1).querySelector('strong').textContent}`);
+      expect(document.querySelector('.stage-rail').contains(document.querySelector('.stage-position'))).toBe(false);
+      expect(tabs.at(-1).scrollIntoView).toHaveBeenCalledWith({ inline: 'center', block: 'nearest' });
+    });
+  });
+
   it("switches rail panels with keyboard, empty stages, hashes and phase controls without rendering hidden charts", async () => {
     const payload = capturedApiDto();
     const absent = payload.journey.find((row) => row.kind !== "run" && !row.available && !row.attempts?.length);

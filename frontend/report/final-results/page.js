@@ -1616,7 +1616,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const rail = detail.querySelector('.stage-rail');
     const layout = document.createElement('div'); layout.className = 'stage-layout';
     const main = document.createElement('div'); main.className = 'stage-main';
-    rail.before(layout); layout.append(rail, main);
+    const railContainer = document.createElement('div'); railContainer.className = 'stage-rail-container';
+    rail.before(layout); layout.append(railContainer, main); railContainer.append(rail);
     const selector = detail.querySelector('.selector');
     const runview = byId('runview');
     const resultPanel = document.createElement('div'); resultPanel.id = 'stage-result'; resultPanel.setAttribute('role', 'tabpanel');
@@ -1651,6 +1652,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     makePanel('como-opera', byId('como-opera'));
     makePanel('evidencia', byId('evidencia'));
     const tabs = [...rail.querySelectorAll('[role="tab"]')];
+    const position = document.createElement('span'); position.className = 'stage-position'; position.setAttribute('aria-hidden', 'true'); rail.before(position);
     const resultKeys = ['final_oos_m4', 'selected_model4_is'];
     const displayable = {
       final_oos_m4: Boolean(payload.final_oos?.available || payload.historical_reported_oos?.available),
@@ -1726,11 +1728,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       }
       const narrow = Boolean(window.matchMedia?.('(max-width: 900px)').matches);
       rail.setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
-      if (narrow) {
-        const railRect = rail.getBoundingClientRect(), tabRect = tab.getBoundingClientRect();
-        if (tabRect.left < railRect.left) rail.scrollLeft += tabRect.left - railRect.left;
-        else if (tabRect.right > railRect.right) rail.scrollLeft += tabRect.right - railRect.right;
-      }
+      position.textContent = `Etapa ${tabs.indexOf(tab) + 1} de ${tabs.length} · ${tab.querySelector('strong')?.textContent || ''}`;
+      if (narrow) tab.scrollIntoView?.({ inline: 'center', block: 'nearest' });
       if (focus) tab.focus();
       if (scroll) { const rect = main.getBoundingClientRect(); if (rect.top < 0 || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
     };
