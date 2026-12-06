@@ -33,7 +33,7 @@ def _require_offline_regular(path: Path) -> Path:
     absolute = path.absolute()
     if path.is_symlink() or not absolute.is_file():
         raise MigrationSafetyError(f"database must be a regular non-symlink file: {absolute}")
-    sidecars = [Path(f"{absolute}-wal"), Path(f"{absolute}-shm")]
+    sidecars = [Path(f"{absolute}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
     present = [str(sidecar) for sidecar in sidecars if sidecar.exists()]
     if present:
         raise MigrationSafetyError(f"database is not offline; sidecars exist: {present}")
@@ -44,7 +44,7 @@ def _require_restore_destination(path: Path, *, allow_missing: bool) -> Path:
     absolute = path.absolute()
     if path.is_symlink():
         raise MigrationSafetyError(f"database must be a regular non-symlink file: {absolute}")
-    sidecars = [Path(f"{absolute}-wal"), Path(f"{absolute}-shm")]
+    sidecars = [Path(f"{absolute}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
     present = [str(sidecar) for sidecar in sidecars if sidecar.exists()]
     if present:
         raise MigrationSafetyError(f"database is not offline; sidecars exist: {present}")

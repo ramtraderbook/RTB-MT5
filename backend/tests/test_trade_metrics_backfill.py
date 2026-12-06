@@ -213,3 +213,44 @@ def test_operational_cli_refusals_do_not_write(tmp_path, monkeypatch, capsys, ki
     assert (path.read_bytes() if path.exists() else None) == before
     assert not list(tmp_path.glob('*.trade-metrics-backup-*'))
 
+
+def test_operational_cli_refuses_hot_rollback_journal(tmp_path):
+    import subprocess
+    import sys
+
+    from rtb.api import __main__ as api
+    from rtb.storage.schema import register_sqlite_functions
+
+    path = tmp_path / "operational.db"
+    _operational_db(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        register_sqlite_functions(conn)
+        assert conn.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        conn.executemany(
+            "INSERT INTO operator_jobs(id,kind,state,candidate_public_id,arguments_json,"
+            "created_at_utc,deadline_at_utc,owner_kind,owner_name,finished_at_utc,stdout) "
+            "VALUES (?,'drive','succeeded','candidate','[]','2026-11-02T18:00:00Z',"
+            "'2026-11-03T00:00:00Z','windows-job','probe','2026-11-02T18:01:00Z',?)",
+            [(f"verify-hot-{i}", "a" * 3000) for i in range(40)],
+        )
+    crash = """
+import os, sqlite3, sys
+from rtb.storage.schema import register_sqlite_functions
+conn = sqlite3.connect(sys.argv[1])
+register_sqlite_functions(conn)
+conn.execute("PRAGMA cache_size=1")
+conn.execute("PRAGMA synchronous=FULL")
+conn.execute("BEGIN IMMEDIATE")
+conn.execute("UPDATE operator_jobs SET stdout=replace(stdout,'a','b')")
+os._exit(23)
+"""
+    assert subprocess.run([sys.executable, "-c", crash, str(path)], check=False).returncode == 23
+    journal = path.with_name(path.name + "-journal")
+    before = path.read_bytes(), journal.read_bytes()
+    assert before[1].startswith(bytes.fromhex("d9d505f920a163d7"))
+
+    with pytest.raises(SystemExit, match=r"not offline.*-journal") as exc:
+        api.main(["--db", str(path), "--backfill-trade-metrics"])
+    assert isinstance(exc.value.code, str)  # string-valued SystemExit is process exit 1
+    assert (path.read_bytes(), journal.read_bytes()) == before
+    assert not list(tmp_path.glob("*.trade-metrics-backup-*"))

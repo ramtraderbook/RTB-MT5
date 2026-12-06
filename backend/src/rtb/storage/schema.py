@@ -6624,6 +6624,19 @@ BEGIN SELECT RAISE(ABORT, 'backtest trade metrics identity is write-once'); END;
 """
 
 
+_MIGRATION_100_TRADE_METRICS_ROWID_GUARD = """
+DROP TRIGGER backtest_trade_metrics_no_reinsert;
+CREATE TRIGGER backtest_trade_metrics_no_reinsert BEFORE INSERT ON backtest_trade_metrics
+WHEN EXISTS (SELECT 1 FROM backtest_trade_metrics
+             WHERE (backtest_id=NEW.backtest_id AND formula_version=NEW.formula_version)
+                OR id=NEW.id)
+BEGIN SELECT RAISE(ABORT, 'backtest trade metrics identity is write-once'); END;
+CREATE TRIGGER backtest_trade_metrics_positive_id AFTER INSERT ON backtest_trade_metrics
+WHEN NEW.id <= 0
+BEGIN SELECT RAISE(ABORT, 'backtest trade metrics id must be positive'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6724,6 +6737,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (97, _MIGRATION_097_CANDIDATE_POSITIVE_INCONCLUSIVE),
                     (98, _MIGRATION_098_AUTHORED_REVISION_BINDINGS),
                     (99, _MIGRATION_099_BACKTEST_TRADE_METRICS),
+                    (100, _MIGRATION_100_TRADE_METRICS_ROWID_GUARD),
 )
 
 

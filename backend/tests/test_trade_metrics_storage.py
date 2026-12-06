@@ -179,6 +179,25 @@ def test_repository_is_idempotent_and_rejects_conflicting_fingerprint() -> None:
         conn.close()
 
 
+@pytest.mark.parametrize("rowid", [0, -1, -2])
+def test_explicit_nonpositive_rowid_cannot_replace_trade_metrics(assembled_db, rowid):
+    conn = assembled_db
+    conn.execute("PRAGMA recursive_triggers=OFF")
+    sql = "INTO backtest_trade_metrics VALUES (?, 1, ?, ?, '{}', 'now')"
+    try:
+        conn.execute("INSERT " + sql, (rowid, "original-formula", "original-input"))
+    except sqlite3.IntegrityError:
+        # Refusing nonpositive IDs at insertion also closes the bypass.
+        assert conn.execute("SELECT COUNT(*) FROM backtest_trade_metrics").fetchone() == (0,)
+        return
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT OR REPLACE " + sql, (rowid, "other-formula", "other-input"))
+    assert conn.execute(
+        "SELECT id, formula_version, input_fingerprint FROM backtest_trade_metrics"
+    ).fetchall() == [(rowid, "original-formula", "original-input")]
+
+
 def test_trade_metrics_references_backtest() -> None:
     conn = connect(":memory:")
     try:

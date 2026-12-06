@@ -772,8 +772,7 @@ fingerprint, formula version, computed UTC timestamp and a JSON payload with val
 availability reasons and input provenance. The fingerprint covers the formula version
 and canonicalized inputs; it is not authentication of the underlying evidence. An
 existing row is never overwritten. Missing or ambiguous inputs remain unavailable,
-not zero. This storage is implemented; the planned final-results API and summary
-presentation are separate work and are not claimed here.
+not zero. The final-results API and summary presentation expose these metrics.
 
 The calculation pairs persisted deals FIFO and uses profit plus commission and swap as
 net. It stores trade count, monthly realized net changes and annualized monthly Sharpe
@@ -792,7 +791,9 @@ externally owned transaction cannot notify that hook and is left for backfill. C
 failure never undoes the original ingest. The dev launcher upgrades isolated sources on
 verified backups and work copies, including current-schema sources missing rows. It
 reports per-backtest backfill failures without making an otherwise safe upgrade fail;
-the operational database is excluded from that launcher path.
+the operational database is excluded from that launcher path. The operational database
+is migrated at API startup; existing trade metrics are backfilled only by the explicit
+flag below.
 
 For an operational database, stop the API, missions and **every other writer** first,
 then explicitly run (replace the placeholder with the intended database):
@@ -801,7 +802,8 @@ then explicitly run (replace the placeholder with the intended database):
 ./.venv/Scripts/python.exe -m rtb.api --db <path> --backfill-trade-metrics
 ```
 
-The command refuses a missing or non-regular file, WAL/SHM sidecars, active queued or
+The command refuses a missing or non-regular file, WAL/SHM or rollback `-journal`
+sidecars (including a hot journal), active queued or
 running jobs, schema other than the latest, and failed integrity or migration
 attestation. It does not migrate: use the sanctioned migration path separately when
 needed. Before writes it creates an integrity-checked SQLite backup beside the database,
