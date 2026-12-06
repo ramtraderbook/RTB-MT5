@@ -6602,6 +6602,28 @@ BEGIN SELECT RAISE(ABORT, 'authored revision binding identity is write-once'); E
 """
 
 
+_MIGRATION_099_BACKTEST_TRADE_METRICS = """
+CREATE TABLE backtest_trade_metrics (
+    id INTEGER PRIMARY KEY,
+    backtest_id INTEGER NOT NULL REFERENCES backtests(id),
+    formula_version TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    computed_at_utc TEXT NOT NULL,
+    UNIQUE (backtest_id, formula_version)
+);
+CREATE TRIGGER backtest_trade_metrics_no_update BEFORE UPDATE ON backtest_trade_metrics
+BEGIN SELECT RAISE(ABORT, 'backtest trade metrics are write-once'); END;
+CREATE TRIGGER backtest_trade_metrics_no_delete BEFORE DELETE ON backtest_trade_metrics
+BEGIN SELECT RAISE(ABORT, 'backtest trade metrics are write-once'); END;
+CREATE TRIGGER backtest_trade_metrics_no_reinsert BEFORE INSERT ON backtest_trade_metrics
+WHEN EXISTS (SELECT 1 FROM backtest_trade_metrics
+             WHERE (backtest_id=NEW.backtest_id AND formula_version=NEW.formula_version)
+                OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT, 'backtest trade metrics identity is write-once'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6701,6 +6723,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (96, _MIGRATION_096_COST_CONVERSION_EVIDENCE),
                     (97, _MIGRATION_097_CANDIDATE_POSITIVE_INCONCLUSIVE),
                     (98, _MIGRATION_098_AUTHORED_REVISION_BINDINGS),
+                    (99, _MIGRATION_099_BACKTEST_TRADE_METRICS),
 )
 
 

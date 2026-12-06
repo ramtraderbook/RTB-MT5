@@ -39,6 +39,16 @@ def test_hand_computed():
     assert calculate(ds, planned_risk=10)["input_fingerprint"] == r["input_fingerprint"]
 
 
+def test_missing_window_is_unavailable():
+    ds = [deal(1, "2024-01-02T00:00:00", "in"),
+          deal(2, "2024-01-02T01:00:00", "out", 5)]
+    result = compute_trade_metrics(deals=ds, window_start=None, window_end=None,
+                                   initial_capital=None, chart_period="H1")
+    assert result["monthly_returns"]["status"] == "unavailable"
+    assert result["exposure_pct"]["status"] == "unavailable"
+    assert result["trade_count"]["value"] == 1
+
+
 def test_partial_close_and_unavailable():
     ds = [deal(1,"2024-01-02T00:00:00","in",commission=-2,volume=2),
           deal(2,"2024-01-02T01:00:00","out",profit=5),

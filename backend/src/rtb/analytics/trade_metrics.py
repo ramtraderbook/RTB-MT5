@@ -35,6 +35,8 @@ def _unavailable(reason, **metadata):
 
 
 def _dt(value):
+    if not isinstance(value, str):
+        raise ValueError("timestamp unavailable")
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
@@ -255,7 +257,6 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
         return parsed
 
     try:
-        start, end = _dt(window_start), _dt(window_end)
         rows = [SimpleNamespace(**{**d, "time_value": d.get("time_utc"),
                                   "position_id": d.get("position_id")}) for d in deals]
         for d in rows:
@@ -315,6 +316,7 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
             result["runs_z"] = _unavailable("insufficient win/loss variance")
             result["runs_probability_two_sided"] = _unavailable("insufficient win/loss variance")
         try:
+            start, end = _dt(window_start), _dt(window_end)
             if end <= start:
                 raise ValueError("zero or negative window")
             intervals = sorted(
