@@ -1649,7 +1649,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     };
     const summaryPanel = makePanel('summary', null);
     summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button></div><div class="summary-content"></div>`;
-    const summaryRun = (run, phase) => ({ ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase) });
+    const summaryRun = (run, phase) => {
+      const window = run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window;
+      return { ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase),
+        summaryWindow: window?.from_utc && window?.to_utc ? windowText(window) : null,
+        summaryLabel: run?.available ? (phase === 'selected-is' ? selectedTitle(run) : runTitle('OOS final', run)) : null };
+    };
     const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(payload.final_oos, 'final-oos');
     const showSummary = (view) => {
       summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));

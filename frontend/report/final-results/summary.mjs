@@ -4,9 +4,9 @@ const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt
 const absent = (reason = "No hay evidencia registrada") => ({ status: "unavailable", reason });
 const defs = [
   ["net_profit", "Beneficio neto", "money"], ["trade_count", "Operaciones MT5", "count"],
-  ["sharpe_monthly_annualized", "Sharpe", "ratio"], ["profit_factor", "Factor de beneficio", "ratio"],
-  ["return_to_max_drawdown", "Retorno / DD", "ratio"], ["win_rate_percent", "Acierto", "percent"],
-  ["max_drawdown", "DD monetario máximo", "money"], ["max_drawdown_percent", "DD %", "percent"],
+  ["sharpe_monthly_annualized", "Sharpe", "ratio"], ["profit_factor", "Factor de beneficio", "multiple"],
+  ["return_to_max_drawdown", "Retorno / DD", "multiple"], ["win_rate_percent", "Acierto por deal de cierre", "percent"],
+  ["max_drawdown", "DD monetario máximo", "money"], ["max_drawdown_percent", "DD del evento monetario", "percent"],
   ["expected_payoff", "Resultado medio", "money"], ["expectancy_r", "Expectativa R", "R"],
   ["sqn", "SQN", "ratio"], ["max_stagnation_days", "Estancamiento", "days"],
   ["runs_z", "Z-score", "ratio"], ["runs_probability_two_sided", "Probabilidad bilateral", "probability"],
@@ -18,6 +18,13 @@ const defs = [
   ["extremes.average_hold_days", "Duración media por tramo", "days"],
 ];
 const derived = new Set(["sharpe_monthly_annualized", "expectancy_r", "sqn", "runs_z", "runs_probability_two_sided", "exposure_pct", "mean_bars_per_trade"]);
+const scalarFields = { net_profit: "total_net_profit", profit_factor: "profit_factor", max_drawdown: "max_drawdown", final_balance: "final_balance" };
+function currency(run) {
+  for (const fact of [run?.currency, run?.snapshot?.context?.currency, run?.receipt_context?.currency]) {
+    if (fact?.status === "available" && typeof fact.value === "string" && fact.value.trim()) return fact.value;
+  }
+  return null;
+}
 function value(run, key) {
   if (derived.has(key)) return run?.trade_metrics?.[key] || absent(run?.trade_metrics?.reason);
   if (key === "trade_count") {
@@ -25,37 +32,50 @@ function value(run, key) {
     return Number.isSafeInteger(n) && n >= 0 ? { status: "available", value: n } : absent();
   }
   const items = [...(run?.summaryData?.values || []), ...(run?.summaryGroups || []).flatMap((g) => g.metrics || [])];
-  const found = items.find((item) => item.field === key || item.identifier === key);
+  const aliases = key.startsWith("extremes.") ? [key.slice(9), key] : key === "max_drawdown_percent" ? ["balance_drawdown_maximal_percent", key] : [key];
+  const found = aliases.map((alias) => items.find((item) => item.field === alias || item.identifier === alias)).find(Boolean);
   if (found) return found;
+  const scalar = run?.metrics?.[scalarFields[key]];
+  if (typeof scalar === "number" && Number.isFinite(scalar)) return { status: "available", value: scalar, currency: currency(run) };
   return absent();
 }
 function number(item, unit) {
-  if (item?.status !== "available" || typeof item.value !== "number" || !Number.isFinite(item.value)) return null;
-  return unit === "probability" ? item.value * 100 : item.value;
+  const raw = unit === "bars" && item?.value && typeof item.value === "object" ? item.value.mean : item?.value;
+  if (item?.status !== "available" || typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  if (unit === "count" && !Number.isSafeInteger(raw)) return null;
+  return unit === "probability" ? raw * 100 : raw;
 }
-function display(item, unit) {
+function display(item, unit, signed = false) {
   const n = number(item, unit);
   if (n === null) return `<span title="${esc(item?.reason || "No hay evidencia registrada")}" aria-label="No disponible: ${esc(item?.reason || "No hay evidencia registrada")}">No disponible</span>`;
-  const suffix = { percent: " %", probability: " %", ratio: "", R: " R", days: " días", bars: " aprox.", money: item.currency ? ` ${esc(item.currency)}` : " · divisa no documentada" }[unit] || "";
-  return `${unit === "bars" ? "≈ " : ""}${formatSpanishNumber(n)}${suffix}`;
+  const suffix = { percent: " %", probability: " %", ratio: "", multiple: " ×", R: " R", days: " días", bars: "", money: item.currency ? ` ${esc(item.currency)}` : " · divisa no documentada" }[unit] || "";
+  const formatted = unit === "money" ? new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(n) : formatSpanishNumber(n);
+  return `${unit === "bars" && item.approximate ? "≈ " : ""}${signed && n > 0 ? "+" : ""}${formatted}${suffix}`;
 }
 function rows(run, keys) { return keys.map((key) => { const def = defs.find((d) => d[0] === key); return `<tr><th scope="row">${esc(def[1])}</th><td>${display(value(run, key), def[2])}</td></tr>`; }).join(""); }
 function months(runs) {
   const entries = runs.flatMap(([tag, run]) => {
     const metric = run?.trade_metrics?.monthly_returns;
-    return metric?.status === "available" && Array.isArray(metric.value) ? metric.value.filter((m) => Number.isInteger(m.year) && Number.isInteger(m.month) && m.month >= 1 && m.month <= 12 && Number.isFinite(m.net_change)).map((m) => ({ ...m, tag })) : [];
+    return metric?.status === "available" && Array.isArray(metric.value) ? metric.value.filter((m) => Number.isInteger(m.year) && Number.isInteger(m.month) && m.month >= 1 && m.month <= 12 && Number.isFinite(m.net_change)).map ( (m) => ({ ...m, tag })) : [];
   });
-  if (!entries.length) return '<section class="panel"><h3>Rendimiento mensual</h3><p>No disponible: no hay cambios mensuales registrados.</p></section>';
+  const missing = runs.filter(([, run]) => run?.trade_metrics?.monthly_returns?.status !== "available").map(([tag, run]) => `<p>${esc(tag)}: ${display(absent(run?.trade_metrics?.monthly_returns?.reason || run?.trade_metrics?.reason), "money")}</p>`).join("");
+  if (!entries.length) return `<section class="panel summary-monthly"><h3>Rendimiento mensual</h3>${missing || "<p>No disponible: no hay cambios mensuales registrados.</p>"}</section>`;
   const years = [...new Set(entries.map((m) => m.year))].sort((a, b) => a - b);
   let previous = null;
-  const signed = (n) => `${n > 0 ? "+" : ""}${formatSpanishNumber(n)}`;
-  return `<section class="panel summary-monthly"><h3>Rendimiento mensual${runs.length > 1 ? " · IS + OOS" : ""}</h3><div class="data-table-wrap"><table><caption>IS y OOS son ejecuciones independientes con su propio capital; no forman una cuenta continua. YTD suma únicamente los meses de cada ejecución.</caption><thead><tr><th>Año</th>${["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"].map((m) => `<th>${m}</th>`).join("")}<th>YTD por ejecución</th></tr></thead><tbody>${years.map((year) => `<tr><th scope="row">${year}</th>${Array.from({ length: 12 }, (_, i) => { const cells = entries.filter((m) => m.year === year && m.month === i + 1); const boundary = cells.length && previous && cells[0].tag !== previous; if (cells.length) previous = cells.at(-1).tag; return `<td${boundary ? ' class="boundary"' : ""}>${cells.length ? cells.map((m) => `<small>${esc(m.tag)}</small> ${signed(m.net_change)}`).join("<br>") : "—"}</td>`; }).join("")}<td>${runs.map(([tag]) => { const values = entries.filter((m) => m.year === year && m.tag === tag); return values.length ? `${esc(tag)} ${signed(values.reduce((sum, m) => sum + m.net_change, 0))}` : ""; }).filter(Boolean).join(" · ")}</td></tr>`).join("")}</tbody></table></div></section>`;
+  const signed = (n) => `${n >= 0 ? "+" : ""}${new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(n)}`;
+  return `<section class="panel summary-monthly"><h3>Rendimiento mensual${runs.length > 1 ? " · IS + OOS" : ""}</h3>${missing}<div class="data-table-wrap" role="region" aria-label="Rendimiento mensual" tabindex="0"><table><caption>IS y OOS son ejecuciones independientes con su propio capital; no forman una cuenta continua. YTD suma únicamente los meses de cada ejecución.</caption><thead><tr><th scope="col">Año</th>${["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"].map((m) => `<th scope="col">${m}</th>`).join("")}<th scope="col">YTD por ejecución</th></tr></thead><tbody>${years.map((year) => `<tr><th scope="row">${year}</th>${Array.from({ length: 12 }, (_, i) => { const cells = entries.filter((m) => m.year === year && m.month === i + 1); return `<td>${cells.length ? cells.map((m) => { const boundary = previous && m.tag !== previous; previous = m.tag; return `<span class="monthly-entry${boundary ? " boundary" : ""}"><small>${esc(m.tag)}</small> ${signed(m.net_change)}</span>`; }).join("") : "—"}</td>`; }).join("")}<td>${runs.map(([tag]) => { const values = entries.filter((m) => m.year === year && m.tag === tag); return values.length ? `${esc(tag)} ${signed(values.reduce((sum, m) => sum + m.net_change, 0))}` : ""; }).filter(Boolean).join(" · ")}</td></tr>`).join("")}</tbody></table></div></section>`;
 }
-function methods(runs) { return `<p class="summary-methods">Métodos: Sharpe mensual anualizado con rf = 0; expectativa R usa riesgo planificado; SQN usa resultados netos y tope N = 100; Z usa prueba de rachas bilateral; exposición es unión de intervalos. Barras aproximadas según sesiones. ${runs.map(([tag, run]) => `${esc(tag)}: fórmula ${esc(run?.trade_metrics?.formula_version || "no disponible")}, origen ${esc(run?.trade_metrics?.origin || "no disponible")}`).join(" · ")}</p>`; }
+function methods(runs) {
+  return `<p class="summary-methods">Métodos: Sharpe mensual anualizado con rf = 0; expectativa R usa riesgo planificado; SQN usa resultados netos y tope N = 100; Z usa prueba de rachas bilateral; exposición es unión de intervalos. Barras aproximadas según sesiones.</p><details class="summary-provenance"><summary>Procedencia de las métricas</summary><p>${runs.map(([tag, run]) => { const m = run?.trade_metrics; const provenance = m?.provenance && typeof m.provenance === "object" ? Object.entries(m.provenance).map(([key, source]) => `${key}: ${typeof source === "string" ? source : JSON.stringify(source)}`).join("; ") : "no disponible"; return `${esc(tag)}: fórmula ${esc(m?.formula_version || "no disponible")}, origen ${esc(m?.origin || "no disponible")}, procedencia ${esc(provenance)}`; }).join(" · ")}</p></details>`;
+}
 export function renderSummary(is, oos, view = "oos") {
   const runs = [["IS", is], ["OOS", oos]];
-  if (view === "comparativo") return `<section class="panel"><h3>IS revalidado vs OOS final</h3><p>Ventanas de duración distinta: no comparar beneficios o recuentos como tasas.</p><div class="data-table-wrap"><table><caption>Diferencia absoluta: OOS menos IS; porcentajes en puntos porcentuales (pp).</caption><thead><tr><th>Métrica</th><th>IS</th><th>OOS</th><th>Diferencia (OOS − IS)</th></tr></thead><tbody>${defs.map(([key, label, unit]) => { const a = value(is, key), b = value(oos, key), x = number(a, unit), y = number(b, unit); const comparable = unit !== "money" || a.currency && a.currency === b.currency; const delta = x === null || y === null || !comparable ? absent("Faltan valores comparables o moneda común") : { status: "available", value: y - x, currency: a.currency }; return `<tr><th scope="row">${esc(label)}</th><td>${display(a, unit)}</td><td>${display(b, unit)}</td><td>${unit === "percent" || unit === "probability" ? (delta.status === "available" ? `${formatSpanishNumber(delta.value)} pp` : display(delta, "ratio")) : display(delta, unit)}</td></tr>`; }).join("")}</tbody></table></div></section>${months(runs)}${methods(runs)}`;
+  if (view === "comparativo") return `<section class="panel"><h3>IS revalidado vs OOS final</h3><p>Ejecuciones independientes con su propio capital. Ventanas de duración distinta: no comparar beneficios o recuentos como tasas.</p><div class="data-table-wrap" role="region" aria-label="Comparación IS y OOS" tabindex="0"><table><caption>Diferencia absoluta: OOS menos IS; porcentajes en puntos porcentuales (pp).</caption><thead><tr><th scope="col">Métrica</th><th scope="col">IS${is?.summaryWindow ? ` · ${esc(is.summaryWindow)}` : ""}</th><th scope="col">OOS${oos?.summaryWindow ? ` · ${esc(oos.summaryWindow)}` : ""}</th><th scope="col">Diferencia (OOS − IS)</th></tr></thead><tbody>${defs.map(([key, label, unit]) => { const a = value(is, key), b = value(oos, key), x = number(a, unit), y = number(b, unit); const comparable = unit !== "money" || a.currency && a.currency === b.currency; const delta = x === null || y === null || !comparable ? absent("Faltan valores comparables o moneda común") : { status: "available", value: y - x, currency: a.currency, approximate: a.approximate || b.approximate }; return `<tr><th scope="row">${esc(label)}</th><td>${display(a, unit)}</td><td>${display(b, unit)}</td><td>${unit === "percent" || unit === "probability" ? (delta.status === "available" ? `${delta.value > 0 ? "+" : ""}${formatSpanishNumber(delta.value)} pp` : display(delta, "ratio")) : display(delta, unit, true)}</td></tr>`; }).join("")}</tbody></table></div></section>${months(runs)}${methods(runs)}`;
   const run = view === "is" ? is : oos, tag = view === "is" ? "IS" : "OOS";
   const kpis = defs.slice(1, 11);
-  return `<section class="panel summary-hero"><p>Beneficio neto · ${tag}</p><strong>${display(value(run, "net_profit"), "money")}</strong><p>${esc(run?.model || "Modelo no disponible")} · ${esc(run?.symbol || "Activo no disponible")} · ${esc(run?.timeframe || "Temporalidad no disponible")}</p></section>${!run?.trade_metrics || run.trade_metrics.status === "unavailable" ? '<p class="notice">Métricas de operaciones no disponibles para esta ejecución; se muestran los datos existentes.</p>' : ""}<section class="panel"><h3>Indicadores principales</h3><div class="summary-kpis">${kpis.map(([key, label, unit]) => `<div><span>${esc(label)}</span><strong>${display(value(run, key), unit)}</strong></div>`).join("")}</div></section><h3>Estadísticas</h3><div class="summary-statistics"><section class="panel"><h4>Estrategia</h4><table><tbody>${rows(run, ["return_to_max_drawdown", "expected_payoff", "max_stagnation_days", "runs_z", "runs_probability_two_sided", "exposure_pct", "mean_bars_per_trade"])}</tbody></table></section><section class="panel"><h4>Operaciones</h4><table><tbody>${rows(run, defs.slice(16).map((d) => d[0]))}</tbody></table></section></div>${months([[tag, run]])}${methods([[tag, run]])}`;
+  const unavailable = !run?.trade_metrics || run.trade_metrics.status === "unavailable";
+  const runCurrency = currency(run);
+  const capital = run?.capital?.available && Number.isFinite(run.capital.initial) ? `Capital inicial ${new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(run.capital.initial)}${runCurrency ? ` ${esc(runCurrency)}` : ""}` : "";
+  const context = [esc(run?.summaryLabel || ""), esc(run?.summaryWindow || ""), esc(runCurrency || ""), capital].filter(Boolean).join(" · ");
+  return `${context ? `<p class="summary-run-context">${context}</p>` : ""}<section class="panel summary-hero"><div><p>Beneficio neto · ${tag}</p><strong>${display(value(run, "net_profit"), "money")}</strong><p>Balance final ${display(value(run, "final_balance"), "money")}</p><p>${esc(run?.model || "Modelo no disponible")} · ${esc(run?.symbol || "Activo no disponible")} · ${esc(run?.timeframe || "Temporalidad no disponible")}</p></div><div class="summary-hero-facts">${[["profit_factor", "Factor de beneficio", "multiple"], ["max_drawdown", "DD monetario máximo", "money"], ["trade_count", "Operaciones MT5", "count"]].map(([key, label, unit]) => `<div><span>${label}</span><strong>${display(value(run, key), unit)}</strong></div>`).join("")}</div></section>${unavailable ? `<p class="notice">Métricas de operaciones no disponibles para esta ejecución: ${esc(run?.trade_metrics?.reason || "No hay evidencia registrada")}; se muestran los datos existentes.</p>` : ""}<section class="panel"><h3>Indicadores principales</h3><div class="summary-kpis">${kpis.map(([key, label, unit]) => `<div><span>${esc(label)}</span><strong>${display(value(run, key), unit)}</strong></div>`).join("")}</div></section><h3>Estadísticas</h3><div class="summary-statistics"><section class="panel"><h4>Estrategia</h4><table><tbody>${rows(run, ["return_to_max_drawdown", "expected_payoff", "max_stagnation_days", "runs_z", "runs_probability_two_sided", "exposure_pct", "mean_bars_per_trade"])}</tbody></table></section><section class="panel"><h4>Operaciones</h4><table><tbody>${rows(run, defs.slice(16).map((d) => d[0]))}</tbody></table></section></div>${months([[tag, run]])}${methods([[tag, run]])}`;
 }
