@@ -20,7 +20,7 @@ Branch `feat/edge-reference-sheet`, worktree `.worktrees/edge-reference-sheet`.
 
 - [x] T1 S3-S5,S7-S8 backend: shared trade-metric helpers (SQN, balance-curve R², payout ratio, stagnation in trades, max consecutive losses) + read-only Monte Carlo confidence table and band computation, with tests. Commit: bb9c8493 (`analytics/series_metrics.py` `trade_metrics`; `robustness/reference.py` `build_monte_carlo_reference`, `load_monte_carlo_reference(conn, *, campaign_row_id, candidate_row_id)`; exact aggregate match else unavailable; 349 tests + ruff green). Slice boundary: T1 alone, 575 lines.
 - [x] T2 S2,S4,S7-S8 backend: sensitivity Original/Median/% table from persisted points and deals, with tests. Commit: see T2 commit on branch (`sensitivity/reference.py` `load_sensitivity_reference(conn, *, campaign_row_id, candidate_row_id)`; percent = 100 × median / original, unavailable when original not strictly positive/finite; DD% fallback only with evidenced capital; 10 + 329 tests + ruff green).
-- [ ] T3 S2-S8 API: expose both tables in the final-results detail payload. Commit: —
+- [x] T3 S2-S8 API: `GET /final-results-report/sources/{source_id}/{candidate_id}/edge-reference` in new `api/routes/edge_reference.py` (app.py +2 lines); 3 API tests + 173 final-results/permissions tests + ruff green. Commit: see T3 commit.
 - [ ] T4 S2-S6 UI: render both tables and the band chart in the final-results stage panels (new module, minimal page.js hook). Commit: —
 
 Deferred by the user: joint multi-parameter SPP for approved strategies and Monte Carlo "retest methods" (both need many MT5 backtests); automatic demo/real comparison in the System B audit (later, once there is enough live/demo operation).

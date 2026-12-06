@@ -105,6 +105,7 @@ from rtb.api.deps import ApiSettings
 from rtb.api.errors import TerminalModeRejectedError
 from rtb.api.routes.audits import router as audits_router
 from rtb.api.routes.campaigns import router as campaigns_router
+from rtb.api.routes.edge_reference import router as edge_reference_router
 from rtb.api.routes.final_results import router as final_results_router
 from rtb.api.routes.jobs import router as jobs_router
 from rtb.api.routes.packages import router as packages_router
@@ -274,6 +275,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(results_source_router)
     app.include_router(campaigns_router)
     app.include_router(final_results_router)
+    app.include_router(edge_reference_router)
     app.include_router(packages_router)
     app.include_router(audits_router)
     app.include_router(reports_router)
