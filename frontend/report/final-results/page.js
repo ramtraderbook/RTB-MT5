@@ -3,6 +3,7 @@ import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, r
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
+import { renderSummary } from "./summary.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
@@ -1646,6 +1647,16 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       if (node) panel.append(node);
       main.append(panel); stagePanels.set(key, panel); return panel;
     };
+    const summaryPanel = makePanel('summary', null);
+    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button></div><div class="summary-content"></div>`;
+    const summaryRun = (run, phase) => ({ ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase) });
+    const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(payload.final_oos, 'final-oos');
+    const showSummary = (view) => {
+      summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));
+      summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);
+    };
+    summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => { button.onclick = () => showSummary(button.dataset.summaryView); });
+    showSummary('oos');
     makePanel('exploratory_is_m1', executions);
     main.append(journey);
     const entries = new Map([...journey.querySelectorAll('[data-journey-key]')].map((node) => [node.dataset.journeyKey, node]));
@@ -1751,9 +1762,10 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     };
     const keyFromHash = () => {
       const hash = decodeURIComponent(location.hash.slice(1));
-      const fallback = tabs.some((tab) => tab.dataset.stageKey === 'final_oos_m4') ? 'final_oos_m4' : 'selected_model4_is';
+      const fallback = 'summary';
       let key = fallback;
       if (hash.startsWith('etapa-') && new URLSearchParams(location.search).has('candidate')) key = hash.slice(6);
+      else if (hash === 'resultado') key = 'final_oos_m4';
       else if (hash === 'ejecuciones') key = 'exploratory_is_m1';
       else if (hash === 'recorrido') key = (payload.journey || []).find((row) => row.kind !== 'run')?.key;
       else if (hash === 'como-opera' || hash === 'evidencia') key = hash;

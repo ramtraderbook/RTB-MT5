@@ -296,7 +296,7 @@ test.describe("FRC-05", () => {
   // created their own history entries and cannot stand in for the original catalogue return.
   await page.goto(`${reportPath}?search=Turtle`, { waitUntil: "networkidle" });
   await pilotCard.getByRole("link", { name: /Ver informe/ }).click();
-  await expectSelectedStage(page, "final_oos_m4");
+  await expectSelectedStage(page, "summary");
   const candidateRequestCount = () => traffic.filter((item) => item.url.includes(`/final-results-report/sources/${pilotSource}/`)).length;
   const candidateRequestsBeforeAnchor = candidateRequestCount();
   await page.locator('[data-stage-key="optimization"]').click();
@@ -308,7 +308,7 @@ test.describe("FRC-05", () => {
   await expect(page).toHaveURL(/search=Turtle/);
   await expect(page).not.toHaveURL(/#etapa-optimization$/);
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
-  await expectSelectedStage(page, "final_oos_m4");
+  await expectSelectedStage(page, "summary");
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
   await page.goBack({ waitUntil: "networkidle" });
@@ -325,7 +325,7 @@ test.describe("FRC-05", () => {
   await detailResponseAfterForward;
   await expect(page).toHaveURL(new RegExp(`search=Turtle.*source=${pilotSource}.*candidate=${pilotCandidate}`));
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
-  await expectSelectedStage(page, "final_oos_m4");
+  await expectSelectedStage(page, "summary");
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor + 1);
 
   await page.goForward({ waitUntil: "networkidle" });
@@ -361,6 +361,7 @@ test.describe("FRC-05", () => {
     console.warn(reason);
   } else {
     await page.goto(`${reportPath}${historicalRejectedHref}`, { waitUntil: "networkidle" });
+    await page.locator('[data-stage-key="final_oos_m4"]').click();
     await expect(page.getByRole("button", { name: "IS histórico documentado", exact: true })).toBeVisible();
     await expect(page.locator(".badge.rejected")).toBeVisible();
     await expect(page.locator(".recorded-summary")).toContainText("Resultado económico persistido");
@@ -391,6 +392,7 @@ test.describe("FRC-05", () => {
     const mobilePage = await mobileContext.newPage();
     observePage(mobilePage, evidence);
     await mobilePage.goto(sourceQualifiedUrl(pilotCandidate!), { waitUntil: "networkidle" });
+    await mobilePage.locator('[data-stage-key="final_oos_m4"]').click();
     await assertNoOverflow(mobilePage);
     const mobileChart = mobilePage.locator(".run-chart-host .chart-frame");
     const urlBeforeTouch = mobilePage.url();
@@ -494,7 +496,7 @@ test.describe("F3 controlled", () => {
     await page.locator('.card h3 a').click();
     await expect(page).toHaveURL(new RegExp(`source=${f3Source}.*candidate=${f3Candidate}`));
     const detailUrl = page.url();
-    await expectSelectedStage(page, 'final_oos_m4');
+    await expectSelectedStage(page, 'summary');
     await axe(page, 'f3-detail', axeResults);
     await page.locator('[data-stage-key="como-opera"]').click();
     const stageUrl = `${detailUrl}#como-opera`;
@@ -502,12 +504,12 @@ test.describe("F3 controlled", () => {
     await expectSelectedStage(page, 'como-opera');
     await axe(page, 'f3-stage', axeResults);
     await page.goBack({ waitUntil: 'networkidle' });
-    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'final_oos_m4');
+    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'summary');
     await page.goBack({ waitUntil: 'networkidle' });
     await expect(page).toHaveURL(catalogueUrl); await expect(page.locator('.card')).toHaveCount(1);
     await expect(page.locator('[role="tab"]:visible, [role="tabpanel"]:visible')).toHaveCount(0);
     await page.goForward({ waitUntil: 'networkidle' });
-    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'final_oos_m4');
+    await expect(page).toHaveURL(detailUrl); await expectSelectedStage(page, 'summary');
     await page.goForward({ waitUntil: 'networkidle' });
     await expect(page).toHaveURL(stageUrl); await expectSelectedStage(page, 'como-opera');
   });
@@ -520,6 +522,7 @@ test.describe("F3 controlled", () => {
     f3Observe(page, new URL(baseURL).origin, evidence);
 
     await page.goto(f3Detail, { waitUntil: "networkidle" });
+    await page.locator('[data-stage-key="final_oos_m4"]').click();
     await expect(page.locator("#runview")).toBeVisible();
     const desktopWidths = await f3NoOverflow(page);
 
@@ -647,6 +650,7 @@ test.describe("F3 controlled", () => {
       const page = await context.newPage();
       f3Observe(page, new URL(baseURL).origin, evidence);
       await page.goto(f3Detail, { waitUntil: "networkidle" });
+      await page.locator('[data-stage-key="final_oos_m4"]').click();
       await expect(page.locator("#runview")).toBeVisible();
       const widths = await f3NoOverflow(page);
       // The OOS view carries no curve by the payload's own state, so the IS view — which

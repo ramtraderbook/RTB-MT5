@@ -1,3 +1,19 @@
+/* Dense summary: tables scroll locally, never the whole page. */
+.summary-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.summary-kpis > div { border: 1px solid var(--line); padding: 10px; min-width: 0; }
+.summary-kpis span, .summary-kpis strong { display: block; }
+.summary-kpis span, .summary-methods { color: var(--muted); font-size: 12px; }
+.summary-hero > strong { font-size: 32px; }
+.summary-statistics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.summary-content table { width: 100%; border-collapse: collapse; }
+.summary-content th, .summary-content td { padding: 8px; border-bottom: 1px solid var(--line); text-align: right; }
+.summary-content th:first-child { text-align: left; }
+.summary-monthly table { white-space: nowrap; }
+.summary-monthly td small { display: block; color: var(--muted); }
+.summary-monthly .boundary { border-left: 3px solid var(--link); }
+.summary-selector { margin: 12px 0 16px; }
+@media (max-width: 850px) { .summary-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .summary-statistics { grid-template-columns: 1fr; } }
+
 /* Catalogue table: the wide grid scrolls locally and stacks on narrow screens. */
 .catalogue-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .catalogue-toolbar #status { margin: 8px 0; }

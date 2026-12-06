@@ -552,7 +552,7 @@ const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", cla
 // The strip lists every journey row in its recorded order and reads the same fields as the
 // journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
 export function recordedStages(rows) {
-  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical">${rows.map((row) => {
+  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical"><button type="button" role="tab" data-stage-key="summary"><strong>Resumen</strong><small>IS · OOS · comparativo</small></button>${rows.map((row) => {
     const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
     // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
     if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");

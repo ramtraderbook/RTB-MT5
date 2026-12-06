@@ -133,6 +133,7 @@ def test_every_script_the_served_report_entry_reaches_is_registered_and_servable
     # run without, both reach this route now.
     assert "page.js" in reachable
     assert "comparability.mjs" in reachable
+    assert "summary.mjs" in reachable
     unregistered = sorted(reachable - final_results_report.FINAL_RESULTS_ASSETS)
     assert unregistered == [], unregistered
 

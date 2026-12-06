@@ -131,6 +131,23 @@ function mockRecordedRun(role, id, net, status = "recorded_only") {
 }
 
 describe("final-results routes and chart inspection", () => {
+  it("opens the first Resumen stage and switches its own views", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector('[data-stage-key="summary"][aria-selected="true"]')).not.toBeNull());
+      const tabs = document.querySelectorAll('.stage-rail [role="tab"]');
+      expect(tabs[0].dataset.stageKey).toBe("summary");
+      expect(document.querySelector('.stage-position').textContent).toContain(`Etapa 1 de ${tabs.length}`);
+      expect(document.querySelector('[data-summary-view="oos"]').getAttribute('aria-pressed')).toBe('true');
+      document.querySelector('[data-summary-view="comparativo"]').click();
+      expect(document.querySelector('[data-summary-view="comparativo"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('.summary-content').textContent).toContain('Diferencia (OOS − IS)');
+      document.querySelector('[data-stage-key="final_oos_m4"]').click();
+      expect(document.querySelector('#stage-result').hidden).toBe(false);
+    }, { stage: null });
+  });
   it("restores URL stages on popstate and replaces keyboard and selector navigation", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
@@ -145,12 +162,12 @@ describe("final-results routes and chart inspection", () => {
       other.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
       expect(replace).toHaveBeenCalled(); expect(push).toHaveBeenCalledTimes(1);
       window.history.replaceState(null, '', base); window.dispatchEvent(new window.PopStateEvent('popstate'));
-      expect(selected().dataset.stageKey).toBe('final_oos_m4');
+      expect(selected().dataset.stageKey).toBe('summary');
       window.history.replaceState(null, '', `${base}#como-opera`); window.dispatchEvent(new window.PopStateEvent('popstate'));
       expect(selected().dataset.stageKey).toBe('como-opera');
       window.history.replaceState(null, '', `/reports/final-results.html#${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent('popstate'));
-      await vi.waitFor(() => expect(selected()?.dataset.stageKey).toBe('final_oos_m4'));
+      await vi.waitFor(() => expect(selected()?.dataset.stageKey).toBe('summary'));
       document.querySelector('[data-stage-key="como-opera"]').click();
       expect(window.location.search).toContain(`candidate=${payload.candidate_id}`);
       expect(window.location.hash).toBe('#como-opera');
@@ -180,7 +197,7 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}#etapa-x`);
       window.dispatchEvent(new window.PopStateEvent('popstate'));
       await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')).not.toBeNull());
-      expect(document.querySelector('[role="tab"][aria-selected="true"]').dataset.stageKey).toBe('final_oos_m4');
+      expect(document.querySelector('[role="tab"][aria-selected="true"]').dataset.stageKey).toBe('summary');
       document.querySelector('[data-stage-key="como-opera"]').click();
       document.querySelector('[data-stage-key="final_oos_m4"]').click();
       expect(document.querySelector('#stage-result').hidden).toBe(false);
@@ -316,8 +333,8 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(9));
-      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 6);
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(10));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 7);
       expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico", "Monte Carlo", "Walk-forward con reoptimización", "OOS final"]);
       // A non-boolean stored value is not evidence of a pass; an absent stage is never a failure.
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Pasada 1: Criterio superado · Pasada 2: Criterio no superado", "Criterio no superado", "No evaluado", "No evaluado", "No alcanzada", "Sin registro disponible"]);
@@ -334,7 +351,7 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
       const rail = document.querySelector('nav[aria-label="Etapas registradas"]');
       const tabs = [...rail.querySelectorAll('[role="tab"]')];
-      expect(tabs).toHaveLength(payload.journey.length + 2);
+      expect(tabs).toHaveLength(payload.journey.length + 3);
       expect(tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toContain("OOS final");
       expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
       expect(document.querySelector(".section-nav")).toBeNull();
@@ -367,7 +384,7 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
       const tabs = [...document.querySelectorAll('[role="tab"]')];
       const selected = () => tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
-      expect(tabs.length).toBe(payload.journey.length + 2);
+      expect(tabs.length).toBe(payload.journey.length + 3);
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       expect(document.activeElement).toBe(selected());
       expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
@@ -446,7 +463,7 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector('#runview').hidden).toBe(false);
       expect(document.querySelector(`#runview [data-historical-kind='historical_reported_${phase}']`)).not.toBeNull();
       expect(document.querySelector('.stage-empty').hidden).toBe(true);
-      expect(window.location.hash).toBe(phase === 'oos' ? '' : `#etapa-${key}`);
+      expect(window.location.hash).toBe(`#etapa-${key}`);
     });
   });
 
@@ -480,7 +497,7 @@ describe("final-results routes and chart inspection", () => {
         window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
         window.dispatchEvent(new window.PopStateEvent("popstate"));
         await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
-        const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 2);
+        const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 3);
         expect(items.map((item) => item.querySelector("small").textContent)).toEqual([label, "Sin registro disponible"]);
         expect(items[0].dataset.stageKey).toBe("true_walk_forward");
       });
@@ -497,8 +514,8 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(5));
-      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 2);
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(6));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 3);
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Ejecución registrada", "2 ejecuciones registradas"]);
       expect(items.map((item) => item.dataset.stageKey)).toEqual(["final_oos_m4", "professional_attempts"]);
       expect(document.querySelector(".recorded-stages").textContent).not.toMatch(/superad/i);
@@ -1487,7 +1504,7 @@ describe("evidenced position-opening headlines", () => {
   const PILOT_SOURCE = { id: "pilot-7", campaign_id: "camp-77" };
   const routeDetailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
 
-  async function withShell(fetchStub, run) {
+  async function withShell(fetchStub, run, { stage = "final_oos_m4" } = {}) {
     const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");
     const dom = new JSDOM(html, { pretendToBeVisual: true, url: "https://example.invalid/reports/final-results.html" });
     const previous = { document: globalThis.document, window: globalThis.window };
@@ -1506,6 +1523,12 @@ describe("evidenced position-opening headlines", () => {
       mockVendor();
       applyFakeTokens(dom.window.document, "dark");
       await import("./page.js");
+      const pushState = dom.window.history.pushState.bind(dom.window.history);
+      dom.window.history.pushState = (state, unused, url) => {
+        const target = new URL(url, dom.window.location.href);
+        if (stage && target.searchParams.has("candidate") && !target.hash) target.hash = `etapa-${stage}`;
+        return pushState(state, unused, target.href);
+      };
       return await run(dom.window.document, dom.window);
     } finally {
       // The page module is a one-shot IIFE bound to whichever globals were live when it
@@ -3185,6 +3208,7 @@ describe("final-results visual DOM contracts", () => {
     rejectedDetail.campaign_spec = { OOS_IS_CONTAMINATED: { what: "Persisted original warning" } };
     await reopenRejected();
     expect(document.querySelector(".quality-warning").textContent).toContain("no valida una ventaja");
+    document.querySelector('[data-stage-key="final_oos_m4"]').click();
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll(".combined-run-chart-host")).toHaveLength(2);
     expect(document.querySelectorAll("#runview .chart-frame")).toHaveLength(2);
@@ -5243,7 +5267,7 @@ describe("shared table idiom on the captured historical report", () => {
     const payload = capturedApiDto();
     mutate(payload);
     await openShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
-      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001");
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001#etapa-final_oos_m4");
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#historical-oos-panel")).not.toBeNull());
       await check(document, payload.historical_reported_oos.documented_metrics.records);

@@ -32,6 +32,7 @@ FINAL_RESULTS_ASSETS = frozenset(
         "catalogue.mjs",
         "format.mjs",
         "presentation.mjs",
+        "summary.mjs",
         "theme.js",
         "narrative.mjs",
         "comparability.mjs",
