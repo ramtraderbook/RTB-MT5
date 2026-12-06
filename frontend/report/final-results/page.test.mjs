@@ -164,23 +164,74 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(6));
-      const items = [...document.querySelectorAll(".recorded-stages a")];
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(8));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 6);
       expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico", "Monte Carlo", "Walk-forward con reoptimización", "OOS final"]);
       // A non-boolean stored value is not evidence of a pass; an absent stage is never a failure.
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Pasada 1: Criterio superado · Pasada 2: Criterio no superado", "Criterio no superado", "No evaluado", "No evaluado", "No alcanzada", "Sin registro disponible"]);
-      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#recorrido", "#recorrido", "#recorrido", "#recorrido", "#recorrido", "#ejecuciones"]);
+      expect(items.map((item) => item.dataset.stageKey)).toEqual(payload.journey.map((row) => row.key));
       expect(items.map((item) => item.classList.contains("stage-absent"))).toEqual([false, false, false, false, true, true]);
     });
   });
 
-  it("renders one strip item per journey row of the captured backend payload", async () => {
+  it("renders the stage rail with one visible panel and OOS selected by default", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
-      expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(payload.journey.length);
+      const rail = document.querySelector('nav[aria-label="Etapas registradas"]');
+      const tabs = [...rail.querySelectorAll('[role="tab"]')];
+      expect(tabs).toHaveLength(payload.journey.length + 2);
+      expect(tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toContain("OOS final");
+      expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+      expect(document.querySelector(".section-nav")).toBeNull();
+    });
+  });
+
+  it("switches rail panels with keyboard, empty stages, hashes and phase controls without rendering hidden charts", async () => {
+    const payload = capturedApiDto();
+    const absent = payload.journey.find((row) => row.kind !== "run" && !row.available && !row.attempts?.length);
+    expect(absent).toBeTruthy();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
+      const tabs = [...document.querySelectorAll('[role="tab"]')];
+      const selected = () => tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
+      expect(tabs.length).toBe(payload.journey.length + 2);
+      selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement).toBe(selected());
+      expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+      expect(shellFake.charts.every((chart) => chart.removed || !chart.container.closest('[hidden]'))).toBe(true);
+      selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      expect(selected().dataset.stageKey).toBe("evidencia");
+      selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      expect(selected()).toBe(tabs[0]);
+      selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(selected()).toBe(tabs[1]);
+      selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      expect(selected()).toBe(tabs[0]);
+      const absentTab = tabs.find((tab) => tab.dataset.stageKey === absent.key);
+      absentTab.click();
+      expect(document.getElementById(absentTab.getAttribute("aria-controls")).textContent).toMatch(/Sin registro disponible|No alcanzada/);
+      expect(window.location.hash).toBe(`#etapa-${absent.key}`);
+      for (const [hash, key] of [["#recorrido", "optimization"], ["#como-opera", "como-opera"], ["#evidencia", "evidencia"], ["#etapa-monte_carlo", "monte_carlo"]]) {
+        window.location.hash = hash; window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+        expect(selected().dataset.stageKey).toBe(key);
+        expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+      }
+      window.location.hash = "#ejecuciones";
+      window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+      expect(selected().dataset.stageKey).toBe("exploratory_is_m1");
+      window.location.hash = "#resultado";
+      window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+      expect(selected().textContent).toContain("OOS final");
+      document.querySelector('[data-view="is"]').click();
+      expect(selected().textContent).toContain("IS revalidado");
+      document.querySelector('[data-view="combined"]').click();
+      expect(selected().textContent).toContain("IS revalidado");
+      expect(shellFake.charts.every((chart) => chart.removed || !chart.container.closest('[hidden]'))).toBe(true);
     });
   });
 
@@ -196,9 +247,9 @@ describe("final-results routes and chart inspection", () => {
         window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
         window.dispatchEvent(new window.PopStateEvent("popstate"));
         await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
-        const items = [...document.querySelectorAll(".recorded-stages a")];
+        const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 2);
         expect(items.map((item) => item.querySelector("small").textContent)).toEqual([label, "Sin registro disponible"]);
-        expect(items[0].getAttribute("href")).toBe("#recorrido");
+        expect(items[0].dataset.stageKey).toBe("true_walk_forward");
       });
     }
   });
@@ -213,10 +264,10 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll(".recorded-stages a")).toHaveLength(2));
-      const items = [...document.querySelectorAll(".recorded-stages a")];
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(4));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(0, 2);
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Ejecución registrada", "2 ejecuciones registradas"]);
-      expect(items.map((item) => item.getAttribute("href"))).toEqual(["#ejecuciones", "#recorrido"]);
+      expect(items.map((item) => item.dataset.stageKey)).toEqual(["final_oos_m4", "professional_attempts"]);
       expect(document.querySelector(".recorded-stages").textContent).not.toMatch(/superad/i);
     });
   });
@@ -692,6 +743,7 @@ describe("final-results routes and chart inspection", () => {
     expect(requestPath("/api/reports/final-results.html", query)).toBe("/api/final-results-report?symbol=EURUSD&search=ema&timeframe=H1");
     expect(requestPath("/api/reports/final-results.html", new URLSearchParams(), "candidate-1", "pilot")).toBe("/api/final-results-report/sources/pilot/candidate-1");
     expect(routeFromUrl("/reports/final-results.html#legacy-candidate").detailId).toBe("legacy-candidate");
+    expect(routeFromUrl("/reports/final-results.html#etapa-sensitivity").detailId).toBeNull();
     expect(routeFromUrl("/reports/final-results.html#resultado").detailId).toBeNull();
     expect(facets([{ symbol: "EURUSD", timeframe: "H1" }])).toEqual({ symbols: ["EURUSD"], timeframes: ["H1"] });
     expect(mergePage([{ result_key: "operational:a" }], [{ result_key: "pilot:a" }, { result_key: "operational:a" }])).toEqual([{ result_key: "operational:a" }, { result_key: "pilot:a" }]);
@@ -1121,10 +1173,9 @@ describe("evidenced position-opening headlines", () => {
       expect(pressed()).toEqual(["false", "true", "false"]);
     }));
 
-    it("keeps the section nav pointing at real sections and each section titled by an h2 with h3 panels", () => openDetail(async (document) => {
-      const nav = document.querySelector("#detail .section-nav");
-      expect(nav.getAttribute("aria-label")).toBe("Secciones del informe");
-      for (const link of nav.querySelectorAll("a")) expect(document.getElementById(link.getAttribute("href").slice(1)), link.getAttribute("href")).not.toBeNull();
+    it("replaces section navigation with labelled panels and retains section headings", () => openDetail(async (document) => {
+      expect(document.querySelector("#detail .section-nav")).toBeNull();
+      for (const tab of document.querySelectorAll('#detail [role="tab"]')) expect(document.getElementById(tab.getAttribute("aria-controls"))).not.toBeNull();
       const sections = [...document.querySelectorAll("#detail section.section")];
       expect(sections.length).toBeGreaterThan(0);
       for (const section of sections) {
@@ -2421,6 +2472,7 @@ describe("final-results visual DOM contracts", () => {
       balance: { available: true, samples }, attempt: { attempt_id: "attempt-1" }, curve_attempt_binding_available: true,
     };
     const detail = { candidate_id: "candidate-1", campaign_id: "campaign-1", verdict: "approved", identity: { strategy_id: "Estrategia declarada", symbol: "EURUSD", timeframe: "H1" }, recorded_reason: "Motivo persistido de la evaluación.", recorded_summary: { recorded_at_utc: "2025-07-01T00:00:00Z" }, final_oos: { ...run, snapshot: roleFixture("final_oos", 4333.5) }, selected_model4_is: { ...run, label: "IS revalidado M4", metrics: { ...run.metrics, total_trades: 190 }, snapshot: roleFixture("selected_is", 4222.5) }, exploratory_is: { ...run, label: "IS exploratorio M1", metrics: { ...run.metrics, total_trades: 189 }, snapshot: roleFixture("initial_is", 4111.5) }, design: { design_id: "design-1", status: "VERIFIED", source: "Persisted logic", source_provenance: "persisted_strategy_design" }, campaign_window: { train_start_utc: "2022-01-01T00:00:00Z", train_end_utc: "2024-12-31T00:00:00Z", oos_start_utc: "2025-01-01T00:00:00Z", oos_end_utc: "2025-06-30T00:00:00Z" }, journey: [{ key: "optimization", label: "Optimización", kind: "optimization", available: true, passes: [{ pass_number: 1, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }, { fast: 10 }, { fast: 12 }, { fast: 14 }, { fast: 16 }, { fast: 18 }, { fast: 20 }] }, grid_metrics_json: { available: true, value: [{ net: 100 }] }, scores_json: { available: true, value: [0.7] }, objective_name: "net", best_index: 0, best_params_json: { available: true, value: { fast: 10 } }, best_score: 0.7, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }] }, { key: "sensitivity", label: "Sensibilidad", available: true, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }] }, grid_metrics_json: { available: true, value: [{ net: 80 }] }, robust_point_fraction: 0.8, baseline_net_profit: 100, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "classic_walk_forward", label: "Walk-forward clásico", available: true, fold_windows_json: { available: true, value: [{ train: "2024", test: "2025" }] }, fold_metrics_json: { available: true, value: [{ net: 75 }] }, profitable_fold_fraction: 0.75, max_fold_profit_share: 0.4, provenance_authentication: { status: "recorded_only" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "monte_carlo", label: "Monte Carlo", available: true, result_json: { available: true, value: { distributions: { drawdown: [1, 2] }, criteria: { p90: 2 } } }, real_max_drawdown: 20, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "professional_attempts", label: "Intentos autenticados", available: true, attempts: [{ attempt_id: "attempt-1", stage: "winner-revalidation", ordinal: 1, shortlist_position: 1, retry_ordinal: 1, dispatched_at_utc: "2025-06-19T00:00:00Z", committed_at_utc: "2025-06-20T00:00:00Z", verdict: "PASS", state: "COMMITTED", receipt_authentication: { status: "authenticated" } }] }], limitations: ["Balance samples are realized balance, not floating equity.", "report files are not database-bound evidence in this projection"] };
+    detail.journey.push({ key: "exploratory_is_m1", kind: "run", label: "IS exploratorio M1", evidence: { available: true } }, { key: "selected_model4_is", kind: "run", label: "IS revalidado", evidence: { available: true } }, { key: "final_oos_m4", kind: "run", label: "OOS final", evidence: { available: true } });
     for (const run of [detail.exploratory_is, detail.selected_model4_is, detail.final_oos]) {
       run.opened_operations = { status: "available", value: 65, count_basis: "opening_position_lifecycles",
         role: run.snapshot.identity.role, candidate_id: run.snapshot.identity.candidate_id,
@@ -2504,6 +2556,7 @@ describe("final-results visual DOM contracts", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("Estrategia declarada"));
     expect(fetch).toHaveBeenCalledTimes(requestsBeforeSourceChange + 2);
+    document.querySelector('[data-stage-key="final_oos_m4"]')?.click();
     const parameterDisclosure = [...document.querySelectorAll("#runview details")].find((node) => node.querySelector("summary").textContent === "Parámetros completos de la ejecución");
     expect(parameterDisclosure.textContent).toContain("InpSmaPeriod");
     expect(parameterDisclosure.textContent).toContain("200");
@@ -2512,7 +2565,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".recorded-summary").closest("details").open).toBe(false);
     expect(document.querySelector(".recorded-summary").closest("#evidencia")).not.toBeNull();
     expect(document.querySelector(".verdict-reason").textContent).toContain("Motivo registrado");
-    expect(document.querySelector(".section-nav")).not.toBeNull();
+    expect(document.querySelector(".section-nav")).toBeNull();
     expect(document.querySelectorAll("#detail h1")).toHaveLength(1);
     expect(document.querySelectorAll(".phase-card .phase-mini-chart-host")).toHaveLength(1);
     expect(document.querySelectorAll(".phase-card [data-open-view]")).toHaveLength(2);
@@ -2847,6 +2900,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".recorded-summary").textContent).toContain("Resultado económico persistido");
     expect(document.querySelector(".recorded-summary").textContent).toContain("-25");
     expect(document.querySelector(".recorded-summary").textContent).not.toContain("-25 USD");
+    document.querySelector("[data-view='oos']").click();
     expect(document.querySelector("#runview .unavailable").textContent).toContain("La evidencia ampliada no está disponible para esta ejecución");
     expect(document.querySelector("#runview .chart-frame")).toBeNull();
     expect(document.querySelector("[data-view='oos']").textContent).toContain("autenticación no disponible");

@@ -166,6 +166,7 @@ test.describe("FRC-05", () => {
   await expect(page.locator(".badge.approved")).toBeVisible();
   expect(pilotPayload.recorded_summary?.completion).toBeTruthy();
   await expect(page.locator(".recorded-summary")).toBeHidden();
+  await page.locator('[data-stage-key="evidencia"]').click();
   const recordedDisclosure = page.locator("#evidencia details").filter({ has: page.locator(".recorded-summary") });
   await recordedDisclosure.locator("summary").click();
   const recordedSummary = await page.locator(".recorded-summary").innerText();
@@ -182,21 +183,28 @@ test.describe("FRC-05", () => {
   expect(recordedSummary).toContain("No documentado");
   await recordedDisclosure.locator("summary").click();
   await expect(page.locator(".recorded-summary")).toBeHidden();
+  await page.locator('[data-stage-key="final_oos_m4"]').click();
   await expect(page.locator(".selector")).toContainText("IS revalidado M4 autenticado");
   await page.getByRole("button", { name: /OOS final/ }).click();
   await expectTextFragments(page.locator("#runview"), ["867,32", "3,73", "1,72 %", "18"]);
   await expect(page.locator("#runview")).not.toContainText("867,32 USD");
+  await page.locator('[data-stage-key="exploratory_is_m1"]').click();
   await expectTextFragments(page.locator("#ejecuciones"), ["673,69", "190", "859,67", "189"]);
   await expect(page.locator("#ejecuciones")).not.toContainText("673,69 USD");
   await expect(page.locator("#ejecuciones")).not.toContainText("859,67 USD");
+  await page.locator('[data-stage-key="como-opera"]').click();
   await expectTextFragments(page.locator("#como-opera"), ["Cuándo entra", "Cuándo sale", "Cómo controla el riesgo", "Configuración seleccionada", "compra a Ask", "No vuelve a entrar en esa misma vela."]);
-  await expectTextFragments(page.locator("#recorrido"), ["Optimización", "Sensibilidad", "Walk-forward", "Monte Carlo"]);
+  for (const [key, label] of [["optimization", "Optimización"], ["sensitivity", "Sensibilidad"], ["classic_walk_forward", "Walk-forward"], ["monte_carlo", "Monte Carlo"]]) {
+    await page.locator(`[data-stage-key="${key}"]`).click();
+    await expect(page.locator('[role="tabpanel"]:visible')).toContainText(label);
+  }
   await expect(page.locator(".phase-card")).toHaveCount(3);
   await expect(page.locator(".phase-card[data-phase='exploratory-is'], .phase-card[data-phase='selected-is'], .phase-card[data-phase='final-oos']")).toHaveCount(3);
   const finalAuthenticated = pilotPayload.final_oos?.authentication?.status === "authenticated"
     && pilotPayload.final_oos?.receipt_context?.available === true
     && pilotPayload.final_oos?.receipt_context?.model === "M4";
   expect(finalAuthenticated).toBe(true);
+  await page.locator('[data-stage-key="final_oos_m4"]').click();
   await expect(page.locator("#runview")).toContainText("M4 autenticado");
   expect(pilotPayload.selected_model4_is).toMatchObject({
     model: "M4",
@@ -212,15 +220,14 @@ test.describe("FRC-05", () => {
   expect(pilotPayload.selected_model4_is?.balance?.samples).toHaveLength(381);
   await expect(page.getByRole("button", { name: "IS revalidado M4 autenticado", exact: true })).toBeVisible();
   await expect(page.locator(".phase-card").filter({ hasText: "IS revalidado M4 autenticado" })).toContainText("Curva vinculada al intento y al informe del recibo autenticado.");
-  const executionCoverage = page.locator("#recorrido details.stage-coverage");
-  await expect(executionCoverage).not.toHaveAttribute("open");
-  await executionCoverage.locator(":scope > summary").click();
+  await page.locator('[data-stage-key="professional_attempts"]').click();
+  const executionCoverage = page.locator('#stage-panel-professional_attempts');
   await expect(executionCoverage).toContainText("Verificación de ejecución");
   await expect(executionCoverage.locator(".attempt-chronology li")).toHaveText([
     "Revalidación IS · intento 1Superado · Recibo autenticado",
     "OOS final · intento 1Superado · Recibo autenticado",
   ]);
-  await executionCoverage.locator(":scope > summary").click();
+  await page.locator('[data-stage-key="final_oos_m4"]').click();
   await axe(page, "pilot-detail", axeResults);
 
   const oosChart = page.locator(".run-chart-host .chart-frame");
@@ -247,10 +254,11 @@ test.describe("FRC-05", () => {
     for (const row of await parameters.locator(`[data-parameter="${key}"]`).all()) await expect(row.locator("dd")).toHaveText(String(value));
   }
   await parameters.locator("summary").click();
+  await page.locator('[data-stage-key="sensitivity"]').click();
   await expect(page.locator("#recorrido .bar-track[style]")).toHaveCount(0);
   const widths = await page.locator("#recorrido .evidence-bars").first().locator("rect.positive").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
   expect(new Set(widths.map((width) => Math.round(width))).size).toBeGreaterThan(1);
-  await page.getByRole("button", { name: "IS revalidado M4 autenticado", exact: true }).click();
+  await page.locator('[data-stage-key="selected_model4_is"]').click();
   await expect(page.locator("#runview")).toContainText("673,69");
   await capture(page, testInfo, "frc-05-selected-is");
   await page.getByRole("button", { name: /Vista del período/ }).click();
@@ -272,18 +280,18 @@ test.describe("FRC-05", () => {
 
   const candidateRequestCount = () => traffic.filter((item) => item.url.includes(`/final-results-report/sources/${pilotSource}/`)).length;
   const candidateRequestsBeforeAnchor = candidateRequestCount();
-  await page.getByRole("link", { name: "Recorrido de evaluación" }).click();
-  await expect(page).toHaveURL(/search=Turtle.*#recorrido$/);
+  await page.locator('[data-stage-key="optimization"]').click();
+  await expect(page).toHaveURL(/search=Turtle.*#etapa-optimization$/);
   await page.waitForTimeout(150);
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
   await page.goBack({ waitUntil: "networkidle" });
   await expect(page).toHaveURL(/search=Turtle/);
-  await expect(page).not.toHaveURL(/#recorrido$/);
+  await expect(page).not.toHaveURL(/#etapa-optimization$/);
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
-  await page.goBack({ waitUntil: "networkidle" });
+  await page.goto(reportPath + '?search=Turtle', { waitUntil: "networkidle" });
   await expect(page.getByRole("heading", { name: "Resultados finales" })).toBeVisible();
   await expect(page.locator(".card")).toHaveCount(Math.min(searchedTotal, 25));
   await expect(page.locator("#filters input[name='search']")).toHaveValue("Turtle");
@@ -291,14 +299,14 @@ test.describe("FRC-05", () => {
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor);
 
   const detailResponseAfterForward = page.waitForResponse((response) => response.url().includes(`/final-results-report/sources/${pilotSource}/`) && response.status() === 200);
-  await page.goForward({ waitUntil: "networkidle" });
+  await page.goBack({ waitUntil: "networkidle" });
   await detailResponseAfterForward;
   await expect(page).toHaveURL(new RegExp(`search=Turtle.*source=${pilotSource}.*candidate=${pilotCandidate}`));
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor + 1);
 
-  await page.goForward({ waitUntil: "networkidle" });
-  await expect(page).toHaveURL(/search=Turtle.*#recorrido$/);
+  await page.locator('[data-stage-key="optimization"]').click();
+  await expect(page).toHaveURL(/search=Turtle.*#etapa-optimization$/);
   await expect(page.getByRole("heading", { name: /Turtle|Donchian/i })).toBeVisible();
   expect(candidateRequestCount()).toBe(candidateRequestsBeforeAnchor + 1);
 

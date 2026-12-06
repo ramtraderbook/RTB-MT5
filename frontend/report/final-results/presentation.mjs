@@ -552,8 +552,7 @@ const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", cla
 // The strip lists every journey row in its recorded order and reads the same fields as the
 // journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
 export function recordedStages(rows) {
-  if (!rows.length) return "";
-  return `<nav class="recorded-stages" aria-label="Etapas registradas">${rows.map((row) => {
+  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas" role="tablist" aria-orientation="vertical"><h2>Etapas registradas</h2>${rows.map((row) => {
     const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
     // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
     if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");
@@ -571,11 +570,11 @@ export function recordedStages(rows) {
       ? passes.length > 1 ? passes.map((pass, index) => `Pasada ${index + 1}: ${stored(pass.passed)}`).join(" · ") : stored(passes[0]?.passed)
       : stored(row.passed);
     return stageLink(row, "#recorrido", text);
-  }).join("")}</nav>`;
+  }).join("")}<div class="stage-divider"></div><button type="button" role="tab" data-stage-key="como-opera"><strong>Cómo opera</strong></button><button type="button" role="tab" data-stage-key="evidencia"><strong>Evidencia técnica</strong></button></nav>`;
 }
 
 function stageLink(row, target, text, state = "") {
-  return `<a href="${target}"${state ? ` class="${state}"` : ""}><strong>${e(STAGES[row.key] || row.label)}</strong><small>${e(text)}</small></a>`;
+  return `<button type="button" role="tab" data-stage-key="${e(row.key)}"${state ? ` class="${state}"` : ""}><strong>${e(STAGES[row.key] || row.label)}</strong><small>${e(text)}</small></button>`;
 }
 // `context.monteCarloCurrency` is optional: the caller supplies it only from a run that is
 // the Monte Carlo baseline backtest itself. Every other stage ignores it.
@@ -587,11 +586,11 @@ export function journeyPresentation(rows, context = {}) {
       const attempts = row.attempts || [];
       const text = row.absence_context === "stopped_after_oos_rejection" ? "La evaluación se detuvo tras el rechazo del OOS. No hay un resultado registrado para esta prueba posterior; no se interpreta como una prueba ejecutada y fallida." : attempts.length ? `${attempts.length} ejecuciones registradas; ${attempts.filter((attempt) => attempt.receipt_authentication?.status === "authenticated").length} con recibo autenticado. Estos registros verifican las pruebas IS/OOS; no son una fase analítica adicional.` : row.key === "true_walk_forward" ? "No hay un registro vinculado de reoptimización por ventana. El walk-forward clásico, cuando existe, divide resultados en ventanas y no demuestra esa reoptimización." : row.key === "professional_attempts" ? "No hay un registro de recibos de ejecución en esta fuente. La evidencia histórica disponible se identifica por separado; no se presenta como ejecución autenticada." : "No hay un registro disponible de esta evaluación en la fuente consultada. Esto no permite afirmar si no se configuró, no se ejecutó o no se conservó.";
       const chronology = [...attempts].sort((a,b) => (parseUtcTime(a.dispatched_at_utc) || 0) - (parseUtcTime(b.dispatched_at_utc) || 0));
-      coverage.push(`<section><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
+      coverage.push(`<section data-journey-key="${e(row.key)}"><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
       return;
     }
     const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined) : facts([["Resultado", result(row.passed)]]);
-    analytical.push(`<section class="journey-entry"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
+    analytical.push(`<section class="journey-entry" data-journey-key="${e(row.key)}"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
   });
   return `<section id="recorrido" class="section"><header class="section-heading"><span>03</span><h2>Del hallazgo a la prueba final</h2><p>Evidencia de evaluación</p></header><div class="journey">${analytical.join("")}</div>${coverage.length ? `<details class="stage-coverage panel"><summary>Cobertura y verificación de ejecución · ${coverage.length} registros</summary>${coverage.join("")}</details>` : ""}</section>`;
 }

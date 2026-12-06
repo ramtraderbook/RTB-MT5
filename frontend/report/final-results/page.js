@@ -979,6 +979,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const catalogueIsRequested = () => requestedRoute.view === "catalogue";
   let catalogueGeneration = 0;
   let detailGeneration = 0;
+  let selectDetailHash = null;
   // `#status` ships inside the catalogue section and the detail view hides that
   // section, so a wait or a failure during a detail-to-detail navigation would be
   // written on a node nobody can see and no assistive technology reads. The
@@ -1604,7 +1605,6 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><div class="detail-meta"><span>${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</span>${sampleAdvisory(payload.oos_sample_advisory)}</div>${reason ? `<p class="verdict-reason"><strong>Motivo registrado</strong> · ${escape(reason)}</p>` : ""}</div><div class="detail-verdict">${badge(verdict).replace('class="badge', 'aria-describedby="verdict-description" class="badge')}<p class="verdict-caption">Evaluación para demo · no es recomendación de inversión</p><span id="verdict-description" class="visually-hidden">Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span></div></header>
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
       ${recordedStages(payload.journey || [])}
-      <nav class="section-nav" aria-label="Secciones del informe"><a href="#resultado">Balance IS / OOS</a><a href="#ejecuciones">Ejecuciones documentadas</a><a href="#como-opera">Cómo opera</a><a href="#recorrido">Recorrido de evaluación</a><a href="#evidencia">Evidencia técnica</a></nav>
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
@@ -1612,8 +1612,51 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     bindHeatmapNavigation(detail);
     bindSortableTables(detail);
-    detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: host.dataset.phase === "final-oos" ? "oos" : "is" })); });
+    const rail = detail.querySelector('.stage-rail');
+    const layout = document.createElement('div'); layout.className = 'stage-layout';
+    const main = document.createElement('div'); main.className = 'stage-main';
+    rail.before(layout); layout.append(rail, main);
+    const selector = detail.querySelector('.selector');
+    const runview = byId('runview');
+    const resultPanel = document.createElement('div'); resultPanel.id = 'stage-result'; resultPanel.setAttribute('role', 'tabpanel');
+    main.append(resultPanel); resultPanel.append(selector, runview);
+    const resultEmpty = document.createElement('section'); resultEmpty.className = 'panel stage-empty'; resultEmpty.hidden = true; resultPanel.append(resultEmpty);
+    const executions = byId('ejecuciones');
+    const journey = byId('recorrido');
+    const stagePanels = new Map();
+    const makePanel = (key, node) => {
+      const panel = document.createElement('div'); panel.id = `stage-panel-${key}`; panel.setAttribute('role', 'tabpanel'); panel.hidden = true;
+      if (node) panel.append(node);
+      main.append(panel); stagePanels.set(key, panel); return panel;
+    };
+    makePanel('exploratory_is_m1', executions);
+    main.append(journey);
+    const entries = new Map([...journey.querySelectorAll('[data-journey-key]')].map((node) => [node.dataset.journeyKey, node]));
+    journey.querySelector('.stage-coverage')?.remove();
+    const journeyBody = journey.querySelector('.journey');
+    for (const row of payload.journey || []) {
+      if (['exploratory_is_m1', 'selected_model4_is', 'final_oos_m4'].includes(row.key)) continue;
+      const panel = makePanel(row.key, null); journeyBody.append(panel);
+      const node = entries.get(row.key);
+      const absent = row.available !== true && !row.attempts?.length;
+      if (absent || !node) { const label = [...rail.querySelectorAll('[data-stage-key]')].find((tab) => tab.dataset.stageKey === row.key)?.querySelector('strong')?.textContent || row.label; panel.innerHTML = `<section class="panel stage-empty"><h2>${escape(label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`; }
+      else { if (!node.querySelector('h2, h3')) { const heading = document.createElement('h2'); heading.textContent = row.label; panel.append(heading); } panel.append(node); }
+    }
+    const exploratoryRow = (payload.journey || []).find((row) => row.key === 'exploratory_is_m1');
+    if (exploratoryRow && exploratoryRow.evidence?.available !== true) {
+      executions.hidden = true;
+      stagePanels.get('exploratory_is_m1').insertAdjacentHTML('beforeend', `<section class="panel stage-empty"><h2>${escape(exploratoryRow.label)}</h2><p>${exploratoryRow.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`);
+    }
+    makePanel('como-opera', byId('como-opera'));
+    makePanel('evidencia', byId('evidencia'));
+    const tabs = [...rail.querySelectorAll('[role="tab"]')];
+    const resultKeys = ['final_oos_m4', 'selected_model4_is'];
+    const panelFor = (key) => resultKeys.includes(key) ? resultPanel : stagePanels.get(key);
+    tabs.forEach((tab, index) => { tab.id = `stage-tab-${index}`; tab.setAttribute('aria-controls', panelFor(tab.dataset.stageKey)?.id || resultPanel.id); });
+    let activeKey = null;
+    let currentView = 'oos';
     const show = (view) => {
+      currentView = view;
       const selectedRun = view === "is" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, verdict: payload.verdict };
       detail.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === view)));
       disposeCharts(byId("runview"));
@@ -1628,7 +1671,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         const registeredDisclosure = detail.querySelector("#runview .registered-curve-disclosure");
         if (registeredDisclosure) {
           registeredDisclosure.addEventListener("toggle", () => {
-            if (!registeredDisclosure.open || registeredDisclosure.dataset.rendered === "true") return;
+            if (resultPanel.hidden || !registeredDisclosure.open || registeredDisclosure.dataset.rendered === "true") return;
             renderRunChart(registeredDisclosure.querySelector(".run-chart-host"), selectedRun, chartOptions(selectedRun, { phase: view }));
             registeredDisclosure.dataset.rendered = "true";
           });
@@ -1640,8 +1683,72 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         });
       }
     };
-    detail.querySelectorAll("[data-view]").forEach((button) => { button.onclick = () => show(button.dataset.view); });
-    detail.querySelectorAll("[data-open-view]").forEach((link) => { link.onclick = () => show(link.dataset.openView); });
+    const select = (key, { focus = false, update = false, scroll = false, view = null } = {}) => {
+      const tab = tabs.find((item) => item.dataset.stageKey === key);
+      if (!tab) return;
+      const panel = panelFor(key);
+      if (!panel) return;
+      if (activeKey !== key) {
+        if (activeKey === 'exploratory_is_m1') { disposeCharts(executions); executions.querySelectorAll('.phase-mini-chart-host').forEach((host) => { host.innerHTML = ''; }); }
+        if (resultKeys.includes(activeKey)) disposeCharts(runview);
+      }
+      [resultPanel, ...stagePanels.values()].forEach((item) => { item.hidden = item !== panel; });
+      journey.hidden = !journey.contains(panel);
+      tabs.forEach((item) => { const selected = item === tab; item.setAttribute('aria-selected', String(selected)); item.tabIndex = selected ? 0 : -1; });
+      panel.setAttribute('aria-labelledby', tab.id);
+      const changed = activeKey !== key;
+      activeKey = key;
+      if (resultKeys.includes(key)) {
+        const row = (payload.journey || []).find((item) => item.key === key);
+        const absent = row && row.evidence?.available !== true && !view;
+        runview.hidden = Boolean(absent); resultEmpty.hidden = !absent;
+        if (absent) { disposeCharts(runview); resultEmpty.innerHTML = `<h2>${escape(tab.querySelector('strong')?.textContent || row.label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p>`; }
+        else show(view || (key === 'selected_model4_is' ? 'is' : 'oos'));
+      }
+      else if (key === 'exploratory_is_m1' && changed && !executions.hidden) executions.querySelectorAll('.phase-mini-chart-host').forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: 'is' })); });
+      if (update) {
+        const query = new URLSearchParams(location.search);
+        const legacy = routeFromUrl(location.href).detailId;
+        if (legacy && !query.has('candidate')) query.set('candidate', legacy);
+        history.pushState(null, '', `${location.pathname}${query.size ? `?${query}` : ''}#${key === 'como-opera' || key === 'evidencia' ? key : `etapa-${key}`}`);
+      }
+      const narrow = Boolean(window.matchMedia?.('(max-width: 900px)').matches);
+      rail.setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
+      if (narrow) {
+        const railRect = rail.getBoundingClientRect(), tabRect = tab.getBoundingClientRect();
+        if (tabRect.left < railRect.left) rail.scrollLeft += tabRect.left - railRect.left;
+        else if (tabRect.right > railRect.right) rail.scrollLeft += tabRect.right - railRect.right;
+      }
+      if (focus) tab.focus();
+      if (scroll) { const rect = main.getBoundingClientRect(); if (rect.top < 0 || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
+    };
+    const keyFromHash = () => {
+      const hash = decodeURIComponent(location.hash.slice(1));
+      if (hash.startsWith('etapa-')) return hash.slice(6);
+      if (hash === 'resultado') return 'final_oos_m4';
+      if (hash === 'ejecuciones') return 'exploratory_is_m1';
+      if (hash === 'recorrido') return (payload.journey || []).find((row) => row.kind !== 'run')?.key;
+      if (hash === 'como-opera' || hash === 'evidencia') return hash;
+      return activeKey || 'final_oos_m4';
+    };
+    selectDetailHash = () => select(keyFromHash());
+    tabs.forEach((tab, index) => {
+      tab.onclick = () => select(tab.dataset.stageKey, { update: true, scroll: true });
+      tab.onkeydown = (event) => {
+        let next = null;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        if (event.key === 'Home') next = 0;
+        if (event.key === 'End') next = tabs.length - 1;
+        if (next !== null) { event.preventDefault(); select(tabs[next].dataset.stageKey, { focus: true, update: true, scroll: true }); }
+      };
+    });
+    detail.querySelectorAll("[data-view]").forEach((button) => { button.onclick = () => {
+      const view = button.dataset.view;
+      const key = view === 'oos' ? 'final_oos_m4' : view === 'is' ? 'selected_model4_is' : activeKey;
+      if (tabs.some((tab) => tab.dataset.stageKey === key)) select(key, { update: view !== 'combined', view }); else { runview.hidden = false; resultEmpty.hidden = true; show(view); }
+    }; });
+    detail.querySelectorAll("[data-open-view]").forEach((link) => { link.onclick = (event) => { event.preventDefault(); select(link.dataset.openView === 'is' ? 'selected_model4_is' : 'final_oos_m4', { update: true, scroll: true }); }; });
     detail.onclick = (event) => {
       const link = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-focus-target]") : null;
       if (!link || !detail.contains(link)) return;
@@ -1651,7 +1758,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       target.focus({ preventScroll: true });
       target.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth", block: "start" });
     };
-    show("oos");
+    selectDetailHash();
+    if (!activeKey) { journey.hidden = true; show(currentView); }
   }
 
   function showRoute() {
@@ -1677,6 +1785,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     }
     requestedRoute = { view: "detail", detailRoute };
     if (detailRoute && detailRoute === state.visibleDetailRoute && !byId("detail").hidden) {
+      selectDetailHash?.();
       // The requested detail is the one already on screen: its content is RETAINED,
       // and only the abandoned wait of the route we came from is cleared.
       setBusy("detail", false);
@@ -1700,5 +1809,6 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   byId("more").onclick = () => loadCatalogue(true);
   document.addEventListener("keydown", (event) => { if (escapeState(event.key).hidden) document.querySelectorAll(".chart-tooltip").forEach((node) => { node.hidden = true; }); });
   window.addEventListener("popstate", showRoute);
+  window.addEventListener("hashchange", () => { if (!byId('detail').hidden) selectDetailHash?.(); });
   showRoute();
 })();
