@@ -254,6 +254,116 @@ def test_backfill_must_not_change_existing_rows(tmp_path, monkeypatch):
     assert entry.backup
 
 
+def test_current_source_inspection_does_not_run_full_analytics(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from rtb.analytics import trade_metrics as analytics
+    from rtb.storage.db import connect
+    from rtb.storage.trade_metrics import compute_and_store_trade_metrics
+
+    root = _repo(tmp_path)
+    path = root / "backend/var/missions/20260101-current-metrics/research.db"
+    run_id = _database_with_deals(path, version=latest_version())
+    with closing(connect(path)) as conn:
+        compute_and_store_trade_metrics(conn, run_id)
+    before = path.read_bytes()
+
+    def unexpected(**kwargs):
+        pytest.fail("startup ran full analytics on a current source")
+
+    monkeypatch.setattr(analytics, "compute_trade_metrics", unexpected)
+    entry = _entry(_run(root), "20260101-current-metrics")
+    assert entry.outcome == "current"
+    assert entry.backup is None
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("failure", ["malformed_sessions", "insert_error"])
+def test_current_source_keeps_live_file_when_metrics_cannot_be_refreshed(
+    tmp_path, monkeypatch, failure,
+):
+    from contextlib import closing
+
+    from backend.tests.test_storage_ingest_race import _candidate_id
+
+    from rtb.storage import trade_metrics
+    from rtb.storage.db import connect
+    from rtb.storage.ingest import CandidateStageBinding
+
+    root = _repo(tmp_path)
+    path = root / "backend/var/missions/20260101-metrics-refresh/research.db"
+    _old_database(path, version=latest_version())
+    with closing(connect(path)) as conn:
+        binding = _binding()
+        StrategyRepository(conn).register(
+            strategy_id=binding.strategy_id, version=binding.version,
+            magic_number=binding.magic_number, symbol=binding.symbol,
+            timeframe=binding.timeframe, created_at_utc=_NOW,
+        )
+        candidate = _candidate_id(conn)
+        result = ingest_report(
+            conn, _report(), binding, ingested_at_utc=_NOW,
+            candidate_stage=CandidateStageBinding(candidate, "in-sample", _NOW),
+        )
+        if failure == "malformed_sessions":
+            profile = json.dumps({
+                "sessions": {"value": [None], "verification": "verified"},
+            })
+            conn.execute(
+                "INSERT INTO tester_execution_profiles VALUES (1,2,4,?,?,?)",
+                (profile, "a" * 64, _NOW),
+            )
+            conn.execute("INSERT INTO campaign_execution_profiles VALUES (1,1,1,?)", (_NOW,))
+        else:
+            conn.execute(
+                "INSERT INTO candidate_backtests "
+                "(candidate_id,stage,backtest_id,recorded_at_utc) VALUES (?,'other',?,?)",
+                (candidate, result.backtest_id, _NOW),
+            )
+
+            def fail(*args):
+                raise sqlite3.OperationalError("injected metrics insert failure")
+
+            monkeypatch.setattr(trade_metrics, "compute_and_store_trade_metrics", fail)
+
+    before = path.read_bytes()
+    for _ in range(2):
+        entry = _entry(_run(root), "20260101-metrics-refresh")
+        assert entry.outcome not in {"unavailable", "upgraded"}
+        assert path.read_bytes() == before
+        assert _metrics_count(path) == 1
+
+
+def test_bad_fingerprint_is_isolated_and_other_runs_backfilled(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from rtb.storage import trade_metrics
+    from rtb.storage.db import connect
+
+    root = _repo(tmp_path)
+    path = root / 'backend/var/missions/20260101-isolated-errors/research.db'
+    first = _database_with_deals(path, version=latest_version())
+    with closing(connect(path)) as conn:
+        conn.execute('BEGIN')
+        second = ingest_report(conn, _report(21), _binding(), ingested_at_utc=_NOW).backtest_id
+        conn.commit()
+    fingerprint = trade_metrics.trade_metric_fingerprint
+
+    def fail_one(conn, backtest_id):
+        if backtest_id == first:
+            raise ValueError('bad run input')
+        return fingerprint(conn, backtest_id)
+
+    monkeypatch.setattr(trade_metrics, 'trade_metric_fingerprint', fail_one)
+    entry = _entry(_run(root), '20260101-isolated-errors')
+    assert entry.outcome == 'upgraded'
+    assert f'backtest {first}: ValueError: bad run input' in entry.detail
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('SELECT backtest_id FROM backtest_trade_metrics').fetchall() == [
+            (second,)
+        ]
+
+
 def _entry(report, name: str):
     (match,) = [entry for entry in report.entries if name in entry.path]
     return match

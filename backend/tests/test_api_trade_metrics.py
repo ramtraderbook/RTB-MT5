@@ -42,6 +42,29 @@ def test_read_only_trade_metrics_and_report_projection(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_api_rejects_stale_context_after_new_association(tmp_path: Path) -> None:
+    path = tmp_path / 'catalog.db'
+    _seed_catalog(path)
+    client = _client(path, tmp_path)
+    detail_url = '/final-results-report/cand_approved'
+    backtest_id = client.get(detail_url).json()['final_oos']['backtest_id']
+    with sqlite3.connect(path) as conn:
+        compute_and_store_trade_metrics(conn, backtest_id)
+        conn.execute(
+            "INSERT INTO candidate_backtests "
+            "(candidate_id,stage,backtest_id,recorded_at_utc) VALUES (99999,'other',?,'now')",
+            (backtest_id,),
+        )
+    direct = client.get(f'/backtests/{backtest_id}/trade-metrics').json()
+    detail = client.get(detail_url).json()['final_oos']['trade_metrics']
+    typed = client.get('/final-results/cand_approved').json()['trade_metrics']['final_oos']
+    assert direct['origin'] == 'computed_on_read'
+    assert detail == direct == typed
+    for key in ('expectancy_r', 'monthly_returns', 'exposure_pct'):
+        assert direct[key]['status'] == 'unavailable'
+        assert direct[key]['reason']
+
+
 def test_legacy_source_without_metrics_table_computes_on_read(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     _seed_catalog(path)

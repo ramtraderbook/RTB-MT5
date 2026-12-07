@@ -82,6 +82,51 @@ def test_external_transaction_defers_metrics(conn, caplog):
     assert 'backfill' in caplog.text
 
 
+def test_existing_run_association_schedules_metrics_after_commit(conn):
+    from rtb.storage.ingest import CandidateStageBinding
+    from rtb.storage.trade_metrics import read_trade_metrics
+
+    conn.execute('PRAGMA foreign_keys=OFF')
+    binding = CandidateStageBinding(1, 'in-sample', '2026-01-02',
+                                    '{"InpRiskPerTrade": 50}', '2026-01-01', '2026-02-01')
+    first = ingest_report(conn, _report(), _binding(), ingested_at_utc='2026-01-02',
+                          candidate_stage=binding)
+    binding = CandidateStageBinding(2, 'in-sample', '2026-01-02',
+                                    '{"InpRiskPerTrade": 50}', '2026-01-01', '2026-02-01')
+    with transaction(conn):
+        duplicate = ingest_report(conn, _report(), _binding(), ingested_at_utc='2026-01-02',
+                                  candidate_stage=binding)
+        assert duplicate.backtest_id == first.backtest_id
+        assert count(conn, 'backtest_trade_metrics') == 1
+    assert count(conn, 'backtest_trade_metrics') == 2
+    assert read_trade_metrics(conn, first.backtest_id)['origin'] == 'stored'
+
+
+def test_replaying_identical_association_does_not_materialize_metrics(conn):
+    from backend.tests.test_storage_ingest_race import _candidate_id
+
+    from rtb.storage.ingest import CandidateStageBinding
+
+    stage = CandidateStageBinding(_candidate_id(conn), "in-sample", "2026-01-02")
+    conn.execute("BEGIN")
+    first = ingest_report(
+        conn, _report(), _binding(), ingested_at_utc="2026-01-02",
+        candidate_stage=stage,
+    )
+    conn.commit()
+    assert count(conn, "backtest_trade_metrics") == 0
+
+    replay = ingest_report(
+        conn, _report(), _binding(), ingested_at_utc="2026-01-02",
+        candidate_stage=stage,
+    )
+
+    assert not replay.created
+    assert replay.backtest_id == first.backtest_id
+    assert count(conn, "candidate_backtests") == 1
+    assert count(conn, "backtest_trade_metrics") == 0
+
+
 def test_metrics_failure_does_not_undo_ingest(conn, monkeypatch, caplog):
     def fail(*args):
         raise RuntimeError('metrics failure')

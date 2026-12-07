@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -137,6 +138,15 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
     return inputs
 
 
+def trade_metric_fingerprint(conn: sqlite3.Connection, backtest_id: int) -> str:
+    """Fingerprint evidenced inputs without performing trade analytics."""
+    inputs = assemble_trade_metric_inputs(conn, backtest_id)
+    return hashlib.sha256(json.dumps(
+        {'formula_version': FORMULA_VERSION, 'inputs': inputs},
+        sort_keys=True, separators=(',', ':'), allow_nan=False,
+    ).encode()).hexdigest()
+
+
 def read_trade_metrics(conn: sqlite3.Connection, backtest_id: int) -> dict:
     """Project stored current-formula metrics or calculate without writing."""
     if conn.execute("SELECT 1 FROM backtests WHERE id=?", (backtest_id,)).fetchone() is None:
@@ -144,18 +154,19 @@ def read_trade_metrics(conn: sqlite3.Connection, backtest_id: int) -> dict:
     has_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backtest_trade_metrics'"
     ).fetchone()
-    result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
-    row = _matching_row(conn, backtest_id, result) if has_table else None
+    fingerprint = trade_metric_fingerprint(conn, backtest_id)
+    row = _matching_row(conn, backtest_id, fingerprint) if has_table else None
     if row is not None:
         return {**json.loads(row[3]), "origin": "stored"}
+    result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
     return {**result, "origin": "computed_on_read"}
 
 
-def _matching_row(conn, backtest_id, result):
+def _matching_row(conn, backtest_id, fingerprint):
     repo = TradeMetricsRepository(conn)
-    for version in (FORMULA_VERSION, FORMULA_VERSION + ':' + result['input_fingerprint']):
+    for version in (FORMULA_VERSION, FORMULA_VERSION + ':' + fingerprint):
         row = repo.get(backtest_id, version)
-        if row is not None and row[2] == result['input_fingerprint']:
+        if row is not None and row[2] == fingerprint:
             return row
     return None
 
@@ -185,9 +196,15 @@ def compute_and_store_trade_metrics(conn_or_factory, backtest_id: int) -> None:
             conn.close()
 
 
+class BackfillSummary(dict):
+    def __init__(self):
+        super().__init__(eligible=0, inserted=0, already_present=0, failed=0, skipped_no_deals=0)
+        self.failures: list[str] = []
+
+
 def backfill_trade_metrics(conn: sqlite3.Connection) -> dict[str, int]:
     """Insert missing current-formula metrics, isolating individual failures."""
-    summary = dict(eligible=0, inserted=0, already_present=0, failed=0, skipped_no_deals=0)
+    summary = BackfillSummary()
     rows = conn.execute(
         "SELECT b.id, EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id), "
         "b.total_trades FROM backtests b ORDER BY b.id"
@@ -198,15 +215,22 @@ def backfill_trade_metrics(conn: sqlite3.Connection) -> dict[str, int]:
             continue
         summary['eligible'] += 1
         try:
-            result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
-            if _matching_row(conn, backtest_id, result):
+            fingerprint = trade_metric_fingerprint(conn, backtest_id)
+            if _matching_row(conn, backtest_id, fingerprint):
                 summary['already_present'] += 1
                 continue
+            sessions = assemble_trade_metric_inputs(conn, backtest_id)['sessions']
+            if sessions is not None and (
+                not isinstance(sessions, (list, tuple))
+                or any(not isinstance(item, str) for item in sessions)
+            ):
+                raise ValueError('malformed sessions evidence')
             compute_and_store_trade_metrics(conn, backtest_id)
-            if _matching_row(conn, backtest_id, result) is None:
+            if _matching_row(conn, backtest_id, fingerprint) is None:
                 raise RuntimeError('metrics computation did not insert a row')
-        except Exception:
+        except Exception as exc:
             summary['failed'] += 1
+            summary.failures.append(f'backtest {backtest_id}: {type(exc).__name__}: {exc}')
             _LOG.exception('trade metrics backfill failed for backtest %s', backtest_id)
         else:
             summary['inserted'] += 1

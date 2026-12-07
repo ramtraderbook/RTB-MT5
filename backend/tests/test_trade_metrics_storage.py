@@ -111,9 +111,35 @@ def test_judgment_association_changes(assembled_db):
     assembled_db.execute("INSERT INTO candidate_backtests "
                          "(id,candidate_id,stage,backtest_id,recorded_at_utc) "
                          "VALUES (2,1,'other',1,'now')")
-    assert read_trade_metrics(assembled_db, 1)['origin'] == 'computed_on_read'
+    changed = read_trade_metrics(assembled_db, 1)
+    assert changed['origin'] == 'computed_on_read'
+    for key in ('expectancy_r', 'monthly_returns', 'exposure_pct'):
+        assert changed[key]['status'] == 'unavailable'
+        assert changed[key]['reason']
     assert backfill_trade_metrics(assembled_db)['inserted'] == 1
-    assert read_trade_metrics(assembled_db, 1)['origin'] == 'stored'
+    assert read_trade_metrics(assembled_db, 1) == {**changed, 'origin': 'stored'}
+
+
+def test_upgrade_scheduler_detects_changed_context(assembled_db, tmp_path):
+    from rtb.storage.isolated_upgrade import _has_missing_trade_metrics
+    from rtb.storage.trade_metrics import backfill_trade_metrics, compute_and_store_trade_metrics
+
+    _populate(assembled_db)
+    compute_and_store_trade_metrics(assembled_db, 1)
+    assembled_db.execute("INSERT INTO candidate_backtests "
+                         "(id,candidate_id,stage,backtest_id,recorded_at_utc) "
+                         "VALUES (2,2,'other',1,'now')")
+    assembled_db.commit()
+    path = tmp_path / 'isolated.db'
+    target = sqlite3.connect(path)
+    assembled_db.backup(target)
+    target.close()
+    assert _has_missing_trade_metrics(path)
+    assert backfill_trade_metrics(assembled_db)['inserted'] == 1
+    target = sqlite3.connect(path)
+    assembled_db.backup(target)
+    target.close()
+    assert not _has_missing_trade_metrics(path)
 
 
 def test_assembly_all_inputs_and_provenance(assembled_db):

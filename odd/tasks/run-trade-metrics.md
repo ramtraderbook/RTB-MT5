@@ -55,4 +55,5 @@ Branch `feat/run-trade-metrics`, worktree `.worktrees/run-trade-metrics`.
 - L-parent (rebase): rebased onto origin/main 5a99308b (release 1.1.0, test isolation). Latest schema 101.
 - L-JD (Judgment Day on 5a99308b..1e5b9965): severe JD-A-001/002/003/004 + JD-B-001 frozen. Round 1 (d291847d, formula trade-metrics-v3) verified A-001/A-002/A-003/B-001; A-004 corroborated. Round 2 (uncommitted) split (verified / regression) → JUDGMENT: ESCALATED. Independent verify found 4 regressions in round 2 (replay writes, full analytics at inspection, malformed input makes source unavailable, backup+swap loop on persistent failure).
 - L-user: "Corregir todo y recargar v3" → T6–T9 added; then independent verification, merge, push, launcher restart to backfill v3.
+- L-T6 (S4/S5/S7): Preserved context refresh while making identical association replay a no-op, current-source inspection fingerprint-only, per-run failures isolated and reported, and no-insert current-schema work copies discarded without swapping. RED: four verifier cases failed; GREEN: four passed. Focused authorized selection: 82 passed; Ruff passed. No real database was written.
 
