@@ -70,11 +70,15 @@ def _clock_candidates(local, clock):
             raise
         if clock.kind == "iana":
             zone = ZoneInfo(clock.timezone)
-            return list({local.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)})
-        return [
-            (local - timedelta(minutes=offset)).replace(tzinfo=UTC)
-            for offset in (clock.standard_utc_offset_minutes, clock.daylight_utc_offset_minutes)
-        ]
+            candidates = {local.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)}
+        else:
+            candidates = {
+                (local - timedelta(minutes=offset)).replace(tzinfo=UTC)
+                for offset in (clock.standard_utc_offset_minutes, clock.daylight_utc_offset_minutes)
+            }
+        return sorted(instant for instant in candidates if (
+            instant.replace(tzinfo=None) + clock.utc_offset_at(instant) == local
+        ))
 
 
 def _bar_summary(counts, excluded, total):
@@ -85,7 +89,7 @@ def _bar_summary(counts, excluded, total):
     return {"mean": statistics.mean(counts), "n_used": len(counts), "excluded_trades": excluded}
 
 
-def _captured_bars(trades, sessions, minutes, broker_clock):
+def _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit=False):
     patterns = {
         "sunday_open": r"sunday_open:(\d\d:\d\d:\d\d) (\S+)",
         "weekdays": r"weekdays:(\d\d:\d\d:\d\d)-(\d\d:\d\d:\d\d) (\S+)",
@@ -129,47 +133,98 @@ def _captured_bars(trades, sessions, minutes, broker_clock):
                 sunday = datetime.combine(day, opening, zone)
                 daily_close = datetime.combine(day, daily_end, zone)
                 restart = datetime.combine(day, daily_start, zone)
-                monday_end = datetime.combine(day + timedelta(days=1), daily_end, zone)
-                if sunday < daily_close:
-                    intervals.append((sunday.astimezone(UTC), daily_close.astimezone(UTC)))
-                sunday = max(sunday, restart)
-                intervals.append((sunday.astimezone(UTC), monday_end.astimezone(UTC)))
-            elif day.weekday() in range(4):
+                if daily_end > daily_start:
+                    if sunday < daily_close:
+                        intervals.append((sunday.astimezone(UTC), daily_close.astimezone(UTC)))
+                else:
+                    monday_end = datetime.combine(day + timedelta(days=1), daily_end, zone)
+                    if sunday < daily_close:
+                        intervals.append((sunday.astimezone(UTC), daily_close.astimezone(UTC)))
+                    sunday = max(sunday, restart)
+                    intervals.append((sunday.astimezone(UTC), monday_end.astimezone(UTC)))
+            elif day.weekday() in range(4) or (day.weekday() == 4 and daily_end > daily_start):
                 begin = datetime.combine(day, daily_start, zone)
-                finish = datetime.combine(day + timedelta(days=1), daily_end, zone)
-                if day.weekday() == 3:
+                finish_day = day + timedelta(days=1) if daily_end <= daily_start else day
+                finish = datetime.combine(finish_day, daily_end, zone)
+                if day.weekday() == 3 and daily_end <= daily_start:
                     finish = min(finish, datetime.combine(day + timedelta(days=1), closing, zone))
+                elif day.weekday() == 4:
+                    finish = min(finish, datetime.combine(day, closing, zone))
                 intervals.append((begin.astimezone(UTC), finish.astimezone(UTC)))
             day += timedelta(days=1)
         bar = entry.replace(hour=0, minute=0, second=0, microsecond=0)
         bar += step * math.ceil((entry - bar).total_seconds() / step.total_seconds())
         count = 0
+        end_utc = None
+        if clip_to_exit:
+            endings = _clock_candidates(exit_, clock)
+            if len(endings) != 1:
+                raise ValueError("ambiguous calendar trade exit")
+            end_utc = endings[0]
         while bar < exit_:
-            states = {
-                any(instant < b and instant + step > a for a, b in intervals)
-                for instant in _clock_candidates(bar, clock)
-            }
-            if len(states) > 1:
-                excluded.append({"entry_deal_ticket": trade.entry_deal_ticket,
-                                 "exit_deal_ticket": trade.exit_deal_ticket,
-                                 "reason": "clock interpretations disagree at " + bar.isoformat()})
-                break
-            count += int(states.pop())
+            candidates = _clock_candidates(bar, clock)
+            count += sum(
+                any(instant < b and min(instant + step, end_utc or instant + step) > a
+                    for a, b in intervals)
+                for instant in candidates
+            )
             bar += step
         else:
             counts.append(count)
     return _bar_summary(counts, excluded, len(trades))
 
 
-def _bars(trades, sessions, timezone, chart_period, broker_clock):
+def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=False):
     if not sessions:
         raise ValueError("sesiones no evidenciadas")
+    if not isinstance(sessions, (list, tuple)) or any(
+        not isinstance(item, str) for item in sessions
+    ):
+        raise ValueError("sesiones no interpretables: " + str(sessions))
+    if chart_period in ("D1", "W1", "MN1"):
+        counts = []
+        for trade in trades:
+            entry, exit_ = _dt(trade.entry_time), _dt(trade.exit_time)
+            bar = entry.replace(hour=0, minute=0, second=0, microsecond=0)
+            if chart_period == "W1":
+                bar -= timedelta(days=bar.weekday())
+            elif chart_period == "MN1":
+                bar = bar.replace(day=1)
+
+            def advance(value):
+                if chart_period == "MN1":
+                    return value.replace(year=value.year + (value.month == 12),
+                                         month=value.month % 12 + 1)
+                return value + timedelta(days=7 if chart_period == "W1" else 1)
+
+            if bar < entry:
+                bar = advance(bar)
+            count = 0
+            while bar < exit_:
+                next_bar = advance(bar)
+                day = bar
+                while day < min(next_bar, exit_):
+                    day_end = min(day + timedelta(days=1), exit_)
+                    daily = SimpleNamespace(entry_time=day.isoformat(),
+                                            exit_time=day_end.isoformat(),
+                                            entry_deal_ticket=trade.entry_deal_ticket,
+                                            exit_deal_ticket=trade.exit_deal_ticket)
+                    if _bars([daily], sessions, timezone, "H24", broker_clock,
+                             clip_to_exit=True)["mean"]:
+                        count += 1
+                        break
+                    day += timedelta(days=1)
+                bar = next_bar
+            counts.append(count)
+        if not trades:
+            raise ValueError("no trades")
+        return _bar_summary(counts, [], len(trades))
     match = re.fullmatch(r"(M|H)([1-9][0-9]*)", chart_period)
     if not match:
         raise ValueError("unsupported chart period")
     minutes = int(match[2]) * (60 if match[1] == "H" else 1)
     if any(item.startswith(("sunday_open:", "weekdays:", "friday_close:")) for item in sessions):
-        return _captured_bars(trades, sessions, minutes, broker_clock)
+        return _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit)
     days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
     rules = []
     for item in sessions:
@@ -206,7 +261,7 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock):
             except Exception as exc:
                 raise ValueError("sesiones no interpretables: " + str(timezone)) from exc
     else:
-        clock = None
+        clock = BrokerClock.from_mapping(broker_clock) if broker_clock else None
         zone = None
     if not trades:
         raise ValueError("no trades")
@@ -221,9 +276,19 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock):
         bar += step * math.ceil((entry-bar).total_seconds()/step.total_seconds())
         count = 0
         while bar < exit_:
-            locals_ = ([instant.astimezone(zone).replace(tzinfo=None)
-                        for instant in _clock_candidates(bar, clock)] if clock else [bar])
-            states = set()
+            if clock:
+                candidates = _clock_candidates(bar, clock)
+                locals_ = ([instant.astimezone(zone).replace(tzinfo=None) for instant in candidates]
+                           if zone else [bar for _ in candidates])
+            else:
+                locals_ = [bar]
+            if clip_to_exit and clock and zone:
+                endings = _clock_candidates(exit_, clock)
+                if len(endings) != 1:
+                    raise ValueError("ambiguous calendar trade exit")
+                local_exit = endings[0].astimezone(zone).replace(tzinfo=None)
+            else:
+                local_exit = exit_
             for local in locals_:
                 overlap = False
                 for day_offset in (-1, 0):
@@ -234,15 +299,12 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock):
                         if day.weekday() in weekdays:
                             a = day + timedelta(minutes=begin)
                             b = day + timedelta(minutes=end + (1440 if end <= begin else 0))
-                            if local < b and local + step > a:
+                            local_end = (
+                                min(local + step, local_exit) if clip_to_exit else local + step
+                            )
+                            if local < b and local_end > a:
                                 overlap = True
-                states.add(overlap)
-            if len(states) > 1:
-                excluded.append({"entry_deal_ticket": trade.entry_deal_ticket,
-                                 "exit_deal_ticket": trade.exit_deal_ticket,
-                                 "reason": "clock interpretations disagree at " + bar.isoformat()})
-                break
-            count += int(states.pop())
+                count += int(overlap)
             bar += step
         else:
             counts.append(count)
@@ -313,10 +375,39 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
             result[name] = _unavailable(str(exc))
         trades = None
     if trades is not None:
-        profits = [
-            float(Decimal(str(t.profit)) + Decimal(str(t.commission)) + Decimal(str(t.swap)))
-            for t in trades
-        ]
+        entries = {d.deal_ticket: d for d in rows if d.direction == "in"}
+        generations = {}
+        open_volume = {}
+        entry_generations = {}
+        for row in sorted(rows, key=lambda item: item.seq):
+            if row.position_id is None or row.type == "balance":
+                continue
+            side = row.type if row.direction == "in" else (
+                "buy" if row.type == "sell" else "sell"
+            )
+            key = (row.symbol, side, row.position_id)
+            if row.direction == "in":
+                if open_volume.get(key, 0) <= 1e-9:
+                    generations[key] = generations.get(key, 0) + 1
+                entry_generations[row.deal_ticket] = generations[key]
+                open_volume[key] = open_volume.get(key, 0) + row.volume
+            elif row.direction == "out":
+                open_volume[key] -= row.volume
+        grouped = {}
+        for t in trades:
+            entry = entries[t.entry_deal_ticket]
+            if entry.position_id is not None:
+                identity = (t.symbol, t.side, "position", entry.position_id,
+                            entry_generations[t.entry_deal_ticket])
+            elif getattr(entry, "order_ticket", None):
+                identity = (t.symbol, t.side, "order", entry.order_ticket)
+            else:
+                identity = (t.symbol, t.side, "entry", t.entry_deal_ticket)
+            grouped.setdefault(identity, Decimal(0))
+            grouped[identity] += sum(
+                (Decimal(str(value)) for value in (t.profit, t.commission, t.swap)), Decimal(0)
+            )
+        profits = [float(value) for value in grouped.values()]
         n = len(profits)
         result["trade_count"] = _available(n)
         result["expectancy_r"] = (
@@ -375,20 +466,31 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
             result["mean_bars_per_trade"] = _unavailable(str(exc), approximate=True)
     try:
         start, end = _window(window_start, window_end)
-        current = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        def broker_month_time(value):
+            if value.tzinfo is None or not broker_clock:
+                return value.replace(tzinfo=None)
+            instant = value.astimezone(UTC)
+            offset = BrokerClock.from_mapping(broker_clock).utc_offset_at(instant)
+            return instant.replace(tzinfo=None) + offset
+
+        local_start = broker_month_time(start)
+        local_end = broker_month_time(end - timedelta(microseconds=1))
+        current = local_start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         months = {}
-        while current < end:
+        while current <= local_end:
             months[(current.year, current.month)] = Decimal(0)
             current = current.replace(
                 year=current.year + (current.month == 12), month=current.month % 12 + 1
             )
         for d in deals:
-            dt = _dt(d["time_utc"])
+            dt = broker_month_time(_dt(d["time_utc"]))
             comparable = window_time(d["time_utc"], start)
             if d["type"] != "balance" and start <= comparable < end:
+                months.setdefault((dt.year, dt.month), Decimal(0))
                 months[(dt.year, dt.month)] += sum(
                     (Decimal(str(d[k])) for k in ("profit", "commission", "swap")), Decimal(0)
                 )
+        months = dict(sorted(months.items()))
         values = list(months.values())
         result["monthly_returns"] = _available(
             [dict(year=y, month=m, net_change=float(v)) for (y, m), v in months.items()]
