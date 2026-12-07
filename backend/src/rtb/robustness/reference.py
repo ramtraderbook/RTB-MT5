@@ -78,13 +78,16 @@ class MonteCarloReference:
     simulation_count: int | None
     rows: tuple[ReferenceRow, ...]
     bands: tuple[BalanceBand, ...]
+    max_drawdown_percent_reason: str | None = None
+    initial_capital: float | None = None
 
 
 def _row(values: tuple[float, ...], capital: float, confidence: int | None) -> ReferenceRow:
     m = trade_metrics(values, starting_capital=capital)
     ratio = (m.net_profit / m.max_drawdown if m.net_profit is not None
              and m.max_drawdown is not None and m.max_drawdown > 0 else None)
-    return ReferenceRow(confidence, m.net_profit, m.max_drawdown_percent, m.profit_factor,
+    dd_percent = 100 * m.max_drawdown / capital if m.max_drawdown is not None else None
+    return ReferenceRow(confidence, m.net_profit, dd_percent, m.profit_factor,
                         m.stagnation_trades, m.win_rate_percent, ratio, m.sqn, m.expectancy,
                         m.max_consecutive_losses, m.payout_ratio, m.expectancy, m.max_loss)
 
@@ -185,9 +188,10 @@ def load_monte_carlo_reference(
             conn, campaign_row_id, config, candidate_row_id=candidate_row_id,
             backtest_id=baseline,
         )
+        deals = DealRepository(conn).list_for_backtest(baseline)
+        opening = opening_balance_for(conn, baseline)
         series = extract_pnl_series(
-            DealRepository(conn).list_for_backtest(baseline), config,
-            opening_balance=opening_balance_for(conn, baseline),
+            deals, config, opening_balance=opening,
             cost_facts=facts, cost_conversion=conversion,
         )
         actual = run_monte_carlo(series, config)
@@ -211,6 +215,32 @@ def load_monte_carlo_reference(
             or provenance["input_sha256"] != pnl_series_sha256(series)
         ):
             return unavailable("Monte Carlo provenance does not match the frozen inputs")
-        return build_monte_carlo_reference(series, config)
+        result = build_monte_carlo_reference(series, config)
+        if not result.available:
+            return result
+        leading = min(deals, key=lambda deal: deal.seq)
+        deposit = (leading.balance if leading.balance is not None else leading.profit) if (
+            leading.type == "balance"
+        ) else None
+        def valid(value: object) -> bool:
+            return (isinstance(value, int | float) and not isinstance(value, bool)
+                    and math.isfinite(value) and value > 0)
+        capital = deposit if valid(deposit) else opening if valid(opening) else None
+        if valid(deposit) and valid(opening) and not math.isclose(
+            deposit, opening, rel_tol=0.0, abs_tol=1e-9
+        ):
+            capital = None
+        reason = None
+        if capital is None:
+            reason = "recorded initial capital is unavailable or inconsistent"
+        rows = tuple(dataclasses.replace(
+            row, max_drawdown_percent=(
+                row.max_drawdown_percent * series.starting_balance / capital
+                if capital is not None and row.max_drawdown_percent is not None else None
+            )
+        ) for row in result.rows)
+        return dataclasses.replace(
+            result, rows=rows, max_drawdown_percent_reason=reason, initial_capital=capital
+        )
     except (KeyError, TypeError, ValueError, sqlite3.Error, RobustnessError) as exc:
         return unavailable(f"Monte Carlo evidence unavailable: {exc}")

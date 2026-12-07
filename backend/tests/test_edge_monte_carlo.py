@@ -24,12 +24,13 @@ def test_reference_quantiles_and_bands_are_deterministic():
     matrix = np.asarray(series.net_pnl)[indices]
     profits = matrix.sum(axis=1)
     assert result.rows[0].net_profit == 6
+    assert result.rows[0].max_drawdown_percent == pytest.approx(7.0)
     assert result.rows[1].net_profit == pytest.approx(np.percentile(profits, 50))
     assert result.rows[5].net_profit == pytest.approx(np.percentile(profits, 10))
     assert result.rows[-1].net_profit == min(profits)
     equity = 100 + np.column_stack((np.zeros(40), np.cumsum(matrix, axis=1)))
     peaks = np.maximum.accumulate(equity, axis=1)
-    drawdowns = np.max((peaks - equity) / peaks * 100, axis=1)
+    drawdowns = np.max(peaks - equity, axis=1) / series.starting_balance * 100
     assert result.rows[5].max_drawdown_percent == pytest.approx(np.percentile(drawdowns, 90))
     metrics = [trade_metrics(tuple(row), starting_capital=100) for row in matrix]
     for row in result.rows[1:]:
