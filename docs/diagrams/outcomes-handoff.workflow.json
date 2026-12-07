@@ -18,11 +18,11 @@
     { "id": "sensitivityReplay", "lane": "replay", "col": 2, "type": "database", "label": "Estado sensibilidad", "sublabel": "relee evidencia", "width": 150 },
     { "id": "mcReplay", "lane": "replay", "col": 3, "type": "database", "label": "Estado Monte Carlo", "sublabel": "relee evidencia", "width": 150 },
     { "id": "freeze", "lane": "replay", "col": 4, "type": "security", "label": "Congelar paquete", "sublabel": "código + configuración", "width": 150 },
-    { "id": "rejected", "lane": "verdict", "col": 1, "type": "security", "label": "Rechazado en OOS", "sublabel": "campaña cerrada", "width": 150 },
-    { "id": "positive", "lane": "verdict", "col": 2, "type": "security", "label": "Positivo inconcluso", "sublabel": "CANDIDATE_POSITIVE_INCONCLUSIVE", "width": 210 },
+    { "id": "rejected", "lane": "verdict", "col": 1, "type": "security", "label": "Rechazado en OOS", "sublabel": "CAMPAIGN_REJECTED", "width": 160 },
+    { "id": "positive", "lane": "verdict", "col": 2, "type": "security", "label": "Positivo inconcluso", "sublabel": "CANDIDATE_POSITIVE_INCONCLUSIVE", "width": 215 },
     { "id": "approved", "lane": "verdict", "col": 4, "type": "backend", "label": "APPROVED_FOR_DEMO", "sublabel": "solo para demo", "width": 175 },
     { "id": "inconclusive", "lane": "reading", "col": 1, "type": "security", "label": "INCONCLUSIVE", "sublabel": "sin veredicto final", "width": 150 },
-    { "id": "inspect", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver expediente", "sublabel": "Final results si completo", "width": 160 },
+    { "id": "inspect", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver expediente", "sublabel": "Final Results + trade-metrics-v3", "width": 195 },
     { "id": "handoff", "lane": "systemB", "col": 4, "type": "external", "label": "Demo y auditoría", "sublabel": "manual / audit_readonly", "width": 160 }
   ],
   "edges": [
@@ -43,25 +43,25 @@
   "cards": [
     {
       "dot": "cyan",
-      "title": "No se repiten mediciones",
+      "title": "Relectura y reporte Final Results",
       "items": [
-        "WALK_FORWARD_PASSED, SENSITIVITY_PASSED y MONTE_CARLO_PASSED releen evidencia medida antes de OOS.",
-        "Después del PASS se congela el paquete y se alcanza APPROVED_FOR_DEMO."
+        "WALK_FORWARD_PASSED, SENSITIVITY_PASSED y MONTE_CARLO_PASSED releen evidencia pre-OOS antes de congelar el paquete y alcanzar APPROVED_FOR_DEMO.",
+        "Final Results incluye riel de etapas con Resumen (IS revalidado / OOS final / Comparativo y tabla mensual combinada con capitales independientes), trade-metrics-v3 derivado y paneles descriptivos Edge Reference en Sensibilidad y Monte Carlo."
       ]
     },
     {
       "dot": "rose",
-      "title": "Veredictos y pausa técnica",
+      "title": "Veredictos y estado de campaña",
       "items": [
-        "En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal, OOS gastado.",
-        "Sin aprobación, rechazo, paquete, exportación ni reanudación. La pausa técnica INCONCLUSIVE es distinta."
+        "OOS FAIL transiciona la campaña a CAMPAIGN_REJECTED. En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal con OOS gastado, manteniendo la campaña ACTIVE pero cerrada a nuevos candidatos.",
+        "En positivo inconcluso no hay aprobación, rechazo, paquete, exportación ni reanudación. La pausa técnica INCONCLUSIVE es distinta."
       ]
     },
     {
       "dot": "emerald",
       "title": "Sistema B no opera por sí solo",
       "items": [
-        "Solo un paquete aprobado se exporta y se copia manualmente a demo.",
+        "Solo un paquete APPROVED_FOR_DEMO se exporta y se copia manualmente a demo.",
         "audit_readonly inspecciona bajo demanda y nunca envía órdenes."
       ]
     }

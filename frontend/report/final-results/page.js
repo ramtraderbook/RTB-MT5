@@ -2,7 +2,7 @@ import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosu
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
-import { formatSpanishDate, formatSpanishNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
+import { formatSpanishDate, formatSpanishNumber, formatEvidenceNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
 import { mountEdgeReference } from "./edge-reference.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
@@ -77,7 +77,7 @@ function escapeText(value) {
 }
 
 function snapshotNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? formatSpanishNumber(value) : "—";
+  return typeof value === "number" && Number.isFinite(value) ? formatEvidenceNumber(value) : "—";
 }
 
 // A value is shown as a MEASUREMENT only when its own status says it was measured.
@@ -400,7 +400,7 @@ function initialCapitalFact(run, context) {
   // The amount must be the run's OWN persisted number, and an explicit refusal is
   // authoritative even when a filler value was copied beside it.
   const amount = typeof capital?.initial === "number" && Number.isFinite(capital.initial) && capital.available !== false
-    ? formatSpanishNumber(capital.initial)
+    ? formatEvidenceNumber(capital.initial)
     : null;
   if (amount === null) {
     return { value: null, status: "unavailable", reason: capital?.unavailable_reason || "persisted_initial_capital_is_unavailable" };
@@ -637,7 +637,7 @@ function comparisonRunContext(title, run) {
   const identity = snapshot?.identity || {};
   const capital = run?.capital;
   const capitalText = typeof capital?.initial === "number" && Number.isFinite(capital.initial) && capital.available !== false
-    ? escapeText(formatSpanishNumber(capital.initial))
+    ? escapeText(formatEvidenceNumber(capital.initial))
     : "sin capital inicial persistido";
   return `<li data-comparison-run="${escapeText(identity.role || "sin rol declarado")}"><strong>${escapeText(title)}</strong><span>Rol declarado: ${escapeText(identity.role || "sin rol declarado")} · ejecución ${escapeText(identity.run_identity || "sin identidad")} · intento ${escapeText(identity.attempt_identity ?? "No aplica")}</span><span>Versiones: esquema ${escapeText(identity.schema_version ?? "—")} · cálculo ${escapeText(identity.calculation_version || "—")} · enriquecido ${escapeText(identity.rich_calculation_version || "—")}</span><span>Modelo de ejecución: ${comparisonFactText(snapshot, "model")} · reloj observado: ${comparisonFactText(snapshot, "observed_clock")} · divisa: ${comparisonFactText(snapshot, "currency")}</span><span>Ventana configurada: ${comparisonFactText(snapshot, "configured_start")} → ${comparisonFactText(snapshot, "configured_end")} (${comparisonFactText(snapshot, "configured_clock")})</span><span>${escapeText(capitalLabel(run))}: ${capitalText}</span></li>`;
 }

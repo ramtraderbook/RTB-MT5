@@ -16,14 +16,14 @@
     .featured { padding: 24px 26px; border-color: #22d3ee; background: #122238; }
     .featured strong { display: block; font-size: 1.25rem; }
     .featured span, .phase small, .summary small { display: block; margin-top: 7px; color: #94a3b8; line-height: 1.4; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid, .featured-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .phase, .summary { padding: 17px 19px; }
     .phase strong, .summary strong { font-size: 1rem; }
     a:hover { border-color: #22d3ee; background: #1e293b; }
     a:focus-visible { border-color: #22d3ee; outline: 3px solid #22d3ee; outline-offset: 3px; }
     .number { display: inline-block; min-width: 2.2em; font-weight: 700; color: #22d3ee; }
     .note { margin-top: 28px; font-size: .92rem; }
-    @media (max-width: 700px) { body { padding: 24px 15px 48px; } .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 700px) { body { padding: 24px 15px 48px; } .grid, .featured-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -31,19 +31,25 @@
     <h1>Atlas visual de la campaña</h1>
     <p class="intro">Abra primero el recorrido completo y después la fase que quiera explorar. Cada enlace abre el diagrama interactivo en otra pestaña. Esta página funciona como archivo local, sin instalar ni iniciar RTB-MT5.</p>
 
-    <a class="featured" href="campaign-complete.html" target="_blank" rel="noopener">
-      <strong>Ver la campaña completa ↗</strong>
-      <span>Preparación → candidato → Model 1 → robustez → Model 4 → OOS → veredicto → entrega. Se lee por filas en zigzag.</span>
-    </a>
+    <div class="featured-grid">
+      <a class="featured" href="campaign-complete.html" target="_blank" rel="noopener">
+        <strong>Ver la campaña completa ↗</strong>
+        <span>Preparación → candidato → Model 1 → robustez → Model 4 → OOS → veredicto → entrega. Se lee por filas en zigzag.</span>
+      </a>
+      <a class="featured" href="pipeline-explorer.html" target="_blank" rel="noopener">
+        <strong>Explorador interactivo de módulos y compuertas ↗</strong>
+        <span>Mapa visual interactivo de módulos (Sistema A y B), qué hace y qué no hace cada etapa, zoom a Robustez/OOS y simulador real de compuertas.</span>
+      </a>
+    </div>
 
     <h2>Las seis fases, paso a paso</h2>
     <div class="grid">
       <a class="phase" href="campaign-setup.html" target="_blank" rel="noopener"><strong><span class="number">01</span>Preparar la campaña ↗</strong><small>Hipótesis, modo acompañado o desatendido, pins, Doctor y binding MCP.</small></a>
       <a class="phase" href="candidate-authoring.html" target="_blank" rel="noopener"><strong><span class="number">02</span>Crear el candidato ↗</strong><small>Intentos previos, autoría o versión publicada, confirmación humana y <code>GENERATED</code>.</small></a>
-      <a class="phase" href="model1-exploration.html" target="_blank" rel="noopener"><strong><span class="number">03</span>Explorar con Model 1 ↗</strong><small>Readiness, compile, smoke, backtest in-sample, grilla y shortlist.</small></a>
+      <a class="phase" href="model1-exploration.html" target="_blank" rel="noopener"><strong><span class="number">03</span>Explorar con Model 1 ↗</strong><small>Generación verificada, readiness, smoke, backtest IS, grilla, shortlist por meseta y rechazo vs. inconcluso.</small></a>
       <a class="phase" href="pre-oos-robustness.html" target="_blank" rel="noopener"><strong><span class="number">04</span>Comprobar robustez ↗</strong><small>Sensibilidad, walk-forward clásico, Monte Carlo y screening fijado al crear.</small></a>
       <a class="phase" href="model4-oos.html" target="_blank" rel="noopener"><strong><span class="number">05</span>Revalidar y evaluar OOS ↗</strong><small>Model 4 con ticks reales, causalidad y evaluación OOS única.</small></a>
-      <a class="phase" href="outcomes-handoff.html" target="_blank" rel="noopener"><strong><span class="number">06</span>Veredicto y entrega ↗</strong><small>Aprobación, rechazo, positivo inconcluso, pausa técnica, demo manual y auditoría.</small></a>
+      <a class="phase" href="outcomes-handoff.html" target="_blank" rel="noopener"><strong><span class="number">06</span>Veredicto y entrega ↗</strong><small>Veredictos, Final Results (Resumen, <code>trade-metrics-v3</code>, tablas de referencia), demo manual y <code>audit_readonly</code>.</small></a>
     </div>
 
     <h2>Vistas introductorias anteriores</h2>

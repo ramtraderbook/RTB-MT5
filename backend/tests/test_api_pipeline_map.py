@@ -29,6 +29,7 @@ def test_atlas_and_every_linked_diagram_are_servable(tmp_path: Path) -> None:
     linked_pages = set(re.findall(r'href="([a-z0-9-]+\.html)"', atlas.text))
     assert linked_pages == {
         "campaign-complete.html",
+        "pipeline-explorer.html",
         "campaign-setup.html",
         "candidate-authoring.html",
         "model1-exploration.html",
@@ -40,6 +41,12 @@ def test_atlas_and_every_linked_diagram_are_servable(tmp_path: Path) -> None:
     }
     for name in linked_pages:
         assert client.get(f"/pipeline-map/{name}").status_code == 200
+
+    explorer = client.get("/pipeline-map/pipeline-explorer.html")
+    assert explorer.status_code == 200
+    assert explorer.headers["content-type"].startswith("text/html")
+    assert explorer.headers["x-content-type-options"] == "nosniff"
+    assert "script-src 'unsafe-inline'" in explorer.headers["content-security-policy"]
 
 
 def test_route_rejects_non_html_unknown_and_traversal(tmp_path: Path) -> None:

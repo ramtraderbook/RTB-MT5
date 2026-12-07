@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "l6ye6zs3",
+      "file": "01-compact-ledger.html",
+      "selector": "#chart > path:nth-of-type(1)",
+      "excerpt": "",
+      "comment": "la grafica con un poco mas de altua (de arriba ahcia abajo) para poder interpertar mejor los percentiles",
+      "createdAt": "2026-12-07T14:09:03.064Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:11:12.032Z",
+      "resolvedAt": "2026-12-07T14:14:27.760Z",
+      "resolution": "Artboard 01: chart plot 400px tall with non-overlapping labels; notes smaller than table data and merged into one line; removed the redundant sentence; es-ES thousands, integer formats, dropped duplicate Expectativa. Same changes are in the T5 implementation."
+    },
+    {
+      "id": "6mms71vt",
+      "file": "01-compact-ledger.html",
+      "selector": "body > main > section:nth-of-type(2) > p:nth-of-type(2)",
+      "excerpt": "DD máximo Monte Carlo: porcentaje del capital inicial de 10.000 USD. Ret/DD conserva su cálculo original; sensibilidad usa DD relativo al máximo de equity.",
+      "comment": "todas las nontas deberian tener un tamano de letra menor que los datos de la tabla, asi no se roban tanto espacio ni atencion...",
+      "createdAt": "2026-12-07T14:10:03.855Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:11:12.032Z",
+      "resolvedAt": "2026-12-07T14:14:27.760Z",
+      "resolution": "Artboard 01: chart plot 400px tall with non-overlapping labels; notes smaller than table data and merged into one line; removed the redundant sentence; es-ES thousands, integer formats, dropped duplicate Expectativa. Same changes are in the T5 implementation."
+    },
+    {
+      "id": "jht5e871",
+      "file": "01-compact-ledger.html",
+      "selector": "body > main > section:nth-of-type(2) > p:nth-of-type(3)",
+      "excerpt": "1.000 simulaciones · costes, reordenación, remuestreo y exclusión de operaciones. Estancamiento simulado en operaciones.",
+      "comment": "todas las nontas deberian tener un tamano de letra menor que los datos de la tabla, asi no se roban tanto espacio ni atencion...",
+      "createdAt": "2026-12-07T14:10:08.711Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:11:12.032Z",
+      "resolvedAt": "2026-12-07T14:14:27.760Z",
+      "resolution": "Artboard 01: chart plot 400px tall with non-overlapping labels; notes smaller than table data and merged into one line; removed the redundant sentence; es-ES thousands, integer formats, dropped duplicate Expectativa. Same changes are in the T5 implementation."
+    },
+    {
+      "id": "67cy77y2",
+      "file": "01-compact-ledger.html",
+      "selector": "body > main > section:nth-of-type(2) > p:nth-of-type(1)",
+      "excerpt": "Una sola tabla reúne la distribución y las métricas de referencia.",
+      "comment": "es necesario este comentario?",
+      "createdAt": "2026-12-07T14:10:24.928Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:11:12.032Z",
+      "resolvedAt": "2026-12-07T14:14:27.760Z",
+      "resolution": "Artboard 01: chart plot 400px tall with non-overlapping labels; notes smaller than table data and merged into one line; removed the redundant sentence; es-ES thousands, integer formats, dropped duplicate Expectativa. Same changes are in the T5 implementation."
+    },
+    {
+      "id": "cfp7rqna",
+      "file": "01-compact-ledger.html",
+      "selector": "#mc > table > thead > tr:nth-of-type(2) > th:nth-of-type(6)",
+      "excerpt": "Pérdida máx.",
+      "comment": "los numero debajo de este titulo, no estan centrados... revisa la alineacion de todas las tablas en las cuales estas trabajando!!!",
+      "createdAt": "2026-12-07T14:16:32.063Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:18:24.873Z",
+      "resolvedAt": "2026-12-07T14:19:59.033Z",
+      "resolution": "Artboard 01: numeric headers and values centred in all tables; column titles larger and semibold; clear title hierarchy; Original end label bold, larger, in its line colour. Forwarded to the page implementation."
+    },
+    {
+      "id": "n6s8zmy4",
+      "file": "01-compact-ledger.html",
+      "selector": "#sens > table > thead > tr > th:nth-of-type(1)",
+      "excerpt": "Métrica",
+      "comment": "no crees que los titulos de las columnas, deben tener un mayor tamano que los datos de la tabla? revisa este tema en todas las tablas en las cuales estas trabajando!!!",
+      "createdAt": "2026-12-07T14:17:13.800Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:18:24.873Z",
+      "resolvedAt": "2026-12-07T14:19:59.033Z",
+      "resolution": "Artboard 01: numeric headers and values centred in all tables; column titles larger and semibold; clear title hierarchy; Original end label bold, larger, in its line colour. Forwarded to the page implementation."
+    },
+    {
+      "id": "r2ipyo9m",
+      "file": "01-compact-ledger.html",
+      "selector": "body > main > section:nth-of-type(2) > section > h3",
+      "excerpt": "Balance original y bandas simuladas",
+      "comment": "el titulo debe tener un mayor numeor de letra que los demas datos!!!",
+      "createdAt": "2026-12-07T14:17:40.789Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:18:24.873Z",
+      "resolvedAt": "2026-12-07T14:19:59.033Z",
+      "resolution": "Artboard 01: numeric headers and values centred in all tables; column titles larger and semibold; clear title hierarchy; Original end label bold, larger, in its line colour. Forwarded to the page implementation."
+    },
+    {
+      "id": "82c17zgj",
+      "file": "01-compact-ledger.html",
+      "selector": "#chart > text:nth-of-type(14)",
+      "excerpt": "Original 12.381,10",
+      "comment": "resalta este numero!! es el valor original!!",
+      "createdAt": "2026-12-07T14:18:03.670Z",
+      "status": "resolved",
+      "sentAt": "2026-12-07T14:18:24.873Z",
+      "resolvedAt": "2026-12-07T14:19:59.033Z",
+      "resolution": "Artboard 01: numeric headers and values centred in all tables; column titles larger and semibold; clear title hierarchy; Original end label bold, larger, in its line colour. Forwarded to the page implementation."
+    }
+  ]
+}

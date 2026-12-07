@@ -1,0 +1,1845 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RTB-MT5 — Explorador Interactivo de Módulos y Pipeline</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #121826;
+    --panel-2: #182133;
+    --border: #25324a;
+    --text: #e6edf7;
+    --muted: #93a4be;
+    --accent: #38bdf8;
+    --accent-dim: rgba(56, 189, 248, 0.14);
+    --green: #22c55e;
+    --green-dim: rgba(34, 197, 94, 0.14);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.14);
+    --red: #ef4444;
+    --red-dim: rgba(239, 68, 68, 0.14);
+    --purple: #a78bfa;
+    --purple-dim: rgba(167, 139, 250, 0.14);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.5;
+  }
+  header {
+    padding: 16px 28px 18px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #101726 0%, #0b0f17 100%);
+  }
+  .top-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    max-width: 1240px;
+    margin: 0 auto 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(37, 50, 74, 0.7);
+  }
+  .nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text);
+    text-decoration: none;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  }
+  .nav-link:hover {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+    color: #e0f2fe;
+  }
+  .nav-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .nav-link.primary {
+    border-color: rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.12);
+    color: #bae6fd;
+  }
+  .header-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    max-width: 1240px;
+    margin: 0 auto;
+  }
+  h1 { margin: 0; font-size: 1.45rem; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-family: var(--mono);
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .badge.m1 { color: var(--amber); border-color: rgba(245,158,11,0.4); background: var(--amber-dim); }
+  .badge.m4 { color: var(--accent); border-color: rgba(56,189,248,0.45); background: var(--accent-dim); }
+  .badge.nomt5 { color: var(--purple); border-color: rgba(167,139,250,0.45); background: var(--purple-dim); }
+  .badge.ok { color: var(--green); border-color: rgba(34,197,94,0.45); background: var(--green-dim); }
+  .badge.bad { color: var(--red); border-color: rgba(239,68,68,0.45); background: var(--red-dim); }
+  .badge.warn { color: var(--amber); border-color: rgba(245,158,11,0.45); background: var(--amber-dim); }
+
+  main {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 22px 24px 60px;
+  }
+
+  .top-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+  .top-tab {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 10px 15px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.88rem;
+    transition: all 0.15s ease;
+  }
+  .top-tab:hover { color: var(--text); border-color: var(--accent); }
+  .top-tab.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* Interactive Module Map SVG */
+  .map-svg-wrap {
+    background: #090e18;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    overflow-x: auto;
+    margin-bottom: 14px;
+  }
+  .map-svg {
+    display: block;
+    width: 100%;
+    min-width: 820px;
+    height: auto;
+  }
+  .mod-node {
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+  .mod-node:focus {
+    outline: none;
+  }
+  .mod-node .node-bg {
+    transition: fill 0.15s ease, stroke-width 0.15s ease, filter 0.15s ease;
+  }
+  .mod-node:hover .node-bg {
+    fill: #1c2840;
+  }
+  .mod-node.active .node-bg {
+    stroke-width: 2.8;
+    filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.35));
+  }
+  .mod-node:focus-visible .node-bg {
+    stroke: #e0f2fe;
+    stroke-width: 3;
+  }
+
+  .mod-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 18px;
+  }
+  .mod-pill-btn {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .mod-pill-btn:hover { color: var(--text); border-color: var(--accent); }
+  .mod-pill-btn.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .mod-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(37, 50, 74, 0.8);
+  }
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border-radius: 9px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.14);
+    color: #bae6fd;
+    transition: all 0.15s ease;
+  }
+  .action-btn:hover {
+    background: rgba(56, 189, 248, 0.24);
+    border-color: var(--accent);
+    color: #f0f9ff;
+  }
+  .action-btn.secondary {
+    border-color: var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .action-btn.secondary:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .io-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    margin: 12px 0 16px;
+    font-size: 0.9rem;
+  }
+  .io-tag {
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+
+  /* Pipeline Stepper */
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+  @media (max-width: 960px) { .stepper { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 560px) { .stepper { grid-template-columns: repeat(2, 1fr); } }
+
+  .step-btn {
+    text-align: left;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 13px;
+    cursor: pointer;
+    color: var(--text);
+    transition: all 0.15s ease;
+    position: relative;
+  }
+  .step-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .step-btn.active {
+    border-color: var(--accent);
+    background: linear-gradient(180deg, rgba(56,189,248,0.14), rgba(18,24,38,0.95));
+    box-shadow: 0 0 0 1px rgba(56,189,248,0.35);
+  }
+  .step-num { font-family: var(--mono); font-size: 0.74rem; color: var(--accent); font-weight: 700; }
+  .step-title { font-weight: 700; font-size: 0.92rem; margin: 4px 0 6px; }
+  .step-meta { font-size: 0.74rem; color: var(--muted); }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 1.2rem; }
+  .card h3 { margin: 0 0 8px; font-size: 1rem; color: var(--accent); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  .box {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+  }
+  .box.do { border-left: 3px solid var(--green); }
+  .box.dont { border-left: 3px solid var(--red); }
+  .box.warn { border-left: 3px solid var(--amber); }
+  .box.info { border-left: 3px solid var(--accent); }
+  .box.ref { border-left: 3px solid var(--purple); }
+
+  ul { margin: 8px 0 0; padding-left: 18px; }
+  li { margin-bottom: 6px; font-size: 0.92rem; }
+  .muted { color: var(--muted); font-size: 0.88rem; }
+  code {
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    background: rgba(255,255,255,0.06);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: #cde8ff;
+  }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 16px;
+  }
+
+  /* Sub-tabs inside Robustness & Simulator */
+  .sub-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .sub-tab {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 8px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.86rem;
+  }
+  .sub-tab.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
+
+  /* Comparison Table */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+
+  /* Simulator Controls */
+  .sim-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; }
+  @media (max-width: 860px) { .sim-grid { grid-template-columns: 1fr; } }
+  .slider-row {
+    margin-bottom: 13px;
+  }
+  .slider-header {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.86rem;
+    margin-bottom: 4px;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .verdict-box {
+    border-radius: 12px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+  }
+  .verdict-title {
+    font-family: var(--mono);
+    font-size: 1.08rem;
+    font-weight: 800;
+    margin-bottom: 6px;
+  }
+  .check-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 0;
+    border-bottom: 1px dashed rgba(255,255,255,0.08);
+    font-size: 0.85rem;
+  }
+  .check-item:last-child { border-bottom: none; }
+  .pass-txt { color: var(--green); font-weight: 700; font-family: var(--mono); }
+  .fail-txt { color: var(--red); font-weight: 700; font-family: var(--mono); }
+  .warn-txt { color: var(--amber); font-weight: 700; font-family: var(--mono); }
+
+  /* Execution vs State flow */
+  .flow-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .flow-node {
+    padding: 8px 11px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-family: var(--mono);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+  }
+  .flow-node.pre { border-color: rgba(245,158,11,0.5); color: #fde68a; }
+  .flow-node.m4 { border-color: rgba(56,189,248,0.55); color: #bae6fd; }
+  .flow-node.oos { border-color: rgba(239,68,68,0.6); color: #fecaca; background: rgba(239,68,68,0.1); }
+  .flow-node.replay { border-color: rgba(167,139,250,0.45); color: #ddd6fe; border-style: dashed; }
+  .arrow { color: var(--muted); font-weight: 700; }
+
+  .myth-card {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+  .myth-q {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: var(--text);
+    padding: 14px 16px;
+    font-weight: 600;
+    font-size: 0.94rem;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  .myth-a {
+    display: none;
+    padding: 0 16px 15px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .myth-card.open .myth-a { display: block; padding-top: 12px; }
+  .svg-wrap {
+    background: #0d1320;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-top: 12px;
+    overflow-x: auto;
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav class="top-nav" aria-label="Navegación de diagramas">
+    <a class="nav-link" href="pipeline-atlas.html">← Volver al Atlas</a>
+    <a class="nav-link primary" href="campaign-complete.html" target="_blank" rel="noopener">Ver campaña completa (Archify) ↗</a>
+  </nav>
+  <div class="header-top">
+    <div>
+      <h1>RTB-MT5 · Explorador Interactivo de Módulos y Pipeline</h1>
+      <div class="subtitle">Arquitectura verificada directamente en el código fuente (<code>HEAD 50515f83</code>, dic 2026) — mapa de módulos Sistema A / Sistema B, qué hace y qué NO hace cada etapa y simulador real de compuertas.</div>
+    </div>
+    <div>
+      <span class="badge m1">Model 1 = Descarte barato (OHLC 1m)</span>
+      <span class="badge m4">Model 4 = Evidencia decisiva (Real Ticks)</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="top-tabs">
+    <button class="top-tab active" data-view="modules">1. Mapa de Módulos</button>
+    <button class="top-tab" data-view="pipeline">2. Recorrido de las 6 Fases</button>
+    <button class="top-tab" data-view="robustness">3. Zoom: Robustez</button>
+    <button class="top-tab" data-view="model4">4. Zoom: Model 4 y OOS</button>
+    <button class="top-tab" data-view="simulator">5. Simulador de Compuertas</button>
+    <button class="top-tab" data-view="myths">6. Supuestos y Orden Real</button>
+  </div>
+
+  <!-- VIEW 1: INTERACTIVE MODULE MAP -->
+  <section id="view-modules" class="view active">
+    <div class="card" style="padding: 18px 20px;">
+      <h2>Mapa Visual de Módulos · Arquitectura Sistema A / Sistema B</h2>
+      <p class="muted" style="margin: 0 0 14px;">Haga clic en cualquier módulo del diagrama (o use la barra de botones inferior) para inspeccionar qué problema resuelve, qué entra y sale, qué hace, qué <strong>no</strong> hace y su diagrama de flujo detallado en Archify.</p>
+
+      <div class="map-svg-wrap">
+        <svg class="map-svg" viewBox="0 0 1240 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mapa de módulos de RTB-MT5 organizado en Sistema A, Capa Transversal de solo lectura y Sistema B">
+          <defs>
+            <marker id="arr-flow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+            <marker id="arr-ro" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+            </marker>
+            <marker id="arr-handoff" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+            </marker>
+          </defs>
+
+          <!-- ZONA 1 CONTAINER -->
+          <rect x="16" y="14" width="940" height="258" rx="14" fill="#0f172a" stroke="#25324a" stroke-width="1.5"/>
+          <text x="32" y="38" fill="#bae6fd" font-size="11.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">ZONA 1 · SISTEMA A: PIPELINE DE INVESTIGACIÓN (OFFLINE · NUNCA ENVÍA ÓRDENES)</text>
+
+          <!-- Engine legend pills -->
+          <rect x="650" y="24" width="78" height="20" rx="10" fill="rgba(167,139,250,0.14)" stroke="rgba(167,139,250,0.45)"/>
+          <text x="689" y="37.5" fill="#c4b5fd" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Sin MT5</text>
+          <rect x="736" y="24" width="98" height="20" rx="10" fill="rgba(245,158,11,0.14)" stroke="rgba(245,158,11,0.45)"/>
+          <text x="785" y="37.5" fill="#fcd34d" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 1 · OHLC</text>
+          <rect x="842" y="24" width="102" height="20" rx="10" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.5)"/>
+          <text x="893" y="37.5" fill="#7dd3fc" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 4 · Ticks</text>
+
+          <!-- Flow arrows between 01..06 -->
+          <line x1="166" y1="126" x2="181" y2="126" stroke="#64748b" stroke-width="2" marker-end="url(#arr-flow)"/>
+          <line x1="321" y1="126" x2="336" y2="126" stroke="#64748b" stroke-width="2" marker-end="url(#arr-flow)"/>
+          <line x1="476" y1="126" x2="491" y2="126" stroke="#64748b" stroke-width="2" marker-end="url(#arr-flow)"/>
+          <line x1="631" y1="126" x2="646" y2="126" stroke="#64748b" stroke-width="2" marker-end="url(#arr-flow)"/>
+          <line x1="786" y1="126" x2="801" y2="126" stroke="#64748b" stroke-width="2" marker-end="url(#arr-flow)"/>
+
+          <!-- MODULE 01 -->
+          <g class="mod-node active" data-mod="0" tabindex="0" role="button" aria-label="Módulo 01: Preparación">
+            <rect class="node-bg" x="30" y="64" width="136" height="124" rx="11" fill="#162033" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="42" y="84" fill="#a78bfa" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">01 · PREPARACIÓN</text>
+            <text x="42" y="104" fill="#e6edf7" font-size="12" font-weight="700">Políticas y límites</text>
+            <text x="42" y="121" fill="#93a4be" font-size="10.5">broker_clock, 6 límites</text>
+            <text x="42" y="136" fill="#93a4be" font-size="10.5">funnel-v1 y OOS pasado</text>
+            <rect x="42" y="154" width="76" height="22" rx="11" fill="rgba(167,139,250,0.16)" stroke="rgba(167,139,250,0.5)"/>
+            <text x="80" y="168.5" fill="#ddd6fe" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Sin MT5</text>
+          </g>
+
+          <!-- MODULE 02 -->
+          <g class="mod-node" data-mod="1" tabindex="0" role="button" aria-label="Módulo 02: Autoría y Biblioteca">
+            <rect class="node-bg" x="185" y="64" width="136" height="124" rx="11" fill="#162033" stroke="#f59e0b" stroke-width="1.8"/>
+            <text x="197" y="84" fill="#fbbf24" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">02 · AUTORÍA</text>
+            <text x="197" y="104" fill="#e6edf7" font-size="12" font-weight="700">Diseño / Biblioteca</text>
+            <text x="197" y="121" fill="#93a4be" font-size="10.5">Static check, smoke y</text>
+            <text x="197" y="136" fill="#93a4be" font-size="10.5">freeze_and_mint</text>
+            <rect x="197" y="154" width="106" height="22" rx="11" fill="rgba(245,158,11,0.16)" stroke="rgba(245,158,11,0.5)"/>
+            <text x="250" y="168.5" fill="#fde68a" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 1 · OHLC</text>
+          </g>
+
+          <!-- MODULE 03 -->
+          <g class="mod-node" data-mod="2" tabindex="0" role="button" aria-label="Módulo 03: Exploración Model 1">
+            <rect class="node-bg" x="340" y="64" width="136" height="124" rx="11" fill="#162033" stroke="#f59e0b" stroke-width="1.8"/>
+            <text x="352" y="84" fill="#fbbf24" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">03 · EXPLORACIÓN</text>
+            <text x="352" y="104" fill="#e6edf7" font-size="12" font-weight="700">Grilla y Mesetas</text>
+            <text x="352" y="121" fill="#93a4be" font-size="10.5">Binario SHA-256, MAR</text>
+            <text x="352" y="136" fill="#93a4be" font-size="10.5">y shortlist (máx. 2)</text>
+            <rect x="352" y="154" width="106" height="22" rx="11" fill="rgba(245,158,11,0.16)" stroke="rgba(245,158,11,0.5)"/>
+            <text x="405" y="168.5" fill="#fde68a" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 1 · OHLC</text>
+          </g>
+
+          <!-- MODULE 04 -->
+          <g class="mod-node" data-mod="3" tabindex="0" role="button" aria-label="Módulo 04: Robustez Pre-OOS">
+            <rect class="node-bg" x="495" y="64" width="136" height="124" rx="11" fill="#162033" stroke="#f59e0b" stroke-width="1.8"/>
+            <text x="507" y="84" fill="#fbbf24" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">04 · ROBUSTEZ</text>
+            <text x="507" y="104" fill="#e6edf7" font-size="12" font-weight="700">Pre-OOS (3 filtros)</text>
+            <text x="507" y="121" fill="#93a4be" font-size="10.5">Sensibilidad, WF fijo</text>
+            <text x="507" y="136" fill="#93a4be" font-size="10.5">y Monte Carlo (NumPy)</text>
+            <rect x="507" y="154" width="110" height="22" rx="11" fill="rgba(245,158,11,0.16)" stroke="rgba(245,158,11,0.5)"/>
+            <text x="562" y="168.5" fill="#fde68a" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 1 + 0 MT5</text>
+          </g>
+
+          <!-- MODULE 05 -->
+          <g class="mod-node" data-mod="4" tabindex="0" role="button" aria-label="Módulo 05: Model 4 y OOS 1x">
+            <rect class="node-bg" x="650" y="64" width="136" height="124" rx="11" fill="#142338" stroke="#38bdf8" stroke-width="2"/>
+            <text x="662" y="84" fill="#38bdf8" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">05 · MODEL 4 + OOS</text>
+            <text x="662" y="104" fill="#e6edf7" font-size="12" font-weight="700">Decisiva · OOS 1x</text>
+            <text x="662" y="121" fill="#93a4be" font-size="10.5">5A Reval IS + Causal</text>
+            <text x="662" y="136" fill="#93a4be" font-size="10.5">5B OOS único (9 reglas)</text>
+            <rect x="662" y="154" width="110" height="22" rx="11" fill="rgba(56,189,248,0.18)" stroke="rgba(56,189,248,0.6)"/>
+            <text x="717" y="168.5" fill="#bae6fd" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Model 4 · Ticks</text>
+          </g>
+
+          <!-- MODULE 06 -->
+          <g class="mod-node" data-mod="5" tabindex="0" role="button" aria-label="Módulo 06: Sellado y Export">
+            <rect class="node-bg" x="805" y="64" width="136" height="124" rx="11" fill="#142429" stroke="#22c55e" stroke-width="1.8"/>
+            <text x="817" y="84" fill="#4ade80" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">06 · SELLADO</text>
+            <text x="817" y="104" fill="#e6edf7" font-size="12" font-weight="700">HMAC y Export</text>
+            <text x="817" y="121" fill="#93a4be" font-size="10.5">APPROVED_FOR_DEMO</text>
+            <text x="817" y="136" fill="#93a4be" font-size="10.5">.mq5 / .ex5 / .set</text>
+            <rect x="817" y="154" width="76" height="22" rx="11" fill="rgba(167,139,250,0.16)" stroke="rgba(167,139,250,0.5)"/>
+            <text x="855" y="168.5" fill="#ddd6fe" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Sin MT5</text>
+          </g>
+
+          <!-- Flow annotations: OOS intact vs OOS spent once -->
+          <path d="M 340 198 L 340 206 L 708 206 L 708 198" fill="none" stroke="#22c55e" stroke-width="1.4"/>
+          <rect x="340" y="212" width="368" height="44" rx="8" fill="rgba(34,197,94,0.09)" stroke="rgba(34,197,94,0.4)"/>
+          <text x="524" y="230" fill="#86efac" font-size="10.2" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Fases 03, 04 y 05A: fallo → CANDIDATE_REJECTED</text>
+          <text x="524" y="246" fill="#93a4be" font-size="9.8" text-anchor="middle">La campaña sigue ACTIVE y el único disparo OOS queda intacto</text>
+
+          <path d="M 720 198 L 720 206 L 786 206 L 786 198" fill="none" stroke="#ef4444" stroke-width="1.4"/>
+          <rect x="720" y="212" width="221" height="44" rx="8" fill="rgba(239,68,68,0.1)" stroke="rgba(239,68,68,0.48)"/>
+          <text x="830" y="230" fill="#fca5a5" font-size="10.2" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Fase 05B: OOS 1x (Write-Once)</text>
+          <text x="830" y="246" fill="#93a4be" font-size="9.6" text-anchor="middle">FAIL → CAMPAIGN_REJECTED · Pos.Inc → ACTIVE</text>
+
+          <!-- Dashed read-only arrows feeding Zona 2 -->
+          <line x1="253" y1="272" x2="253" y2="309" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-ro)"/>
+          <line x1="408" y1="272" x2="408" y2="309" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-ro)"/>
+          <line x1="563" y1="272" x2="563" y2="309" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-ro)"/>
+          <line x1="718" y1="272" x2="718" y2="309" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-ro)"/>
+          <line x1="873" y1="272" x2="873" y2="309" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-ro)"/>
+          <rect x="330" y="281" width="440" height="22" rx="11" fill="#131126" stroke="rgba(167,139,250,0.5)"/>
+          <text x="550" y="295.5" fill="#ddd6fe" font-size="10" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">flujo de solo lectura · evidencia y métricas descriptivas · nunca compuerta</text>
+
+          <!-- ZONA 2 CONTAINER & CLICKABLE MODULE 07 -->
+          <rect x="16" y="314" width="940" height="136" rx="14" fill="#121426" stroke="#3b3366" stroke-width="1.5"/>
+          <text x="32" y="336" fill="#ddd6fe" font-size="11.5" font-weight="700" font-family="ui-monospace, Consolas, monospace">ZONA 2 · CAPA TRANSVERSAL DE PERSISTENCIA, ANALÍTICA Y VISOR (SOLO LECTURA / DESCRIPTIVA)</text>
+
+          <g class="mod-node" data-mod="6" tabindex="0" role="button" aria-label="Módulo 07: Storage, trade-metrics-v3 y Final Results">
+            <rect class="node-bg" x="30" y="348" width="912" height="88" rx="11" fill="#191c33" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="46" y="372" fill="#c4b5fd" font-size="11" font-weight="700" font-family="ui-monospace, Consolas, monospace">07 · STORAGE, trade-metrics-v3 Y FINAL RESULTS</text>
+            <rect x="736" y="357" width="190" height="22" rx="11" fill="rgba(167,139,250,0.16)" stroke="rgba(167,139,250,0.5)"/>
+            <text x="831" y="371.5" fill="#ddd6fe" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Solo lectura · Nunca compuerta</text>
+            <text x="46" y="396" fill="#e6edf7" font-size="11.5">Persistencia SQLite write-once, firmas HMAC-SHA256, métricas derivadas FIFO/Sharpe/SQN/Wald–Wolfowitz, tablas Edge Reference y visor web.</text>
+            <text x="46" y="418" fill="#93a4be" font-size="10.2" font-family="ui-monospace, Consolas, monospace">storage/ · analytics/trade_metrics.py · sensitivity/reference.py · robustness/reference.py · api/ · frontend/report/final-results/</text>
+          </g>
+
+          <!-- FRONTERA DE SEGURIDAD (VERTICAL WALL) -->
+          <line x1="986" y1="14" x2="986" y2="450" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="7,5"/>
+          <g transform="rotate(-90 986 306)">
+            <rect x="862" y="294" width="248" height="24" rx="12" fill="#1f1016" stroke="#ef4444" stroke-width="1.3"/>
+            <text x="986" y="309.5" fill="#fca5a5" font-size="9.8" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">FRONTERA SISTEMA A / B · 0 ÓRDENES</text>
+          </g>
+
+          <!-- ZONA 3 CONTAINER & CLICKABLE MODULE 08 -->
+          <rect x="1014" y="14" width="210" height="436" rx="14" fill="#101c1c" stroke="#26504b" stroke-width="1.5"/>
+          <text x="1119" y="37" fill="#6ee7b7" font-size="11.2" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">ZONA 3 · SISTEMA B</text>
+          <text x="1119" y="53" fill="#93a4be" font-size="10.2" text-anchor="middle">Operación humana y auditoría</text>
+
+          <!-- Manual handoff arrow across security boundary (drawn above Zona 3 frame) -->
+          <line x1="941" y1="126" x2="1025" y2="126" stroke="#22c55e" stroke-width="2.2" stroke-dasharray="5,3" marker-end="url(#arr-handoff)"/>
+          <rect x="938" y="96" width="90" height="20" rx="10" fill="#0d1f18" stroke="rgba(34,197,94,0.6)"/>
+          <text x="983" y="109.5" fill="#86efac" font-size="9" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Export manual</text>
+
+          <g class="mod-node" data-mod="7" tabindex="0" role="button" aria-label="Módulo 08: Demo Manual y audit_readonly">
+            <rect class="node-bg" x="1028" y="64" width="182" height="372" rx="11" fill="#142628" stroke="#22c55e" stroke-width="1.8"/>
+            <text x="1119" y="88" fill="#4ade80" font-size="10.5" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">08 · SISTEMA B</text>
+            <text x="1119" y="109" fill="#e6edf7" font-size="12.5" font-weight="700" text-anchor="middle">Demo Manual y</text>
+            <text x="1119" y="126" fill="#e6edf7" font-size="12.5" font-weight="700" text-anchor="middle">audit_readonly</text>
+            <rect x="1047" y="138" width="144" height="22" rx="11" fill="rgba(34,197,94,0.16)" stroke="rgba(34,197,94,0.5)"/>
+            <text x="1119" y="152.5" fill="#bbf7d0" font-size="9.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">Read-only · Humano</text>
+
+            <rect x="1042" y="182" width="154" height="54" rx="8" fill="#0f172a" stroke="#334155"/>
+            <text x="1119" y="203" fill="#bae6fd" font-size="10" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">approved/export.py</text>
+            <text x="1119" y="220" fill="#93a4be" font-size="9.8" text-anchor="middle">Entrega manual de artefactos</text>
+
+            <line x1="1119" y1="236" x2="1119" y2="258" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-flow)"/>
+
+            <rect x="1042" y="262" width="154" height="54" rx="8" fill="#0f172a" stroke="#334155"/>
+            <text x="1119" y="283" fill="#fde68a" font-size="10" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">MT5 Demo (Humano)</text>
+            <text x="1119" y="300" fill="#93a4be" font-size="9.8" text-anchor="middle">Despliegue fuera de Sistema A</text>
+
+            <line x1="1119" y1="316" x2="1119" y2="338" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-flow)"/>
+
+            <rect x="1042" y="342" width="154" height="76" rx="8" fill="#0f172a" stroke="rgba(34,197,94,0.5)"/>
+            <text x="1119" y="364" fill="#86efac" font-size="10" font-weight="700" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">backend/src/rtb/audit/</text>
+            <text x="1119" y="382" fill="#e6edf7" font-size="10" text-anchor="middle">audit_readonly</text>
+            <text x="1119" y="399" fill="#93a4be" font-size="9.5" text-anchor="middle">Inspección sin mutar órdenes</text>
+          </g>
+
+          <!-- Security boundary banner footer -->
+          <rect x="16" y="462" width="1208" height="28" rx="8" fill="rgba(239,68,68,0.1)" stroke="rgba(239,68,68,0.4)"/>
+          <text x="620" y="480" fill="#fecaca" font-size="10.5" font-weight="600" font-family="ui-monospace, Consolas, monospace" text-anchor="middle">LÍMITE DE SEGURIDAD SISTEMA A / SISTEMA B — CERO CÓDIGO DE MUTACIÓN DE ÓRDENES EN backend/src/rtb/</text>
+        </svg>
+      </div>
+
+      <div class="mod-strip" id="moduleStrip" role="tablist" aria-label="Selector rápido de módulos"></div>
+    </div>
+
+    <div id="moduleDetail"></div>
+  </section>
+
+  <!-- VIEW 2: PIPELINE 6 PHASES -->
+  <section id="view-pipeline" class="view">
+    <div class="stepper" id="phaseStepper"></div>
+    <div id="phaseDetail"></div>
+  </section>
+
+  <!-- VIEW 3: ROBUSTNESS -->
+  <section id="view-robustness" class="view">
+    <div class="card">
+      <h2>Fase 04 — Comprobar Robustez (Pre-OOS)</h2>
+      <p class="muted">Los 3 módulos corren <strong>antes de Model 4 y antes de OOS</strong>, anclados al ganador <code>shortlist[0]</code> de Fase 03. Si alguno falla, se rechaza solo el candidato (<code>CANDIDATE_REJECTED</code>) y <strong>el único disparo OOS de la campaña queda intacto</strong>.</p>
+      <div style="overflow-x:auto; margin-top:12px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Módulo</th>
+              <th>¿Cambia parámetros?</th>
+              <th>¿Corre MT5?</th>
+              <th>Ventana / Datos</th>
+              <th>Qué mide realmente</th>
+              <th>Qué NO mide</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>4.1 Sensibilidad</strong><br><code>sensitivity</code></td>
+              <td><span class="badge ok">SÍ (OAT: 1 a la vez)</span></td>
+              <td><span class="badge m1">SÍ · Model 1</span><br><span class="muted">hasta 50 corridas</span></td>
+              <td>In-Sample completo</td>
+              <td>Si el ganador es una meseta estable o un pico frágil (<code>distribution-v1</code>), mediante OAT por pasos o <code>percentage-oat-v1</code>. Congela <code>sensitivity:0</code> para MC y genera tabla de referencia descriptiva (10 métricas).</td>
+              <td>Interacciones entre 2+ parámetros, ticks reales, OOS, ni degradación de drawdown de vecinos como compuerta.</td>
+            </tr>
+            <tr>
+              <td><strong>4.2 Walk-Forward clásico</strong><br><code>walk-forward</code></td>
+              <td><span class="badge bad">NO (parámetros fijos)</span></td>
+              <td><span class="badge m1">SÍ · Model 1</span><br><span class="muted">N folds (def. 5)</span></td>
+              <td>In-Sample partido en N bloques iguales</td>
+              <td>Estabilidad temporal y ausencia de concentración en un único bloque afortunado (<code>temporal_stability</code>).</td>
+              <td><strong>No re-optimiza parámetros por fold</strong> (<code>satisfies_true_walk_forward = False</code>), ni ticks reales, ni OOS.</td>
+            </tr>
+            <tr>
+              <td><strong>4.3 Monte Carlo</strong><br><code>monte-carlo</code></td>
+              <td><span class="badge bad">NO</span></td>
+              <td><span class="badge nomt5">NO · 0 backtests</span><br><span class="muted">1000 sims NumPy</span></td>
+              <td>Deals cerrados de <code>sensitivity:0</code> (mín. 30 trades)</td>
+              <td>Riesgo de secuencia, varianza muestral, omisión de trades (10%) y estrés de costos adversos (<code>additional_adverse_cost_v2</code>) bajo <code>montecarlo:policy-v1</code> + tabla descriptiva SQX-Style (11 niveles, 12 métricas).</td>
+              <td>Recorrido intra-trade (SL/TP con spread mayor), ticks reales, dependencia serial entre trades ni OOS.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="sub-tabs" id="robTabs">
+      <button class="sub-tab active" data-rob="sens">4.1 Sensibilidad (OAT)</button>
+      <button class="sub-tab" data-rob="wf">4.2 Walk-Forward Clásico</button>
+      <button class="sub-tab" data-rob="mc">4.3 Monte Carlo (4 pasos)</button>
+      <button class="sub-tab" data-rob="screen">Checkpoint Opcional (Screening)</button>
+    </div>
+    <div id="robDetail"></div>
+  </section>
+
+  <!-- VIEW 4: MODEL 4 & OOS -->
+  <section id="view-model4" class="view">
+    <div class="card">
+      <h2>Fase 05 — Revalidar con Model 4 y Evaluar Muestra Out-of-Sample</h2>
+      <p class="muted">A diferencia de Model 1 (OHLC 1m), <strong>Model 4 ejecuta con Real Ticks</strong>. Cada corrida genera un <code>TesterExecutionReceipt</code> (<code>tester/receipt.py</code>) con digests canónicos SHA-256 (<code>reservation_sha256</code>, <code>report_sha256</code>, etc.), mientras que las firmas <strong>HMAC-SHA256</strong> reales las produce <code>HmacEvidenceAuthority</code> (<code>storage/evidence.py</code>) sobre los registros <code>PASS</code> persistidos en <code>professional_stage_attempts</code>. Esta fase se divide en <strong>dos compuertas distintas</strong> separadas por confirmación humana de gasto OOS.</p>
+      <div class="grid-2" style="margin-top:14px;">
+        <div class="box info">
+          <h3>5A · Revalidación Decisiva + Causalidad (In-Sample)</h3>
+          <div class="meta-row">
+            <span class="badge m4">Model 4 · Real Ticks</span>
+            <span class="badge ok">NO gasta OOS si falla</span>
+          </div>
+          <ul>
+            <li><strong>Qué entra:</strong> La shortlist congelada de 1 o 2 candidatos de Fase 03 (<code>staged_promotions</code>).</li>
+            <li><strong>Orden:</strong> Prueba primero <code>shortlist[0]</code> sobre <code>[train_start, validation_end]</code>. Solo corre <code>shortlist[1]</code> si el primero falla.</li>
+            <li><strong>Causalidad v4 alineada a <code>broker_clock</code>:</strong> Verifica <code>CausalityVerdict.PASS</code> — cero lookahead (barras cerradas y disponibles antes de la decisión), warm-up suficiente, reloj explícito del broker (<code>iana</code> / <code>dst_schedule</code>) alineado y cobertura exacta del manifiesto de indicadores.</li>
+            <li><strong>Divergencia de mercado en barra cerrada:</strong> Evalúa <code>tester/tick_divergence.py</code> y persiste <code>divergence_decisions</code> para controlar desvíos relevantes entre Model 1 y Model 4.</li>
+            <li><strong>Filtro MAR Model 4:</strong> <code>trades &gt;= 10</code>, <code>net_profit &gt; 0</code>, <code>max_drawdown &gt; 0</code>, finito.</li>
+            <li><strong>Filtro de Expectancy IS (política <code>professional</code>):</strong> La expectancy media por trade cerrado en esta corrida Model 4 debe ser <code>&gt; 0</code>.</li>
+            <li><strong>Aviso informativo pre-OOS:</strong> Calcula <code>oos_sample_advisory</code> (<code>storage/oos_sample_evidence.py</code>) sobre la densidad muestral esperada antes de gastar el OOS (estrictamente informativo).</li>
+            <li><strong>Si fallan ambos (<code>NONE_PASS</code>):</strong> <code>CANDIDATE_REJECTED</code>; la campaña sigue <code>ACTIVE</code> y el OOS intacto.</li>
+          </ul>
+        </div>
+
+        <div class="box warn">
+          <h3>5B · Evaluación Final Out-of-Sample (Write-Once)</h3>
+          <div class="meta-row">
+            <span class="badge m4">Model 4 · Real Ticks</span>
+            <span class="badge bad">1 solo disparo por campaña</span>
+          </div>
+          <ul>
+            <li><strong>Guardia previa:</strong> Si <code>oos_spend_confirmed == False</code>, frena y pide confirmación explícita del operador antes de tocar el OOS (exponiendo <code>oos_sample_advisory</code>).</li>
+            <li><strong>Ventana OOS:</strong> Histórica y estrictamente pasada (<code>oos_end &lt;= now</code> al crear campaña) y disjunta del IS (<code>IS &lt;= oos_start - 1 día</code>).</li>
+            <li><strong>Bloqueo físico:</strong> <code>UNIQUE(campaign_id)</code> + trigger SQLite <code>oos_results_one_per_campaign</code>. Nunca hay segunda mirada.</li>
+            <li><strong>Parámetros:</strong> Usa exactamente los parámetros ganadores de 5A sin modificar nada.</li>
+            <li><strong>Veredicto bajo política <code>professional</code> v4:</strong> Exige cumplir <strong>9 condiciones conjuntas (AND estricto)</strong>.</li>
+            <li><strong>3 salidas posibles:</strong>
+              <ul>
+                <li><code>PASS</code> → pasa a Fase 06 (<code>APPROVED_FOR_DEMO</code>).</li>
+                <li><code>CANDIDATE_POSITIVE_INCONCLUSIVE</code> → si falla <strong>únicamente</strong> significancia (IC 95% cruza breakeven), con ganancia neta &gt; 0 y <code>wins &gt;= 5, non_wins &gt;= 5</code>. Es terminal para el candidato (OOS gastado, sin aprobación ni exportación), pero <strong>la campaña permanece <code>ACTIVE</code></strong> (bloqueada en OOS / cerrada a nuevos candidatos), a diferencia de OOS <code>FAIL</code>.</li>
+                <li><code>FAIL</code> → <code>CANDIDATE_REJECTED</code> <strong>y</strong> <code>CAMPAIGN_REJECTED</code> atómicamente.</li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:16px;">
+        <div class="box do">
+          <h3>Las 9 Compuertas Conjuntas de OOS (<code>professional</code> v4)</h3>
+          <ul>
+            <li><strong>1. Search cost presente:</strong> <code>configuration_count &gt; 0</code> (contexto de búsqueda; Deflated Sharpe es informativo, NO bloquea).</li>
+            <li><strong>2. Ganancia neta positiva:</strong> <code>total_net_profit &gt; 0</code>.</li>
+            <li><strong>3. Expectancy neta estresada &gt; 0:</strong> <code>(net_profit - 0.30 * trades) / trades &gt; 0</code>.</li>
+            <li><strong>4. Drawdown máximo:</strong> <code>max_drawdown_percent &lt;= 20%</code>.</li>
+            <li><strong>5. Concentración de ganancia:</strong> mejor trade ganador <code>&lt;= 50%</code> de las ganancias ganadoras totales.</li>
+            <li><strong>6. Estabilidad en subperíodos:</strong> período operado dividido en 4 trimestres iguales → al menos <strong>3 de 4</strong> positivos (<code>&gt;= 60%</code>).</li>
+            <li><strong>7. Degradación IS → OOS:</strong> caída de expectancy <code>&lt;= 50%</code> frente a la corrida Model 4 de 5A.</li>
+            <li><strong>8. Adecuación normal:</strong> <code>wins &gt;= 5</code> y <code>(trades - wins) &gt;= 5</code>.</li>
+            <li><strong>9. Significancia estadística (Wald 95%):</strong> el extremo inferior del IC 95% del win rate neto queda estrictamente arriba del win rate de breakeven.</li>
+          </ul>
+        </div>
+        <div class="box dont">
+          <h3>Qué NO hace Fase 05 (Model 4 / OOS)</h3>
+          <ul>
+            <li><strong>NO optimiza ni ajusta parámetros</strong> en el OOS.</li>
+            <li><strong>NO hace incubación en vivo/futuro</strong>: es un holdout estrictamente histórico (el demo en vivo ocurre manualmente en Sistema B tras Fase 06).</li>
+            <li><strong>NO usa Deflated Sharpe Ratio ni <code>oos_sample_advisory</code> como compuerta</strong> de aprobación (son estrictamente informativos).</li>
+            <li><strong>NO corrige dependencia serial ni posiciones solapadas</strong> en el intervalo de confianza Wald 95% (limitación documentada explícitamente en <code>reporting/significance.py</code>).</li>
+            <li><strong>NO modela latencia real del broker</strong> más allá de los ticks históricos de MT5 + la deducción plana de <code>0.30</code> por trade.</li>
+            <li><strong>NO permite reintentar OOS</strong> con otro candidato de la misma campaña.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 5: SIMULATOR -->
+  <section id="view-simulator" class="view">
+    <div class="card">
+      <h2>Simulador Interactivo de Compuertas Reales</h2>
+      <p class="muted">Ajuste las métricas para ver exactamente cómo decide el código (AND estricto: no existen puntajes ponderados ni compensaciones entre reglas).</p>
+      <div class="sub-tabs" id="simTabs">
+        <button class="sub-tab active" data-sim="sens">Sensibilidad (distribution-v1)</button>
+        <button class="sub-tab" data-sim="wf">Walk-Forward Clásico</button>
+        <button class="sub-tab" data-sim="oos">OOS Final (professional v4)</button>
+      </div>
+      <div id="simContainer"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 6: MYTHS & REAL ORDER -->
+  <section id="view-myths" class="view">
+    <div class="card">
+      <h2>Arquitectura Crítica: Orden Real de Ejecución vs. Máquina de Estados</h2>
+      <p class="muted">En <code>candidate_states.py</code> los estados parecen avanzar <code>OPTIMIZED → OOS → WF → SENS → MC → APPROVED</code>, <strong>pero el código ejecuta todas las pruebas pre-OOS ANTES de tocar el OOS</strong> dentro de <code>_step_optimized()</code>. Los pasos post-OOS son solo <em>replays</em> de registros ya guardados para cumplir triggers SQLite sin medir nada nuevo.</p>
+      <div class="flow-strip">
+        <span class="flow-node pre">1. Sensibilidad (M1)</span><span class="arrow">→</span>
+        <span class="flow-node pre">2. Walk-Forward (M1)</span><span class="arrow">→</span>
+        <span class="flow-node pre">3. Monte Carlo (0 MT5)</span><span class="arrow">→</span>
+        <span class="flow-node pre">4. Screening (opcional)</span><span class="arrow">→</span>
+        <span class="flow-node m4">5. Revalidación M4 + Causalidad</span><span class="arrow">→</span>
+        <span class="flow-node oos">6. Consentimiento + OOS M4 (1x)</span><span class="arrow">→</span>
+        <span class="flow-node replay">7. Replay WF/Sens/MC</span><span class="arrow">→</span>
+        <span class="flow-node" style="border-color:var(--green);color:#bbf7d0;">8. Freeze APPROVED_FOR_DEMO</span>
+      </div>
+      <p class="muted" style="margin-top:8px;"><strong>Por qué está diseñado así:</strong> Si un candidato falla en Sensibilidad, Walk-Forward, Monte Carlo o Revalidación Model 4, muere solo el candidato y el único disparo OOS de la campaña queda protegido.</p>
+    </div>
+
+    <div class="card">
+      <h2>Verificación de Supuestos (Clic para expandir)</h2>
+      <div id="mythsList"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const MODULES = [
+  {
+    id: "01",
+    shortLabel: "01 · Preparación",
+    title: "01 · Preparación de Campaña",
+    zoneBadge: `<span class="badge nomt5">Zona 1 · Sistema A · Sin MT5</span>`,
+    roleBadge: `<span class="badge warn">Admisión fail-closed</span>`,
+    problem: "Impide iniciar investigaciones mal diseñadas o sin presupuestos finitos. Congela desde el minuto cero el perfil del broker (con <code>broker_clock</code> explícito), las ventanas IS/OOS pasadas y todas las políticas que gobernarán la campaña.",
+    inputOutput: {
+      input: "Hipótesis de trading, perfil del broker en <code>doctor/</code>, 6 límites finitos y políticas de evaluación.",
+      output: "Campaña <code>ACTIVE</code> inmutable en SQLite (o rechazo fail-closed antes de gastar cómputo)."
+    },
+    does: [
+      "Valida OOS estrictamente pasado (<code>oos_end_utc &lt;= now_utc</code>), <code>broker_clock</code> explícito y cobertura de ticks reales (<code>real_tick_admission_policy</code>).",
+      "Exige los 6 límites finitos obligatorios, fija <code>funnel-v1</code>, <code>distribution-v1</code>, <code>montecarlo:policy-v1</code>, política OOS (<code>professional</code> v4 o <code>none</code>) y <code>screening_opt_in</code>.",
+      "Gobierna los modos <code>AUTOMATIC</code> vs <code>STAGED</code> y la autorización MCP desatendida (<code>preview_unattended_mission</code> → <code>MissionAuthorization</code>)."
+    ],
+    doesNot: [
+      "No ejecuta ningún backtest ni evalúa rentabilidad.",
+      "No aprueba ni rechaza estrategias: solo admite o bloquea la creación de la campaña.",
+      "Doctor <code>--prepare-professional-profile</code> crea únicamente el perfil; no crea la campaña."
+    ],
+    codeModules: [
+      "backend/src/rtb/campaign_creation.py",
+      "backend/src/rtb/policy_admission.py",
+      "backend/src/rtb/campaign/limits.py",
+      "backend/src/rtb/fidelity.py",
+      "backend/src/rtb/real_tick_admission.py",
+      "backend/src/rtb/mcp/unattended_client.py"
+    ],
+    archifyHref: "campaign-setup.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 01 Preparar la campaña ↗",
+    phaseIndex: 0
+  },
+  {
+    id: "02",
+    shortLabel: "02 · Autoría / Biblioteca",
+    title: "02 · Autoría y Biblioteca Publicada",
+    zoneBadge: `<span class="badge m1">Zona 1 · Sistema A · Model 1</span>`,
+    roleBadge: `<span class="badge warn">Verificación compartida</span>`,
+    problem: "Garantiza que ninguna estrategia con código inseguro, lookahead estructural o parámetros desbordados entre al pipeline, sin importar si fue escrita desde cero (<code>authored</code>) o materializada desde la biblioteca (<code>source_mode=\"library\"</code>).",
+    inputOutput: {
+      input: "Código MQL5 y especificación de parámetros (autoría directa o versión publicada en <code>strategy_library/</code>).",
+      output: "Candidato acuñado en estado <code>GENERATED</code> tras <code>freeze_and_mint</code> (con hashes verificados de <code>.mq5</code>/<code>.ex5</code>)."
+    },
+    does: [
+      "Revisa <code>check_prior_attempts</code> y aplica topes duros: 16 parámetros totales, 8 optimizables, 10.000 combinaciones, <code>fixed_cash_risk</code> y <code>condition_scales</code> v2.",
+      "Compila contra el kernel verificado por SHA-256 y ejecuta análisis estático (prohíbe DLL, WebRequest, macros tipo función y operar fuera de wrappers <code>Trade_*</code>).",
+      "Exige smoke y verificación semántica en Model 1 (<code>&gt;= 2</code> barras <code>bar_time</code> distintas, salidas declaradas y re-hash TOCTOU final)."
+    ],
+    doesNot: [
+      "No optimiza parámetros ni busca rentabilidad.",
+      "Nunca accede a la ventana Out-of-Sample.",
+      "No impone por backend la confirmación cooperativa de intención humana (disciplina operativa documentada)."
+    ],
+    codeModules: [
+      "backend/src/rtb/flow/validator.py",
+      "backend/src/rtb/flow/staticcheck.py",
+      "backend/src/rtb/flow/semantics.py",
+      "backend/src/rtb/flow/verification.py",
+      "backend/src/rtb/strategy_library/"
+    ],
+    archifyHref: "candidate-authoring.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 02 Crear el candidato ↗",
+    phaseIndex: 1
+  },
+  {
+    id: "03",
+    shortLabel: "03 · Exploración M1",
+    title: "03 · Exploración y Selección por Meseta (Model 1)",
+    zoneBadge: `<span class="badge m1">Zona 1 · Sistema A · Model 1 · OHLC</span>`,
+    roleBadge: `<span class="badge bad">Solo descarte barato</span>`,
+    problem: "Descarta ideas débiles o picos sobreajustados usando simulación rápida en OHLC 1m antes de gastar pruebas más costosas, congelando una shortlist diversa de 1 o 2 configuraciones estables.",
+    inputOutput: {
+      input: "Candidato <code>GENERATED</code> (binario ya verificado por SHA-256 en MCP) + grilla In-Sample.",
+      output: "Shortlist congelada (<code>staged_promotions</code>, máx. 2 puntos bajo <code>funnel-v1</code>) o descarte barato sin gastar OOS."
+    },
+    does: [
+      "Reutiliza el binario verificado de la generación seleccionada sin recompilar con MetaEditor en candidatos MCP ligados a perfil.",
+      "Ejecuta smoke del driver (<code>trades &gt;= min_smoke_trades</code>) y registra el backtest baseline In-Sample.",
+      "Optimiza el objetivo tipo MAR (<code>net_profit / max_drawdown</code>, <code>trades &gt;= 10</code>), filtra por meseta estable y selecciona hasta 2 finalistas distantes con <code>normalized-farthest-v1</code>."
+    ],
+    doesNot: [
+      "Nunca aprueba una estrategia: Model 1 es estrictamente no decisivo.",
+      "No aplica filtros de Profit Factor, Sharpe, Win Rate ni tope de Drawdown %.",
+      "No gasta ni toca el OOS si la grilla falla (<code>CANDIDATE_REJECTED</code> o <code>INCONCLUSIVE</code>)."
+    ],
+    codeModules: [
+      "backend/src/rtb/orchestrator/driver.py",
+      "backend/src/rtb/optimization/objective.py",
+      "backend/src/rtb/optimization/promotion.py",
+      "backend/src/rtb/campaign/staged_optimization_gate.py"
+    ],
+    archifyHref: "model1-exploration.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 03 Explorar con Model 1 ↗",
+    phaseIndex: 2
+  },
+  {
+    id: "04",
+    shortLabel: "04 · Robustez Pre-OOS",
+    title: "04 · Robustez Pre-OOS (Sensibilidad, WF y Monte Carlo)",
+    zoneBadge: `<span class="badge m1">Zona 1 · Sistema A · Model 1 + 0 MT5</span>`,
+    roleBadge: `<span class="badge ok">Protege el OOS</span>`,
+    problem: "Elimina candidatos frágiles ante pequeños cambios de parámetros, dependientes de un único tramo temporal o vulnerables al estrés de costos y secuencia, protegiendo el único disparo OOS de la campaña.",
+    inputOutput: {
+      input: "Ganador principal <code>shortlist[0]</code> de Fase 03 sobre el rango In-Sample.",
+      output: "Evidencia pre-OOS aprobada (y pausa opcional de screening) o <code>CANDIDATE_REJECTED</code> con OOS intacto."
+    },
+    does: [
+      "<strong>Sensibilidad OAT:</strong> perturba 1 parámetro por vez (por pasos o <code>percentage-oat-v1</code>), evalúa <code>distribution-v1</code> y congela los deals de <code>sensitivity:0</code>.",
+      "<strong>Walk-Forward clásico:</strong> evalúa <code>temporal_stability</code> con parámetros fijos en N folds contiguos (def. 5) del In-Sample.",
+      "<strong>Monte Carlo (<code>montecarlo:policy-v1</code>):</strong> corre 1.000 simulaciones NumPy deterministas (<code>cost v2 → reorder → bootstrap → dropout</code>) sin abrir MT5."
+    ],
+    doesNot: [
+      "Walk-Forward NO re-optimiza parámetros entre ventanas (<code>satisfies_true_walk_forward = False</code>).",
+      "Monte Carlo NO vuelve a simular velas ni recorrido intra-trade (SL/TP).",
+      "No usa Model 4, no toca el OOS y las tablas descriptivas Edge Reference nunca bloquean."
+    ],
+    codeModules: [
+      "backend/src/rtb/sensitivity/runner.py",
+      "backend/src/rtb/walkforward/runner.py",
+      "backend/src/rtb/robustness/engine.py",
+      "backend/src/rtb/orchestrator/screening.py"
+    ],
+    archifyHref: "pre-oos-robustness.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 04 Comprobar robustez ↗",
+    phaseIndex: 3
+  },
+  {
+    id: "05",
+    shortLabel: "05 · Model 4 + OOS 1x",
+    title: "05 · Revalidación Model 4 y Evaluación Final OOS (1x)",
+    zoneBadge: `<span class="badge m4">Zona 1 · Sistema A · Model 4 · Real Ticks</span>`,
+    roleBadge: `<span class="badge bad">Decisiva · OOS 1x</span>`,
+    problem: "Somete la estrategia a evidencia decisiva con ticks reales: primero verifica causalidad y rentabilidad en In-Sample sin gastar OOS (5A) y, solo tras confirmación humana, consume el único disparo histórico OOS (5B).",
+    inputOutput: {
+      input: "Shortlist de 1–2 puntos (5A) y confirmación explícita <code>oos_spend_confirmed</code> (5B).",
+      output: "<code>PASS</code> (pasa a Fase 06), <code>CANDIDATE_POSITIVE_INCONCLUSIVE</code> (OOS gastado, campaña <code>ACTIVE</code> bloqueada en OOS) o <code>FAIL</code> (<code>CAMPAIGN_REJECTED</code>)."
+    },
+    does: [
+      "<strong>5A (IS):</strong> corre Model 4 con Real Ticks, verifica Causalidad v4 alineada a <code>broker_clock</code>, controla Market Divergence (<code>tick_divergence.py</code>) y valida MAR + expectancy IS &gt; 0.",
+      "Genera <code>TesterExecutionReceipt</code> (SHA-256) y registra firmas HMAC-SHA256 vía <code>HmacEvidenceAuthority</code> sobre los <code>PASS</code> en <code>professional_stage_attempts</code>.",
+      "<strong>5B (OOS write-once):</strong> bloquea a nivel SQLite 1 sola evaluación por campaña y exige las 9 compuertas conjuntas de <code>professional</code> v4."
+    ],
+    doesNot: [
+      "No optimiza ni modifica parámetros en el OOS.",
+      "No usa Deflated Sharpe Ratio ni <code>oos_sample_advisory</code> como compuertas de rechazo.",
+      "No permite reintentar OOS con otro candidato ni opera en vivo."
+    ],
+    codeModules: [
+      "backend/src/rtb/orchestrator/producers.py",
+      "backend/src/rtb/causality/validator.py",
+      "backend/src/rtb/tester/receipt.py",
+      "backend/src/rtb/tester/tick_divergence.py",
+      "backend/src/rtb/campaign/professional_gates.py",
+      "backend/src/rtb/reporting/significance.py"
+    ],
+    archifyHref: "model4-oos.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 05 Revalidar y evaluar OOS ↗",
+    phaseIndex: 4
+  },
+  {
+    id: "06",
+    shortLabel: "06 · Sellado y Export",
+    title: "06 · Sellado HMAC y Exportación de Paquete",
+    zoneBadge: `<span class="badge nomt5">Zona 1 · Sistema A · Sin MT5</span>`,
+    roleBadge: `<span class="badge ok">Sellado HMAC + Export</span>`,
+    problem: "Cierra criptográficamente la cadena de evidencia antes de declarar <code>APPROVED_FOR_DEMO</code> y empaqueta los archivos verificados para que un humano los despliegue manualmente en Sistema B.",
+    inputOutput: {
+      input: "Evidencia completa y firmada con <code>OOS PASS</code> de Fase 05.",
+      output: "Registro write-once en <code>approved_packages</code> y paquete exportado (<code>.mq5</code>, <code>.ex5</code>, <code>.set</code> y kernel) con <code>ExportOutcome</code>."
+    },
+    does: [
+      "Reproduce los registros ya medidos de WF, Sensibilidad y Monte Carlo para satisfacer los triggers SQLite de la máquina de estados sin volver a correr MT5.",
+      "Verifica la cadena de firmas HMAC-SHA256 de <code>HmacEvidenceAuthority</code> en <code>professional_approval.py</code> antes de congelar la aprobación.",
+      "Exporta el paquete mediante <code>approved/export.py</code> comprobando el SHA-256 del código fuente <code>.mq5</code> y registrando <code>frozen_code_sha256</code>, <code>exported_ex5_sha256</code> y <code>binary_matches_frozen</code>."
+    ],
+    doesNot: [
+      "No ejecuta backtests nuevos ni recalcula veredictos.",
+      "No exige igualdad bit a bit del binario <code>.ex5</code> (compilación MQL5 no determinista) ni falsifica garantías sobre <code>compile-receipt.json</code>.",
+      "Nunca despliega automáticamente en MT5 ni envía órdenes al mercado."
+    ],
+    codeModules: [
+      "backend/src/rtb/campaign/approval_gate.py",
+      "backend/src/rtb/campaign/professional_approval.py",
+      "backend/src/rtb/storage/evidence.py",
+      "backend/src/rtb/approved/export.py"
+    ],
+    archifyHref: "outcomes-handoff.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 06 Veredicto y entrega ↗",
+    phaseIndex: 5
+  },
+  {
+    id: "07",
+    shortLabel: "07 · Storage y Visor",
+    title: "07 · Capa Transversal: Storage, trade-metrics-v3 y Final Results",
+    zoneBadge: `<span class="badge nomt5">Zona 2 · Transversal · Sin MT5</span>`,
+    roleBadge: `<span class="badge nomt5">Solo lectura / Descriptivo</span>`,
+    problem: "Centraliza la persistencia write-once con integridad criptográfica y traduce la evidencia bruta en métricas y paneles legibles (Final Results y Edge Reference) para inspección humana transparente.",
+    inputOutput: {
+      input: "Registros inmutables de corridas, deals cerrados y recibos emitidos por las fases 01–06.",
+      output: "Base SQLite auditable, métricas derivadas <code>trade-metrics-v3</code>, API read-only y vistas <code>/final-results-report</code> y <code>/edge-reference</code>."
+    },
+    does: [
+      "Persiste evidencia write-once, triggers SQLite de protección OOS y firmas HMAC-SHA256 en <code>storage/</code>.",
+      "Calcula analítica derivada <code>trade-metrics-v3</code>: emparejamiento FIFO, Sharpe mensual anualizado, Expectancy R, SQN, prueba de rachas Wald–Wolfowitz (Z/p), exposición % y barras/trade.",
+      "Expone tablas descriptivas de referencia (<code>sensitivity/reference.py</code> con 10 métricas y <code>robustness/reference.py</code> SQX-Style con 11 niveles y 12 métricas) y la vista <strong>Resumen</strong> en Final Results."
+    ],
+    doesNot: [
+      "Nunca actúa como compuerta de aprobación ni altera veredictos del pipeline.",
+      "No lanza ejecuciones en MetaTrader 5 ni modifica parámetros.",
+      "No tiene capacidad de operar cuentas ni mutar órdenes."
+    ],
+    codeModules: [
+      "backend/src/rtb/storage/",
+      "backend/src/rtb/analytics/trade_metrics.py",
+      "backend/src/rtb/sensitivity/reference.py",
+      "backend/src/rtb/robustness/reference.py",
+      "backend/src/rtb/api/",
+      "frontend/report/final-results/"
+    ],
+    archifyHref: "campaign-complete.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: Campaña completa ↗",
+    phaseIndex: null
+  },
+  {
+    id: "08",
+    shortLabel: "08 · Sistema B (Audit)",
+    title: "08 · Sistema B: Demo Manual y audit_readonly",
+    zoneBadge: `<span class="badge ok">Zona 3 · Sistema B · Fuera del pipeline</span>`,
+    roleBadge: `<span class="badge ok">Sistema B · Read-only</span>`,
+    problem: "Separa físicamente la investigación offline (Sistema A) de la operación real. El operador humano despliega el paquete exportado en MT5 Demo y audita su comportamiento en vivo sin que el backend pueda enviar órdenes.",
+    inputOutput: {
+      input: "Paquete exportado manualmente desde <code>approved/export.py</code> (<code>.mq5</code>, <code>.ex5</code>, <code>.set</code>) y cuenta MT5 Demo.",
+      output: "Observación y reportes de auditoría estrictamente read-only sobre el comportamiento en cuenta."
+    },
+    does: [
+      "Recibe el artefacto aprobado mediante entrega manual explícita por parte del operador humano.",
+      "Permite operar en MT5 Demo fuera del alcance de Sistema A.",
+      "Usa <code>backend/src/rtb/audit/</code> (<code>audit_readonly</code>) para inspeccionar y auditar ejecución en modo de solo lectura."
+    ],
+    doesNot: [
+      "No forma parte de las compuertas de aprobación de Fase 06 ni modifica evidencia histórica de Sistema A.",
+      "<code>backend/src/rtb/audit/</code> jamás envía, modifica ni cierra órdenes (cero código de mutación de órdenes en <code>backend/src/rtb/</code>).",
+      "No promueve estrategias a capital real de forma automática."
+    ],
+    codeModules: [
+      "backend/src/rtb/approved/export.py",
+      "backend/src/rtb/audit/"
+    ],
+    archifyHref: "outcomes-handoff.html",
+    archifyLabel: "Abrir diagrama de flujo Archify: 06 Veredicto y entrega ↗",
+    phaseIndex: null
+  }
+];
+
+const PHASES = [
+  {
+    num: "01",
+    title: "Preparar la campaña",
+    short: "Políticas, perfil y límites",
+    archifyHref: "campaign-setup.html",
+    modelBadge: `<span class="badge nomt5">Sin MT5 (Config & Perfil)</span>`,
+    decisionBadge: `<span class="badge warn">Admisión fail-closed (no evalúa estrategia)</span>`,
+    summary: "Congela el entorno de ejecución (perfil del broker en <code>doctor/</code> con <code>broker_clock</code> explícito), las ventanas temporales y las reglas inmutables de toda la campaña. No aprueba estrategias, pero impide crear campañas mal diseñadas.",
+    changesParams: "No aplica (aún no hay estrategia).",
+    does: [
+      "Valida que la ventana OOS sea estrictamente histórica pasada (<code>oos_end_utc &lt;= now_utc</code>) y exige <code>broker_clock</code> explícito (<code>iana</code> / <code>dst_schedule</code>) en los perfiles nuevos.",
+      "Exige la política obligatoria <code>real_tick_admission_policy</code> (<code>real-ticks-only</code> para cobertura completa de minutos en ticks reales v3 de Model 4) y los <strong>6 límites finitos obligatorios</strong> (<code>max_candidates</code>, <code>max_generations</code>, <code>max_optimization_passes</code>, <code>max_campaign_runtime_seconds</code>, <code>max_parameter_count</code>, <code>max_strategy_complexity_score</code>).",
+      "Bloquea la fidelidad cerrada <code>funnel-v1</code> (Model 1 exploración/robustez, Model 4 decisivo, <code>shortlist_size = 2</code>).",
+      "Exige declarar <code>distribution-v1</code> en Sensibilidad, <code>montecarlo:policy-v1</code> (<code>risk_policy</code> + <code>cost_stress</code>) en Monte Carlo y perfil compatible de costos.",
+      "Fija write-once la política OOS (<code>professional</code> v4 o <code>none</code>) y los modos de ejecución: <code>screening_opt_in: bool</code> fijado al crear la campaña, modo de lenguaje natural <code>AUTOMATIC</code> vs <code>STAGED</code> (<code>requests/models.py</code>), y el protocolo cerrado MCP de misión desatendida (<code>preview_unattended_mission</code> → <code>MissionAuthorization</code> ligada por digest con <code>execution_budget</code>, <code>scripts/run_unattended_mission.py</code>, donde Doctor <code>--prepare-professional-profile</code> crea solo el perfil y <code>authorize_unattended_mission</code> crea la campaña)."
+    ],
+    doesNot: [
+      "No corre ningún backtest ni evalúa rentabilidad.",
+      "No produce veredictos de aprobación o rechazo de estrategias (si falta un requisito, rehúsa crear la campaña).",
+      "Doctor <code>--prepare-professional-profile</code> no crea la campaña ni autoriza gasto por sí solo."
+    ],
+    onFail: "Bloquea la creación de la campaña (error de admisión). No gasta candidatos ni OOS.",
+    files: [
+      "backend/src/rtb/campaign_creation.py",
+      "backend/src/rtb/policy_admission.py",
+      "backend/src/rtb/campaign/limits.py",
+      "backend/src/rtb/fidelity.py",
+      "backend/src/rtb/real_tick_admission.py",
+      "backend/src/rtb/requests/models.py",
+      "backend/src/rtb/mcp/unattended_client.py"
+    ]
+  },
+  {
+    num: "02",
+    title: "Crear el candidato",
+    short: "Diseño, biblioteca y verificación",
+    archifyHref: "candidate-authoring.html",
+    modelBadge: `<span class="badge m1">Model 1 (Smoke & Semántica)</span>`,
+    decisionBadge: `<span class="badge warn">Verificación compartida antes de GENERATED</span>`,
+    summary: "Admite dos rutas de origen: autoría directa (<code>authored</code>) o <strong>Published Library Source</strong> (<code>source_mode=\"library\"</code>). Ambas atraviesan las mismas compuertas compartidas de compilación, análisis estático, smoke y semántica antes de <code>freeze_and_mint</code>.",
+    changesParams: "Define los rangos, pasos y valores por defecto (sin optimizar aún).",
+    does: [
+      "<strong>Ruta Published Library Source:</strong> <code>source_mode=\"library\"</code> materializa versiones publicadas con <code>materialize_strategy_version</code>, asignando <code>InpMagicNumber</code> propiedad del destino y recibos con evidencia nativa (<code>PublicationSink</code> + <code>SmokeEvidenceClaim</code>/<code>Observation</code>).",
+      "<strong>Registro y controles previos:</strong> consulta <code>check_prior_attempts</code> (<code>prior_family_policy</code>) y documenta confirmación cooperativa de intención humana (no aplicada forzosamente por backend). Valida topes duros de 16 parámetros totales, 8 optimizables, 10.000 combinaciones de grilla, <code>declared_directions</code>, <code>fixed_cash_risk</code> (<code>min_lot</code>/<code>max_lot</code>), <code>condition_scales</code> (<code>schema_version == 2</code>) y prohíbe DLL/WebRequest.",
+      "<strong>Compilación y análisis estático compartidos:</strong> compila contra kernel MQL5 verificado por SHA-256, prohíbe operar sin wrappers auditados <code>Trade_*</code>, prohíbe macros tipo función e <code>#include</code> fuera de los 5 headers del kernel.",
+      "<strong>Smoke y Semántica (Model 1):</strong> exige ejemplos <code>VERIFIED</code> en <code>&gt;= 2</code> barras <code>bar_time</code> distintas, verifica <code>unobserved_declared_exit_ids</code>, exige prueba de orden <code>LIMIT</code> cuando aplica y valida los invariantes estructurales (anti-lookahead, telemetría, tamaño de riesgo).",
+      "<strong>Compuerta <code>freeze_and_mint</code>:</strong> re-verifica la evidencia desde disco y ejecuta un re-hash TOCTOU final de <code>.mq5</code>/<code>.ex5</code> antes de acuñar <code>GENERATED</code>."
+    ],
+    doesNot: [
+      "No busca rentabilidad ni optimiza parámetros.",
+      "Nunca toca la ventana OOS (la evidencia de autoría es estrictamente disjunta).",
+      "No fuerza por backend la confirmación cooperativa de intención humana (es una disciplina operativa documentada)."
+    ],
+    onFail: "Rechaza el acuñado (<code>status: rejected</code>); el diseño permanece en <code>DRAFTED</code> y no entra al pipeline.",
+    files: [
+      "backend/src/rtb/flow/validator.py",
+      "backend/src/rtb/flow/staticcheck.py",
+      "backend/src/rtb/flow/semantics.py",
+      "backend/src/rtb/flow/verification.py",
+      "backend/src/rtb/strategy_library/",
+      "backend/src/rtb/mcp/unattended_client.py"
+    ]
+  },
+  {
+    num: "03",
+    title: "Explorar con Model 1",
+    short: "Binario verificado + grilla + shortlist",
+    archifyHref: "model1-exploration.html",
+    modelBadge: `<span class="badge m1">Model 1 · OHLC 1 minuto</span>`,
+    decisionBadge: `<span class="badge bad">Solo descarte / selección (no aprueba)</span>`,
+    summary: "No es un simple backtest de rentabilidad pasada: verifica el binario ya compilado, ejecuta smoke, registra el baseline y barre la grilla en Model 1 para hallar <strong>mesetas estables</strong> y congelar una shortlist diversa de 1 a 2 parámetros.",
+    changesParams: "SÍ — barre la grilla de parámetros optimizables (hasta 100 por defecto / 2000 máximo) y congela la shortlist. En estrategias fijas (<code>axes: []</code>) evalúa 1 punto base y produce como máximo 1 finalista.",
+    does: [
+      "<strong>Verificación de compilación sin recompilar (MCP):</strong> para candidatos MCP ligados a perfil, <code>_step_generated()</code> NO recompila con MetaEditor — verifica el SHA-256 de <code>.mq5</code>/<code>.ex5</code> de la generación seleccionada y reutiliza el binario compilado (<code>compile:selected-generation:&lt;attempt_id&gt;</code>).",
+      "<strong>Smoke (driver) y Backtest base IS:</strong> smoke exige <code>trades &gt;= min_smoke_trades</code> (si falla es <em>smoke dud</em> → <code>CANDIDATE_REJECTED</code>, OOS intacto); el backtest base registra el baseline sin exigir rentabilidad.",
+      "<strong>Optimización en grilla IS:</strong> calcula objetivo tipo MAR = <code>net_profit / max_drawdown</code>. Un punto seleccionable exige <code>trades &gt;= 10</code>, <code>net_profit &gt; 0</code>, <code>max_drawdown &gt; 0</code> y valor finito.",
+      "<strong>Meseta estable y diversidad:</strong> define vecinos de meseta cumpliendo <code>&lt;= plateau_radius</code> <strong>Y</strong> <code>abs(delta_obj) &lt;= plateau_epsilon</code>; selecciona finalistas distantes con <code>normalized-farthest-v1</code> hasta <code>shortlist_size = 2</code> impuesto por <code>funnel-v1</code> (el valor por defecto del dataclass es 3)."
+    ],
+    doesNot: [
+      "No aprueba ninguna estrategia (Model 1 es explícitamente no decisivo).",
+      "No recompila por MetaEditor los candidatos MCP ligados a perfil en <code>_step_generated()</code>.",
+      "No impone filtros de Profit Factor, Sharpe, Win Rate ni tope de Drawdown %.",
+      "No rechaza por falta de trades en la grilla (<code>NoSelectablePointError</code> / trades insuficientes → <code>INCONCLUSIVE</code>)."
+    ],
+    onFail: "<em>Smoke dud</em> (<code>trades &lt; min_smoke_trades</code>) o <code>AllPointsUnprofitableError</code> → <code>CANDIDATE_REJECTED</code> (campaña activa y OOS intacto). <code>NoSelectablePointError</code> o trades insuficientes → <code>INCONCLUSIVE</code>.",
+    files: [
+      "backend/src/rtb/orchestrator/driver.py",
+      "backend/src/rtb/optimization/objective.py",
+      "backend/src/rtb/optimization/promotion.py",
+      "backend/src/rtb/campaign/staged_optimization_gate.py"
+    ]
+  },
+  {
+    num: "04",
+    title: "Comprobar robustez",
+    short: "Sensibilidad + WF + Monte Carlo",
+    archifyHref: "pre-oos-robustness.html",
+    modelBadge: `<span class="badge m1">Model 1 (Sens & WF)</span> <span class="badge nomt5">0 MT5 (MC)</span>`,
+    decisionBadge: `<span class="badge ok">Filtro pre-OOS (protege el OOS)</span>`,
+    summary: "Pone a prueba la fragilidad paramétrica, la consistencia temporal y el riesgo estadístico/de costos del ganador <code>shortlist[0]</code> antes de gastar Model 4 o el OOS. Además genera tablas descriptivas de referencia (Edge Reference) sin efecto bloqueante.",
+    changesParams: "Sensibilidad: SÍ (1 a la vez, por pasos o <code>percentage-oat-v1</code>). Walk-Forward: NO (fijos). Monte Carlo: NO (solo remuestrea trades).",
+    does: [
+      "<strong>Sensibilidad (OAT):</strong> admite OAT por pasos y <code>percentage-oat-v1</code> (<code>axis percent 10</code>, lanza <code>OatBudgetInsufficiency(GridSpecError)</code> si supera 50 puntos). Aplica <code>distribution-v1</code> (baseline &gt; 0, &gt;= 80% vecinos rentables, mediana &gt;= 50% baseline, p25 &gt; 0) y calcula la tabla descriptiva <strong>Original / Median / % of Original</strong> sobre 10 métricas (<code>sensitivity/reference.py</code>, solo lectura, nunca compuerta).",
+      "<strong>Walk-Forward clásico:</strong> parte IS en N folds contiguos (def. 5) con parámetros fijos en Model 1 (ganancia total &gt; 0, &gt;= 60% folds rentables, ningún fold &gt; 65% de ganancias).",
+      "<strong>Monte Carlo (<code>montecarlo:policy-v1</code>):</strong> 1.000 simulaciones NumPy sobre deals de <code>sensitivity:0</code> en orden <code>cost → reorder → bootstrap → dropout</code> con <code>additional_adverse_cost_v2</code> (ruta FX4a observada en terminal + cotizaciones exact-close si la divisa de beneficio != divisa de cuenta). Produce la tabla descriptiva <strong>SQX-Style</strong> (<code>robustness/reference.py</code>: Original + 11 niveles 50–100% en 12 métricas adversas + bandas <code>p5/p25/p50/p75/p95</code>, nunca compuerta).",
+      "<strong>Screening (si <code>screening_opt_in = True</code>):</strong> pausa para decisión humana <code>continue / reject</code> antes de Model 4."
+    ],
+    doesNot: [
+      "No toca el OOS ni ejecuta Real Ticks (Model 4).",
+      "Walk-Forward NO re-optimiza parámetros entre ventanas.",
+      "Monte Carlo NO vuelve a simular velas ni recorridos intra-trade.",
+      "Las tablas descriptivas <strong>Edge Reference</strong> de Sensibilidad y Monte Carlo NUNCA rechazan ni alteran veredictos."
+    ],
+    onFail: "Fallo de compuerta → <code>CANDIDATE_REJECTED</code> (campaña y OOS intactos). Pocos trades o falta de cobertura de costos → <code>INCONCLUSIVE</code>.",
+    files: [
+      "backend/src/rtb/sensitivity/runner.py",
+      "backend/src/rtb/sensitivity/reference.py",
+      "backend/src/rtb/walkforward/runner.py",
+      "backend/src/rtb/robustness/engine.py",
+      "backend/src/rtb/robustness/reference.py",
+      "backend/src/rtb/orchestrator/screening.py"
+    ]
+  },
+  {
+    num: "05",
+    title: "Revalidar y evaluar OOS",
+    short: "Model 4 IS + Causalidad + OOS 1x",
+    archifyHref: "model4-oos.html",
+    modelBadge: `<span class="badge m4">Model 4 · Real Ticks (SHA-256 + HMAC)</span>`,
+    decisionBadge: `<span class="badge bad">Decisiva · OOS Write-Once</span>`,
+    summary: "Pasa a fidelidad real de ticks. <code>TesterExecutionReceipt</code> registra digests canónicos SHA-256 de cada corrida, mientras <code>HmacEvidenceAuthority</code> firma con HMAC-SHA256 los registros <code>PASS</code> de <code>professional_stage_attempts</code>. Primero revalida la shortlist en IS; luego, tras consentimiento explícito, ejecuta el único disparo OOS.",
+    changesParams: "NO optimiza. Solo puede pasar al punto #2 de la shortlist si el #1 falla en revalidación IS; en OOS los parámetros están congelados.",
+    does: [
+      "<strong>Revalidación M4 + Causalidad v4 + Divergencia (IS):</strong> verifica 0 lookahead alineado a <code>broker_clock</code>, warm-up, evaluación de <strong>Market Divergence</strong> en barra cerrada (<code>tester/tick_divergence.py</code>, <code>divergence_decisions</code>), selectividad MAR y expectancy IS &gt; 0.",
+      "<strong>Consentimiento OOS + Advisory:</strong> calcula <code>oos_sample_advisory</code> informativo (<code>storage/oos_sample_evidence.py</code>) y exige confirmación humana antes de consumir el único disparo OOS.",
+      "<strong>OOS Final (<code>professional</code> v4):</strong> evalúa 9 reglas conjuntas (search cost <code>configuration_count &gt; 0</code>, ganancia neta &gt; 0, expectancy estresada -0.30 &gt; 0, DD &lt;= 20%, concentración &lt;= 50%, &gt;= 3/4 trimestres positivos, degradación IS→OOS &lt;= 50%, n&gt;=5/5, IC Wald 95% sobre breakeven)."
+    ],
+    doesNot: [
+      "No re-entrena ni ajusta parámetros en OOS.",
+      "No bloquea por Deflated Sharpe Ratio ni por <code>oos_sample_advisory</code> (solo informativos).",
+      "<code>TesterExecutionReceipt</code> por sí solo porta digests SHA-256 (la firma HMAC-SHA256 vive en <code>HmacEvidenceAuthority</code> sobre <code>professional_stage_attempts</code>).",
+      "No permite segunda mirada OOS en la misma campaña."
+    ],
+    onFail: "Fallo en Revalidación IS → solo <code>CANDIDATE_REJECTED</code>. Fallo duro en OOS → <code>CANDIDATE_REJECTED</code> + <code>CAMPAIGN_REJECTED</code>. Si solo falla significancia (IC 95% cruza breakeven) → <code>CANDIDATE_POSITIVE_INCONCLUSIVE</code> (terminal para el candidato, OOS gastado, sin aprobación/export; <strong>la campaña sigue <code>ACTIVE</code></strong> pero bloqueada en OOS / cerrada a nuevos candidatos).",
+    files: [
+      "backend/src/rtb/orchestrator/producers.py",
+      "backend/src/rtb/causality/validator.py",
+      "backend/src/rtb/tester/receipt.py",
+      "backend/src/rtb/storage/evidence.py",
+      "backend/src/rtb/tester/tick_divergence.py",
+      "backend/src/rtb/storage/oos_sample_evidence.py",
+      "backend/src/rtb/campaign/professional_gates.py",
+      "backend/src/rtb/reporting/significance.py"
+    ]
+  },
+  {
+    num: "06",
+    title: "Veredicto y entrega",
+    short: "Sellado HMAC, Export y Final Results",
+    archifyHref: "outcomes-handoff.html",
+    modelBadge: `<span class="badge nomt5">Sin MT5 (Evidencia, Analytics & Export)</span>`,
+    decisionBadge: `<span class="badge ok">APPROVED_FOR_DEMO</span>`,
+    summary: "Reproduce las transiciones de estado para las restricciones SQLite, verifica firmas HMAC-SHA256 de <code>HmacEvidenceAuthority</code>, congela el paquete exportable para despliegue manual en Demo (Sistema B) y expone analítica derivada write-once en el visor <strong>Final Results</strong>.",
+    changesParams: "NO (congelados y verificados en evidencia).",
+    does: [
+      "<strong>Sellado de aprobación:</strong> reproduce los registros ya medidos de WF, Sensibilidad y Monte Carlo para satisfacer triggers SQLite, verifica la cadena HMAC-SHA256 en <code>professional_approval.py</code> / <code>storage/evidence.py</code> y congela <code>approved_packages</code> (write-once).",
+      "<strong>Exportación realista (<code>approved/export.py</code>):</strong> exporta <code>.mq5</code>, <code>.ex5</code>, <code>.set</code> y kernel. Verifica el SHA-256 de <code>.mq5</code> contra <code>.rtb-verification/compile-receipt.json</code> (detector no autenticado de deriva, no antifalsificación). El binario <code>.ex5</code> NO requiere coincidir byte a byte con <code>approved_packages.code_sha256</code> porque la compilación MQL5 no es reproducible bit a bit; <code>ExportOutcome</code> registra <code>frozen_code_sha256</code>, <code>exported_ex5_sha256</code> y <code>binary_matches_frozen</code>.",
+      "<strong>Analítica derivada write-once (<code>trade-metrics-v3</code>):</strong> <code>analytics/trade_metrics.py</code> y <code>storage/trade_metrics.py</code> calculan emparejamiento FIFO de deals, Sharpe mensual anualizado, Expectancy R, SQN, prueba de rachas Wald–Wolfowitz (Z/p), exposición % y barras promedio por trade.",
+      "<strong>Visor Final Results (<code>/final-results-report</code>) y Edge Reference (<code>/edge-reference</code>):</strong> carril izquierdo por etapas con vista inicial <strong>Resumen</strong> (<code>IS revalidado · OOS final · Comparativo</code> + tabla combinada de retornos mensuales IS+OOS con capitales independientes) y paneles descriptivos de Edge Reference en Sensibilidad y Monte Carlo."
+    ],
+    doesNot: [
+      "No mide nada nuevo en MT5 ni altera el veredicto de aprobación con <code>trade-metrics-v3</code> o las vistas de reporte.",
+      "<strong>Nunca envía órdenes ni opera en vivo</strong>: no existe código de mutación de órdenes en <code>backend/src/rtb/</code> (separación estricta Sistema A vs Sistema B).",
+      "<strong>Nota de límites de módulo:</strong> <code>backend/src/rtb/audit/</code> pertenece a <strong>Sistema B</strong> (auditoría read-only post-despliegue en cuentas live/demo), no a la aprobación de Fase 06."
+    ],
+    onFail: "Si se detecta manipulación de firmas HMAC, deriva de fuente <code>.mq5</code> o evidencia incompleta, bloquea el sellado o exportación (fail-closed).",
+    extraBox: {
+      cls: "ref",
+      title: "Visor Final Results & Analítica Derivada (Estrictamente descriptivos)",
+      body: "<code>trade-metrics-v3</code>, la etapa <strong>Resumen</strong> de <code>/final-results-report</code> y las tablas de <code>/edge-reference</code> enriquecen la inspección humana post-evaluación (FIFO, Sharpe mensual anualizado, Expectancy R, SQN, Wald–Wolfowitz Z/p, exposición %, barras/trade y retornos mensuales IS+OOS independientes), pero <strong>jamás actúan como compuerta de aprobación ni ejecutan nuevos backtests</strong>."
+    },
+    files: [
+      "backend/src/rtb/campaign/approval_gate.py",
+      "backend/src/rtb/campaign/professional_approval.py",
+      "backend/src/rtb/storage/evidence.py",
+      "backend/src/rtb/approved/export.py",
+      "backend/src/rtb/analytics/trade_metrics.py",
+      "backend/src/rtb/storage/trade_metrics.py",
+      "backend/src/rtb/api/routes/edge_reference.py"
+    ]
+  }
+];
+
+const ROB_DATA = {
+  sens: {
+    title: "4.1 Sensibilidad — Perturbación One-At-A-Time (OAT)",
+    badges: `<span class="badge ok">Cambia parámetros: SÍ (1 a la vez)</span> <span class="badge m1">MT5 Model 1</span> <span class="badge">Máx. 50 puntos</span> <span class="badge nomt5">Step OAT · percentage-oat-v1</span>`,
+    desc: "Parte del ganador <code>shortlist[0]</code> (punto <code>sensitivity:0</code>) y mueve <strong>un parámetro por vez</strong> dejando los demás fijos, ya sea con pasos simétricos (<code>-n..-1, +1..+n</code>) o con <code>percentage-oat-v1</code> (<code>axis percent 10</code>; lanza <code>OatBudgetInsufficiency(GridSpecError)</code> si la grilla excede 50 puntos). Cada punto corre un backtest real nuevo en MT5 Model 1 sobre todo el In-Sample.",
+    svg: `<svg width="100%" height="120" viewBox="0 0 680 120" xmlns="http://www.w3.org/2000/svg">
+      <rect x="20" y="42" width="110" height="36" rx="8" fill="#182133" stroke="#f59e0b" stroke-width="1.5"/>
+      <text x="75" y="64" fill="#fde68a" font-size="11" font-family="monospace" text-anchor="middle">Param A: -2,-1</text>
+      <rect x="165" y="34" width="140" height="52" rx="10" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="2"/>
+      <text x="235" y="56" fill="#e6edf7" font-size="12" font-family="monospace" font-weight="bold" text-anchor="middle">sensitivity:0</text>
+      <text x="235" y="73" fill="#93a4be" font-size="10" font-family="monospace" text-anchor="middle">baseline (shortlist[0])</text>
+      <rect x="340" y="42" width="110" height="36" rx="8" fill="#182133" stroke="#f59e0b" stroke-width="1.5"/>
+      <text x="395" y="64" fill="#fde68a" font-size="11" font-family="monospace" text-anchor="middle">Param A: +1,+2</text>
+      <rect x="180" y="4" width="110" height="22" rx="6" fill="#182133" stroke="#a78bfa"/>
+      <text x="235" y="19" fill="#ddd6fe" font-size="10" font-family="monospace" text-anchor="middle">Param B: +1,+2</text>
+      <rect x="180" y="94" width="110" height="22" rx="6" fill="#182133" stroke="#a78bfa"/>
+      <text x="235" y="109" fill="#ddd6fe" font-size="10" font-family="monospace" text-anchor="middle">Param B: -1,-2</text>
+      <line x1="130" y1="60" x2="165" y2="60" stroke="#93a4be"/>
+      <line x1="305" y1="60" x2="340" y2="60" stroke="#93a4be"/>
+      <line x1="235" y1="26" x2="235" y2="34" stroke="#93a4be"/>
+      <line x1="235" y1="86" x2="235" y2="94" stroke="#93a4be"/>
+      <rect x="485" y="22" width="175" height="76" rx="10" fill="#121826" stroke="#22c55e"/>
+      <text x="572" y="43" fill="#86efac" font-size="11" font-family="monospace" font-weight="bold" text-anchor="middle">distribution-v1 (AND)</text>
+      <text x="572" y="60" fill="#e6edf7" font-size="10" font-family="monospace" text-anchor="middle">base > 0 · >=80% prof.</text>
+      <text x="572" y="75" fill="#e6edf7" font-size="10" font-family="monospace" text-anchor="middle">mediana >= 50% base</text>
+      <text x="572" y="90" fill="#e6edf7" font-size="10" font-family="monospace" text-anchor="middle">p25 > 0 (peor no veta)</text>
+    </svg>`,
+    does: [
+      "Detecta si el ganador depende de un valor exacto sobreajustado (un 'pico aguja') o si vive en una región robusta.",
+      "Soporta perturbaciones OAT por paso y <code>percentage-oat-v1</code> (<code>axis percent 10</code>, con error cerrado <code>OatBudgetInsufficiency(GridSpecError)</code> si excede 50 puntos).",
+      "Exige <code>&gt;= 10</code> trades en cada punto (si falta, devuelve <code>INCONCLUSIVE</code>, no rechazo).",
+      "Evalúa 4 condiciones conjuntas de <code>distribution-v1</code>: <code>baseline &gt; 0</code>, <code>&gt;= 80%</code> vecinos rentables, mediana de vecinos <code>&gt;= 50%</code> del baseline y <code>p25 &gt; 0</code>.",
+      "Guarda los deals exactos de <code>sensitivity:0</code> como fuente obligatoria de Monte Carlo."
+    ],
+    doesNot: [
+      "NO prueba combinaciones simultáneas de 2 o más parámetros (es una cruz OAT, no una malla completa).",
+      "NO recorta valores fuera de rango: si la perturbación sale de los límites, falla cerrado (<code>GridSpecError</code>).",
+      "NO usa drawdown, Sharpe ni las 10 métricas de referencia como compuerta — la compuerta <code>distribution-v1</code> evalúa solo <code>net_profit</code>.",
+      "NO usa Model 4 (Real Ticks) ni datos OOS."
+    ],
+    extraBox: {
+      cls: "ref",
+      title: "Edge Reference (solo lectura) — Tabla Original / Median / % of Original",
+      body: "<code>backend/src/rtb/sensitivity/reference.py</code> calcula una tabla de referencia de <strong>10 métricas</strong> (Original, Mediana de vecinos y % respecto al Original) para inspección visual en <code>/edge-reference</code> y <code>/final-results-report</code>. Es <strong>estrictamente descriptiva y nunca actúa como compuerta</strong>."
+    }
+  },
+  wf: {
+    title: "4.2 Walk-Forward Clásico — Estabilidad Temporal con Parámetros Fijos",
+    badges: `<span class="badge bad">Cambia parámetros: NO</span> <span class="badge m1">MT5 Model 1</span> <span class="badge">Def. 5 folds (>= 30d c/u)</span>`,
+    desc: "<strong>Aclaración clave del código:</strong> este módulo se declara explícitamente como <code>evidence_kind = 'temporal_stability'</code> y <code>satisfies_true_walk_forward = False</code>. Divide el In-Sample en <code>N</code> ventanas contiguas iguales (descartando el residuo más antiguo para quedar pegado a <code>oos_start - 1 día</code>) y corre los <strong>mismos parámetros fijos</strong> en cada bloque.",
+    svg: `<svg width="100%" height="110" viewBox="0 0 680 110" xmlns="http://www.w3.org/2000/svg">
+      <rect x="14" y="34" width="38" height="36" rx="6" fill="#182133" stroke="#475569" stroke-dasharray="3,3"/>
+      <text x="33" y="56" fill="#64748b" font-size="9" font-family="monospace" text-anchor="middle">rem</text>
+      <rect x="58" y="34" width="84" height="36" rx="6" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+      <text x="100" y="56" fill="#bbf7d0" font-size="11" font-family="monospace" text-anchor="middle">Fold 1 (+)</text>
+      <rect x="148" y="34" width="84" height="36" rx="6" fill="rgba(239,68,68,0.14)" stroke="#ef4444"/>
+      <text x="190" y="56" fill="#fecaca" font-size="11" font-family="monospace" text-anchor="middle">Fold 2 (-)</text>
+      <rect x="238" y="34" width="84" height="36" rx="6" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+      <text x="280" y="56" fill="#bbf7d0" font-size="11" font-family="monospace" text-anchor="middle">Fold 3 (+)</text>
+      <rect x="328" y="34" width="84" height="36" rx="6" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+      <text x="370" y="56" fill="#bbf7d0" font-size="11" font-family="monospace" text-anchor="middle">Fold 4 (+)</text>
+      <rect x="418" y="34" width="84" height="36" rx="6" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+      <text x="460" y="56" fill="#bbf7d0" font-size="11" font-family="monospace" text-anchor="middle">Fold 5 (+)</text>
+      <line x1="510" y1="16" x2="510" y2="90" stroke="#ef4444" stroke-width="2" stroke-dasharray="4,3"/>
+      <rect x="520" y="34" width="146" height="36" rx="6" fill="rgba(239,68,68,0.1)" stroke="#ef4444"/>
+      <text x="593" y="56" fill="#fecaca" font-size="11" font-family="monospace" text-anchor="middle">OOS (INTOCADO)</text>
+      <text x="280" y="20" fill="#93a4be" font-size="11" font-family="monospace" text-anchor="middle">Mismos parámetros fijos (shortlist[0]) en todos los folds</text>
+      <text x="280" y="92" fill="#fde68a" font-size="10" font-family="monospace" text-anchor="middle">Reglas: suma > 0 · >=60% folds (+) · ningún fold > 65% de ganancias (+)</text>
+    </svg>`,
+    does: [
+      "Corre <code>n_folds</code> (por defecto 5, rango 2–20) backtests reales independientes en MT5 Model 1.",
+      "Verifica que cada fold tenga al menos <code>10</code> trades (si no, devuelve <code>INCONCLUSIVE</code>).",
+      "Exige 3 condiciones conjuntas: ganancia sumada <code>&gt; 0</code>, al menos <code>60%</code> de folds rentables (ej. 3 de 5), y que el mejor fold no aporte más del <code>65%</code> de todas las ganancias positivas."
+    ],
+    doesNot: [
+      "<strong>NO es Walk-Forward Optimization (WFO) adaptativo:</strong> no re-optimiza parámetros ventana a ventana (esa variante solo existe en código legacy fuera de <code>funnel-v1</code>).",
+      "NO mide sobre datos OOS ni con ticks reales (Model 4).",
+      "NO mide drawdown o Sharpe por fold; evalúa ganancia neta y concentración temporal."
+    ]
+  },
+  mc: {
+    title: "4.3 Monte Carlo — Estrés de Costos y Remuestreo Estadístico",
+    badges: `<span class="badge bad">Cambia parámetros: NO</span> <span class="badge nomt5">0 corridas MT5</span> <span class="badge">1.000 sims deterministas</span> <span class="badge m4">montecarlo:policy-v1</span>`,
+    desc: "Lee los trades cerrados ya persistidos de <code>sensitivity:0</code> (mínimo 30 trades emparejados; si hay menos devuelve <code>INCONCLUSIVE</code>) y ejecuta 1.000 simulaciones vectorizadas en NumPy con semilla determinista SHA-256 (<code>campaign_id + candidate_id</code>).",
+    svg: `<svg width="100%" height="106" viewBox="0 0 680 106" xmlns="http://www.w3.org/2000/svg">
+      <rect x="10" y="28" width="115" height="48" rx="8" fill="#182133" stroke="#38bdf8"/>
+      <text x="67" y="49" fill="#bae6fd" font-size="10" font-family="monospace" text-anchor="middle">sensitivity:0</text>
+      <text x="67" y="64" fill="#93a4be" font-size="9" font-family="monospace" text-anchor="middle">T trades (>=30)</text>
+      <text x="135" y="56" fill="#93a4be" font-size="14">→</text>
+      <rect x="148" y="28" width="112" height="48" rx="8" fill="rgba(245,158,11,0.14)" stroke="#f59e0b"/>
+      <text x="204" y="49" fill="#fde68a" font-size="11" font-family="monospace" font-weight="bold" text-anchor="middle">1. cost (v2)</text>
+      <text x="204" y="64" fill="#93a4be" font-size="9" font-family="monospace" text-anchor="middle">FX4a + spread/swap</text>
+      <text x="268" y="56" fill="#93a4be" font-size="14">→</text>
+      <rect x="282" y="28" width="96" height="48" rx="8" fill="rgba(167,139,250,0.14)" stroke="#a78bfa"/>
+      <text x="330" y="49" fill="#ddd6fe" font-size="11" font-family="monospace" font-weight="bold" text-anchor="middle">2. reorder</text>
+      <text x="330" y="64" fill="#93a4be" font-size="9" font-family="monospace" text-anchor="middle">baraja orden</text>
+      <text x="386" y="56" fill="#93a4be" font-size="14">→</text>
+      <rect x="400" y="28" width="108" height="48" rx="8" fill="rgba(167,139,250,0.14)" stroke="#a78bfa"/>
+      <text x="454" y="49" fill="#ddd6fe" font-size="11" font-family="monospace" font-weight="bold" text-anchor="middle">3. bootstrap</text>
+      <text x="454" y="64" fill="#93a4be" font-size="9" font-family="monospace" text-anchor="middle">con reemplazo</text>
+      <text x="516" y="56" fill="#93a4be" font-size="14">→</text>
+      <rect x="530" y="28" width="136" height="48" rx="8" fill="rgba(239,68,68,0.14)" stroke="#ef4444"/>
+      <text x="598" y="49" fill="#fecaca" font-size="11" font-family="monospace" font-weight="bold" text-anchor="middle">4. dropout (10%)</text>
+      <text x="598" y="64" fill="#93a4be" font-size="9" font-family="monospace" text-anchor="middle">omite trades al azar</text>
+    </svg>`,
+    does: [
+      "Aplica estrés adverso de costos obligatorio <code>additional_adverse_cost_v2</code>: spread extra aleatorio + swap extra por noches reales de rollover (con multiplicadores de día de semana como triple swap), convirtiendo mediante ruta <strong>FX4a observada en terminal + cotizaciones exact-close</strong> cuando la divisa de beneficio difiere de la divisa de la cuenta.",
+      "Mide riesgo de secuencia (<code>reorder</code>), incertidumbre muestral (<code>bootstrap</code>) y fragilidad si se pierden ~10% de trades (<code>dropout</code>).",
+      "Compara contra la <code>risk_policy</code> declarada en <code>montecarlo:policy-v1</code>: drawdown en percentil elegido (<code>p50/p80/p90/p95</code>), ganancia en <code>p10</code> y (si está habilitado) frecuencia máxima de ruina."
+    ],
+    doesNot: [
+      "NO ejecuta MT5 ni cambia parámetros.",
+      "NO simula la trayectoria intra-trade (no puede saber si un spread más ancho habría disparado un Stop Loss antes de tocar Take Profit).",
+      "NO reconstruye spreads históricos exactos del broker ni feriados especiales (solo suma estrés adverso incremental).",
+      "NO modela dependencia serial ni clusters de regímenes (asume i.i.d. al barajar/remuestrear)."
+    ],
+    extraBox: {
+      cls: "ref",
+      title: "Edge Reference (solo lectura) — Tabla SQX-Style & Bandas de Balance",
+      body: "<code>backend/src/rtb/robustness/reference.py</code> calcula una tabla <strong>SQX-Style</strong> con fila <code>Original</code> + <strong>11 niveles de confianza (50%–100%)</strong> sobre <strong>12 métricas del lado adverso</strong> y bandas de abanico de balance (<code>p5/p25/p50/p75/p95</code>). Es <strong>estrictamente descriptiva y nunca actúa como compuerta</strong>."
+    }
+  },
+  screen: {
+    title: "Checkpoint Opcional — Screening Pre-Model 4 (Solo si screening_opt_in = True)",
+    badges: `<span class="badge">Fijado en Fase 01</span> <span class="badge warn">Decisión humana</span>`,
+    desc: "Si la campaña se creó con <code>screening_opt_in = True</code>, al aprobar Sensibilidad, Walk-Forward y Monte Carlo el pipeline se detiene con <code>OperatorDecisionRequiredError</code> antes de despachar Model 4.",
+    svg: ``,
+    does: [
+      "Permite revisar toda la evidencia persistida de Model 1 (<code>--screening-review</code>).",
+      "El operador puede registrar <code>continue</code> (avanza a Model 4) o <code>reject</code> (descarta el candidato en este punto)."
+    ],
+    doesNot: [
+      "Si se rechaza aquí, NO gasta cómputo de Model 4 ni toca el OOS.",
+      "Cuando <code>screening_opt_in = False</code> (por ejemplo en ejecuciones automáticas o misiones desatendidas) este paso se omite automáticamente."
+    ]
+  }
+};
+
+const MYTHS = [
+  {
+    q: "Supuesto 1: «Las etapas iniciales (Preparar campaña y Crear candidato) son solo trámite interno y no sirven para decidir aprobación/rechazo»",
+    verdict: "PARCIALMENTE CIERTO — CON MATIZ CRÍTICO",
+    vClass: "warn",
+    body: "Es cierto que Fase 01 y Fase 02 <strong>no evalúan rentabilidad ni aprueban una estrategia</strong>. Pero <strong>no son un trámite pasivo</strong>: aplican compuertas fail-closed muy estrictas. Fase 01 bloquea la campaña si faltan los 6 límites finitos, el OOS pasado, <code>real_tick_admission_policy</code>, <code>broker_clock</code> o las políticas de Sensibilidad/<code>montecarlo:policy-v1</code>/OOS. Fase 02 (tanto en autoría directa como en <code>source_mode=\"library\"</code>) impide que el código entre al embudo si viola topes de parámetros (16/8/10k), <code>fixed_cash_risk</code>, <code>condition_scales</code> v2, usa DLLs/WebRequest, elude los wrappers <code>Trade_*</code>, falla anti-lookahead o no supera el piso de verificación semántica en <code>&gt;= 2</code> barras <code>bar_time</code>."
+  },
+  {
+    q: "Supuesto 2: «Fase 03 (Explorar con Model 1) es básicamente hacer el backtesting para ver si hubo rentabilidad en el pasado»",
+    verdict: "INCOMPLETO — HACE BASTANTE MÁS QUE ESO",
+    vClass: "warn",
+    body: "El backtest base de Fase 03 ni siquiera exige ganancia (solo guarda la línea base) y el smoke solo exige <code>trades &gt;= min_smoke_trades</code> (si falla es <em>smoke dud</em> → rechazo). El verdadero filtro de Fase 03 es la <strong>optimización en grilla + selección de mesetas estables</strong>: mide <code>net_profit / max_drawdown</code> (con <code>&gt;= 10</code> trades), descarta picos aislados verificando vecinos en <code>plateau_radius</code> y <code>abs(delta_obj) &lt;= plateau_epsilon</code>, y congela una shortlist diversa con <code>normalized-farthest-v1</code> de 1 a 2 configuraciones (<code>shortlist_size = 2</code> impuesto por <code>funnel-v1</code>). Además, Model 1 nunca aprueba nada: solo sirve para filtrar barato antes de Model 4."
+  },
+  {
+    q: "Supuesto 3: «Walk-Forward re-optimiza parámetros en cada ventana para probar adaptación»",
+    verdict: "FALSO EN EL PIPELINE ACTUAL (funnel-v1)",
+    vClass: "bad",
+    body: "En el código real (<code>walkforward/models.py</code>), el módulo se marca explícitamente como <code>evidence_kind = 'temporal_stability'</code> y <code>satisfies_true_walk_forward = False</code>. Corre los <strong>mismos parámetros fijos</strong> de <code>shortlist[0]</code> en 5 sub-ventanas contiguas del In-Sample para verificar que las ganancias no dependan de un solo tramo afortunado (<code>&gt;= 60%</code> folds positivos y ninguno <code>&gt; 65%</code> de la ganancia). La variante con re-optimización existe solo en código legacy inaccesible bajo <code>funnel-v1</code>."
+  },
+  {
+    q: "Supuesto 4: «Si un candidato falla Sensibilidad, Walk-Forward, Monte Carlo o Revalidación Model 4, se pierde el OOS de la campaña»",
+    verdict: "FALSO — EL OOS ESTÁ PROTEGIDO",
+    vClass: "ok",
+    body: "Todos esos filtros corren <strong>antes</strong> de consumir el OOS (dentro de <code>_step_optimized</code>). Si alguno falla, muere únicamente el candidato (<code>CANDIDATE_REJECTED</code>) y la campaña sigue <code>ACTIVE</code> con su único disparo OOS intacto. Solo un fallo duro en la evaluación final OOS (o exceder uno de los 6 límites de campaña) marca <code>CAMPAIGN_REJECTED</code>; en cambio, <code>CANDIDATE_POSITIVE_INCONCLUSIVE</code> gasta el OOS y termina al candidato manteniendo la campaña <code>ACTIVE</code> (bloqueada en OOS / cerrada a nuevos candidatos)."
+  },
+  {
+    q: "Supuesto 5: «El programa calcula un puntaje global ponderado para decidir si aprueba»",
+    verdict: "FALSO — ES UNA CADENA CONJUNTIVA (AND ESTRICTO)",
+    vClass: "bad",
+    body: "No existe ningún puntaje ponderado ni compensación entre etapas. Cada compuerta es un filtro booleano determinista respaldado por triggers SQLite, digests SHA-256 en <code>TesterExecutionReceipt</code> y firmas <strong>HMAC-SHA256</strong> emitidas por <code>HmacEvidenceAuthority</code> sobre los registros <code>PASS</code> de <code>professional_stage_attempts</code>. Una sola compuerta obligatoria fallada detiene el avance."
+  },
+  {
+    q: "Supuesto 6: «Las nuevas tablas Edge Reference (Sensibilidad / Monte Carlo) y trade-metrics-v3 agregan nuevas compuertas de rechazo»",
+    verdict: "FALSO — SON ESTRICTAMENTE DESCRIPTIVAS",
+    vClass: "ok",
+    body: "Ninguno de estos módulos modifica los veredictos del pipeline ni ejecuta corridas adicionales en MT5. La tabla <strong>Original / Median / % of Original</strong> de Sensibilidad (<code>sensitivity/reference.py</code>, 10 métricas), la tabla <strong>SQX-Style</strong> de Monte Carlo (<code>robustness/reference.py</code>, 11 niveles 50–100%, 12 métricas adversas y bandas <code>p5/p25/p50/p75/p95</code>), la analítica derivada write-once <code>trade-metrics-v3</code> (<code>analytics/trade_metrics.py</code>) y la etapa <strong>Resumen</strong> de Final Results (<code>/final-results-report</code>) existen únicamente para diagnóstico y revisión humana transparente."
+  }
+];
+
+// --- Top Tab Switching ---
+function switchTopView(viewName) {
+  document.querySelectorAll('.top-tab').forEach(b => b.classList.toggle('active', b.dataset.view === viewName));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + viewName));
+}
+
+document.querySelectorAll('.top-tab').forEach(btn => {
+  btn.addEventListener('click', () => switchTopView(btn.dataset.view));
+});
+
+function openPhaseFromMap(phaseIdx) {
+  switchTopView('pipeline');
+  renderPhase(phaseIdx);
+}
+
+// --- Render Interactive Module Map (Tab 1) ---
+const moduleStrip = document.getElementById('moduleStrip');
+const moduleDetail = document.getElementById('moduleDetail');
+let activeModule = 0;
+
+function selectModule(idx) {
+  activeModule = idx;
+  document.querySelectorAll('.mod-node').forEach(node => {
+    const isCurrent = Number(node.dataset.mod) === idx;
+    node.classList.toggle('active', isCurrent);
+    node.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+  });
+
+  moduleStrip.innerHTML = MODULES.map((m, i) => `
+    <button class="mod-pill-btn ${i === idx ? 'active' : ''}" role="tab" aria-selected="${i === idx ? 'true' : 'false'}" onclick="selectModule(${i})">${m.shortLabel}</button>
+  `).join('');
+
+  const m = MODULES[idx];
+  moduleDetail.innerHTML = `
+    <div class="card">
+      <h2>Ficha del Módulo · ${m.title}</h2>
+      <div class="meta-row">
+        ${m.roleBadge}
+        ${m.zoneBadge}
+      </div>
+      <div class="box info">
+        <h3>¿Qué problema resuelve?</h3>
+        <p style="margin:0;">${m.problem}</p>
+      </div>
+      <div class="io-bar">
+        <span class="io-tag">Entrada</span>
+        <span>${m.inputOutput.input}</span>
+        <span class="arrow">→</span>
+        <span class="io-tag">Salida</span>
+        <span>${m.inputOutput.output}</span>
+      </div>
+      <div class="grid-2">
+        <div class="box do">
+          <h3>Qué HACE</h3>
+          <ul>${m.does.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+        <div class="box dont">
+          <h3>Qué NO hace</h3>
+          <ul>${m.doesNot.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+      </div>
+      <div class="muted" style="margin-top:14px;">
+        <strong>Módulos reales en el código:</strong> ${m.codeModules.map(f => `<code>${f}</code>`).join(' ')}
+      </div>
+      <div class="mod-actions">
+        <a class="action-btn" href="${m.archifyHref}" target="_blank" rel="noopener">${m.archifyLabel}</a>
+        ${m.phaseIndex !== null ? `<button class="action-btn secondary" onclick="openPhaseFromMap(${m.phaseIndex})">Ver detalle completo en Recorrido de las 6 Fases →</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+document.querySelectorAll('.mod-node').forEach(node => {
+  node.addEventListener('click', () => selectModule(Number(node.dataset.mod)));
+  node.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      selectModule(Number(node.dataset.mod));
+    }
+  });
+});
+selectModule(0);
+
+// --- Render Phase Stepper (Tab 2) ---
+const stepper = document.getElementById('phaseStepper');
+const phaseDetail = document.getElementById('phaseDetail');
+let activePhase = 0;
+
+function renderPhase(idx) {
+  activePhase = idx;
+  stepper.innerHTML = PHASES.map((p, i) => `
+    <button class="step-btn ${i === idx ? 'active' : ''}" onclick="renderPhase(${i})">
+      <div class="step-num">FASE ${p.num}</div>
+      <div class="step-title">${p.title}</div>
+      <div class="step-meta">${p.short}</div>
+    </button>
+  `).join('');
+
+  const p = PHASES[idx];
+  phaseDetail.innerHTML = `
+    <div class="card">
+      <h2>Fase ${p.num} · ${p.title}</h2>
+      <div class="meta-row">
+        ${p.modelBadge}
+        ${p.decisionBadge}
+      </div>
+      <p>${p.summary}</p>
+      <div class="box info" style="margin: 14px 0;">
+        <strong>¿Cambia parámetros?</strong> ${p.changesParams}<br>
+        <strong>¿Qué pasa si falla?</strong> ${p.onFail}
+      </div>
+      <div class="grid-2">
+        <div class="box do">
+          <h3>Qué HACE</h3>
+          <ul>${p.does.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+        <div class="box dont">
+          <h3>Qué NO HACE</h3>
+          <ul>${p.doesNot.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+      </div>
+      ${p.extraBox ? `
+        <div class="box ${p.extraBox.cls}" style="margin-top:16px;">
+          <h3>${p.extraBox.title}</h3>
+          <p class="muted" style="margin:0;">${p.extraBox.body}</p>
+        </div>
+      ` : ''}
+      <div class="muted" style="margin-top:14px;">
+        <strong>Código fuente verificado:</strong> ${p.files.map(f => `<code>${f}</code>`).join(' ')}
+      </div>
+      <div class="mod-actions">
+        <a class="action-btn" href="${p.archifyHref}" target="_blank" rel="noopener">Abrir diagrama de flujo Archify (Fase ${p.num}) ↗</a>
+      </div>
+    </div>
+  `;
+}
+renderPhase(0);
+
+// --- Render Robustness Sub-tabs (Tab 3) ---
+const robDetail = document.getElementById('robDetail');
+function renderRob(key) {
+  document.querySelectorAll('#robTabs .sub-tab').forEach(b => b.classList.toggle('active', b.dataset.rob === key));
+  const d = ROB_DATA[key];
+  robDetail.innerHTML = `
+    <div class="card">
+      <h2>${d.title}</h2>
+      <div class="meta-row">${d.badges}</div>
+      <p>${d.desc}</p>
+      ${d.svg ? `<div class="svg-wrap">${d.svg}</div>` : ''}
+      <div class="grid-2" style="margin-top:16px;">
+        <div class="box do">
+          <h3>Qué HACE</h3>
+          <ul>${d.does.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+        <div class="box dont">
+          <h3>Qué NO HACE (Alcance y límites)</h3>
+          <ul>${d.doesNot.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+      </div>
+      ${d.extraBox ? `
+        <div class="box ${d.extraBox.cls}" style="margin-top:16px;">
+          <h3>${d.extraBox.title}</h3>
+          <p class="muted" style="margin:0;">${d.extraBox.body}</p>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+document.querySelectorAll('#robTabs .sub-tab').forEach(b => b.addEventListener('click', () => renderRob(b.dataset.rob)));
+renderRob('sens');
+
+// --- Render Myths (Tab 6) ---
+const mythsList = document.getElementById('mythsList');
+mythsList.innerHTML = MYTHS.map((m, idx) => `
+  <div class="myth-card ${idx === 0 ? 'open' : ''}">
+    <button class="myth-q" onclick="this.parentElement.classList.toggle('open')">
+      <span>${m.q}</span>
+      <span class="badge ${m.vClass}">${m.verdict}</span>
+    </button>
+    <div class="myth-a">${m.body}</div>
+  </div>
+`).join('');
+
+// --- Simulator (Tab 5) ---
+const simContainer = document.getElementById('simContainer');
+let activeSim = 'sens';
+const simState = {
+  sens: { base: 1200, profPct: 85, medRatio: 65, p25: 180, minTrades: 18 },
+  wf: { totalProfit: 1400, profFolds: 4, totalFolds: 5, maxShare: 48, minFoldTrades: 14 },
+  oos: { configCount: 48, netProfit: 850, trades: 40, ddPct: 12.5, topWinShare: 32, posQuarters: 3, isExp: 25, wins: 24, sigStatus: 'above' }
+};
+
+function renderSim(key) {
+  activeSim = key;
+  document.querySelectorAll('#simTabs .sub-tab').forEach(b => b.classList.toggle('active', b.dataset.sim === key));
+  if (key === 'sens') renderSensSim();
+  if (key === 'wf') renderWfSim();
+  if (key === 'oos') renderOosSim();
+}
+
+function renderSensSim() {
+  const s = simState.sens;
+  const checks = [
+    { label: "Trades por punto >= 10 (precondición)", ok: s.minTrades >= 10, val: `${s.minTrades}`, inconc: true },
+    { label: "Baseline net_profit > 0", ok: s.base > 0, val: `$${s.base}` },
+    { label: "Vecinos rentables >= 80%", ok: s.profPct >= 80, val: `${s.profPct}%` },
+    { label: "Mediana vecinos >= 50% del baseline", ok: s.medRatio >= 50, val: `${s.medRatio}%` },
+    { label: "Percentil 25 (p25) vecinos > 0", ok: s.p25 > 0, val: `$${s.p25}` }
+  ];
+  const inconc = s.minTrades < 10;
+  const pass = !inconc && checks.every(c => c.ok);
+  const verdict = inconc ? { t: "INCONCLUSIVE", cls: "warn-txt", note: "No rechaza el candidato; faltan trades mínimos (>= 10) en al menos un punto." }
+    : pass ? { t: "PASS · Avanza a Walk-Forward", cls: "pass-txt", note: "Supera distribution-v1. El peor vecino individual se informa pero no veta." }
+    : { t: "CANDIDATE_REJECTED", cls: "fail-txt", note: "Rechazado por fragilidad local. La campaña sigue ACTIVE y el OOS intacto." };
+
+  simContainer.innerHTML = `
+    <div class="sim-grid">
+      <div class="box">
+        ${sliderHtml('sens','minTrades','Trades mínimos en el peor punto',0,40,1,s.minTrades,' trades')}
+        ${sliderHtml('sens','base','Ganancia neta del baseline (sensitivity:0)',-500,3000,50,s.base,' USD')}
+        ${sliderHtml('sens','profPct','% de vecinos rentables (umbral >= 80%)',0,100,1,s.profPct,'%')}
+        ${sliderHtml('sens','medRatio','Mediana de vecinos vs baseline (umbral >= 50%)',0,120,1,s.medRatio,'%')}
+        ${sliderHtml('sens','p25','Ganancia del percentil 25 de vecinos (umbral > 0)',-400,800,10,s.p25,' USD')}
+      </div>
+      ${verdictHtml(verdict, checks)}
+    </div>`;
+}
+
+function renderWfSim() {
+  const s = simState.wf;
+  const frac = (s.profFolds / s.totalFolds) * 100;
+  const checks = [
+    { label: "Trades por fold >= 10 (precondición)", ok: s.minFoldTrades >= 10, val: `${s.minFoldTrades}`, inconc: true },
+    { label: "Ganancia total sumada > 0", ok: s.totalProfit > 0, val: `$${s.totalProfit}` },
+    { label: "Folds rentables >= 60%", ok: frac >= 60, val: `${s.profFolds}/${s.totalFolds} (${frac.toFixed(0)}%)` },
+    { label: "Peso del mejor fold <= 65% de ganancias (+)", ok: s.maxShare <= 65, val: `${s.maxShare}%` }
+  ];
+  const inconc = s.minFoldTrades < 10;
+  const pass = !inconc && checks.every(c => c.ok);
+  const verdict = inconc ? { t: "INCONCLUSIVE", cls: "warn-txt", note: "Un fold tuvo menos de 10 trades; no rechaza ni gasta OOS." }
+    : pass ? { t: "PASS · Avanza a Monte Carlo", cls: "pass-txt", note: "Consistencia temporal aprobada con parámetros fijos." }
+    : { t: "CANDIDATE_REJECTED", cls: "fail-txt", note: "Rechazado por inestabilidad o dependencia de un solo tramo. OOS intacto." };
+
+  simContainer.innerHTML = `
+    <div class="sim-grid">
+      <div class="box">
+        ${sliderHtml('wf','minFoldTrades','Trades mínimos en el peor fold',0,40,1,s.minFoldTrades,' trades')}
+        ${sliderHtml('wf','totalProfit','Ganancia neta sumada de los 5 folds',-1000,3000,50,s.totalProfit,' USD')}
+        ${sliderHtml('wf','profFolds','Cantidad de folds rentables (de 5)',0,5,1,s.profFolds,' / 5')}
+        ${sliderHtml('wf','maxShare','% de ganancias positivas concentrado en 1 fold (<= 65%)',20,100,1,s.maxShare,'%')}
+      </div>
+      ${verdictHtml(verdict, checks)}
+    </div>`;
+}
+
+function renderOosSim() {
+  const s = simState.oos;
+  const oosExp = s.trades > 0 ? s.netProfit / s.trades : 0;
+  const stressedExp = s.trades > 0 ? (s.netProfit - 0.30 * s.trades) / s.trades : -1;
+  const degradation = s.isExp > 0 ? ((s.isExp - oosExp) / s.isExp) * 100 : 100;
+  const losses = Math.max(0, s.trades - s.wins);
+  const normalOk = s.wins >= 5 && losses >= 5;
+  const sigOk = s.sigStatus === 'above';
+
+  const coreChecks = [
+    { label: "1. Search cost presente (configuration_count > 0)", ok: s.configCount > 0, val: `${s.configCount} cfg` },
+    { label: "2. Ganancia neta OOS > 0", ok: s.netProfit > 0, val: `$${s.netProfit}` },
+    { label: "3. Expectancy estresada (-0.30/trade) > 0", ok: stressedExp > 0, val: `$${stressedExp.toFixed(2)}` },
+    { label: "4. Max Drawdown <= 20%", ok: s.ddPct <= 20, val: `${s.ddPct.toFixed(1)}%` },
+    { label: "5. Concentración mejor trade <= 50%", ok: s.topWinShare <= 50, val: `${s.topWinShare}%` },
+    { label: "6. Subperíodos OOS >= 60% (>= 3/4 trimestres)", ok: s.posQuarters >= 3, val: `${s.posQuarters}/4` },
+    { label: "7. Degradación IS→OOS <= 50%", ok: degradation <= 50, val: `${degradation.toFixed(0)}%` },
+    { label: "8. Adecuación normal (wins>=5 y no-wins>=5)", ok: normalOk, val: `${s.wins}W / ${losses}L` },
+    { label: "9. Significancia Wald 95% sobre breakeven", ok: sigOk, val: s.sigStatus === 'above' ? 'ABOVE' : s.sigStatus === 'crosses' ? 'CROSSES' : 'BELOW' }
+  ];
+
+  const otherFailed = coreChecks.slice(0, 8).some(c => !c.ok);
+  let verdict;
+  if (!otherFailed && sigOk) {
+    verdict = { t: "PASS → APPROVED_FOR_DEMO", cls: "pass-txt", note: "Pasa las 9 reglas conjuntas v4. Avanza a Fase 06 para sellado HMAC-SHA256 y exportación a Sistema B." };
+  } else if (!otherFailed && s.sigStatus === 'crosses' && s.netProfit > 0 && normalOk) {
+    verdict = { t: "CANDIDATE_POSITIVE_INCONCLUSIVE", cls: "warn-txt", note: "Único fallo: el IC 95% cruza el breakeven. Es terminal para el candidato (OOS gastado, sin aprobación ni exportación), mientras la campaña permanece ACTIVE (bloqueada en OOS / cerrada a nuevos candidatos), a diferencia de OOS FAIL." };
+  } else {
+    verdict = { t: "CANDIDATE_REJECTED + CAMPAIGN_REJECTED", cls: "fail-txt", note: "Fallo duro en OOS: se rechaza el candidato y se marca CAMPAIGN_REJECTED atómicamente." };
+  }
+
+  simContainer.innerHTML = `
+    <div class="sim-grid">
+      <div class="box">
+        ${sliderHtml('oos','configCount','1. Search cost: configuration_count (> 0)',0,200,1,s.configCount,' cfg')}
+        ${sliderHtml('oos','netProfit','2. Ganancia neta OOS (USD)',-500,2500,25,s.netProfit,' USD')}
+        ${sliderHtml('oos','trades','Cantidad de trades OOS (expectancy & adecuación)',10,100,1,s.trades,' trades')}
+        ${sliderHtml('oos','wins','8. Trades ganadores (para >=5W / >=5L)',0,s.trades,1,Math.min(s.wins, s.trades),' W')}
+        ${sliderHtml('oos','ddPct','4. Max Drawdown OOS % (<= 20%)',2,35,0.5,s.ddPct,'%')}
+        ${sliderHtml('oos','topWinShare','5. % de ganancias del mejor trade (<= 50%)',10,80,1,s.topWinShare,'%')}
+        ${sliderHtml('oos','posQuarters','6. Trimestres OOS positivos (de 4, >= 3)',0,4,1,s.posQuarters,' / 4')}
+        ${sliderHtml('oos','isExp','7. Expectancy Model 4 IS de referencia (USD/trade)',5,60,1,s.isExp,' USD')}
+        <div class="slider-row">
+          <div class="slider-header"><span>9. Posición del IC Wald 95% vs Breakeven</span><strong>${s.sigStatus.toUpperCase()}</strong></div>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button class="sub-tab ${s.sigStatus==='above'?'active':''}" onclick="updateSim('oos','sigStatus','above')">Por encima (above)</button>
+            <button class="sub-tab ${s.sigStatus==='crosses'?'active':''}" onclick="updateSim('oos','sigStatus','crosses')">Cruza breakeven (crosses)</button>
+            <button class="sub-tab ${s.sigStatus==='below'?'active':''}" onclick="updateSim('oos','sigStatus','below')">Debajo (below)</button>
+          </div>
+        </div>
+      </div>
+      ${verdictHtml(verdict, coreChecks)}
+    </div>`;
+}
+
+function sliderHtml(group, field, label, min, max, step, val, unit) {
+  return `
+    <div class="slider-row">
+      <div class="slider-header"><span>${label}</span><code>${val}${unit}</code></div>
+      <input type="range" min="${min}" max="${max}" step="${step}" value="${val}"
+        oninput="updateSim('${group}','${field}', Number(this.value))" />
+    </div>`;
+}
+
+function verdictHtml(v, checks) {
+  return `
+    <div class="verdict-box">
+      <div class="muted" style="font-size:0.78rem;text-transform:uppercase;letter-spacing:0.05em;">Veredicto del motor</div>
+      <div class="verdict-title ${v.cls}">${v.t}</div>
+      <p class="muted" style="margin:0 0 12px;">${v.note}</p>
+      <div>
+        ${checks.map(c => `
+          <div class="check-item">
+            <span>${c.label}</span>
+            <span class="${c.ok ? 'pass-txt' : (c.inconc ? 'warn-txt' : 'fail-txt')}">${c.ok ? 'OK' : (c.inconc ? 'INC' : 'FAIL')} (${c.val})</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+}
+
+function updateSim(group, field, value) {
+  simState[group][field] = value;
+  if (group === 'oos' && field === 'trades' && simState.oos.wins > value) {
+    simState.oos.wins = value;
+  }
+  renderSim(group);
+}
+
+document.querySelectorAll('#simTabs .sub-tab').forEach(b => b.addEventListener('click', () => renderSim(b.dataset.sim)));
+renderSim('sens');
+</script>
+</body>
+</html>

@@ -2,10 +2,12 @@
 
 For the full professional campaign and pipeline, start with the
 [single-view diagram](diagrams/campaign-complete.html), then follow the
-[visual atlas](diagrams/pipeline-atlas.html). The
+[visual atlas](diagrams/pipeline-atlas.html) and the
+[interactive module and gate explorer](diagrams/pipeline-explorer.html). The
 [overview](diagrams/strategy-journey.html) and
 [intermediate view](diagrams/strategy-journey-detailed.html) remain available
-for a faster introduction. Each Archify HTML has an editable JSON source beside it.
+for a faster introduction. Each Archify workflow HTML (unlike `pipeline-atlas.html`
+and `pipeline-explorer.html`) has an editable `.workflow.json` source beside it.
 
 ## Two-system model
 

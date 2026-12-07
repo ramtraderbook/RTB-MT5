@@ -24,7 +24,7 @@ Current guidance is grouped by audience; documents may serve more than one group
 - [Roadmap](ROADMAP.md) — English: delivered phases and capabilities at 1.0.0.
 - [Non-goals](NON-GOALS.md) — English: deliberately excluded capabilities.
 - [Deferred work](DEFERRED_WORK.md) — English: deferred work and its boundaries.
-- [Pipeline diagrams](diagrams/pipeline-atlas.html) — English: navigable workflow diagrams.
+- [Pipeline diagrams](diagrams/pipeline-atlas.html) — Spanish: navigable workflow diagrams and [interactive module explorer](diagrams/pipeline-explorer.html).
 - [Capability specifications](../openspec/specs) — English: canonical capability specifications.
 - [Archived changes](../openspec/changes/archive) — English: development history.
 - [Task records](../odd/tasks) — English and Spanish: development and research history.
