@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from rtb.analytics.pairing import pair_deals
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 
-FORMULA_VERSION = "trade-metrics-v2"
+FORMULA_VERSION = "trade-metrics-v3"
 
 
 def _available(value, **metadata):
@@ -38,6 +38,21 @@ def _dt(value):
     if not isinstance(value, str):
         raise ValueError("timestamp unavailable")
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _window(start_value, end_value):
+    try:
+        start, end = _dt(start_value), _dt(end_value)
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', end_value):
+            end += timedelta(days=1)
+            end = end.replace(tzinfo=start.tzinfo)
+        if (start.tzinfo is None) != (end.tzinfo is None):
+            raise ValueError
+        if end <= start:
+            raise ValueError
+        return start, end
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError('invalid evaluation window') from None
 
 
 class _BarsUnavailable(ValueError):
@@ -236,12 +251,15 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock):
 
 def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
                           chart_period, planned_risk=None, sessions=None, timezone=None,
-                          broker_clock=None, capital_conflict=False, provenance=None):
+                          broker_clock=None, capital_conflict=False, provenance=None,
+                          native_trade_count=None, context_identity=None):
     """Compute availability-tagged results from chronological deal mappings."""
     inputs = dict(deals=deals, window_start=window_start, window_end=window_end,
                   initial_capital=initial_capital, chart_period=chart_period,
                   planned_risk=planned_risk, sessions=sessions, timezone=timezone,
-                  broker_clock=broker_clock, capital_conflict=capital_conflict)
+                  broker_clock=broker_clock, capital_conflict=capital_conflict,
+                  native_trade_count=native_trade_count, context_identity=context_identity,
+                  provenance=provenance)
     fingerprint = hashlib.sha256(json.dumps(
         {"formula_version": FORMULA_VERSION, "inputs": inputs},
         sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -259,6 +277,15 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
         if boundary.tzinfo is None and parsed.tzinfo is not None:
             raise ValueError("incompatible timestamp clocks")
         return parsed
+
+    if native_trade_count and native_trade_count > 0 and not deals:
+        for name in ('trade_count', 'expectancy_r', 'sqn', 'runs_z',
+                     'runs_probability_two_sided', 'exposure_pct', 'mean_bars_per_trade',
+                     'monthly_returns'):
+            result[name] = _unavailable('operaciones no retenidas')
+        result['sharpe_monthly_annualized'] = _unavailable(
+            'operaciones no retenidas', months_count=None)
+        return result
 
     try:
         rows = [SimpleNamespace(**{**d, "time_value": d.get("time_utc"),
@@ -320,9 +347,7 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
             result["runs_z"] = _unavailable("insufficient win/loss variance")
             result["runs_probability_two_sided"] = _unavailable("insufficient win/loss variance")
         try:
-            start, end = _dt(window_start), _dt(window_end)
-            if end <= start:
-                raise ValueError("zero or negative window")
+            start, end = _window(window_start, window_end)
             intervals = sorted(
                 (max(start, window_time(t.entry_time, start)),
                  min(end, window_time(t.exit_time, end))) for t in trades
@@ -349,9 +374,7 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
         except (ValueError, TypeError) as exc:
             result["mean_bars_per_trade"] = _unavailable(str(exc), approximate=True)
     try:
-        start, end = _dt(window_start), _dt(window_end)
-        if end <= start:
-            raise ValueError("zero or negative window")
+        start, end = _window(window_start, window_end)
         current = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         months = {}
         while current < end:

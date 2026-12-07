@@ -39,12 +39,12 @@ def test_backfill_counts_and_is_idempotent(conn):
     with transaction(conn):
         ingest_report(conn, _report(21), _binding(), ingested_at_utc='2026-01-02')
     assert backfill_trade_metrics(conn) == {
-        'eligible': 2, 'inserted': 1, 'already_present': 1, 'failed': 0,
-        'skipped_no_deals': 1,
+        'eligible': 3, 'inserted': 2, 'already_present': 1, 'failed': 0,
+        'skipped_no_deals': 0,
     }
     assert backfill_trade_metrics(conn) == {
-        'eligible': 2, 'inserted': 0, 'already_present': 2, 'failed': 0,
-        'skipped_no_deals': 1,
+        'eligible': 3, 'inserted': 0, 'already_present': 3, 'failed': 0,
+        'skipped_no_deals': 0,
     }
 
 

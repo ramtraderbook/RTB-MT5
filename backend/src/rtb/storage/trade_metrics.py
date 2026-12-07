@@ -23,7 +23,9 @@ def _object(raw):
 
 def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> dict:
     """Read only evidenced execution inputs; ambiguous associations remain unavailable."""
-    row = conn.execute("SELECT timeframe FROM backtests WHERE id=?", (backtest_id,)).fetchone()
+    row = conn.execute(
+        "SELECT timeframe,total_trades FROM backtests WHERE id=?", (backtest_id,)
+    ).fetchone()
     if row is None:
         raise KeyError(backtest_id)
     cursor = conn.execute("SELECT * FROM deals WHERE backtest_id=? ORDER BY seq", (backtest_id,))
@@ -39,11 +41,13 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
     inputs = dict(deals=deals, window_start=None, window_end=None,
                   initial_capital=opening[0] if opening else None, chart_period=row[0],
                   planned_risk=None, sessions=None, timezone=None, broker_clock=None,
-                  capital_conflict=False, provenance=provenance)
+                  capital_conflict=False, provenance=provenance, native_trade_count=row[1],
+                  context_identity=None)
     links = conn.execute(
         "SELECT candidate_id,stage,inputs_json,evaluation_from_utc,evaluation_to_utc "
         "FROM candidate_backtests WHERE backtest_id=?", (backtest_id,)
     ).fetchall()
+    inputs['context_identity'] = sorted([list(link) for link in links], key=repr)
     if len(links) != 1:
         return inputs
     candidate_id, stage, context_raw, start, end = links[0]
@@ -76,17 +80,26 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
             'candidate_backtests.evaluation_from_utc/evaluation_to_utc'
             if start and end else 'professional_stage_attempts.receipt_json.post_run_evidence'
         )
-    if context.get('parameters_json'):
+    nested = context.get('parameters_json')
+    if isinstance(nested, dict):
+        nested_parameters = nested
+    else:
+        nested_parameters = _object(nested)
+    if nested_parameters:
         parameter_source = 'candidate_backtests.inputs_json.parameters_json'
+        parameters = nested_parameters
+    elif context and (stage == 'in-sample' or stage.startswith('sensitivity')
+                      or any(key.startswith('Inp') for key in context)):
+        parameter_source = 'candidate_backtests.inputs_json'
+        parameters = context
     elif receipt.get('reservation_identity'):
         parameter_source = (
             'professional_stage_attempts.receipt_json.reservation_identity.requested_parameters_json'
         )
+        parameters = _object(reservation.get('requested_parameters_json'))
     else:
         parameter_source = 'professional_stage_attempts.identity_json.requested_parameters_json'
-    parameters = _object(
-        context.get('parameters_json') or reservation.get('requested_parameters_json')
-    )
+        parameters = _object(reservation.get('requested_parameters_json'))
     if not parameters:
         candidate = conn.execute(
             "SELECT params_json FROM candidates WHERE id=?", (candidate_id,)
@@ -131,11 +144,20 @@ def read_trade_metrics(conn: sqlite3.Connection, backtest_id: int) -> dict:
     has_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backtest_trade_metrics'"
     ).fetchone()
-    row = TradeMetricsRepository(conn).get(backtest_id, FORMULA_VERSION) if has_table else None
+    result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
+    row = _matching_row(conn, backtest_id, result) if has_table else None
     if row is not None:
         return {**json.loads(row[3]), "origin": "stored"}
-    result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
     return {**result, "origin": "computed_on_read"}
+
+
+def _matching_row(conn, backtest_id, result):
+    repo = TradeMetricsRepository(conn)
+    for version in (FORMULA_VERSION, FORMULA_VERSION + ':' + result['input_fingerprint']):
+        row = repo.get(backtest_id, version)
+        if row is not None and row[2] == result['input_fingerprint']:
+            return row
+    return None
 
 
 def compute_and_store_trade_metrics(conn_or_factory, backtest_id: int) -> None:
@@ -146,8 +168,13 @@ def compute_and_store_trade_metrics(conn_or_factory, backtest_id: int) -> None:
         result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
         try:
             with transaction(conn):
-                TradeMetricsRepository(conn).insert_if_absent(
-                    backtest_id, result['formula_version'], result['input_fingerprint'],
+                repo = TradeMetricsRepository(conn)
+                existing = repo.get(backtest_id, FORMULA_VERSION)
+                version = FORMULA_VERSION
+                if existing and existing[2] != result['input_fingerprint']:
+                    version += ':' + result['input_fingerprint']
+                repo.insert_if_absent(
+                    backtest_id, version, result['input_fingerprint'],
                     json.dumps(result, sort_keys=True, separators=(',', ':'), allow_nan=False),
                     datetime.now(UTC).isoformat(),
                 )
@@ -163,20 +190,20 @@ def backfill_trade_metrics(conn: sqlite3.Connection) -> dict[str, int]:
     summary = dict(eligible=0, inserted=0, already_present=0, failed=0, skipped_no_deals=0)
     rows = conn.execute(
         "SELECT b.id, EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id), "
-        "EXISTS(SELECT 1 FROM backtest_trade_metrics m WHERE m.backtest_id=b.id "
-        "AND m.formula_version=?) FROM backtests b ORDER BY b.id", (FORMULA_VERSION,)
+        "b.total_trades FROM backtests b ORDER BY b.id"
     ).fetchall()
-    for backtest_id, has_deals, present in rows:
-        if not has_deals:
+    for backtest_id, has_deals, native_trades in rows:
+        if not has_deals and not native_trades:
             summary['skipped_no_deals'] += 1
             continue
         summary['eligible'] += 1
-        if present:
-            summary['already_present'] += 1
-            continue
         try:
+            result = compute_trade_metrics(**assemble_trade_metric_inputs(conn, backtest_id))
+            if _matching_row(conn, backtest_id, result):
+                summary['already_present'] += 1
+                continue
             compute_and_store_trade_metrics(conn, backtest_id)
-            if TradeMetricsRepository(conn).get(backtest_id, FORMULA_VERSION) is None:
+            if _matching_row(conn, backtest_id, result) is None:
                 raise RuntimeError('metrics computation did not insert a row')
         except Exception:
             summary['failed'] += 1
