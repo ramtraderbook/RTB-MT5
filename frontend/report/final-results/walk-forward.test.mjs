@@ -38,6 +38,45 @@ describe("classic walk-forward evidence", () => {
     expect(node.querySelector('[data-wf-stat="cv"]').textContent).toContain('No disponible');
     expect(node.querySelectorAll('.wf-cumulative circle')).toHaveLength(1);
   });
+  it.each([[100, -70, 20], [100, -20, 40]])('retains an unidentifiable fold and withholds whole-run statistics (%s, %s, %s)', (first, middle, last) => {
+    const node = render([fold(0, first), fold(1, middle, { index: null }), fold(2, last)]);
+    expect(node.querySelectorAll('.wf-table tbody tr').length).toBeGreaterThanOrEqual(3);
+    expect(node.querySelector('.wf-table tbody').textContent).toContain('Sin vínculo');
+    for (const key of ['total_net_profit', 'worst', 'best', 'cv', 'total_trades']) {
+      expect(node.querySelector(`[data-wf-stat="${key}"]`).textContent).toContain('No disponible');
+    }
+    expect(node.querySelector('.wf-cumulative')).toBeNull();
+  });
+  it('discloses an unlinked window separately without duplicating its measured fold', () => {
+    const node = render([
+      fold(0, 100, { from_date: '2024-01-01', to_date: '2024-01-04' }),
+      fold(1, -70, { index: null, from_date: '2024-01-06', to_date: '2024-01-09' }),
+      fold(2, 20, { from_date: '2024-01-11', to_date: '2024-01-14' }),
+    ]);
+    const rows = [...node.querySelectorAll('.wf-table tbody tr')];
+    expect(rows).toHaveLength(3);
+    expect(node.querySelectorAll('.evidence-bar')).toHaveLength(3);
+    const unlinked = rows.find((row) => row.querySelector('th').textContent === 'Sin vínculo');
+    expect(unlinked.querySelector('[data-field="net_profit"]').textContent).toBe('-70,00');
+    expect(node.textContent).toContain('Ventana declarada sin vínculo: 06 ene 2024 → 09 ene 2024');
+    for (const key of ['total_net_profit', 'worst', 'best', 'cv', 'total_trades']) {
+      expect(node.querySelector(`[data-wf-stat="${key}"]`).textContent).toContain('No disponible');
+    }
+    expect(node.querySelector('.wf-cumulative')).toBeNull();
+  });
+  it('withholds whole-run statistics for duplicate identities', () => {
+    const node = render([fold(0, 100), fold(1, -20), fold(1, 40)]);
+    expect(node.querySelectorAll('.wf-table tbody tr').length).toBeGreaterThanOrEqual(3);
+    for (const key of ['total_net_profit', 'worst', 'best', 'cv', 'total_trades']) {
+      expect(node.querySelector(`[data-wf-stat="${key}"]`).textContent).toContain('No disponible');
+    }
+    expect(node.querySelector('.wf-cumulative')).toBeNull();
+  });
+  it('labels the percent at maximal monetary drawdown rather than the relative maximum', () => {
+    const node = render([fold(0, 100, { max_drawdown: 80, max_drawdown_percent: 2 })]);
+    expect(node.querySelector('.wf-table thead').textContent).toContain('DD % (en DD monetario máx.)');
+    expect(node.querySelector('[data-field="max_drawdown_percent"]').textContent).toBe('2,00 %');
+  });
   it('does not calculate CV for a nonpositive mean or fewer than two folds', () => {
     for (const metrics of [[fold(0, 1)], [fold(0, -10), fold(1, 10)], [fold(0, -5), fold(1, -10)]]) {
       expect(render(metrics).querySelector('[data-wf-stat="cv"]').textContent).toContain('No disponible');
