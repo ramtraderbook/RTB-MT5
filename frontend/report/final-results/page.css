@@ -275,7 +275,8 @@ main.wrap { padding-bottom: 64px; }
 .journey-entry { grid-template-columns: 170px minmax(0, 1fr); gap: 25px; }
 .journey-entry > header { padding-left: 14px; }
 .journey-visual { display: grid; grid-template-columns: .9fr 1.1fr; gap: 30px; align-items: start; }
-.wf-cumulative { display: block; width: 100%; max-width: 640px; height: auto; }
+/* Cap SVG scaling on desktop; the mobile font compensates for the narrower viewport. */
+.wf-cumulative { display: block; width: 100%; max-width: 390px; height: auto; }
 .wf-cumulative polyline { fill: none; stroke: var(--heading); stroke-width: 2; }
 .wf-cumulative circle { fill: var(--heading); }
 .wf-cumulative .wf-zero, .wf-cumulative .wf-axis { stroke: var(--muted); stroke-width: 1; }
@@ -288,6 +289,7 @@ main.wrap { padding-bottom: 64px; }
 .wf-explanation { font-size: 13px; line-height: 1.55; }
 .wf-stats { margin-block: 20px; }
 @media (max-width: 760px) {
+  .wf-cumulative text { font-size: 14px; }
   .wf-table { min-width: max-content; }
   .wf-table tr > :first-child { position: sticky; left: 0; z-index: 2; background: var(--surface); }
   .wf-table thead tr > :first-child { z-index: 3; }

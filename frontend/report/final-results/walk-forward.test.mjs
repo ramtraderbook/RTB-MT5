@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { journeyPresentation } from "./presentation.mjs";
+import { readFileSync } from "node:fs";
+const css = readFileSync("report/final-results/page.css", "utf8");
 
 const fold = (index, net_profit, extra = {}) => ({ index, from_date: `2024-01-${String(index * 2 + 1).padStart(2, '0')}`, to_date: `2024-01-${String(index * 2 + 2).padStart(2, '0')}`, net_profit, total_trades: 3, profit_factor: 1.5, expected_payoff: 2, max_drawdown: 4, max_drawdown_percent: 5, ...extra });
 const render = (metrics, overrides = {}) => {
@@ -61,6 +63,18 @@ describe("classic walk-forward evidence", () => {
       expect(start + length).toBeLessThanOrEqual(width);
       expect(y).toBeGreaterThanOrEqual(12);
       expect(y).toBeLessThanOrEqual(height - 3);
+    }
+  });
+  it('bounds three-fold label sizes at desktop and mobile chart widths', () => {
+    const svg = render([fold(0, 100), fold(1, -20), fold(2, 40)]).querySelector('.wf-cumulative');
+    const width = Number(svg.getAttribute('viewBox').split(' ')[2]);
+    const maxWidth = Number(css.match(/\.wf-cumulative \{[^}]*max-width:\s*(\d+)px/)?.[1]);
+    const desktopFont = Number(css.match(/\.wf-cumulative text \{[^}]*font:\s*(\d+)px/)?.[1]);
+    const mobileFont = Number(css.match(/@media \(max-width: 760px\)\s*\{\s*\.wf-cumulative text \{\s*font-size:\s*(\d+)px/)?.[1]);
+    expect({ width, maxWidth, desktopFont, mobileFont }).toEqual({ width: 370, maxWidth: 390, desktopFont: 12, mobileFont: 14 });
+    for (const size of [Math.min(640, maxWidth) / width * desktopFont, 305 / width * mobileFont]) {
+      expect(size).toBeGreaterThanOrEqual(11);
+      expect(size).toBeLessThanOrEqual(14);
     }
   });
   it('uses persisted fold identities in cumulative titles and accessible label', () => {
