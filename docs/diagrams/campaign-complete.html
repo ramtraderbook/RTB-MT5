@@ -5338,18 +5338,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <text data-detail="context" x="407" y="379" class="t-muted" font-size="8" text-anchor="middle">paquete congelado</text>
         </g>
 
-        <g id="node-results" data-node-id="results" data-node-label="Expediente" tabindex="0" role="button" aria-label="Focus Expediente, Final results si final, 06 / Veredicto y entrega" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Final results si final" data-node-context="06 / Veredicto y entrega">
-          <title>Expediente · Final results si final · 06 / Veredicto y entrega</title>
-          <rect x="547.8" y="341" width="140" height="52" rx="6" class="c-mask"/>
-          <rect x="547.8" y="341" width="140" height="52" rx="6" class="c-frontend" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(553.8 347) scale(0.6875)">
+        <g id="node-results" data-node-id="results" data-node-label="Final Results" tabindex="0" role="button" aria-label="Focus Final Results, Resumen + trade-metrics-v3, 06 / Veredicto y entrega" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Resumen + trade-metrics-v3" data-node-context="06 / Veredicto y entrega">
+          <title>Final Results · Resumen + trade-metrics-v3 · 06 / Veredicto y entrega</title>
+          <rect x="532.8" y="341" width="170" height="52" rx="6" class="c-mask"/>
+          <rect x="532.8" y="341" width="170" height="52" rx="6" class="c-frontend" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(538.8 347) scale(0.6875)">
             <rect x="2" y="3" width="12" height="10" rx="2"/>
             <path d="M2 6.5h12"/>
             <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="617.8" y="362" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Expediente</text>
-          <text data-detail="context" x="617.8" y="379" class="t-muted" font-size="8" text-anchor="middle">Final results si final</text>
+          <text data-node-label="" data-detail-anchor="" x="617.8" y="362" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Final Results</text>
+          <text data-detail="context" x="617.8" y="379" class="t-muted" font-size="8" text-anchor="middle">Resumen + trade-metrics-v3</text>
         </g>
 
         <g id="node-handoff" data-node-id="handoff" data-node-label="Demo + auditoría" tabindex="0" role="button" aria-label="Focus Demo + auditoría, manual / read-only, 06 / Veredicto y entrega" aria-pressed="false" data-node-kind="external" data-node-sublabel="manual / read-only" data-node-context="06 / Veredicto y entrega">
@@ -5672,8 +5672,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Antes de ejecutar</h3>
         </div>
         <ul>
-          <li>&bull; Creación fija funnel-v1, sensibilidad y pin OOS professional v4 o none; screening_opt_in es inmutable.</li>
-          <li>&bull; Acompañado: checkpoints y OOS por drive. Desatendido: decisiones, OOS, pins y presupuestos anticipados; scripts/run_unattended_mission.py.</li>
+          <li>&bull; Creación fija funnel-v1, distribution-v1, montecarlo:policy-v1 y pin OOS professional v4 o none; screening_opt_in es inmutable.</li>
+          <li>&bull; Acompañado: Doctor crea campaña y perfil; checkpoints y OOS por drive. Desatendido: Doctor captura solo perfil (--prepare-professional-profile) y authorize_unattended_mission crea la campaña (scripts/run_unattended_mission.py).</li>
         </ul>
       </div>
 
@@ -5691,11 +5691,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot rose"></div>
-          <h3>Ramas y límites</h3>
+          <h3>Ramas, resultados y límites</h3>
         </div>
         <ul>
-          <li>&bull; OOS v4 con solo significance_crosses_breakeven: CANDIDATE_POSITIVE_INCONCLUSIVE, terminal, mirada gastada; distinto de una pausa técnica.</li>
-          <li>&bull; Los estados posteriores a OOS releen robustez, no la ejecutan otra vez. Solo APPROVED_FOR_DEMO permite exportación y copia MANUAL a demo; audit_readonly no envía órdenes.</li>
+          <li>&bull; OOS v4 con solo significance_crosses_breakeven: CANDIDATE_POSITIVE_INCONCLUSIVE (terminal, OOS gastado, campaña ACTIVE); distinto de pausa técnica. Final Results muestra Resumen (IS/OOS/Comparativo), trade-metrics-v3 y paneles descriptivos de Sensibilidad y Monte Carlo.</li>
+          <li>&bull; Los estados posteriores a OOS releen robustez, no la ejecutan otra vez. Solo APPROVED_FOR_DEMO permite exportación y copia manual a demo; audit_readonly no envía órdenes.</li>
         </ul>
       </div>
     </div>

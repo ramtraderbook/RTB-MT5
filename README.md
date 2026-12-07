@@ -50,14 +50,15 @@ attestation ledger; measurement stages also emit self-contained HTML reports
 
 ## Modules and phases
 
-The [atlas](docs/diagrams/pipeline-atlas.html) ([served](http://127.0.0.1:8010/pipeline-map/pipeline-atlas.html)) and [complete campaign](docs/diagrams/campaign-complete.html) ([served](http://127.0.0.1:8010/pipeline-map/campaign-complete.html)) show the standard funnel; diagrams describe the workflow, not a particular campaign's verdict.
+The [atlas](docs/diagrams/pipeline-atlas.html) ([served](http://127.0.0.1:8010/pipeline-map/pipeline-atlas.html)), [interactive explorer](docs/diagrams/pipeline-explorer.html) ([served](http://127.0.0.1:8010/pipeline-map/pipeline-explorer.html)) and [complete campaign](docs/diagrams/campaign-complete.html) ([served](http://127.0.0.1:8010/pipeline-map/campaign-complete.html)) show the standard funnel; diagrams describe the workflow, not a particular campaign's verdict.
 
 ![Pipeline atlas](docs/images/05-pipeline-atlas.png)
+![Interactive module explorer](docs/images/11-pipeline-explorer.png)
 ![Complete campaign](docs/images/07-campaign-complete.png)
 
 1. **Prepare the campaign.** Fix the windows, policy and authority, check readiness and bind the campaign. `campaign/` and `doctor/` support this preparation. [Diagram](docs/diagrams/campaign-setup.html) · [served](http://127.0.0.1:8010/pipeline-map/campaign-setup.html)
 2. **Author the candidate.** Check prior attempts across configured sources, then author and verify a design or select a published library version. `flow/` and `strategy_library/` support these paths. [Diagram](docs/diagrams/candidate-authoring.html) · [served](http://127.0.0.1:8010/pipeline-map/candidate-authoring.html)
-3. **Explore with Model 1.** Compile and smoke-test, measure in-sample, and select an ordered shortlist from the optimization grid. `tester/` and `optimization/` perform the work. [Diagram](docs/diagrams/model1-exploration.html) · [served](http://127.0.0.1:8010/pipeline-map/model1-exploration.html)
+3. **Explore with Model 1.** Verify the compiled binary (or compile in legacy paths), smoke-test, measure in-sample, and select an ordered plateau shortlist from the optimization grid. `tester/` and `optimization/` perform the work. [Diagram](docs/diagrams/model1-exploration.html) · [served](http://127.0.0.1:8010/pipeline-map/model1-exploration.html)
 4. **Check pre-OOS robustness.** Sensitivity and classic walk-forward use Model 1; Monte Carlo resamples persisted deals with declared risk and cost stress. An opted-in screening checkpoint occurs before Model 4. [Diagram](docs/diagrams/pre-oos-robustness.html) · [served](http://127.0.0.1:8010/pipeline-map/pre-oos-robustness.html)
 
    ![Pre-OOS robustness](docs/images/08-pre-oos-robustness.png)
@@ -65,7 +66,7 @@ The [atlas](docs/diagrams/pipeline-atlas.html) ([served](http://127.0.0.1:8010/p
 
    The sensitivity image shows retained evidence for one candidate, not a general guarantee; see the [sensitivity guide](docs/SENSITIVITY-ANALYSIS.md).
 5. **Revalidate and evaluate OOS.** Model 4 revalidates the ordered shortlist on real ticks; an eligible candidate may then spend the campaign's single authorized OOS look. [Diagram](docs/diagrams/model4-oos.html) · [served](http://127.0.0.1:8010/pipeline-map/model4-oos.html)
-6. **Verdict and handoff.** Approval, rejection, terminal positive-inconclusive and technical stops are distinct; only approval admits a demo package. `orchestrator/`, `reporting/` and `approved/` handle progression, evidence and export. [Diagram](docs/diagrams/outcomes-handoff.html) · [served](http://127.0.0.1:8010/pipeline-map/outcomes-handoff.html)
+6. **Verdict and handoff.** Approval, rejection, terminal positive-inconclusive and technical stops are distinct; only approval admits a demo package. `orchestrator/`, `analytics/`, `reporting/` and `approved/` handle progression, derived per-run `trade-metrics-v3` analytics, evidence and export; the read-only Final Results `Resumen` and Edge Reference views are strictly descriptive and never act as gates. [Diagram](docs/diagrams/outcomes-handoff.html) · [served](http://127.0.0.1:8010/pipeline-map/outcomes-handoff.html)
 
    ![Verdict and handoff](docs/images/09-outcomes-handoff.png)
 

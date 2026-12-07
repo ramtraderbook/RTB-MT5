@@ -23,7 +23,7 @@
     { "id": "checks", "lane": "mcp", "col": 2, "type": "security", "label": "Verificación", "sublabel": "compile, smoke, semantic", "width": 160 },
     { "id": "mint", "lane": "mcp", "col": 3, "type": "backend", "label": "Crear candidato", "sublabel": "GENERATED", "width": 150 },
     { "id": "readiness", "lane": "operator", "col": 3, "type": "security", "label": "Readiness", "sublabel": "terminal + evidencia", "width": 150 },
-    { "id": "model1", "lane": "research", "col": 3, "type": "backend", "label": "Model 1", "sublabel": "robustez + shortlist", "width": 150 },
+    { "id": "model1", "lane": "research", "col": 3, "type": "backend", "label": "Model 1", "sublabel": "shortlist + robustez", "width": 150 },
     { "id": "model4", "lane": "research", "col": 4, "type": "backend", "label": "Model 4", "sublabel": "revalidación", "width": 150 },
     { "id": "finalOos", "lane": "final", "col": 4, "type": "security", "label": "OOS final", "sublabel": "decisión y evidencia", "width": 150 },
     { "id": "review", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver resultado", "sublabel": "expediente / Final results", "width": 160 }

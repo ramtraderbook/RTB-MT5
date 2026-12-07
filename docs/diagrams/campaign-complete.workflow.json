@@ -24,7 +24,7 @@
     { "id": "technical", "lane": "outcome", "col": 4, "type": "security", "label": "INCONCLUSIVE", "sublabel": "pausa técnica", "width": 150 },
     { "id": "replay", "lane": "outcome", "col": 0, "type": "database", "label": "Releer evidencia", "sublabel": "WF / sens. / MC", "width": 140 },
     { "id": "verdict", "lane": "outcome", "col": 1, "type": "security", "label": "APPROVED_FOR_DEMO", "sublabel": "paquete congelado", "width": 150 },
-    { "id": "results", "lane": "outcome", "col": 2, "type": "frontend", "label": "Expediente", "sublabel": "Final results si final", "width": 140 },
+    { "id": "results", "lane": "outcome", "col": 2, "type": "frontend", "label": "Final Results", "sublabel": "Resumen + trade-metrics-v3", "width": 170 },
     { "id": "handoff", "lane": "outcome", "col": 3, "type": "external", "label": "Demo + auditoría", "sublabel": "manual / read-only", "width": 140 }
   ],
   "edges": [
@@ -49,16 +49,16 @@
   ],
   "cards": [
     { "dot": "cyan", "title": "Antes de ejecutar", "items": [
-      "Creación fija funnel-v1, sensibilidad y pin OOS professional v4 o none; screening_opt_in es inmutable.",
-      "Acompañado: checkpoints y OOS por drive. Desatendido: decisiones, OOS, pins y presupuestos anticipados; scripts/run_unattended_mission.py."
+      "Creación fija funnel-v1, distribution-v1, montecarlo:policy-v1 y pin OOS professional v4 o none; screening_opt_in es inmutable.",
+      "Acompañado: Doctor crea campaña y perfil; checkpoints y OOS por drive. Desatendido: Doctor captura solo perfil (--prepare-professional-profile) y authorize_unattended_mission crea la campaña (scripts/run_unattended_mission.py)."
     ] },
     { "dot": "amber", "title": "Orden real de las pruebas", "items": [
       "check_prior_attempts revisa measured_count y cross_source; source_mode authored crea y library reutiliza una versión publicada. Screening se decide al crear.",
       "Model 4 revalida con ticks reales: segundo punto solo si falla el primero. Un PASS aporta causalidad. OOS final usa otra corrida Model 4 y solo una mirada por campaña."
     ] },
-    { "dot": "rose", "title": "Ramas y límites", "items": [
-      "OOS v4 con solo significance_crosses_breakeven: CANDIDATE_POSITIVE_INCONCLUSIVE, terminal, mirada gastada; distinto de una pausa técnica.",
-      "Los estados posteriores a OOS releen robustez, no la ejecutan otra vez. Solo APPROVED_FOR_DEMO permite exportación y copia MANUAL a demo; audit_readonly no envía órdenes."
+    { "dot": "rose", "title": "Ramas, resultados y límites", "items": [
+      "OOS v4 con solo significance_crosses_breakeven: CANDIDATE_POSITIVE_INCONCLUSIVE (terminal, OOS gastado, campaña ACTIVE); distinto de pausa técnica. Final Results muestra Resumen (IS/OOS/Comparativo), trade-metrics-v3 y paneles descriptivos de Sensibilidad y Monte Carlo.",
+      "Los estados posteriores a OOS releen robustez, no la ejecutan otra vez. Solo APPROVED_FOR_DEMO permite exportación y copia manual a demo; audit_readonly no envía órdenes."
     ] }
   ]
 }

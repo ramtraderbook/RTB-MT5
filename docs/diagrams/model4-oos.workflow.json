@@ -23,7 +23,7 @@
     { "id": "gate", "lane": "holdout", "col": 5, "type": "security", "label": "Gate final", "sublabel": "PASS / FAIL / positivo", "width": 170 },
     { "id": "positive", "lane": "outcomes", "col": 3, "type": "security", "label": "Positivo inconcluso", "sublabel": "CANDIDATE_POSITIVE_INCONCLUSIVE", "width": 210 },
     { "id": "technical", "lane": "outcomes", "col": 4, "type": "security", "label": "INCONCLUSIVE", "sublabel": "pausa técnica", "width": 150 },
-    { "id": "inspect", "lane": "outcomes", "col": 5, "type": "frontend", "label": "Ver expediente", "sublabel": "evidencia persistida", "width": 150 }
+    { "id": "inspect", "lane": "outcomes", "col": 5, "type": "frontend", "label": "Ver expediente", "sublabel": "Final Results + trade-metrics-v3", "width": 195 }
   ],
   "edges": [
     { "id": "shortlist_consent", "from": "shortlist", "to": "consent", "role": "main" },
@@ -43,16 +43,16 @@
       "dot": "cyan",
       "title": "Revalidación, no otra búsqueda",
       "items": [
-        "Model 4 reevalúa el primer punto con ticks reales; usa el segundo predeclarado solo si el primero falla.",
-        "El intento aceptado aporta rendimiento y causalidad; no se repite el backtest para causalidad."
+        "Model 4 reevalúa el primer punto con ticks reales (el segundo solo si falla el primero) y bajo professional exige in_sample_expectancy > 0 antes de OOS.",
+        "El intento aceptado aporta rendimiento y causalidad sin repetir backtest; una divergencia de mercado en barras cerradas detiene la corrida con pausa técnica."
       ]
     },
     {
       "dot": "amber",
       "title": "La única mirada OOS",
       "items": [
-        "La ruta operativa pide autorización antes de un drive que pueda gastar OOS; sin ella, el driver pausa después de la evidencia pre-OOS y antes de reservar o despachar OOS.",
-        "El backtest OOS también usa Model 4 con ticks reales y queda bloqueado write-once por campaña."
+        "La ruta operativa pide autorización antes de un drive que pueda gastar OOS; sin ella, el driver pausa tras la evidencia pre-OOS y antes de reservar o despachar OOS.",
+        "OOS corre en Model 4 con ticks reales (write-once por campaña) y registra oos_sample_advisory informativo; Final Results muestra Resumen (IS/OOS/Comparativo) y trade-metrics-v3."
       ]
     },
     {
@@ -60,7 +60,7 @@
       "title": "Qué pasa si falla",
       "items": [
         "Sin PASS en la shortlist se rechaza antes de OOS. El OOS final consume la mirada reservada.",
-        "En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal, sin aprobación ni rechazo. Una pausa técnica es distinta."
+        "En professional v4, solo significance_crosses_breakeven produce CANDIDATE_POSITIVE_INCONCLUSIVE: terminal, sin aprobación ni rechazo. Una pausa técnica INCONCLUSIVE es distinta."
       ]
     }
   ]

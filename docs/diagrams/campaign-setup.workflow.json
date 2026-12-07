@@ -15,7 +15,7 @@
     { "id": "idea", "lane": "plan", "col": 0, "type": "external", "label": "Hipótesis", "sublabel": "estrategia y objetivo", "width": 150 },
     { "id": "declarations", "lane": "plan", "col": 1, "type": "security", "label": "Definir campaña", "sublabel": "ventanas, límites, riesgo", "width": 150 },
     { "id": "authorize", "lane": "plan", "col": 2, "type": "external", "label": "Autorizar creación", "sublabel": "decisión humana", "width": 150 },
-    { "id": "capture", "lane": "doctor", "col": 3, "type": "backend", "label": "Doctor captura", "sublabel": "perfil, ticks, campaña", "width": 150 },
+    { "id": "capture", "lane": "doctor", "col": 3, "type": "backend", "label": "Doctor captura", "sublabel": "perfil (+ campaña acomp.)", "width": 165 },
     { "id": "select", "lane": "binding", "col": 4, "type": "frontend", "label": "Revisar y elegir", "sublabel": "Work on this campaign", "width": 160 },
     { "id": "bind", "lane": "binding", "col": 5, "type": "backend", "label": "Vincular sesión", "sublabel": "bind_campaign", "width": 150 }
   ],
@@ -31,7 +31,7 @@
       "dot": "cyan",
       "title": "Qué queda fijado",
       "items": [
-        "La creación fija ventanas, límites, funnel-v1, criterio de sensibilidad y pin OOS professional v4 o none explícito.",
+        "Se fijan ventanas, límites, funnel-v1, distribution-v1, montecarlo:policy-v1, real_tick_admission_policy (real-ticks-only), broker_clock explícito (iana/dst_schedule) y pin OOS professional v4 o none.",
         "El OOS se reserva una sola vez; screening_opt_in queda inmutable desde la creación."
       ]
     },
@@ -45,10 +45,10 @@
     },
     {
       "dot": "slate",
-      "title": "Límite de responsabilidad",
+      "title": "Modo acompañado vs. desatendido",
       "items": [
-        "Acompañado: checkpoints humanos, screening_opt_in=true y confirmación OOS por drive.",
-        "Desatendido: screening_opt_in=false; decisiones, OOS, pins y presupuestos anticipados; scripts/run_unattended_mission.py."
+        "Acompañado: Doctor crea campaña y perfil, con screening_opt_in=true, checkpoints humanos y confirmación OOS por drive.",
+        "Desatendido: Doctor (--prepare-professional-profile) captura solo el perfil y authorize_unattended_mission crea la campaña con screening_opt_in=false y presupuestos anticipados (scripts/run_unattended_mission.py)."
       ]
     }
   ]
