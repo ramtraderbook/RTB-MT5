@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
 import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate, reportedCalendarInstant } from "./charts.mjs";
 import { applyFakeTokens, createFakeCharts } from "./chart-fake.mjs";
-import { formatSpanishNumber, formatDisplayNumber } from "./format.mjs";
+import { formatSpanishNumber, formatEvidenceNumber, formatDisplayNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 
 const finalResultsDirectory = fileURLToPath(pathToFileURL(`${process.cwd()}/report/final-results/`));
@@ -824,7 +824,7 @@ describe("final-results routes and chart inspection", () => {
         const timestampFields = new Set(documented.summary.timestamps.map((item) => item.field));
         const metrics = documented.groups.flatMap((group) => group.metrics);
         expect(summaryFields.length + metrics.length).toBe(role === "historical_reported_is" ? 109 : 100);
-        const displayValue = (item) => item.status !== "available" ? "—" : typeof item.value === "boolean" ? (item.value ? "Sí" : "No") : typeof item.value === "number" ? formatSpanishNumber(item.value) : item.value == null ? "—" : item.value;
+        const displayValue = (item) => item.status !== "available" ? "—" : typeof item.value === "boolean" ? (item.value ? "Sí" : "No") : typeof item.value === "number" ? formatEvidenceNumber(item.value) : item.value == null ? "—" : item.value;
         for (const item of summaryFields) {
           const row = [...panel.querySelectorAll(".snapshot-summary-row")].find((candidate) => candidate.dataset.field === item.field);
           expect(row, `${role} summary field ${item.field}`).not.toBeUndefined();
@@ -863,6 +863,27 @@ describe("final-results routes and chart inspection", () => {
       expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
     });
   });
+  it("retains recorded precision, integers and unavailable values in expanded evidence", async () => {
+    const payload = structuredClone(capturedApiDto());
+    const items = payload.historical_reported_is.documented_metrics.summary.values;
+    Object.assign(items[0], { value: 1.234567, status: "available" });
+    Object.assign(items[1], { value: 2, status: "available" });
+    Object.assign(items[2], { value: null, status: "unavailable" });
+    for (const item of items.slice(0, 3)) Object.assign(payload.selected_is.documented_metrics.summary.values.find((entry) => entry.field === item.field), { value: item.value, status: item.status });
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      const catalog = document.querySelector(".historical-metrics[data-historical-kind='historical_reported_is'] .technical-catalog");
+      catalog.open = true;
+      const value = (item) => catalog.querySelector(`[data-field='${item.field}'] .snapshot-summary-value`).textContent;
+      expect(value(items[0])).toContain("1,234567");
+      expect(value(items[1])).toMatch(/^2(?:\s|$)/);
+      expect(value(items[2])).toMatch(/^—/);
+    });
+  });
+
   it("reads archived summary scalars without a snapshot but does not admit an invalid snapshot through fallback", async () => {
     const payload = structuredClone(capturedApiDto());
     expect(payload.selected_is.snapshot).toBeFalsy();
@@ -4115,10 +4136,10 @@ const METRIC_UNIT_SUFFIXES = Object.freeze({ percent: " %", ratio: " ×", days: 
  * `null` is the point: stripping a dash, an empty cell or a word down to an empty string
  * and letting `Number("")` answer a fabricated ZERO is exactly the false measurement
  * this guard exists to prevent. */
-function visibleNumber(text, metric) {
+function visibleNumber(text, metric, evidence = false) {
   /* The DECLARED grammar of this page's own presenter (`formatSpanishNumber`, es-ES Intl),
    * and nothing wider: a four-digit number is printed UNGROUPED ("1525") while five digits
-   * and up are grouped in threes ("12.345,5"), "," carries at most two decimals, a numeric
+   * and up are grouped in threes ("12.345,5"), "," carries the recorded decimals, a numeric
    * body is always present (so a blank, an em-dash or a word is refused instead of being
    * parsed to 0), a count carries no decimals, and the only two suffixes allowed are the
    * metric's OWN currency and then its OWN declared unit suffix -- each stripped only when
@@ -4140,7 +4161,7 @@ function visibleNumber(text, metric) {
   if (/[A-Za-z]/.test(body)) {
     return null;
   }
-  const decimals = metric && metric.unit === "count" ? "" : "(?:,\\d{1,2})?";
+  const decimals = metric && metric.unit === "count" ? "" : evidence ? "(?:,\\d+)?" : "(?:,\\d{1,2})?";
   const numeral = "(?:\\d+|\\d{1,3}(?:\\.\\d{3})+)";
   if (!new RegExp(`^-?${numeral}${decimals}$`).test(body)) return null;
   return Number(body.replace(/\./g, "").replace(",", "."));
@@ -4159,7 +4180,7 @@ function displayedCalendarLabel(raw) {
 
 /* The page's own promise, checked against its own payload: a refused value is a dash with
  * no digits in it and never a fabricated number, a count is shown as its own integer, and
- * a money or ratio figure is shown to the two decimals this presenter declares.
+ * a money or ratio figure retains its recorded numeric value.
  *
  * WHAT MUST BE PRESENT IS DECLARED, NOT OPTIONAL. `visibleNumber` only PARSES, and a parser
  * that strips a declared suffix when it happens to be there would accept a cell that omits
@@ -4199,14 +4220,14 @@ function expectVisibleValue(cellText, metric, { unitSuffixInValue = false } = {}
       if (token) expect(text.endsWith(token), `the value cell carries a unit suffix "${token}"`).toBe(false);
     }
   }
-  const visible = visibleNumber(text, metric);
+  const visible = visibleNumber(text, metric, true);
   expect(visible, `no numeric value was displayed for ${text}`).not.toBeNull();
   if (metric.unit === "count") {
     expect(Number.isInteger(metric.value)).toBe(true);
     expect(visible).toBe(metric.value);
     return;
   }
-  expect(Math.abs(visible - metric.value)).toBeLessThanOrEqual(0.005);
+  expect(visible).toBe(metric.value);
 }
 
 describe("the genuinely captured chain in the existing narrative sections", () => {

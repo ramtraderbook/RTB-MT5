@@ -25,6 +25,14 @@ export function formatSpanishNumber(value) {
   return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(value);
 }
 
+export function formatEvidenceNumber(value) {
+  const text = String(value);
+  if (/e/i.test(text)) return text.replace(".", ",");
+  const [integer, fraction] = text.split(".");
+  const grouped = new Intl.NumberFormat("es-ES").format(BigInt(integer));
+  return fraction === undefined ? grouped : `${integer.startsWith("-") && grouped === "0" ? "-" : ""}${grouped},${fraction}`;
+}
+
 export function formatDisplayNumber(value, kind = "number") {
   const fixed = ["money", "percent", "probability", "ratio", "multiple", "R", "days", "bars"].includes(kind);
   return new Intl.NumberFormat("es-ES", { minimumFractionDigits: fixed ? 2 : 0, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
