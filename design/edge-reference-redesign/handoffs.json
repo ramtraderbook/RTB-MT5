@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chosen": "01-compact-ledger.html",
+  "handoffs": {
+    "01-compact-ledger.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-07T14:11:59.006Z",
+      "startedAt": "2026-12-07T14:12:14.873Z",
+      "implementedAt": "2026-12-07T15:12:37.259Z",
+      "feature": "odd/tasks/edge-reference-sheet.md",
+      "note": "Implemented in main 1cd21635: compact unified MC table, sensitivity table, responsive band chart, Resumen Sensibilidad/Monte Carlo views; all 8 canvas comments applied.",
+      "previewUrl": "http://127.0.0.1:8766/reports/final-results.html?source=pilot-20260920-xauusd-h1-turtle-donchian-006&candidate=20260920-xauusd-h1-turtle-donchian-candidate-006"
+    }
+  }
+}

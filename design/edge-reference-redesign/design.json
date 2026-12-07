@@ -1,0 +1,28 @@
+{
+  "title": "Referencias del edge",
+  "brief": "Direcciones para comparar sensibilidad y Monte Carlo con operativa futura.",
+  "feature": "odd/tasks/edge-reference-sheet.md",
+  "artboards": [
+    {
+      "file": "01-compact-ledger.html",
+      "title": "Tabla compacta",
+      "tradeoff": "Lectura directa y todos los indicadores en una sola cuadrícula; mayor densidad horizontal.",
+      "width": 1200,
+      "height": 1400
+    },
+    {
+      "file": "02-transposed-sqx.html",
+      "title": "Métricas en filas (estilo SQX SPP)",
+      "tradeoff": "Comparación por métrica más sencilla; menos niveles visibles simultáneamente.",
+      "width": 1200,
+      "height": 1400
+    },
+    {
+      "file": "03-summary-first.html",
+      "title": "Resumen primero",
+      "tradeoff": "Las referencias principales se encuentran rápido; las tablas completas requieren abrir un desplegable.",
+      "width": 1200,
+      "height": 1400
+    }
+  ]
+}
