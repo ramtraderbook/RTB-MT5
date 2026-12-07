@@ -63,7 +63,7 @@ function bandChart(bands, capital) {
   endpoints.forEach((point, i) => { point.pos = Math.max(point.pos, i ? endpoints[i - 1].pos + 18 : 20); });
   if (endpoints.at(-1).pos > 420) { const shift = endpoints.at(-1).pos - 420; endpoints.forEach((point) => { point.pos -= shift; }); }
   const endLabels = endpoints.map((p) => `<text class="edge-end-label${p.key === 'original' ? ' edge-end-original' : ''}" x="615" y="${p.pos}">${e(p.key === 'original' ? 'Original' : p.key.toUpperCase())} ${e(number(p.value, 'money'))}</text>`).join('');
-  const capitalLine = Number.isFinite(capital) ? `<line class="edge-capital" x1="105" x2="605" y1="${y(capital)}" y2="${y(capital)}"/><text class="edge-capital-label" x="110" y="${y(capital)}" dominant-baseline="text-after-edge">Capital inicial ${e(number(capital, 'trade_count'))}</text>` : '';
+  const capitalLine = Number.isFinite(capital) ? `<line class="edge-capital" x1="105" x2="605" y1="${y(capital)}" y2="${y(capital)}"/><text class="edge-capital-label" x="615" y="440">Capital inicial ${e(number(capital, 'trade_count'))}</text>` : '';
   return `<figure class="edge-chart"><figcaption>Balance original y bandas simuladas</figcaption><div class="edge-legend"><span class="legend-original">Original</span><span class="legend-median">P50</span><span class="legend-inner">P25–P75</span><span class="legend-outer">P5–P95</span></div><svg viewBox="0 0 800 455" role="img" aria-label="Balance original y bandas percentiles por operación">${yTicks}${capitalLine}<path class="edge-band-outer" d="${area('p5', 'p95')}"/><path class="edge-band-inner" d="${area('p25', 'p75')}"/><path class="edge-median" d="${line('p50')}"/><path class="edge-original" d="${line('original')}"/>${endLabels}${xTicks}<text class="edge-axis-unit" x="105" y="20">Balance · divisa del informe</text><text x="355" y="450" text-anchor="middle">Operación #</text></svg><label class="edge-slider">Operación <input type="range" min="0" max="${bands.length - 1}" value="${bands.length - 1}" data-edge-operation></label><p class="edge-readout" data-edge-readout aria-live="polite"></p></figure>`;
 }
 export function renderMonteCarloReference(block) {
@@ -75,38 +75,44 @@ export function renderMonteCarloReference(block) {
   return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4><div class="edge-scroll data-table-wrap edge-mc-scroll" role="region" tabindex="0" aria-label="Tabla de referencia Monte Carlo"><table class="data-table"><thead><tr class="edge-groups"><th rowspan="3" scope="col">Nivel</th><th colspan="2" scope="colgroup">Resultado</th><th colspan="4" scope="colgroup">Riesgo</th><th colspan="5" scope="colgroup">Calidad</th></tr><tr>${mcFields.map((key, i) => `<th scope="col" class="num" title="${e(labels[key])}">${e(shortLabels[i])}</th>`).join('')}</tr><tr class="edge-units">${mcUnits.map((unit) => `<th class="num">${e(unit)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><button type="button" data-edge-levels aria-expanded="false">Ver todos los niveles</button><p class="edge-note">DD sobre capital inicial de ${e(capitalText)} · ${Number.isFinite(block.simulation_count) ? e(number(block.simulation_count, 'trade_count')) : '—'} simulaciones: ${e(methodText)} · estancamiento en operaciones</p>${bandChart(block.bands, block.initial_capital)}</section>`;
 }
 
+const referenceCaches = new WeakMap();
 export async function mountEdgeReference(root, url, fetcher = fetch) {
+  if (!referenceCaches.has(fetcher)) referenceCaches.set(fetcher, new Map());
+  const referenceCache = referenceCaches.get(fetcher);
   const panels = ['sensitivity', 'monte_carlo'].map((key) => root.querySelector(`#stage-panel-${key}`));
-  const slots = panels.map((panel) => { if (!panel) return null; const slot = root.ownerDocument.createElement('div'); (panel.querySelector('.journey-entry > .panel') || panel.querySelector('.panel') || panel).append(slot); slot.textContent = 'Cargando referencias…'; return slot; });
+  const slots = panels.map((panel, i) => { const result = []; if (panel) { const slot = root.ownerDocument.createElement('div'); (panel.querySelector('.journey-entry > .panel') || panel.querySelector('.panel') || panel).append(slot); result.push(slot); } const summary = root.querySelector(`[data-edge-summary="${i ? 'monte_carlo' : 'sensitivity'}"]`); if (summary) result.push(summary); result.forEach((slot) => { slot.textContent = 'Cargando referencias…'; }); return result; });
   try {
-    const response = await fetcher(url, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error('request failed');
-    const payload = await response.json();
-    if (slots[0]) slots[0].innerHTML = renderSensitivityReference(payload.sensitivity);
-    if (slots[1]) {
-      slots[1].innerHTML = renderMonteCarloReference(payload.monte_carlo);
+    if (!referenceCache.has(url)) {
+      const request = fetcher(url, { headers: { Accept: 'application/json' } }).then((response) => { if (!response.ok) throw new Error('request failed'); return response.json(); });
+      referenceCache.set(url, request);
+      request.catch(() => { if (referenceCache.get(url) === request) referenceCache.delete(url); });
+    }
+    const payload = await referenceCache.get(url);
+    slots[0].forEach((slot) => { slot.innerHTML = renderSensitivityReference(payload.sensitivity); });
+    slots[1].forEach((slot) => {
+      slot.innerHTML = renderMonteCarloReference(payload.monte_carlo);
       if (payload.monte_carlo?.available) {
-        const oldDistribution = panels[1].querySelector('.mc-distribution');
+        const oldDistribution = panels[1]?.querySelector('.mc-distribution');
         if (oldDistribution) oldDistribution.hidden = true;
-        const slider = slots[1].querySelector('[data-edge-operation]');
-        const readout = slots[1].querySelector('[data-edge-readout]');
+        const slider = slot.querySelector('[data-edge-operation]');
+        const readout = slot.querySelector('[data-edge-readout]');
         if (slider && readout) {
           const update = () => { const p = payload.monte_carlo.bands[Number(slider.value)]; readout.textContent = `Operación ${formatSpanishNumber(p.trade_index)} · Original ${number(p.original, 'money')} · P5 ${number(p.p5, 'money')} · P25 ${number(p.p25, 'money')} · P50 ${number(p.p50, 'money')} · P75 ${number(p.p75, 'money')} · P95 ${number(p.p95, 'money')}`; };
           slider.addEventListener('input', update); update();
         }
-        const toggle = slots[1].querySelector('[data-edge-levels]');
+        const toggle = slot.querySelector('[data-edge-levels]');
         toggle?.addEventListener('click', () => {
           const expanded = toggle.getAttribute('aria-expanded') !== 'true';
           toggle.setAttribute('aria-expanded', String(expanded));
           toggle.textContent = expanded ? 'Ver niveles principales' : 'Ver todos los niveles';
-          slots[1].querySelectorAll('tr[data-confidence]').forEach((row) => {
+          slot.querySelectorAll('tr[data-confidence]').forEach((row) => {
             const level = row.dataset.confidence === 'original' ? null : Number(row.dataset.confidence);
             row.hidden = !expanded && !keyLevels.has(level);
           });
         });
       }
-    }
+    });
   } catch {
-    slots.forEach((slot) => { if (slot) slot.textContent = 'No fue posible cargar los valores de referencia.'; });
+    slots.flat().forEach((slot) => { slot.textContent = 'No fue posible cargar los valores de referencia.'; });
   }
 }

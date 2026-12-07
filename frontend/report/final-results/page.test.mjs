@@ -157,6 +157,14 @@ describe("final-results routes and chart inspection", () => {
       const tabs = document.querySelectorAll('.stage-rail [role="tab"]');
       expect(tabs[0].dataset.stageKey).toBe("summary");
       expect(document.querySelector('.stage-position').textContent).toContain(`Etapa 1 de ${tabs.length}`);
+      expect([...document.querySelectorAll('[data-summary-view]')].map(button => button.dataset.summaryView)).toEqual(['is', 'oos', 'comparativo', 'sensitivity', 'monte_carlo']);
+      expect(document.querySelector('.summary-selector').getAttribute('role')).toBe('group');
+      document.querySelector('[data-summary-view="sensitivity"]').click();
+      expect(document.querySelector('[data-summary-view="sensitivity"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('[data-edge-summary="sensitivity"]').hidden).toBe(false);
+      document.querySelector('[data-summary-view="monte_carlo"]').click();
+      expect(document.querySelector('[data-edge-summary="monte_carlo"]').hidden).toBe(false);
+      document.querySelector('[data-summary-view="oos"]').click();
       expect(document.querySelector('[data-summary-view="oos"]').getAttribute('aria-pressed')).toBe('true');
       document.querySelector('[data-summary-view="comparativo"]').click();
       expect(document.querySelector('[data-summary-view="comparativo"]').getAttribute('aria-pressed')).toBe('true');

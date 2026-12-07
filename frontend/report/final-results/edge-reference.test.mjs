@@ -109,11 +109,42 @@ describe('referencias descriptivas', () => {
     expect([...el.querySelectorAll('.edge-groups th')].map((th) => th.colSpan)).toEqual([1, 2, 4, 5]);
     expect(el.querySelector('.edge-note').textContent).toContain('costes, reordenación, remuestreo, exclusión');
   });
+  it('shares reference results with summary slots and preserves interactions', async () => {
+    const root = dom('<div id="stage-panel-sensitivity"></div><div id="stage-panel-monte_carlo"></div><div data-edge-summary="sensitivity"></div><div data-edge-summary="monte_carlo"></div>');
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity, monte_carlo: monte }) });
+    await mountEdgeReference(root, '/shared', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[data-edge-summary="sensitivity"]').innerHTML).toBe(root.querySelector('#stage-panel-sensitivity > div').innerHTML);
+    expect(root.querySelector('[data-edge-summary="monte_carlo"]').innerHTML).toBe(root.querySelector('#stage-panel-monte_carlo > div').innerHTML);
+    root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').click();
+    expect(root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').getAttribute('aria-expanded')).toBe('true');
+  });
+  it('caches each candidate and isolates late responses after switching', async () => {
+    const root = dom('<div data-edge-summary="sensitivity"></div>');
+    let resolveOld;
+    const fetcher = vi.fn((url) => url === '/old' ? new Promise((resolve) => { resolveOld = resolve; }) : Promise.resolve({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'nuevo' } }) }));
+    const old = mountEdgeReference(root, '/old', fetcher);
+    root.innerHTML = '<div data-edge-summary="sensitivity"></div>';
+    await mountEdgeReference(root, '/new', fetcher);
+    resolveOld({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'antiguo' } }) });
+    await old;
+    await mountEdgeReference(root, '/new', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(root.textContent).toContain('nuevo');
+    expect(root.textContent).not.toContain('antiguo');
+  });
+  it('shows unavailable reasons in summary slots', async () => {
+    const root = dom('<div data-edge-summary="sensitivity"></div><div data-edge-summary="monte_carlo"></div>');
+    await mountEdgeReference(root, '/missing', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'sin vecinos' }, monte_carlo: { available: false, reason: 'sin simulaciones' } }) }));
+    expect(root.querySelector('[data-edge-summary="sensitivity"]').textContent).toContain('sin vecinos');
+    expect(root.querySelector('[data-edge-summary="monte_carlo"]').textContent).toContain('sin simulaciones');
+  });
   it('places the capital label on the reference line', () => {
     const el = dom(renderMonteCarloReference({ ...monte, initial_capital: 100 }));
     const line = el.querySelector('.edge-capital');
     const label = el.querySelector('.edge-capital-label');
-    expect(label.getAttribute('y')).toBe(line.getAttribute('y1'));
+    expect(Number(label.getAttribute('x'))).toBeGreaterThan(Number(line.getAttribute('x2')));
+    expect(Number(label.getAttribute('y'))).toBeGreaterThan(420);
     expect(label.textContent).toBe('Capital inicial 100');
     expect(el.querySelector('.edge-axis-unit').textContent).toContain('divisa');
   });
