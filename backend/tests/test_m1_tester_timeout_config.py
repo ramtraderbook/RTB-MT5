@@ -295,7 +295,10 @@ def test_exploratory_boundary_uses_loaded_m1_timeout(
     )
     monkeypatch.setattr("rtb.tester.read_owned_m1_identity", lambda *_args: pinned)
     monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
-    profile = SimpleNamespace(symbol="EURUSD", canonical_sha256=lambda: "c" * 64)
+    profile = SimpleNamespace(
+        symbol="EURUSD", deposit=5000.0, currency="EUR", leverage=30,
+        canonical_sha256=lambda: "c" * 64,
+    )
     if limit_pin is not None:
         monkeypatch.setattr(
             "rtb.tester.backtest._bind_profile_pending_authority",

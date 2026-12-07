@@ -2084,8 +2084,8 @@ def _build_tester_deps(
         # Carlo only when an unequal-currency stressed input lacks its proof.
         "cost_conversion_capture_fn": build_cost_conversion_capture_producer(boundary),
     }
-    # The ordinary M1 driver seam and decisive producers use the same frozen
-    # campaign profile. Omit the keyword entirely for historical absent roots.
+    # Carry pending custody for ordinary dispatches. The driver binds the
+    # frozen account for every entry point after validating the profile.
     if conn is not None and candidate is not None:
         from functools import partial
 

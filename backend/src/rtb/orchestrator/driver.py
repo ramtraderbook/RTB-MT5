@@ -418,10 +418,43 @@ def _retry_reservation(
     return reserve
 
 
+def _bind_m1_profile_account(deps: TesterDeps, profile: object) -> TesterDeps:
+    from types import MappingProxyType
+
+    account = MappingProxyType({
+        "deposit": float(profile.deposit), "currency": profile.currency,
+        "leverage": profile.leverage,
+    })
+    run_backtest_fn = deps.run_backtest_fn
+
+    def run_profile_backtest(*args, **kwargs):
+        kwargs.update(account)
+        return run_backtest_fn(*args, **kwargs)
+
+    return dataclasses.replace(
+        deps, run_backtest_fn=run_profile_backtest, m1_profile_account=account,
+        m1_default_account=None,
+    )
+
+
+def _walk_forward_account(
+    deps: TesterDeps, artifacts: CandidateArtifacts, configs: PipelineConfigs,
+) -> dict[str, object] | None:
+    if deps.m1_profile_account is not None:
+        return dict(deps.m1_profile_account)
+    if deps.m1_default_account is None:
+        return None
+    account = dict(deps.m1_default_account)
+    kwargs = _model_kwargs(artifacts, configs, robustness=True)
+    account.update({key: kwargs[key] for key in account if key in kwargs})
+    return account
+
+
 def _walk_forward_provenance(
     *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
     params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
     windows: tuple[FoldWindow, ...],
+    m1_profile_account: Mapping[str, object] | None = None,
 ) -> tuple[str, str]:
     """Canonical pre-dispatch identity for a walk-forward evaluation."""
     try:
@@ -450,6 +483,9 @@ def _walk_forward_provenance(
         "walk_forward_config": json.loads(canonical_config_json(configs.walk_forward)),
         "windows": [window.to_dict() for window in windows],
     }
+    if m1_profile_account is not None:
+        payload["robustness_backtest_kwargs"].update(m1_profile_account)
+        payload["m1_profile_account"] = dict(m1_profile_account)
     canonical = json.dumps(payload, allow_nan=False, sort_keys=True, separators=(",", ":"))
     return canonical, hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -3595,6 +3631,7 @@ def _load_persisted_sensitivity_result(
 def _load_persisted_walk_forward_result(
     conn: sqlite3.Connection, *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
     params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
+    deps: TesterDeps,
 ) -> tuple[object, str, bool]:
     """Read-only validation and consumption of frozen walk-forward evidence."""
     stored = WalkForwardResultRepository(conn).get(candidate.id)
@@ -3612,9 +3649,26 @@ def _load_persisted_walk_forward_result(
     windows = generate_fold_windows(
         campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
     )
+    try:
+        stored_provenance = json.loads(stored.provenance_json)
+        has_account = "m1_profile_account" in stored_provenance
+    except (TypeError, ValueError) as exc:
+        raise InputBindingError("persisted walk-forward provenance is malformed") from exc
+    account = _walk_forward_account(deps, artifacts, configs) if has_account else None
+    if has_account and account is None:
+        profiles = ExecutionProfileRepository(conn)
+        profile_id = profiles.project_for_campaign(campaign.id).profile_id
+        if profile_id is None:
+            raise InputBindingError("persisted walk-forward account is unavailable")
+        profile = profiles.runtime_projection(profile_id).runtime_profile
+        account = {
+            "deposit": float(profile.deposit), "currency": profile.currency,
+            "leverage": profile.leverage,
+        }
     provenance_json, provenance_sha256 = _walk_forward_provenance(
         approved=approved, campaign=campaign, candidate=candidate, params=params,
         artifacts=artifacts, configs=configs, windows=windows,
+        m1_profile_account=account,
     )
     if (stored.provenance_json, stored.provenance_sha256) != (provenance_json, provenance_sha256):
         raise InputBindingError(
@@ -3918,7 +3972,7 @@ def _step_optimized(
         else:
             _walk_forward, _, walk_forward_passed = _load_persisted_walk_forward_result(
                 conn, approved=approved, campaign=campaign, candidate=candidate, params=params,
-                artifacts=artifacts, configs=configs
+                artifacts=artifacts, configs=configs, deps=deps,
             )
             robust_campaign, robust_candidate, robust_usage = campaign, candidate, usage
             if not walk_forward_passed:
@@ -4363,6 +4417,7 @@ def _measure_walk_forward(
     provenance_json, provenance_sha256 = _walk_forward_provenance(
         approved=approved, campaign=campaign, candidate=candidate, params=params,
         artifacts=artifacts, configs=configs, windows=windows,
+        m1_profile_account=_walk_forward_account(deps, artifacts, configs),
     )
     cwd = artifacts.jobs_cwd / "wf" if artifacts.jobs_cwd is not None else None
     result = run_walk_forward(
@@ -5516,6 +5571,13 @@ def run_candidate_pipeline(
 
     from rtb.orchestrator.limit_dispatch import install_limit_dispatch
 
+    if deps.run_backtest_fn is _DEFAULT_TESTER_DEPS.run_backtest_fn:
+        from inspect import signature
+
+        parameters = signature(deps.run_backtest_fn).parameters
+        deps = dataclasses.replace(deps, m1_default_account={
+            key: parameters[key].default for key in ("deposit", "currency", "leverage")
+        })
     artifacts, deps = install_limit_dispatch(conn, approved, candidate, artifacts, deps)
     if artifacts.verified_limit_ex5_sha256 is not None:
         # A technical uncertainty cannot be hidden by replaying a whole stage.
@@ -5705,6 +5767,7 @@ def run_candidate_pipeline(
             )
         except ValueError as exc:
             raise InputBindingError(str(exc)) from exc
+        deps = _bind_m1_profile_account(deps, runtime_profile)
         snapshot_json = runtime_profile.dataset_snapshot_json
         snapshot_symbol = manifest.symbol
     else:

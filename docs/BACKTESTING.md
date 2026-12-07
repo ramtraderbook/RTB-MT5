@@ -58,7 +58,12 @@ The distinction is enforced by type, not by convention: the exploratory receipt
 refuses to become decisive, and a decisive profile requires `model == 4`
 (`fidelity.py`). The closed `funnel-v1` policy fixes exploration and robustness at
 Model1, the decisive revalidation and the final out-of-sample run at Model4, and a
-two-point ordered shortlist.
+two-point ordered shortlist. For profile-bound campaigns, ordinary Model1 runs
+from every driver entry point and the owned exploration grid use the frozen
+execution profile's deposit, currency and leverage. New classic walk-forward provenance records these
+account values; historical evidence is not rewritten. Campaigns without a
+profile retain the ordinary tester defaults or their explicitly supplied tester
+settings, which new walk-forward provenance records.
 
 **`Model = 1` is not the EA's chart timeframe.** The Explorer is a one-minute OHLC
 simulation; the chart timeframe (`H1`, `D1`, ...) is a property of the Expert and

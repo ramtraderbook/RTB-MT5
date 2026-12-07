@@ -632,6 +632,8 @@ class TesterDeps:
     # profile whose evaluated input has no bound conversion evidence yet. None
     # keeps the prior behavior: the missing proof stays a resumable refusal.
     cost_conversion_capture_fn: Callable[..., object] | None = None
+    m1_profile_account: Mapping[str, object] | None = None
+    m1_default_account: Mapping[str, object] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]
