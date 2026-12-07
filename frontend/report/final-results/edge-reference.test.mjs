@@ -25,7 +25,8 @@ describe('referencias descriptivas', () => {
     expect(el.textContent).toContain('Original'); expect(el.textContent).toContain('reordenación');
     expect(el.textContent).toContain('1.000 simulaciones');
     expect(el.querySelector('[data-confidence="95"]').classList.contains('edge-highlight')).toBe(true);
-    expect(el.querySelector('svg').querySelectorAll('path')).toHaveLength(4);
+    expect(el.querySelector('svg').querySelectorAll('path')).toHaveLength(8);
+    expect(el.querySelectorAll('.edge-band-edge')).toHaveLength(4);
     expect(el.textContent).toContain('Operación'); expect(el.textContent).toContain('Balance');
     expect(el.querySelector('.cell-null').textContent).toBe('—');
   });
@@ -42,7 +43,7 @@ describe('referencias descriptivas', () => {
     expect(mc.querySelector('th[title="Resultado medio por operación · divisa del informe"]')).not.toBeNull();
     expect(mc.querySelector('[data-confidence="original"]').classList.contains('edge-original-row')).toBe(true);
     expect(mc.querySelector('.edge-scroll').classList.contains('data-table-wrap')).toBe(true);
-    expect(mc.querySelector('svg').getAttribute('viewBox')).toBe('0 0 800 455');
+    expect(mc.querySelector('svg').getAttribute('viewBox')).toBe('0 0 900 455');
     expect(mc.querySelector('.edge-legend').textContent).toContain('P25–P75');
   });
   it('renders every sensitivity percentage and preserves half-integer medians', () => {
@@ -139,13 +140,49 @@ describe('referencias descriptivas', () => {
     expect(root.querySelector('[data-edge-summary="sensitivity"]').textContent).toContain('sin vecinos');
     expect(root.querySelector('[data-edge-summary="monte_carlo"]').textContent).toContain('sin simulaciones');
   });
+  it('reflows both charts to container width and aligns the slider with the plot', async () => {
+    const callbacks = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb) { callbacks.push(cb); } observe() {} disconnect() {} };
+    try {
+      const root = dom('<div id="stage-panel-monte_carlo"></div><div data-edge-summary="monte_carlo"></div>');
+      await mountEdgeReference(root, '/resize', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: { ...monte, initial_capital: 100 } }) }));
+      expect(callbacks).toHaveLength(2);
+      for (const [i, slot] of [...root.querySelectorAll('.edge-chart')].entries()) {
+        callbacks[i]([{ contentRect: { width: 1200 } }]);
+        let svg = slot.querySelector('svg'), line = svg.querySelector('.edge-gridline');
+        expect(svg.getAttribute('viewBox')).toBe('0 0 1200 455');
+        expect(Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))).toBeGreaterThan(900);
+        expect(slot.style.getPropertyValue('--edge-plot-left')).toBe(`${line.getAttribute('x1')}px`);
+        expect(slot.style.getPropertyValue('--edge-plot-right')).toBe(`${1200 - Number(line.getAttribute('x2'))}px`);
+        callbacks[i]([{ contentRect: { width: 450 } }]);
+        svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
+        expect((Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))) / 450).toBeGreaterThanOrEqual(0.8);
+        expect(svg.querySelectorAll('.edge-end-label')).toHaveLength(0);
+        expect(slot.querySelector('.edge-legend').textContent).toContain('P95 120,00');
+        expect(slot.querySelector('.edge-legend').textContent).toContain('Capital inicial 100');
+        callbacks[i]([{ contentRect: { width: 1000 } }]);
+        svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
+        expect(svg.getAttribute('viewBox')).toBe('0 0 1000 455');
+        expect(svg.hasAttribute('preserveAspectRatio')).toBe(false);
+        expect(Number(line.getAttribute('x2'))).toBeGreaterThan(800);
+      }
+    } finally { globalThis.ResizeObserver = original; }
+  });
   it('places the capital label on the reference line', () => {
     const el = dom(renderMonteCarloReference({ ...monte, initial_capital: 100 }));
     const line = el.querySelector('.edge-capital');
     const label = el.querySelector('.edge-capital-label');
     expect(Number(label.getAttribute('x'))).toBeGreaterThan(Number(line.getAttribute('x2')));
-    expect(Number(label.getAttribute('y'))).toBeGreaterThan(420);
+    expect(Number(label.getAttribute('y'))).toBe(Number(line.getAttribute('y1')));
     expect(label.textContent).toBe('Capital inicial 100');
+    const positions = [...el.querySelectorAll('.edge-end-label')].map((node) => Number(node.getAttribute('y')));
+    expect(positions.every((pos) => Math.abs(pos - Number(label.getAttribute('y'))) >= 22)).toBe(true);
+    const whole = dom(renderMonteCarloReference({ ...monte, initial_capital: 10000 }));
+    expect(whole.querySelector('.edge-note').textContent).toContain('capital inicial de 10.000 ·');
+    const fractional = dom(renderMonteCarloReference({ ...monte, initial_capital: 10000.25 }));
+    expect(fractional.querySelector('.edge-note').textContent).toContain('10.000,25');
+    expect(fractional.querySelector('.edge-capital-label').textContent).toContain('10.000,25');
     expect(el.querySelector('.edge-axis-unit').textContent).toContain('divisa');
   });
   it('marks sensitivity changes according to metric direction without colouring trade counts', () => {

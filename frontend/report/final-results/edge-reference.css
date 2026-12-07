@@ -62,6 +62,9 @@
 [data-theme="light"] .edge-chart { --edge-band: #1d70ae; --edge-original: #93500a; }
 .edge-band-outer { fill: var(--edge-band); opacity: .18; }
 .edge-band-inner { fill: var(--edge-band); opacity: .42; }
+.edge-band-edge { fill: none; stroke: var(--edge-band); stroke-width: 1; }
+.edge-band-edge-outer { opacity: .65; }
+.edge-band-edge-inner { opacity: .85; }
 .edge-median { stroke: var(--edge-band); stroke-dasharray: 6 4; }
 .edge-original { stroke: var(--edge-original); stroke-width: 3; }
 .edge-chart svg .edge-capital { stroke: var(--muted); stroke-dasharray: 3 3; }
@@ -70,7 +73,12 @@
 .edge-chart svg .edge-end-original { fill: var(--edge-original); font-size: 13px; font-weight: 700; }
 .edge-legend .legend-original::before { height: 0; border-top: 3px solid var(--edge-original); background: none; }
 .edge-legend .legend-median::before { height: 0; border-top: 2px dashed var(--edge-band); background: none; }
-.edge-legend .legend-inner::before { background: var(--edge-band); opacity: .42; }
-.edge-legend .legend-outer::before { background: var(--edge-band); opacity: .18; }
-.edge-slider { display: flex; align-items: center; gap: 8px; }
-.edge-slider input { flex: 1; }
+.edge-legend .legend-inner::before, .edge-legend .legend-outer::before { border: 1px solid var(--edge-band); box-sizing: border-box; opacity: 1; }
+.edge-legend .legend-inner::before { background: color-mix(in srgb, var(--edge-band) 42%, transparent); }
+.edge-legend .legend-outer::before { background: color-mix(in srgb, var(--edge-band) 18%, transparent); }
+.edge-legend .edge-final-values { flex-basis: 100%; }
+.edge-legend .edge-final-values::before { display: none; }
+.edge-reference p.edge-note { color: var(--muted); font-size: 10px !important; }
+.edge-slider, .edge-readout { display: block; margin-left: var(--edge-plot-left, 45px); margin-right: var(--edge-plot-right, 120px); }
+.edge-slider input { display: block; width: calc(100% + 16px); margin: 4px -8px; padding: 0; border: 0; }
+.edge-chart svg .edge-axis-unit { font-size: 10px; fill: var(--muted); }
