@@ -74,7 +74,7 @@ def _reserve_artifact(database: Path, role: str, stamp: str) -> Path:
 
 def verify_database(path: str | Path) -> dict[str, object]:
     database = _require_offline_regular(Path(path))
-    conn = sqlite3.connect(f"file:{database.as_posix()}?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)
     try:
         register_sqlite_functions(conn)
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])

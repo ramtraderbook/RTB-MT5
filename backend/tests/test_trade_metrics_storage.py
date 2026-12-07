@@ -57,6 +57,91 @@ def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000):
                      "'out',1,1,2,0,0,10,10010,'')")
 
 
+def test_judgment_context_and_missing_deals(assembled_db):
+    from rtb.storage.trade_metrics import assemble_trade_metric_inputs, read_trade_metrics
+
+    assembled_db.execute("INSERT INTO backtests VALUES "
+                         "(2,'hash2','s',1,1,'X','H1','now',0,0,0,0,0,187,0,0)")
+    assembled_db.execute("INSERT INTO candidate_backtests "
+                         "(id,candidate_id,stage,backtest_id,recorded_at_utc,inputs_json,"
+                         "evaluation_from_utc,evaluation_to_utc) VALUES (1,1,'run',2,'now',?,?,?)",
+                         (json.dumps({'InpRiskPerTrade': 100}),
+                          '2024-01-01T00:00:00Z', '2024-12-31'))
+    inputs = assemble_trade_metric_inputs(assembled_db, 2)
+    assert inputs['planned_risk'] == 100
+    result = read_trade_metrics(assembled_db, 2)
+    for key in ('trade_count', 'exposure_pct', 'monthly_returns', 'sharpe_monthly_annualized'):
+        assert result[key]['reason'] == 'operaciones no retenidas'
+
+
+def test_judgment_date_window_and_direct_risk(assembled_db):
+    from rtb.storage.trade_metrics import read_trade_metrics
+
+    _populate(assembled_db)
+    assembled_db.execute("INSERT INTO candidate_backtests "
+                         "(id,candidate_id,stage,backtest_id,recorded_at_utc,inputs_json,"
+                         "evaluation_from_utc,evaluation_to_utc) "
+                         "VALUES (2,1,'in-sample',2,'now',?,?,?)",
+                         (json.dumps({'InpRiskPerTrade': 100}),
+                          '2024-01-01T00:00:00Z', '2024-12-31'))
+    assembled_db.execute("INSERT INTO backtests VALUES "
+                         "(2,'hash2','s',1,1,'X','H1','now',0,0,0,0,0,1,0,0)")
+    for old_id in (1, 2):
+        assembled_db.execute(
+            "INSERT INTO deals SELECT ?,2,seq,time_utc,deal_ticket,symbol,type,direction,"
+            "volume,price,order_ticket,commission,swap,profit,balance,comment "
+            "FROM deals WHERE id=?", (old_id + 2, old_id))
+    result = read_trade_metrics(assembled_db, 2)
+    assert result['expectancy_r']['value'] == .1
+    assert result['provenance']['planned_risk'] == 'candidate_backtests.inputs_json.InpRiskPerTrade'
+    assert result['monthly_returns']['status'] == 'available'
+    assert len(result['monthly_returns']['value']) == 12
+    assert result['sharpe_monthly_annualized']['status'] == 'available'
+
+
+def test_judgment_association_changes(assembled_db):
+    from rtb.storage.trade_metrics import (
+        backfill_trade_metrics,
+        compute_and_store_trade_metrics,
+        read_trade_metrics,
+    )
+
+    _populate(assembled_db)
+    compute_and_store_trade_metrics(assembled_db, 1)
+    assembled_db.execute("INSERT INTO candidate_backtests "
+                         "(id,candidate_id,stage,backtest_id,recorded_at_utc) "
+                         "VALUES (2,1,'other',1,'now')")
+    changed = read_trade_metrics(assembled_db, 1)
+    assert changed['origin'] == 'computed_on_read'
+    for key in ('expectancy_r', 'monthly_returns', 'exposure_pct'):
+        assert changed[key]['status'] == 'unavailable'
+        assert changed[key]['reason']
+    assert backfill_trade_metrics(assembled_db)['inserted'] == 1
+    assert read_trade_metrics(assembled_db, 1) == {**changed, 'origin': 'stored'}
+
+
+def test_upgrade_scheduler_detects_changed_context(assembled_db, tmp_path):
+    from rtb.storage.isolated_upgrade import _has_missing_trade_metrics
+    from rtb.storage.trade_metrics import backfill_trade_metrics, compute_and_store_trade_metrics
+
+    _populate(assembled_db)
+    compute_and_store_trade_metrics(assembled_db, 1)
+    assembled_db.execute("INSERT INTO candidate_backtests "
+                         "(id,candidate_id,stage,backtest_id,recorded_at_utc) "
+                         "VALUES (2,2,'other',1,'now')")
+    assembled_db.commit()
+    path = tmp_path / 'isolated.db'
+    target = sqlite3.connect(path)
+    assembled_db.backup(target)
+    target.close()
+    assert _has_missing_trade_metrics(path)
+    assert backfill_trade_metrics(assembled_db)['inserted'] == 1
+    target = sqlite3.connect(path)
+    assembled_db.backup(target)
+    target.close()
+    assert not _has_missing_trade_metrics(path)
+
+
 def test_assembly_all_inputs_and_provenance(assembled_db):
     from rtb.storage.trade_metrics import (
         assemble_trade_metric_inputs,

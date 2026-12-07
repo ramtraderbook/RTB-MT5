@@ -9,9 +9,12 @@ from rtb.storage import isolated_upgrade
 from rtb.storage.migration_cli import (
     MigrationSafetyError,
     _require_offline_regular,
+    _sha256,
     verify_database,
 )
 from rtb.storage.trade_metrics import backfill_trade_metrics
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def backfill_operational_trade_metrics(path: str | Path) -> tuple[Path, dict[str, int]]:
@@ -27,16 +30,16 @@ def backfill_operational_trade_metrics(path: str | Path) -> tuple[Path, dict[str
     _require_offline_regular(database)
     fingerprint = isolated_upgrade._fingerprint(database)
     stamp = datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')
-    for number in range(1000):
-        suffix = '' if number == 0 else f'-{number}'
-        backup = database.with_name(f'{database.name}.trade-metrics-backup-{stamp}{suffix}')
-        try:
-            isolated_upgrade._backup(database, backup, immutable=True)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise MigrationSafetyError('no free trade metrics backup name')
+    try:
+        run = isolated_upgrade._BackupRun(_REPO_ROOT, f'trade-metrics-{stamp}')
+        directory = run._create_run_directory(_REPO_ROOT / 'backend' / 'var' / 'db-backups')
+        backup = directory / database.name
+        isolated_upgrade._backup(database, backup, immutable=True)
+        backup.with_name(f'{backup.name}.sha256').write_text(
+            _sha256(backup) + '\n', encoding='ascii'
+        )
+    except isolated_upgrade._Refused as exc:
+        raise MigrationSafetyError(exc.detail) from exc
     _require_offline_regular(database)
     if isolated_upgrade._fingerprint(database) != fingerprint:
         raise MigrationSafetyError(

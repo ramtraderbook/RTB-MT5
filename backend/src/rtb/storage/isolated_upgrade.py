@@ -105,7 +105,7 @@ class IsolatedUpgradeReport:
             f"{self.count('failed')} failed (unchanged), {self.count('attention')} need attention"
         ]
         for entry in self.entries:
-            if entry.outcome == "current":
+            if entry.outcome == "current" and not entry.detail:
                 continue
             line = f"  {entry.outcome}: {entry.label} ({entry.path})"
             if entry.from_version is not None and entry.to_version is not None:
@@ -228,10 +228,14 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
             label, shown, "newer", version, None, None,
             f"schema newer than this build ({target}); update the program; not changed",
         )
+    inspection_detail = ''
     if version == target:
         try:
-            if not _has_missing_trade_metrics(path):
-                return IsolatedUpgradeEntry(label, shown, "current", version, version)
+            missing, failures = _inspect_trade_metrics(path)
+            inspection_detail = '; '.join(failures)
+            if not missing:
+                return IsolatedUpgradeEntry(label, shown, "current", version, version,
+                                            detail=inspection_detail or None)
         except sqlite3.Error as exc:
             return IsolatedUpgradeEntry(
                 label, shown, "unavailable", version, None, None,
@@ -254,28 +258,57 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
     backup_shown = _display(backup, root)
     work = directory / f"{path.name}.upgraded"
     try:
-        reached, metrics_detail = _migrate_work_copy(backup, work, version)
+        reached, metrics_detail, inserted = _migrate_work_copy(backup, work, version)
     except Exception as exc:
         _discard(work)
         return IsolatedUpgradeEntry(
             label, shown, "failed", version, None, backup_shown,
             f"upgrade failed; the original is unchanged: {type(exc).__name__}: {exc}",
         )
+    if version == target and 'failed=' in metrics_detail:
+        inspection_detail = '; '.join(filter(None, (
+            inspection_detail, f'backtests needing metrics: {missing}',
+        )))
+    if version == target and inserted == 0:
+        _discard(work)
+        _discard(backup)
+        detail = '; '.join(filter(None, (inspection_detail, metrics_detail)))
+        if work.exists() or backup.exists():
+            return IsolatedUpgradeEntry(
+                label, shown, 'failed', version, version,
+                backup_shown if backup.exists() else None,
+                f'could not discard unused work copy or backup; original unchanged; {detail}',
+            )
+        return IsolatedUpgradeEntry(label, shown, 'current', version, version, detail=detail)
     entry = _swap(label, shown, path, work, directory, fingerprint, version, reached, backup_shown)
-    return replace(entry, detail='; '.join(filter(None, (entry.detail, metrics_detail))))
+    return replace(entry, detail='; '.join(filter(None, (entry.detail, inspection_detail,
+                                                        metrics_detail))))
 
 
 def _has_missing_trade_metrics(path: Path) -> bool:
-    from rtb.analytics.trade_metrics import FORMULA_VERSION
+    missing, failures = _inspect_trade_metrics(path)
+    return bool(missing or failures)
+
+
+def _inspect_trade_metrics(path: Path) -> tuple[list[int], list[str]]:
+    from rtb.storage.trade_metrics import _matching_row, trade_metric_fingerprint
 
     conn = _open(path, readonly=True)
     try:
-        return conn.execute(
-            "SELECT EXISTS(SELECT 1 FROM backtests b "
-            "WHERE EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id) "
-            "AND NOT EXISTS(SELECT 1 FROM backtest_trade_metrics m "
-            "WHERE m.backtest_id=b.id AND m.formula_version=?))", (FORMULA_VERSION,),
-        ).fetchone()[0] == 1
+        rows = conn.execute(
+            "SELECT b.id FROM backtests b WHERE b.total_trades != 0 "
+            "OR EXISTS(SELECT 1 FROM deals d WHERE d.backtest_id=b.id)"
+        )
+        missing = []
+        failures = []
+        for (backtest_id,) in rows:
+            try:
+                fingerprint = trade_metric_fingerprint(conn, backtest_id)
+                if _matching_row(conn, backtest_id, fingerprint) is None:
+                    missing.append(backtest_id)
+            except Exception as exc:
+                failures.append(f'backtest {backtest_id}: {type(exc).__name__}: {exc}')
+        return missing, failures
     finally:
         conn.close()
 
@@ -423,17 +456,22 @@ def _backup(path: Path, backup: Path, *, immutable: bool = False) -> None:
         check.close()
 
 
-def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> tuple[int, str]:
+def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> tuple[int, str, int]:
     with backup.open("rb") as source, work.open("xb") as target:
         shutil.copyfileobj(source, target)
     conn = db_connect(work)
     try:
         _verify(conn, backup, from_version)
+        inserted = 0
         try:
             summary = backfill_trade_metrics(conn)
+            inserted = summary.get('inserted', 0)
             metrics_detail = 'trade metrics: ' + ', '.join(
                 f'{name}={value}' for name, value in summary.items()
             )
+            failures = getattr(summary, 'failures', ())
+            if failures:
+                metrics_detail += '; ' + '; '.join(failures)
         except Exception as exc:
             if conn.in_transaction:
                 conn.rollback()
@@ -449,7 +487,7 @@ def _migrate_work_copy(backup: Path, work: Path, from_version: int) -> tuple[int
     for suffix in _SIDECARS:
         if _sidecar(work, suffix).exists():
             raise RuntimeError(f"work copy kept a {suffix} file after checkpoint")
-    return reached, metrics_detail
+    return reached, metrics_detail, inserted
 
 
 def _swap(

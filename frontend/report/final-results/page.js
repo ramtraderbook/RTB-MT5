@@ -1654,9 +1654,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const window = run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window;
       return { ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase),
         summaryWindow: window?.from_utc && window?.to_utc ? windowText(window) : null,
-        summaryLabel: run?.available ? (phase === 'selected-is' ? selectedTitle(run) : runTitle('OOS final', run)) : null };
+        summaryLabel: run?.available ? (phase === 'selected-is' ? selectedTitle(run) : run.kind === 'historical_reported_oos' ? 'OOS histórico documentado' : runTitle('OOS final', run)) : null };
     };
-    const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(payload.final_oos, 'final-oos');
+    const oosRun = payload.final_oos?.available ? payload.final_oos : payload.historical_reported_oos?.available ? payload.historical_reported_oos : payload.final_oos;
+    const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(oosRun, 'final-oos');
+    summaryPanel.querySelector('[data-summary-view="is"]').textContent = summaryIs.summaryLabel || 'IS';
+    summaryPanel.querySelector('[data-summary-view="oos"]').textContent = summaryOos.summaryLabel || 'OOS';
     const showSummary = (view) => {
       summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));
       summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);

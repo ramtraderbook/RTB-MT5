@@ -131,6 +131,23 @@ function mockRecordedRun(role, id, net, status = "recorded_only") {
 }
 
 describe("final-results routes and chart inspection", () => {
+  it("uses captured historical IS and OOS in the summary with qualified labels", async () => {
+    const payload = capturedApiDto();
+    payload.selected_is = payload.selected_model4_is = { available: false };
+    payload.final_oos = { available: false };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector('.summary-content')).not.toBeNull());
+      expect(document.querySelector('[data-summary-view="is"]').textContent).toContain('IS histórico documentado');
+      expect(document.querySelector('.summary-content').textContent).toContain('OOS histórico documentado');
+      expect(document.querySelector('.summary-content').textContent).toContain('3.038,87');
+      document.querySelector('[data-summary-view="comparativo"]').click();
+      const headers = [...document.querySelectorAll('.summary-content thead th')].map(node => node.textContent);
+      expect(headers.some(text => text.includes('IS histórico documentado'))).toBe(true);
+      expect(headers.some(text => text.includes('OOS histórico documentado'))).toBe(true);
+    }, { stage: null });
+  });
   it("opens the first Resumen stage and switches its own views", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {

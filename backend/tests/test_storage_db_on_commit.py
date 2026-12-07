@@ -40,6 +40,36 @@ def test_rollback_discards_callback_and_immediate_runs():
         conn.close()
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, GeneratorExit])
+def test_callback_baseexception_propagates_after_commit(error):
+    conn = connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE callback_test (value INTEGER)")
+        def interrupt():
+            raise error("stop")
+        with pytest.raises(error), transaction(conn):
+            conn.execute("INSERT INTO callback_test VALUES (1)")
+            on_commit(conn, interrupt)
+        assert conn.execute("SELECT value FROM callback_test").fetchall() == [(1,)]
+    finally:
+        conn.close()
+
+
+def test_mid_body_commit_and_reentry_preserve_callbacks():
+    conn = connect(":memory:")
+    seen = []
+    try:
+        with transaction(conn):
+            on_commit(conn, lambda: seen.append("before"))
+            conn.commit()
+            with transaction(conn):
+                on_commit(conn, lambda: seen.append("nested"))
+            assert seen == []
+        assert seen == ["before", "nested"]
+    finally:
+        conn.close()
+
+
 def test_external_transaction_defers_callback(caplog):
     conn = connect(":memory:")
     seen = []

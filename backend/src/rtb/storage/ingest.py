@@ -155,7 +155,7 @@ def _bind_candidate_stage(
     *,
     backtest_id: int,
     binding: CandidateStageBinding,
-) -> None:
+) -> bool:
     repository = CandidateBacktestRepository(conn)
     existing_evidence = repository.get_evidence(binding.candidate_id, binding.stage)
     existing = existing_evidence.backtest_id if existing_evidence is not None else None
@@ -169,7 +169,7 @@ def _bind_candidate_stage(
             evaluation_from_utc=binding.evaluation_from_utc,
             evaluation_to_utc=binding.evaluation_to_utc,
         )
-        return
+        return True
     context = (
         binding.inputs_json,
         binding.evaluation_from_utc,
@@ -186,6 +186,7 @@ def _bind_candidate_stage(
             f"is already bound to backtest/context {existing!r}/{existing_context!r}, "
             f"not {backtest_id!r}/{context!r}"
         )
+    return False
 
 
 def _record_retained_snapshot(
@@ -407,13 +408,15 @@ def ingest_report(
     if existing is not None:
         if candidate_stage is not None:
             with transaction(conn):
-                _bind_candidate_stage(
+                inserted = _bind_candidate_stage(
                     conn, backtest_id=existing.id, binding=candidate_stage
                 )
                 _record_retained_snapshot(
                     conn, backtest_id=existing.id, candidate_stage=candidate_stage,
                     recorded_at_utc=ingested_at_utc, snapshot=snapshot,
                 )
+                if inserted:
+                    on_commit(conn, lambda: compute_and_store_trade_metrics(conn, existing.id))
         return IngestResult(backtest_id=existing.id, created=False, run_hash=hash_value)
 
     metrics = report.metrics
@@ -555,13 +558,17 @@ def ingest_report(
             raise
         if candidate_stage is not None:
             with transaction(conn):
-                _bind_candidate_stage(
+                inserted = _bind_candidate_stage(
                     conn, backtest_id=raced_existing.id, binding=candidate_stage
                 )
                 _record_retained_snapshot(
                     conn, backtest_id=raced_existing.id, candidate_stage=candidate_stage,
                     recorded_at_utc=ingested_at_utc, snapshot=snapshot,
                 )
+                if inserted:
+                    on_commit(
+                        conn, lambda: compute_and_store_trade_metrics(conn, raced_existing.id)
+                    )
         return IngestResult(backtest_id=raced_existing.id, created=False, run_hash=hash_value)
 
     return IngestResult(backtest_id=backtest.id, created=True, run_hash=hash_value)

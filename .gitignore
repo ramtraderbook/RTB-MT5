@@ -93,6 +93,7 @@ backend/var/
 # with them; the backups themselves are the documented recovery path and must
 # never be deleted as clutter.
 *.db.backup-*
+/*.trade-metrics-backup-*
 # Operator-job completion notifications, written by
 # `rtb.operator_jobs.notifications` as `<database name>.operator-job-notifications/`.
 # Same shape as the backups above and missed by every pattern for the same
