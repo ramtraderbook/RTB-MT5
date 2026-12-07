@@ -368,6 +368,146 @@ def test_ambiguous_bars_agree_or_exclude():
     assert result["value"]["excluded_trades"] == []
 
 
+def test_short_d1_rejects_malformed_sessions_without_crossing_midnight():
+    deals = [
+        deal(1, "2024-06-03T10:15:00", "in"),
+        deal(2, "2024-06-03T11:15:00", "out", 5),
+    ]
+    metric = compute_trade_metrics(
+        deals=deals, window_start="2024-06-01", window_end="2024-06-30",
+        initial_capital=1000, chart_period="D1",
+        sessions=["mon:25:00-26:00"], timezone="broker",
+    )["mean_bars_per_trade"]
+    assert metric["status"] == "unavailable"
+    assert metric["reason"]
+
+
+def test_dst_fold_exit_does_not_choose_a_bar_count_without_evidence():
+    deals = [
+        deal(1, "2024-11-03T00:00:00", "in"),
+        deal(2, "2024-11-03T01:30:00", "out", 5),
+    ]
+    metric = calculate(
+        deals, sessions=["sun:00:00-04:00"], timezone="broker",
+        broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    assert metric["status"] == "unavailable"
+    assert metric["reason"]
+
+
+def test_calendar_fold_exit_excludes_only_when_session_counts_disagree():
+    ds = [deal(1, "2024-11-03T00:00:00", "in"),
+          deal(2, "2024-11-03T01:30:00", "out", 5)]
+    metric = compute_trade_metrics(
+        deals=ds, window_start="2024-11-01", window_end="2024-11-30",
+        initial_capital=1000, chart_period="D1", sessions=["sun:01:45-02:00"],
+        timezone="broker", broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    assert metric["status"] == "unavailable"
+    assert metric["reason"]
+
+
+@pytest.mark.parametrize("period", ["D1", "W1", "MN1"])
+@pytest.mark.parametrize(("session", "expected"), [("sun:01:45-02:00", "unavailable"),
+                                                   ("sun:00:00-01:00", "available")])
+def test_calendar_fold_interpretations(period, session, expected):
+    start = {"D1": "2024-11-03T00:00:00", "W1": "2024-10-28T00:00:00",
+             "MN1": "2024-11-01T00:00:00"}[period]
+    ds = [deal(1, start, "in"), deal(2, "2024-11-03T01:30:00", "out", 5)]
+    metric = compute_trade_metrics(
+        deals=ds, window_start="2024-10-01", window_end="2024-11-30",
+        initial_capital=1000, chart_period=period, sessions=[session], timezone="broker",
+        broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    assert metric["status"] == expected
+    if expected == "available":
+        assert metric["value"]["mean"] == 1
+    else:
+        assert metric["reason"]
+        assert len(metric["excluded_trades"]) == 1
+
+
+@pytest.mark.parametrize("period", ["D1", "W1", "MN1"])
+@pytest.mark.parametrize("captured", [False, True])
+def test_calendar_gap_exit_interpretations(period, captured):
+    start = {"D1": "2024-03-10T00:00:00", "W1": "2024-03-04T00:00:00",
+             "MN1": "2024-03-01T00:00:00"}[period]
+    ds = [deal(1, start, "in"), deal(2, "2024-03-10T02:30:00", "out", 5)]
+    sessions = (["sunday_open:03:00:00 America/New_York",
+                 "weekdays:03:00:00-03:15:00 America/New_York",
+                 "friday_close:03:15:00 America/New_York"] if captured else
+                ["sun:03:00-03:15"])
+    metric = compute_trade_metrics(
+        deals=ds, window_start="2024-03-01", window_end="2024-03-31",
+        initial_capital=1000, chart_period=period, sessions=sessions,
+        timezone=None if captured else "broker",
+        broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    if period == "MN1" or (captured and period == "W1"):
+        # An earlier session already makes the calendar bar count in both interpretations.
+        assert metric["status"] == "available"
+        assert metric["value"]["mean"] == 1
+    else:
+        assert metric["status"] == "unavailable"
+        assert len(metric["excluded_trades"]) == 1
+
+
+@pytest.mark.parametrize(("period", "expected"), [("D1", 1), ("W1", 1), ("MN1", 0)])
+@pytest.mark.parametrize("start", ["2024-11-03T01:30:00", "2024-03-10T02:30:00"])
+def test_calendar_uncertain_entry_interpretations_agree(period, expected, start):
+    end = "2024-11-04T03:00:00" if start.startswith("2024-11") else "2024-03-11T03:00:00"
+    ds = [deal(1, start, "in"), deal(2, end, "out", 5)]
+    metric = compute_trade_metrics(
+        deals=ds, window_start="2024-03-01", window_end="2024-11-30",
+        initial_capital=1000, chart_period=period, sessions=["mon:00:00-24:00"],
+        timezone="broker", broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    assert metric["status"] == "available"
+    assert metric["value"]["mean"] == expected
+    assert metric["value"]["excluded_trades"] == []
+
+
+def test_calendar_fold_excludes_one_of_twenty_trades():
+    ds = [deal(1, "2024-11-03T00:00:00", "in"),
+          deal(2, "2024-11-03T01:30:00", "out", 5)]
+    for i in range(19):
+        ds += [deal(3 + 2*i, "2024-11-10T00:00:00", "in"),
+               deal(4 + 2*i, "2024-11-10T03:00:00", "out", 5)]
+    metric = compute_trade_metrics(
+        deals=ds, window_start="2024-11-01", window_end="2024-11-30",
+        initial_capital=1000, chart_period="D1", sessions=["sun:01:45-02:00"],
+        timezone="broker", broker_clock={"kind": "iana", "timezone": "America/New_York"},
+    )["mean_bars_per_trade"]
+    assert metric["status"] == "available"
+    assert metric["value"]["n_used"] == 19
+    assert metric["value"]["mean"] == 1
+    assert len(metric["value"]["excluded_trades"]) == 1
+
+
+def test_fold_boundary_agrees_when_market_closed():
+    ds = [deal(1, "2024-11-03T00:00:00", "in"),
+          deal(2, "2024-11-03T01:30:00", "out", 5)]
+    metric = calculate(ds, sessions=["sun:03:00-04:00"], timezone="broker",
+                       broker_clock={"kind": "iana", "timezone": "America/New_York"})[
+                           "mean_bars_per_trade"]
+    assert metric["status"] == "available"
+    assert metric["value"]["mean"] == 0
+
+
+def test_fold_entry_excludes_only_disagreeing_trade():
+    ds = [deal(1, "2024-11-03T01:30:00", "in"),
+          deal(2, "2024-11-03T03:00:00", "out", 5)]
+    for i in range(19):
+        ds += [deal(3 + 2*i, "2024-11-10T00:00:00", "in"),
+               deal(4 + 2*i, "2024-11-10T01:00:00", "out", 5)]
+    metric = calculate(ds, sessions=["sun:00:00-04:00"], timezone="broker",
+                       broker_clock={"kind": "iana", "timezone": "America/New_York"})[
+                           "mean_bars_per_trade"]
+    assert metric["status"] == "available"
+    assert metric["value"]["n_used"] == 19
+    assert len(metric["value"]["excluded_trades"]) == 1
+
+
 def test_missing_timestamp_and_pairing():
     ds=[deal(1,"","in"),deal(2,"2024-01-02T00:00:00","out")]
     assert calculate(ds)["trade_count"]["status"] == "unavailable"

@@ -81,6 +81,55 @@ def _clock_candidates(local, clock):
         ))
 
 
+def _boundary_interpretations(local, clock):
+    valid = _clock_candidates(local, clock)
+    if len(valid) == 1:
+        return valid, False
+    if valid:
+        return valid, True
+    if clock.kind == "iana":
+        zone = ZoneInfo(clock.timezone)
+        candidates = {local.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)}
+    else:
+        candidates = {(local - timedelta(minutes=offset)).replace(tzinfo=UTC) for offset in (
+            clock.standard_utc_offset_minutes, clock.daylight_utc_offset_minutes
+        )}
+    return sorted(candidates), True
+
+
+def _ambiguous_boundary_counts(trade, step, clock, is_open):
+    entry, exit_ = _dt(trade.entry_time), _dt(trade.exit_time)
+    entries, entry_uncertain = _boundary_interpretations(entry, clock)
+    exits, exit_uncertain = _boundary_interpretations(exit_, clock)
+    if not entry_uncertain and not exit_uncertain:
+        return None
+    combinations = [(a, b) for a in entries for b in exits if a <= b]
+    if not combinations:
+        raise ValueError("clock interpretations have no valid trade interval")
+    counts = [0] * len(combinations)
+    day = entry.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    last = exit_.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+    while day < last:
+        bar = day
+        while bar < day + timedelta(days=1):
+            for instant in _clock_candidates(bar, clock):
+                if is_open(instant):
+                    for i, (start, end) in enumerate(combinations):
+                        counts[i] += int(start <= instant < end)
+            bar += step
+        day += timedelta(days=1)
+    return set(counts)
+
+
+def _record_boundary_counts(trade, alternatives, counts, excluded):
+    if len(alternatives) == 1:
+        counts.append(alternatives.pop())
+    else:
+        excluded.append({"entry_deal_ticket": trade.entry_deal_ticket,
+                         "exit_deal_ticket": trade.exit_deal_ticket,
+                         "reason": "clock interpretations disagree at trade boundary"})
+
+
 def _bar_summary(counts, excluded, total):
     if len(excluded) / total > 0.05 or not counts:
         raise _BarsUnavailable(
@@ -89,7 +138,72 @@ def _bar_summary(counts, excluded, total):
     return {"mean": statistics.mean(counts), "n_used": len(counts), "excluded_trades": excluded}
 
 
-def _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit=False):
+def _session_overlap(probe, rules, clock, zone):
+    start, end = probe
+    if end <= start:
+        return False
+
+    def local_at(instant):
+        if zone:
+            return instant.astimezone(zone).replace(tzinfo=None)
+        return instant.replace(tzinfo=None) + clock.utc_offset_at(instant)
+
+    def offset_at(instant):
+        return instant.astimezone(zone).utcoffset() if zone else clock.utc_offset_at(instant)
+
+    events = {start, end}
+    first = local_at(start).date() - timedelta(days=2)
+    last = local_at(end).date() + timedelta(days=2)
+    day = first
+    while day <= last:
+        for weekdays, begin, finish in rules:
+            if day.weekday() not in weekdays:
+                continue
+            for minute in (begin, finish + (1440 if finish <= begin else 0)):
+                local = datetime.combine(day, datetime.min.time()) + timedelta(minutes=minute)
+                if zone:
+                    candidates = {local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+                                  for fold in (0, 1)}
+                else:
+                    candidates, _ = _boundary_interpretations(local, clock)
+                events.update(instant for instant in candidates if start < instant < end)
+        day += timedelta(days=1)
+
+    # Offset jumps can change session membership without crossing a valid local boundary.
+    cursor = start
+    while cursor < end:
+        following = min(cursor + timedelta(hours=6), end)
+        if offset_at(cursor) != offset_at(following):
+            lo, hi = cursor, following
+            while hi - lo > timedelta(microseconds=1):
+                mid = lo + (hi - lo) / 2
+                if offset_at(mid) == offset_at(cursor):
+                    lo = mid
+                else:
+                    hi = mid
+            events.add(hi)
+        cursor = following
+
+    def is_open(instant):
+        local = local_at(instant)
+        for day_offset in (-1, 0):
+            midnight = (local + timedelta(days=day_offset)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            for weekdays, begin, finish in rules:
+                if midnight.weekday() in weekdays:
+                    a = midnight + timedelta(minutes=begin)
+                    b = midnight + timedelta(minutes=finish + (1440 if finish <= begin else 0))
+                    if a <= local < b:
+                        return True
+        return False
+
+    ordered = sorted(events)
+    return any(is_open(a) or is_open(a + (b - a) / 2)
+               for a, b in zip(ordered, ordered[1:], strict=False) if a < b)
+
+
+def _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit=False, probe=None):
     patterns = {
         "sunday_open": r"sunday_open:(\d\d:\d\d:\d\d) (\S+)",
         "weekdays": r"weekdays:(\d\d:\d\d:\d\d)-(\d\d:\d\d:\d\d) (\S+)",
@@ -152,6 +266,18 @@ def _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit=False):
                     finish = min(finish, datetime.combine(day, closing, zone))
                 intervals.append((begin.astimezone(UTC), finish.astimezone(UTC)))
             day += timedelta(days=1)
+        if probe is not None:
+            start, end = probe
+            return any(start < b and end > a for a, b in intervals)
+        alternatives = _ambiguous_boundary_counts(
+            trade, step, clock,
+            lambda instant, intervals=intervals: any(
+                instant < b and instant + step > a for a, b in intervals
+            ),
+        )
+        if alternatives is not None:
+            _record_boundary_counts(trade, alternatives, counts, excluded)
+            continue
         bar = entry.replace(hour=0, minute=0, second=0, microsecond=0)
         bar += step * math.ceil((entry - bar).total_seconds() / step.total_seconds())
         count = 0
@@ -174,7 +300,7 @@ def _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit=False):
     return _bar_summary(counts, excluded, len(trades))
 
 
-def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=False):
+def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=False, probe=None):
     if not sessions:
         raise ValueError("sesiones no evidenciadas")
     if not isinstance(sessions, (list, tuple)) or any(
@@ -182,7 +308,14 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
     ):
         raise ValueError("sesiones no interpretables: " + str(sessions))
     if chart_period in ("D1", "W1", "MN1"):
+        try:
+            _bars([], sessions, timezone, "H1", broker_clock)
+        except ValueError as exc:
+            if str(exc) != "no trades":
+                raise
         counts = []
+        excluded = []
+        clock = BrokerClock.from_mapping(broker_clock) if broker_clock else None
         for trade in trades:
             entry, exit_ = _dt(trade.entry_time), _dt(trade.exit_time)
             bar = entry.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -197,6 +330,36 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
                                          month=value.month % 12 + 1)
                 return value + timedelta(days=7 if chart_period == "W1" else 1)
 
+            if clock:
+                entries, entry_uncertain = _boundary_interpretations(entry, clock)
+                exits, exit_uncertain = _boundary_interpretations(exit_, clock)
+            else:
+                entry_uncertain = exit_uncertain = False
+            if entry_uncertain or exit_uncertain:
+                combinations = [(a, b) for a in entries for b in exits if a <= b]
+                if not combinations:
+                    raise ValueError("clock interpretations have no valid trade interval")
+                alternatives = [0] * len(combinations)
+                while bar <= exit_:
+                    next_bar = advance(bar)
+                    next_candidates = _clock_candidates(next_bar, clock)
+                    for instant in _clock_candidates(bar, clock):
+                        later = [value for value in next_candidates if value > instant]
+                        if not later:
+                            continue
+                        end_bar = min(later)
+                        for i, (start, end) in enumerate(combinations):
+                            if start <= instant < end:
+                                dummy = SimpleNamespace(entry_time=bar.isoformat(),
+                                    exit_time=next_bar.isoformat(),
+                                    entry_deal_ticket=trade.entry_deal_ticket,
+                                    exit_deal_ticket=trade.exit_deal_ticket)
+                                if _bars([dummy], sessions, timezone, "H1", broker_clock,
+                                         probe=(instant, min(end, end_bar))):
+                                    alternatives[i] += 1
+                    bar = next_bar
+                _record_boundary_counts(trade, set(alternatives), counts, excluded)
+                continue
             if bar < entry:
                 bar = advance(bar)
             count = 0
@@ -218,13 +381,13 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
             counts.append(count)
         if not trades:
             raise ValueError("no trades")
-        return _bar_summary(counts, [], len(trades))
+        return _bar_summary(counts, excluded, len(trades))
     match = re.fullmatch(r"(M|H)([1-9][0-9]*)", chart_period)
     if not match:
         raise ValueError("unsupported chart period")
     minutes = int(match[2]) * (60 if match[1] == "H" else 1)
     if any(item.startswith(("sunday_open:", "weekdays:", "friday_close:")) for item in sessions):
-        return _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit)
+        return _captured_bars(trades, sessions, minutes, broker_clock, clip_to_exit, probe)
     days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
     rules = []
     for item in sessions:
@@ -265,6 +428,8 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
         zone = None
     if not trades:
         raise ValueError("no trades")
+    if probe is not None:
+        return _session_overlap(probe, rules, clock, zone)
     counts = []
     excluded = []
     for trade in trades:
@@ -273,6 +438,28 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
             raise ValueError("broker timestamps must be naive")
         bar = entry.replace(hour=0, minute=0, second=0, microsecond=0)
         step = timedelta(minutes=minutes)
+
+        def session_open(instant, step=step):
+            local = (instant.astimezone(zone).replace(tzinfo=None) if zone else
+                     instant.replace(tzinfo=None) + clock.utc_offset_at(instant))
+            for day_offset in (-1, 0):
+                day = (local + timedelta(days=day_offset)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                for weekdays, begin, end in rules:
+                    if day.weekday() in weekdays:
+                        a = day + timedelta(minutes=begin)
+                        b = day + timedelta(minutes=end + (1440 if end <= begin else 0))
+                        if local < b and local + step > a:
+                            return True
+            return False
+
+        alternatives = (
+            _ambiguous_boundary_counts(trade, step, clock, session_open) if clock else None
+        )
+        if alternatives is not None:
+            _record_boundary_counts(trade, alternatives, counts, excluded)
+            continue
         bar += step * math.ceil((entry-bar).total_seconds()/step.total_seconds())
         count = 0
         while bar < exit_:
