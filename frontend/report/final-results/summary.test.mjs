@@ -28,6 +28,24 @@ describe("summary rendering", () => {
     expect(entries[2].className).not.toMatch(/sign-positive|sign-negative/);
     expect(doc.querySelector('.monthly-ytd .sign-negative')).not.toBeNull();
   });
+  it("keeps return to drawdown and event drawdown percentage differences neutral", () => {
+    const a = { ...is, summaryData: { values: [summaryItem('return_to_max_drawdown', 1), summaryItem('max_drawdown_percent', 10)] } };
+    const b = { ...oos, summaryData: { values: [summaryItem('return_to_max_drawdown', 2), summaryItem('max_drawdown_percent', 5)] } };
+    const doc = documentFor(renderSummary(a, b, 'comparativo'));
+    for (const label of ['Retorno / DD', 'DD del evento monetario']) {
+      const cell = [...doc.querySelectorAll('tr')].find(row => row.cells[0]?.textContent === label).cells[3];
+      expect(cell.className).not.toMatch(/sign-positive|sign-negative/);
+      expect(cell.textContent).not.toMatch(/favorable|desfavorable/);
+    }
+  });
+  it("qualifies derived and conflicting capital", () => {
+    const derived = { ...oos, capital: { available: true, initial: 10000, derived: true } };
+    expect(documentFor(renderSummary(is, derived)).body.textContent).toContain('Balance inicial derivado 10.000,00');
+    const conflict = { ...derived, trade_metrics: { ...oos.trade_metrics, provenance: { capital: 'tester_execution_profiles.profile_json.deposit vs backtest_openings.opening_balance' } } };
+    const text = documentFor(renderSummary(is, conflict)).querySelector('.summary-run-context').textContent;
+    expect(text).toContain('Capital en conflicto');
+    expect(text).not.toContain('10.000,00');
+  });
   it("colors comparison by metric direction, leaving counts neutral", () => {
     const a = { ...is, summaryData: { values: [summaryItem('max_drawdown', 20), summaryItem('gross_loss', -20), summaryItem('profit_factor', 1)] } };
     const b = { ...oos, summaryData: { values: [summaryItem('max_drawdown', 10), summaryItem('gross_loss', -10), summaryItem('profit_factor', 2)] } };
@@ -60,7 +78,7 @@ describe("summary rendering", () => {
     for (const text of ['OOS final M4 autenticado', '01 nov 2025 → 31 oct 2026', 'Capital inicial 10.000,00 USD', '1,65 ×']) expect(hero).toContain(text);
     const doc = documentFor(renderSummary(a, b, 'comparativo'));
     const headers = [...doc.querySelectorAll('thead th')].map((node) => node.textContent);
-    expect(headers).toContain('IS · 01 ene 2022 → 31 oct 2025'); expect(headers).toContain('OOS · 01 nov 2025 → 31 oct 2026');
+    expect(headers).toContain('IS revalidado M4 autenticado · 01 ene 2022 → 31 oct 2025'); expect(headers).toContain('OOS final M4 autenticado · 01 nov 2025 → 31 oct 2026');
     const text = doc.body.textContent;
     for (const expected of ['+0,41 ×', '-2,79 ×', '+1', '-3', '+6 pp', '-351,00', '+311,20', '+54,10', 'OOS +365,30']) expect(text).toContain(expected);
   });
