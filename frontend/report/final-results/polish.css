@@ -1,0 +1,13 @@
+.money-value { white-space: nowrap; overflow-wrap: normal; }
+.currency-unavailable { display: inline-block; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.edge-scroll-frame { position: relative; min-width: 0; }
+.edge-scroll-cue { display: none; color: var(--muted); font-size: 11px; margin: 4px 0; }
+.edge-scroll-frame[data-overflow="true"] .edge-scroll-cue { display: block; }
+.edge-scroll-frame[data-overflow="true"]::after { content: ""; position: absolute; right: 0; top: 0; bottom: 20px; width: 30px; pointer-events: none; background: linear-gradient(to right, transparent, var(--paper)); }
+.edge-mc-scroll tbody th:first-child, .edge-mc-scroll .edge-groups th:first-child { position: sticky; left: 0; }
+
+/* Keep each percentile legible even when the stage rail narrows the panel. */
+#recorrido .percentile-row strong { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 1100px) {
+  #recorrido .percentile-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

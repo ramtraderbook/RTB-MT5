@@ -90,7 +90,7 @@ export function renderMonteCarloReference(block) {
   const methods = { cost: 'costes', reorder: 'reordenación', bootstrap: 'remuestreo', dropout: 'exclusión', shuffle: 'reordenación' };
   const methodText = (block.methods || []).map((method) => methods[method] || method).join(', ') || 'métodos no disponibles';
   const capitalText = Number.isFinite(block.initial_capital) ? capitalNumber(block.initial_capital) : 'no disponible';
-  return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4><div class="edge-scroll data-table-wrap edge-mc-scroll" role="region" tabindex="0" aria-label="Tabla de referencia Monte Carlo"><table class="data-table"><thead><tr class="edge-groups"><th rowspan="3" scope="col">Nivel</th><th colspan="2" scope="colgroup">Resultado</th><th colspan="4" scope="colgroup">Riesgo</th><th colspan="5" scope="colgroup">Calidad</th></tr><tr>${mcFields.map((key, i) => `<th scope="col" class="num" title="${e(labels[key])}">${e(shortLabels[i])}</th>`).join('')}</tr><tr class="edge-units">${mcUnits.map((unit) => `<th class="num">${e(unit)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><button type="button" data-edge-levels aria-expanded="false">Ver todos los niveles</button><p class="edge-note">DD sobre capital inicial de ${e(capitalText)} · ${Number.isFinite(block.simulation_count) ? e(number(block.simulation_count, 'trade_count')) : '—'} simulaciones: ${e(methodText)} · estancamiento en operaciones</p>${bandChart(block.bands, block.initial_capital)}</section>`;
+  return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4><div class="edge-scroll-frame" data-overflow="false"><div class="edge-scroll data-table-wrap edge-mc-scroll" role="region" tabindex="0" aria-label="Tabla de referencia Monte Carlo"><table class="data-table"><thead><tr class="edge-groups"><th rowspan="3" scope="col">Nivel</th><th colspan="2" scope="colgroup">Resultado</th><th colspan="4" scope="colgroup">Riesgo</th><th colspan="5" scope="colgroup">Calidad</th></tr><tr>${mcFields.map((key, i) => `<th scope="col" class="num" title="${e(labels[key])}">${e(shortLabels[i])}</th>`).join('')}</tr><tr class="edge-units">${mcUnits.map((unit) => `<th class="num">${e(unit)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><span class="edge-scroll-cue" aria-hidden="true">Desliza →</span></div><button type="button" data-edge-levels aria-expanded="false">Ver todos los niveles</button><p class="edge-note">DD sobre capital inicial de ${e(capitalText)} · ${Number.isFinite(block.simulation_count) ? e(number(block.simulation_count, 'trade_count')) : '—'} simulaciones: ${e(methodText)} · estancamiento en operaciones</p>${bandChart(block.bands, block.initial_capital)}</section>`;
 }
 
 const referenceCaches = new WeakMap();
@@ -112,6 +112,17 @@ export async function mountEdgeReference(root, url, fetcher = fetch) {
       if (payload.monte_carlo?.available) {
         const oldDistribution = panels[1]?.querySelector('.mc-distribution');
         if (oldDistribution) oldDistribution.hidden = true;
+        const scroller = slot.querySelector('.edge-mc-scroll');
+        const updateOverflow = () => { scroller.parentElement.dataset.overflow = String(scroller.scrollWidth > scroller.clientWidth); };
+        scroller.addEventListener('scroll', updateOverflow);
+        updateOverflow();
+        if (typeof ResizeObserver !== 'undefined') {
+          const overflowObserver = new ResizeObserver(() => {
+            if (!scroller.isConnected && root.isConnected) { overflowObserver.disconnect(); return; }
+            updateOverflow();
+          });
+          overflowObserver.observe(scroller);
+        }
         const chart = slot.querySelector('.edge-chart');
         if (chart && typeof ResizeObserver !== 'undefined') {
           const observer = new ResizeObserver((entries) => {

@@ -14,6 +14,13 @@ export function formatSpanishDate(value) {
   }).format(date).replace(".", "");
 }
 
+export function moneyHtml(value, currency = null, prefix = "") {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const amount = new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
+  const unit = typeof currency === "string" && currency.trim() ? ` ${currency.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;")}` : ' <span class="currency-unavailable" title="Divisa no documentada en la evidencia" aria-label="Divisa no documentada en la evidencia">n/d</span>';
+  return `<span class="money-value">${prefix}${amount}</span>${unit}`;
+}
+
 export function formatSpanishNumber(value) {
   return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(value);
 }

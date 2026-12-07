@@ -1139,11 +1139,25 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
     }
 
 
+def _catalogue_currency(detail: dict[str, Any]) -> dict[str, Any] | None:
+    final = detail["final_oos"]
+    historical = detail.get("historical_reported_oos") or {}
+    run = final if final.get("available") else historical if historical.get("available") else final
+    for fact in (run.get("currency"), ((run.get("snapshot") or {}).get("context") or {}).get("currency"),
+                 (run.get("receipt_context") or {}).get("currency")):
+        if isinstance(fact, dict) and fact.get("status") == "available":
+            value = fact.get("value")
+            if isinstance(value, str) and value.strip():
+                return fact
+    return None
+
+
 def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str, Any]:
     items, total, counters, groups = list_final_evaluations(conn, **filters)
     cards = []
     for item in items:
-        final = _detail(conn, item)["final_oos"]
+        detail = _detail(conn, item)
+        final = detail["final_oos"]
         cards.append(
             {
                 "candidate_id": item.candidate_id,
@@ -1156,6 +1170,7 @@ def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str,
                 "strategy_id": item.strategy_id,
                 "completed_at_utc": item.final_oos_recorded_at_utc,
                 "metrics": _recorded_summary(item)["metrics"],
+                "currency": _catalogue_currency(detail),
                 "mini_series": final.get("balance"),
                 "opened_operations": final["opened_operations"],
                 "detail_url": f"/final-results-report/{item.candidate_id}",
@@ -1591,7 +1606,7 @@ def _readonly_source(source: FinalResultsSource) -> sqlite3.Connection:
 def _source_card(
     source: FinalResultsSource, item: FinalEvaluation, conn: sqlite3.Connection
 ) -> dict[str, Any]:
-    detail = _detail(conn, item)
+    detail = _detail(conn, item, source.artifact_root)
     identity = detail["identity"]
     card = {
         "candidate_id": item.candidate_id,
@@ -1607,6 +1622,7 @@ def _source_card(
         "design_id": identity["design_id"],
         "completed_at_utc": item.final_oos_recorded_at_utc,
         "metrics": _recorded_summary(item)["metrics"],
+        "currency": _catalogue_currency(detail),
         "mini_series": detail["final_oos"].get("balance"),
         "opened_operations": detail["final_oos"]["opened_operations"],
         "source": {

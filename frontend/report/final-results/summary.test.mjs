@@ -15,6 +15,18 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it('separates absent currency from zero and leaves unavailable values unavailable', () => {
+    const sample = { ...oos, metrics: { ...oos.metrics, total_net_profit: 0, max_drawdown: 12 }, summaryData: { values: [{ field: 'gross_profit', ...metric(0) }] } };
+    const doc = documentFor(renderSummary(is, sample));
+    const hero = doc.querySelector('.summary-hero');
+    expect(hero.querySelector('.money-value').textContent).toBe('0,00');
+    const badge = hero.querySelector('.currency-unavailable');
+    expect(badge.textContent).toBe('n/d');
+    expect(badge.title).toBe('Divisa no documentada en la evidencia');
+    expect(badge.getAttribute('aria-label')).toBe(badge.title);
+    expect(doc.querySelector('.summary-statistics .currency-unavailable')).not.toBeNull();
+    expect(doc.body.textContent).toContain('No disponible');
+  });
   it("marks signed economics and monthly magnitude while preserving neutral zero", () => {
     const sample = { ...oos, summaryData: { values: [summaryItem('net_profit', -30), summaryItem('gross_profit', 20), summaryItem('gross_loss', -10)] }, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 1, net_change: 10 }, { year: 2025, month: 2, net_change: -100 }, { year: 2025, month: 3, net_change: 0 }]) } };
     const doc = documentFor(renderSummary(is, sample));

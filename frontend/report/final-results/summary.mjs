@@ -1,4 +1,4 @@
-import { formatSpanishNumber } from "./format.mjs";
+import { formatSpanishNumber, moneyHtml } from "./format.mjs";
 
 const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const absent = (reason = "No hay evidencia registrada") => ({ status: "unavailable", reason });
@@ -48,8 +48,9 @@ function number(item, unit) {
 function display(item, unit, signed = false) {
   const n = number(item, unit);
   if (n === null) return `<span title="${esc(item?.reason || "No hay evidencia registrada")}" aria-label="No disponible: ${esc(item?.reason || "No hay evidencia registrada")}">No disponible</span>`;
-  const suffix = { percent: " %", probability: " %", ratio: "", multiple: " ×", R: " R", days: " días", bars: "", money: item.currency ? ` ${esc(item.currency)}` : " · divisa no documentada" }[unit] || "";
-  const formatted = unit === "money" ? new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(n) : formatSpanishNumber(n);
+  if (unit === "money") return moneyHtml(n, item.currency, signed && n > 0 ? "+" : "");
+  const suffix = { percent: " %", probability: " %", ratio: "", multiple: " ×", R: " R", days: " días", bars: "" }[unit] || "";
+  const formatted = formatSpanishNumber(n);
   return `${unit === "bars" && item.approximate ? "≈ " : ""}${signed && n > 0 ? "+" : ""}${formatted}${suffix}`;
 }
 const economic = new Set(["net_profit", "gross_profit", "gross_loss", "average_win", "average_loss", "extremes.largest_win", "extremes.largest_loss"]);

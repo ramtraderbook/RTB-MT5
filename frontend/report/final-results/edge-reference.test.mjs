@@ -13,6 +13,21 @@ const monte = { available: true, methods: ['shuffle'], simulation_count: 1000, r
 ] };
 function dom(html) { const el = document.createElement('div'); el.innerHTML = html; return el; }
 describe('referencias descriptivas', () => {
+  it('tracks horizontal overflow and keeps the scroll region keyboard accessible', async () => {
+    const root = dom('<div id="stage-panel-monte_carlo"></div>');
+    await mountEdgeReference(root, '/overflow', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: monte }) }));
+    const scroller = root.querySelector('.edge-mc-scroll');
+    const frame = scroller.parentElement;
+    expect(scroller.tabIndex).toBe(0);
+    expect(scroller.getAttribute('aria-label')).toBe('Tabla de referencia Monte Carlo');
+    expect(frame.querySelector('.edge-scroll-cue').textContent).toBe('Desliza →');
+    Object.defineProperties(scroller, { scrollWidth: { configurable: true, value: 800 }, clientWidth: { configurable: true, value: 400 } });
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(frame.dataset.overflow).toBe('true');
+    Object.defineProperty(scroller, 'scrollWidth', { configurable: true, value: 400 });
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(frame.dataset.overflow).toBe('false');
+  });
   it('renders sensitivity rows, counts and null reasons safely', () => {
     const el = dom(renderSensitivityReference(sensitivity));
     expect(el.textContent).toContain('Punto original y mediana de 2 vecinos');
@@ -147,21 +162,22 @@ describe('referencias descriptivas', () => {
     try {
       const root = dom('<div id="stage-panel-monte_carlo"></div><div data-edge-summary="monte_carlo"></div>');
       await mountEdgeReference(root, '/resize', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: { ...monte, initial_capital: 100 } }) }));
-      expect(callbacks).toHaveLength(2);
+      expect(callbacks).toHaveLength(4);
       for (const [i, slot] of [...root.querySelectorAll('.edge-chart')].entries()) {
-        callbacks[i]([{ contentRect: { width: 1200 } }]);
+        const chartCallback = callbacks[i * 2 + 1];
+        chartCallback([{ contentRect: { width: 1200 } }]);
         let svg = slot.querySelector('svg'), line = svg.querySelector('.edge-gridline');
         expect(svg.getAttribute('viewBox')).toBe('0 0 1200 455');
         expect(Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))).toBeGreaterThan(900);
         expect(slot.style.getPropertyValue('--edge-plot-left')).toBe(`${line.getAttribute('x1')}px`);
         expect(slot.style.getPropertyValue('--edge-plot-right')).toBe(`${1200 - Number(line.getAttribute('x2'))}px`);
-        callbacks[i]([{ contentRect: { width: 450 } }]);
+        chartCallback([{ contentRect: { width: 450 } }]);
         svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
         expect((Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))) / 450).toBeGreaterThanOrEqual(0.8);
         expect(svg.querySelectorAll('.edge-end-label')).toHaveLength(0);
         expect(slot.querySelector('.edge-legend').textContent).toContain('P95 120,00');
         expect(slot.querySelector('.edge-legend').textContent).toContain('Capital inicial 100');
-        callbacks[i]([{ contentRect: { width: 1000 } }]);
+        chartCallback([{ contentRect: { width: 1000 } }]);
         svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
         expect(svg.getAttribute('viewBox')).toBe('0 0 1000 455');
         expect(svg.hasAttribute('preserveAspectRatio')).toBe(false);

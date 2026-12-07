@@ -1303,6 +1303,24 @@ describe("evidenced position-opening headlines", () => {
   const count = (value, role, candidate_id) => ({ status: "available", value, role, candidate_id,
     run_identity: "synthetic-opening-run", count_basis: "opening_position_lifecycles" });
 
+  it('formats catalogue money with only its documented currency in cards and table', async () => {
+    const catalogue = { ...EMPTY_CATALOGUE, total: 2, counters: { total: 2, approved: 0, rejected: 2 }, items: [
+      { candidate_id: 'currency', strategy_id: 'Currency', symbol: 'XAUUSD', timeframe: 'H4', verdict: 'rejected', currency: { status: 'available', value: 'USD' }, metrics: { total_net_profit: 1234.5, max_drawdown: 0 } },
+      { candidate_id: 'unknown', strategy_id: 'Unknown', symbol: 'XAUUSD', timeframe: 'H4', verdict: 'rejected', metrics: { total_net_profit: 0, max_drawdown: 179.9 } },
+    ] };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(catalogue)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(2));
+      for (const host of [document.querySelector('#cards'), (document.querySelector('[data-catalogue-view="table"]').click(), document.querySelector('#catalogue-table'))]) {
+        expect(host.textContent).toContain('1.234,50 USD');
+        expect(host.textContent).toContain('179,90');
+        expect(host.textContent).toContain('0,00');
+        const badge = host.querySelector('.currency-unavailable');
+        expect(badge.textContent).toBe('n/d');
+        expect(badge.getAttribute('aria-label')).toBe('Divisa no documentada en la evidencia');
+      }
+    });
+  });
+
   it.each([3, null])("shows catalogue openings %s without relabelling 75 MT5 trades", async (value) => {
     const catalogue = { ...EMPTY_CATALOGUE, total: 1, counters: { total: 1, approved: 0, rejected: 1 },
       items: [{ candidate_id: "synthetic", strategy_id: "Synthetic opening test", symbol: "XAUUSD", timeframe: "H4",
@@ -2092,12 +2110,12 @@ describe("evidenced position-opening headlines", () => {
       expect([...card.querySelectorAll(".card-stats > div dt")].map((node) => node.textContent)).toEqual([
         "Beneficio neto · OOS final", "Beneficio / DD monetario máx.", "DD del evento de DD monetario máximo", "Aperturas con evidencia de ciclo", "Operaciones documentadas"]);
       const values = [...card.querySelectorAll(".card-stats > div dd")].map((node) => node.textContent);
-      expect(values[0]).toBe(formatSpanishNumber(10));
+      expect(values[0]).toBe('10,00 n/d');
       expect(values[1]).toBe(`${formatSpanishNumber(2.5)} ×`);
       expect(values[2]).toContain(`${formatSpanishNumber(3.2)} %`);
       expect(values[3]).toBe("7");
       expect(card.querySelector("[data-summary-field='documented_operation_count'] dd > span").textContent).toBe("12");
-      expect(card.querySelector(".card-stats .metric").textContent).toBe(formatSpanishNumber(10));
+      expect(card.querySelector(".card-stats .metric").textContent).toBe("10,00 n/d");
       expect(card.querySelector(".card-middle .mini-chart-host")).not.toBeNull();
       expect(card.querySelector(".card-source").textContent).toBe("Fuente: Base operativa");
       expect(card.querySelector(".card-sub").textContent).toBe("Evaluada 30 jun 2025");
