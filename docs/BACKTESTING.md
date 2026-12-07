@@ -806,7 +806,9 @@ The command refuses a missing or non-regular file, WAL/SHM or rollback `-journal
 sidecars (including a hot journal), active queued or
 running jobs, schema other than the latest, and failed integrity or migration
 attestation. It does not migrate: use the sanctioned migration path separately when
-needed. Before writes it creates an integrity-checked SQLite backup beside the database,
+needed. Before writes it creates an integrity-checked SQLite backup under
+`backend/var/db-backups/trade-metrics-<UTC stamp>/` and a `.sha256` companion accepted
+by `python -m rtb.storage.migration_cli restore --db <path> --backup <backup>`. It
 prints its path and counts (`eligible`, `inserted`, `already_present`, `failed`,
 `skipped_no_deals`), and exits. Individual failures leave other runs eligible for
 insertion and give a nonzero exit; reruns are insert-only. Sidecar and job checks cannot

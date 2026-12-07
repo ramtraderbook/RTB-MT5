@@ -12,6 +12,13 @@ from rtb.storage.ingest import ingest_report
 from rtb.storage.repositories import StrategyRepository
 
 
+@pytest.fixture(autouse=True)
+def backup_root(tmp_path, monkeypatch):
+    from rtb.storage import operational_trade_metrics
+
+    monkeypatch.setattr(operational_trade_metrics, '_REPO_ROOT', tmp_path, raising=False)
+
+
 @pytest.fixture
 def conn():
     conn = connect(':memory:')
@@ -81,6 +88,23 @@ def _operational_db(path):
         conn.close()
 
 
+def test_backup_restores_and_verification_escapes_hash(tmp_path):
+    from rtb.storage.migration_cli import main, verify_database
+    from rtb.storage.operational_trade_metrics import backfill_operational_trade_metrics
+
+    path = tmp_path / 'operational#test.db'
+    _operational_db(path)
+    assert verify_database(path)['integrity'] == 'ok'
+    backup, summary = backfill_operational_trade_metrics(path)
+    assert summary['inserted'] == 1
+    assert backup.parent.parent == tmp_path / 'backend' / 'var' / 'db-backups'
+    assert backup.parent.name.startswith('trade-metrics-')
+    assert backup.with_name(backup.name + '.sha256').is_file()
+    assert main(['restore', '--db', str(path), '--backup', str(backup)]) == 0
+    with closing(sqlite3.connect(path)) as restored:
+        assert restored.execute('SELECT COUNT(*) FROM backtest_trade_metrics').fetchone()[0] == 0
+
+
 def test_operational_cli_backs_up_before_writes_and_prints_summary(tmp_path, monkeypatch, capsys):
     from rtb.api import __main__ as api
     from rtb.storage import isolated_upgrade
@@ -131,7 +155,8 @@ def test_operational_cli_reports_per_backtest_failure_and_exits_nonzero(
     assert 'failed=1' in capsys.readouterr().out
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM backtest_trade_metrics').fetchone()[0] == 0
-    assert len(list(tmp_path.glob('*.trade-metrics-backup-*'))) == 1
+    backups = list((tmp_path / 'backend/var/db-backups').glob('trade-metrics-*/operational.db'))
+    assert len(backups) == 1
 
 
 def test_operational_cli_second_run_is_idempotent(tmp_path, capsys):
@@ -144,7 +169,8 @@ def test_operational_cli_second_run_is_idempotent(tmp_path, capsys):
     output = capsys.readouterr().out
     assert 'already_present=1' in output
     assert 'inserted=0' in output
-    assert len(list(tmp_path.glob('*.trade-metrics-backup-*'))) == 2
+    backups = list((tmp_path / 'backend/var/db-backups').glob('trade-metrics-*/operational.db'))
+    assert len(backups) == 2
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM backtest_trade_metrics').fetchone()[0] == 1
 
@@ -170,7 +196,8 @@ def test_operational_refuses_database_changed_during_backup(tmp_path, monkeypatc
         api.main(['--db', str(path), '--backfill-trade-metrics'])
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM backtest_trade_metrics').fetchone()[0] == 0
-    assert len(list(tmp_path.glob('*.trade-metrics-backup-*'))) == 1
+    backups = list((tmp_path / 'backend/var/db-backups').glob('trade-metrics-*/operational.db'))
+    assert len(backups) == 1
 
 
 @pytest.mark.parametrize('kind', ['missing', 'old', 'sidecar', 'active', 'foreign', 'backup'])

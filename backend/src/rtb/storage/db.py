@@ -39,7 +39,7 @@ _callbacks: dict[sqlite3.Connection, list[Callable[[], None]]] = {}
 def _run_callback(callback: Callable[[], None]) -> None:
     try:
         callback()
-    except BaseException:
+    except Exception:
         _logger.exception("after-commit callback failed")
 
 
@@ -47,7 +47,9 @@ def on_commit(conn: sqlite3.Connection, callback: Callable[[], None]) -> None:
     """Run after the helper-owned outer commit, or immediately in autocommit.
 
     An externally owned transaction cannot notify this helper of its outcome;
-    skip the callback rather than interfering with its owner.
+    skip the callback rather than interfering with its owner. If a helper body
+    manually ends its SQLite transaction, callbacks remain queued until the
+    outermost helper exits normally; a failed helper discards its callbacks.
     """
     with _callback_lock:
         pending = _callbacks.get(conn)
@@ -224,7 +226,9 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
             ) from exc
         raise
     with _callback_lock:
-        _callbacks[conn] = []
+        owner = conn not in _callbacks
+        pending = _callbacks.setdefault(conn, [])
+        start = len(pending)
     try:
         try:
             yield
@@ -235,9 +239,13 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
             conn.commit()
     except BaseException:
         with _callback_lock:
-            _callbacks.pop(conn, None)
+            if owner:
+                _callbacks.pop(conn, None)
+            else:
+                del pending[start:]
         raise
-    with _callback_lock:
-        pending = _callbacks.pop(conn)
-    for callback in pending:
-        _run_callback(callback)
+    if owner:
+        with _callback_lock:
+            pending = _callbacks.pop(conn, [])
+        for callback in pending:
+            _run_callback(callback)
