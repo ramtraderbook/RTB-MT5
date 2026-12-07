@@ -33,10 +33,41 @@ describe("classic walk-forward evidence", () => {
     expect(node.textContent).toContain('parámetros fijos');
     expect(node.querySelector('.wf-table thead').textContent).not.toMatch(/IS|parámetros/i);
   });
+  it('shows cumulative axis ticks, persisted window labels and visible values', () => {
+    const node = render([fold(0, 100), fold(1, -20), fold(2, 40)]);
+    const svg = node.querySelector('.wf-cumulative');
+    expect([...svg.querySelectorAll('.wf-point-label')].map((el) => el.textContent)).toEqual(['V1', 'V2', 'V3']);
+    expect([...svg.querySelectorAll('.wf-value-label')].map((el) => el.textContent)).toEqual(['100,00', '80,00', '120,00']);
+    expect([...svg.querySelectorAll('.wf-tick')].map((el) => el.textContent)).toEqual(['0', '120,00']);
+    expect(svg.querySelector('.wf-axis')).not.toBeNull();
+    expect(node.querySelector('.wf-table thead th:nth-child(3)').classList.contains('num')).toBe(true);
+    expect([...node.querySelectorAll('.wf-table tbody td[data-field]')].every((cell) => cell.classList.contains('num'))).toBe(true);
+    expect(node.querySelector('.wf-explanation').classList.contains('muted')).toBe(true);
+  });
+  it('keeps compact headers with full descriptions and an unwrapped chart with bounded labels', () => {
+    const node = render([fold(0, 100), fold(1, -20), fold(2, 40)]);
+    const headers = [...node.querySelectorAll('.wf-table thead th')];
+    expect(headers.map((h) => h.textContent)).toEqual(['N.º', 'Desde → hasta', 'Días', 'Ops.', 'Beneficio neto', 'PF', 'Expectativa', 'DD máx.', 'DD % (en DD máx.)']);
+    expect(headers.map((h) => h.title)).toEqual(['Número de ventana', 'Desde → hasta', 'Días en ventana', 'Operaciones', 'Beneficio neto', 'Factor de beneficio', 'Expectativa', 'DD monetario máximo', 'DD % (en DD monetario máx.)']);
+    const svg = node.querySelector('.wf-cumulative');
+    expect(svg.closest('.wf-chart-region')).toBeNull();
+    const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+    for (const label of svg.querySelectorAll('text')) {
+      const x = Number(label.getAttribute('x')), y = Number(label.getAttribute('y'));
+      const length = Number(label.getAttribute('textLength'));
+      const anchor = label.getAttribute('text-anchor');
+      const start = x - (anchor === 'middle' ? length / 2 : anchor === 'end' ? length : 0);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(start + length).toBeLessThanOrEqual(width);
+      expect(y).toBeGreaterThanOrEqual(12);
+      expect(y).toBeLessThanOrEqual(height - 3);
+    }
+  });
   it('uses persisted fold identities in cumulative titles and accessible label', () => {
     const node = render([fold(0, 100), fold(2, 40)]);
     expect([...node.querySelectorAll('.wf-cumulative circle title')].map((title) => title.textContent)).toEqual(['Ventana 1: 100,00', 'Ventana 3: 140,00']);
     expect(node.querySelector('.wf-cumulative').getAttribute('aria-label')).toContain('Ventana 3: 140,00');
+    expect([...node.querySelectorAll('.wf-point-label')].map((el) => el.textContent)).toEqual(['V1', 'V3']);
   });
   it('uses only the documented provenance currency', () => {
     const metrics = [fold(0, 100)];
@@ -108,7 +139,7 @@ describe("classic walk-forward evidence", () => {
   });
   it('labels the percent at maximal monetary drawdown rather than the relative maximum', () => {
     const node = render([fold(0, 100, { max_drawdown: 80, max_drawdown_percent: 2 })]);
-    expect(node.querySelector('.wf-table thead').textContent).toContain('DD % (en DD monetario máx.)');
+    expect(node.querySelector('.wf-table thead th:last-child').title).toBe('DD % (en DD monetario máx.)');
     expect(node.querySelector('[data-field="max_drawdown_percent"]').textContent).toBe('2,00 %');
   });
   it('does not calculate CV for a nonpositive mean or fewer than two folds', () => {
