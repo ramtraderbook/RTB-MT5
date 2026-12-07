@@ -1571,10 +1571,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<section class="historical-metrics" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><details class="technical-catalog"><summary>Definición y procedencia · catálogo completo</summary><header class="snapshot-head"><h3>${escapeText(title || run.label || "Resultado histórico documentado")}</h3><p class="snapshot-reason">Valores copiados del informe histórico; identidad de bytes, no autenticación de ejecución. Los costes no documentados permanecen no disponibles.</p></header><h4 class="snapshot-subhead">Resumen técnico de 19 campos</h4>${summarySectionHtml({ summary: documented.summary }, true, run?.capital?.source === "first_recorded_curve_sample")}<h4 class="snapshot-subhead">Grupos documentados</h4><div class="snapshot-groups">${groups}</div>${documentedRecordsHtml(documented.records)}</details></section>`;
   }
 
-  // Monte Carlo resamples one frozen baseline backtest. Its amounts are named with the
-  // account currency the result itself retained (T8) or with a displayed run that IS that
-  // backtest; another run of the same candidate is not evidence for it. Two records that
-  // disagree are never resolved by picking one, so the default is an explicit unknown.
+  // Monte Carlo names currency only when its own result retained it. A displayed run
+  // with the same backtest may reveal a conflict, but cannot fill in a missing unit.
   function monteCarloCurrency(payload, isRun) {
     const row = (payload.journey || []).find((item) => item?.key === "monte_carlo");
     const retained = row ? evidencedAccountCurrency(row.result_json) : null;
@@ -1582,7 +1580,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const match = Number.isInteger(backtestId) ? [payload.exploratory_is, isRun, payload.final_oos].find((run) => run?.backtest_id === backtestId) : null;
     const displayed = match ? runCurrency(match) : null;
     if (retained && displayed && retained !== displayed) return null;
-    return retained || displayed || null;
+    return retained || null;
   }
 
   // Advisory only: expected vs needed final-OOS trades; missing numbers stay unavailable.
@@ -1635,6 +1633,24 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const main = document.createElement('div'); main.className = 'stage-main';
     const railContainer = document.createElement('div'); railContainer.className = 'stage-rail-container';
     rail.before(layout); layout.append(railContainer, main); railContainer.append(rail);
+    railContainer.insertAdjacentHTML('beforeend', '<button type="button" class="rail-scroll-arrow rail-previous" data-rail-previous aria-label="Desplazar etapas a la izquierda">←</button><button type="button" class="rail-scroll-arrow rail-next" data-rail-next aria-label="Desplazar etapas a la derecha">→</button>');
+    const previous = railContainer.querySelector('[data-rail-previous]'), next = railContainer.querySelector('[data-rail-next]');
+    const updateRail = () => {
+      const remaining = Math.max(0, rail.scrollWidth - rail.clientWidth);
+      railContainer.dataset.railOverflow = String(remaining > 1);
+      previous.disabled = rail.scrollLeft <= 1;
+      next.disabled = rail.scrollLeft >= remaining - 1;
+      railContainer.dataset.railStart = String(!previous.disabled);
+      railContainer.dataset.railEnd = String(!next.disabled);
+    };
+    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: 'smooth' });
+    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: 'smooth' });
+    rail.addEventListener('scroll', updateRail, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => { if (!rail.isConnected) { observer.disconnect(); return; } updateRail(); });
+      observer.observe(rail);
+    }
+    updateRail();
     const selector = detail.querySelector('.selector');
     const runview = byId('runview');
     const resultPanel = document.createElement('div'); resultPanel.id = 'stage-result'; resultPanel.setAttribute('role', 'tabpanel');
@@ -1769,6 +1785,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       rail.querySelector('[role="tablist"]').setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
       position.textContent = `Etapa ${tabs.indexOf(tab) + 1} de ${tabs.length} · ${tab.querySelector('strong')?.textContent || ''}`;
       if (narrow) tab.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+      updateRail();
       if (focus) tab.focus();
       if (scroll) { const rect = main.getBoundingClientRect(); const offset = narrow ? railContainer.getBoundingClientRect().height : 0; if (narrow) main.style.scrollMarginTop = `${offset}px`; else main.style.removeProperty('scroll-margin-top'); if (rect.top < offset || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
     };

@@ -164,6 +164,21 @@ describe("typed final report presentation", () => {
     row.grid_points_json.value.push({ ...row.grid_points_json.value[0] });
     expect(host(journeyPresentation([row])).querySelector(".sensitivity-common [data-parameter]")).toBeNull();
   });
+  it('collapses linkage details while retaining the visible interpretation limit', () => {
+    const node = host(journeyPresentation([sensitivityRow()]));
+    const technical = [...node.querySelectorAll('details')].find((item) => item.querySelector('summary')?.textContent === 'Detalle técnico');
+    expect(technical?.open).toBe(false);
+    expect(technical?.textContent).toContain('La identidad de punto debe ser única');
+    expect(technical?.textContent).toContain('Vinculado');
+    expect(node.querySelector('.sensitivity-interpretation-limit')?.textContent).toContain('no equivale a cero');
+  });
+  it('names the simulation backtest only when its identity is recorded', () => {
+    const recorded = host(journeyPresentation([{ key: 'monte_carlo', available: true, backtest_id: 42, result_json: { value: {} } }]));
+    expect(recorded.querySelector('.mc-opening').textContent).toContain('Backtest de referencia: 42');
+    expect(recorded.querySelector('.mc-opening').textContent).toContain('divisa no documentada');
+    const missing = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: {} } }]));
+    expect(missing.querySelector('.mc-opening').textContent).toContain('Backtest de referencia no documentado');
+  });
   it("keeps sensitivity context visible and makes common configuration and point evidence separately expandable", () => {
     const row = densityRow();
     let node = host(journeyPresentation([row]));
@@ -180,7 +195,7 @@ describe("typed final report presentation", () => {
     expect(node.querySelector(".journey-visual").closest("details")).toBeNull();
     const legend = node.querySelector(".sensitivity-evidence-legend");
     expect(legend).not.toBeNull();
-    expect(legend.closest("details")).toBeNull();
+    expect(legend.closest("details").querySelector("summary").textContent).toBe("Detalle técnico");
     expect(legend.textContent).toContain("Registro vinculado por índice");
     expect(legend.textContent).toContain("Configuración base");
     row.grid_points_json.value = Array.from({ length: 9 }, (_, index) => ({ index, offset: index, params: { lookback: index } }));

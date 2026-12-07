@@ -308,6 +308,29 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it('exposes accessible rail arrows only when scrolling is possible', async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector('.stage-rail')).not.toBeNull());
+      const rail = document.querySelector('.stage-rail');
+      const container = rail.parentElement;
+      const next = container.querySelector('[data-rail-next]');
+      const previous = container.querySelector('[data-rail-previous]');
+      expect(next?.getAttribute('aria-label')).toBe('Desplazar etapas a la derecha');
+      expect(previous?.getAttribute('aria-label')).toBe('Desplazar etapas a la izquierda');
+      Object.defineProperties(rail, { scrollWidth: { configurable: true, value: 800 }, clientWidth: { configurable: true, value: 400 } });
+      rail.dispatchEvent(new window.Event('scroll'));
+      expect(container.dataset.railOverflow).toBe('true');
+      expect(next.disabled).toBe(false);
+      expect(previous.disabled).toBe(true);
+      Object.defineProperty(rail, 'scrollLeft', { configurable: true, value: 400 });
+      rail.dispatchEvent(new window.Event('scroll'));
+      expect(next.disabled).toBe(true);
+      expect(previous.disabled).toBe(false);
+    });
+  });
   it("offsets narrow stage scrolling by the sticky rail without affecting desktop", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
@@ -1713,8 +1736,7 @@ describe("evidenced position-opening headlines", () => {
     },
   ));
 
-  // The Monte Carlo baseline names its currency only through a run that is the SAME
-  // backtest; a different run of the same candidate is not evidence for it.
+  // Monte Carlo needs its own retained currency; a displayed run can only reveal a conflict.
   const monteCarloCurrencyDetail = (mcBacktestId, retained) => {
     const detail = correctionDetail(
       { ...correctionRun("selected_is", "EUR", "UTC", "2024-01-01T00:30:00Z"), backtest_id: 42 },
@@ -1727,7 +1749,7 @@ describe("evidenced position-opening headlines", () => {
   // T8: the result's own retained account currency (backend `_evidenced_currency`) names the
   // units when the baseline is not displayed; two disagreeing records stay unknown.
   it.each([
-    [42, undefined, "EUR"], [99, undefined, null], [99, "USD", "USD"], [42, "EUR", "EUR"],
+    [42, undefined, null], [99, undefined, null], [99, "USD", "USD"], [42, "EUR", "EUR"],
     [42, "USD", null], [99, "  ", null], [99, 7, null],
   ])("Monte Carlo summary currency for backtest %s with retained %s is %s", (mcBacktestId, retained, expected) => withShell(
     () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(monteCarloCurrencyDetail(mcBacktestId, retained)), { headers: { "Content-Type": "application/json" } }))),

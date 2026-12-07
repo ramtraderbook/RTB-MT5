@@ -31,6 +31,12 @@ describe("summary rendering", () => {
     expect(operations.querySelector('h4 .summary-currency-note')).not.toBeNull();
     expect(operations.querySelectorAll('.currency-unavailable')).toHaveLength(1);
   });
+  it('aligns statistics independently and places the hero note at the card edge', () => {
+    const css = readFileSync('report/final-results/polish.css', 'utf8');
+    expect(css).toMatch(/\.summary-statistics\s*\{[^}]*align-items:\s*start/s);
+    expect(css).toMatch(/\.summary-hero\s*\{[^}]*position:\s*relative/s);
+    expect(css).toMatch(/\.summary-hero[^}]*\.summary-currency-note\s*\{[^}]*right:/s);
+  });
   it('overrides summary money typography without styling the caveat like a value', () => {
     const css = readFileSync('report/final-results/polish.css', 'utf8');
     expect(css).toMatch(/\.summary-content[^}]*\.money-amount[^}]*font:\s*inherit/s);
