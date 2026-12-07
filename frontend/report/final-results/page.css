@@ -275,6 +275,12 @@ main.wrap { padding-bottom: 64px; }
 .journey-entry { grid-template-columns: 170px minmax(0, 1fr); gap: 25px; }
 .journey-entry > header { padding-left: 14px; }
 .journey-visual { display: grid; grid-template-columns: .9fr 1.1fr; gap: 30px; align-items: start; }
+.wf-cumulative { display: block; width: 100%; max-width: 620px; height: auto; overflow: visible; }
+.wf-cumulative polyline { fill: none; stroke: var(--heading); stroke-width: 2; }
+.wf-cumulative circle { fill: var(--heading); }
+.wf-cumulative .wf-zero { stroke: var(--muted); stroke-width: 1; }
+.wf-table th, .wf-table td { white-space: nowrap; padding: 8px; }
+.wf-stats { margin-block: 20px; }
 .journey-visual h4 { font: 21px var(--serif); color: var(--heading); margin: 2px 0 9px; }
 .journey-visual p { font-size: 12px; color: var(--muted); margin: 6px 0; }
 .journey-entry .raw-evidence { margin-top: 12px; padding-top: 8px; }

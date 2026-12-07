@@ -245,10 +245,45 @@ function sensitivity(row, currency) {
   const table = `${common}<details class="sensitivity-point-details"><summary>Detalle de puntos de sensibilidad</summary><div class="sensitivity-table-region data-table-wrap${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table data-table" data-sortable><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr>${sortHead("Índice y vínculo")}</th>${columns.varying.map((key) => `${sortHead(e(parameterLabel(key)), ` data-parameter-column="${e(key)}"`)}<small>${e(key)}</small></th>`).join("")}${sortHead("Desplazamiento", ' class="num"')}</th>${fields.map(([, label]) => `${sortHead(label, ' class="num"')}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row"${sortAttr(id)}>${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset" ${numericCell(point?.offset ?? metric?.offset)}>${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}" ${numericCell(key === "net_profit" ? net(metric) : metric?.[key])}>${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details><details class="sensitivity-technical"><summary>Detalle técnico</summary><p>La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${legend}</details>`;
   return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency, { baseline: row.baseline_net_profit, headline: { key: "robust_point_fraction", label: "Fracción robusta", value: row.robust_point_fraction } })}</div><p class="muted sensitivity-interpretation-limit">Un dato ausente o no finito no equivale a cero.</p>${table}`;
 }
+// Fold dates are inclusive at both ends, as in FoldWindow's persisted contract.
+function foldDays(window) {
+  const from = window?.from_date, to = window?.to_date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || "") || !/^\d{4}-\d{2}-\d{2}$/.test(to || "")) return null;
+  const a = Date.parse(`${from}T00:00:00Z`), b = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || new Date(a).toISOString().slice(0, 10) !== from || new Date(b).toISOString().slice(0, 10) !== to || b < a) return null;
+  return (b - a) / 86400000 + 1;
+}
+function foldSummary(folds) {
+  const profits = folds.map(({ metric }) => net(metric)), trades = folds.map(({ metric }) => metric?.total_trades);
+  const complete = profits.length > 0 && profits.every(Number.isFinite);
+  const total = complete ? profits.reduce((a, b) => a + b, 0) : null;
+  const mean = complete ? total / profits.length : null;
+  const cv = mean > 0 && profits.length >= 2 ? Math.sqrt(profits.reduce((sum, value) => sum + (value - mean) ** 2, 0) / profits.length) / mean : null;
+  let cumulative = 0;
+  const series = profits.map((value) => {
+    if (cumulative === null || !Number.isFinite(value)) return cumulative = null;
+    cumulative += value;
+    return Number.isFinite(cumulative) ? cumulative : (cumulative = null);
+  });
+  return { total: Number.isFinite(total) ? total : null, worst: complete ? Math.min(...profits) : null, best: complete ? Math.max(...profits) : null, cv: Number.isFinite(cv) ? cv : null, trades: trades.length && trades.every(Number.isFinite) ? trades.reduce((a, b) => a + b, 0) : null, series };
+}
+function cumulativePlot(series, currency) {
+  const finite = series.filter(Number.isFinite);
+  if (!finite.length) return '<p class="unavailable">Beneficio acumulado no disponible.</p>';
+  const low = Math.min(0, ...finite), high = Math.max(0, ...finite), span = high - low;
+  const coords = series.map((value, i) => Number.isFinite(value) ? { x: 20 + i * 320 / Math.max(series.length - 1, 1), y: span ? 135 - (value - low) / span * 110 : 80, value, i } : null).filter(Boolean);
+  const label = series.map((value, i) => `Ventana ${i + 1}: ${money(value, currency)}`).join('; ');
+  return `<svg class="wf-cumulative" viewBox="0 0 360 160" role="img" aria-label="Beneficio neto acumulado: ${e(label)}"><line class="wf-zero" x1="20" x2="340" y1="${span ? 135 - (0 - low) / span * 110 : 80}" y2="${span ? 135 - (0 - low) / span * 110 : 80}"/><polyline points="${coords.map(({ x, y }) => `${x},${y}`).join(' ')}"/>${coords.map(({ x, y, value, i }) => `<circle cx="${x}" cy="${y}" r="4"><title>Ventana ${i + 1}: ${e(money(value, currency))}</title></circle>`).join('')}</svg>`;
+}
 function walkForward(row, currency) {
   const metrics = array(row.fold_metrics_json), windows = array(row.fold_windows_json);
-  const entries = metrics.map((m, i) => ({ label: `Ventana ${(m?.index ?? i) + 1}`, note: windowText(windows.find((w) => w?.index === m?.index) || windows[i] || m), value: net(m) }));
-  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward", currency, { headline: { key: "profitable_fold_fraction", label: "Fracción rentable", value: row.profitable_fold_fraction } })}</div>`;
+  const folds = pointEvidence(windows, metrics).map(({ id, point, metric }) => ({ id, window: point || metric, metric }));
+  const entries = folds.map(({ id, window, metric }) => ({ label: `Ventana ${id + 1}`, note: windowText(window), value: net(metric) }));
+  const summary = foldSummary(folds);
+  const stats = [["total_net_profit", "Beneficio neto total", money(summary.total, currency)], ["worst", "Peor ventana", money(summary.worst, currency)], ["best", "Mejor ventana", money(summary.best, currency)], ["cv", "Dispersión (CV poblacional)", percentage(summary.cv)], ["total_trades", "Operaciones totales", n(summary.trades)]];
+  const fields = [["total_trades", "Operaciones"], ["net_profit", "Beneficio neto"], ["profit_factor", "Factor de beneficio"], ["expected_payoff", "Expectativa"], ["max_drawdown", "DD monetario máximo"], ["max_drawdown_percent", "DD máximo (%)"]];
+  const table = `<div class="data-table-wrap" role="region" aria-label="Ventanas walk-forward" tabindex="0"><table class="data-table wf-table"><caption>Ventanas · días inclusivos; importes: ${e(currency || "divisa no documentada")}</caption><thead><tr><th>Ventana</th><th>Desde → hasta</th><th>Días</th>${fields.map(([, label]) => `<th>${e(label)}</th>`).join('')}</tr></thead><tbody>${folds.map(({ id, window, metric }) => `<tr><th scope="row">${id + 1}</th><td>${e(windowText(window))}</td><td data-field="days">${e(n(foldDays(window)))}</td>${fields.map(([key]) => { const value = key === 'net_profit' ? net(metric) : metric?.[key]; return `<td data-field="${key}">${e(key === 'net_profit' || key === 'max_drawdown' ? money(value) : n(value, key === 'max_drawdown_percent' ? ' %' : ''))}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>Walk-forward con parámetros fijos, sin reoptimización por ventana; no hay pares IS/OOS ni estabilidad de parámetros por ventana.</p>${facts([["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward", currency, { headline: { key: "profitable_fold_fraction", label: "Fracción rentable", value: row.profitable_fold_fraction } })}</div><dl class="compact-facts wf-stats">${stats.map(([key, label, value]) => `<div data-wf-stat="${key}"><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl><p>El CV usa la desviación estándar poblacional dividida por la media positiva. El acumulado suma las ventanas en orden y deja de estar disponible ante un beneficio ausente.</p><h4>Beneficio neto acumulado</h4>${cumulativePlot(summary.series, currency)}${table}`;
 }
 // T5. A ladder is one row on its own axis: a dot per persisted level, a distinct marker for
 // the original sequence and an end marker for the worst observed value. Position is only a
