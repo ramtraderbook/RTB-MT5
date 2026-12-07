@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { journeyPresentation } from "./presentation.mjs";
 
-const fold = (index, net_profit, extra = {}) => ({ index, from_date: `2024-01-0${index + 1}`, to_date: `2024-01-0${index + 2}`, net_profit, total_trades: 3, profit_factor: 1.5, expected_payoff: 2, max_drawdown: 4, max_drawdown_percent: 5, ...extra });
-const render = (metrics) => {
+const fold = (index, net_profit, extra = {}) => ({ index, from_date: `2024-01-${String(index * 2 + 1).padStart(2, '0')}`, to_date: `2024-01-${String(index * 2 + 2).padStart(2, '0')}`, net_profit, total_trades: 3, profit_factor: 1.5, expected_payoff: 2, max_drawdown: 4, max_drawdown_percent: 5, ...extra });
+const render = (metrics, overrides = {}) => {
   const node = document.createElement("div");
-  node.innerHTML = journeyPresentation([{ key: "classic_walk_forward", available: true, passed: true, profitable_fold_fraction: 0.25, max_fold_profit_share: 0.8, fold_metrics_json: { value: metrics }, fold_windows_json: { value: metrics.map(({ index, from_date, to_date }) => ({ index, from_date, to_date })) } }]);
+  node.innerHTML = journeyPresentation([{ key: "classic_walk_forward", available: true, passed: true, profitable_fold_fraction: 2 / 3, max_fold_profit_share: 100 / 140, fold_metrics_json: { value: metrics }, fold_windows_json: { value: metrics.map(({ index, from_date, to_date }) => ({ index, from_date, to_date })) }, ...overrides }]);
   return node;
 };
 
@@ -20,17 +20,51 @@ describe("classic walk-forward evidence", () => {
     expect(rows[0].querySelector('[data-field="max_drawdown"]').textContent).toBe('4,00');
     expect(rows[0].querySelector('[data-field="max_drawdown_percent"]').textContent).toContain('5');
     expect(rows[1].querySelector('[data-field="profit_factor"]').textContent).toBe('No disponible');
-    expect(node.textContent).toContain('25,00 %');
-    expect(node.textContent).toContain('80,00 %');
+    expect(node.textContent).toContain('66,67 %');
+    expect(node.textContent).toContain('71,43 %');
+    expect(node.textContent).toContain('suma de las ventanas rentables');
     expect(node.querySelector('[data-wf-stat="total_net_profit"]').textContent).toContain('120,00');
     expect(node.querySelector('[data-wf-stat="total_trades"]').textContent).toContain('9');
     expect(node.querySelector('[data-wf-stat="worst"]').textContent).toContain('-20,00');
     expect(node.querySelector('[data-wf-stat="best"]').textContent).toContain('100,00');
     expect(node.querySelector('[data-wf-stat="cv"]').textContent).toContain('122,47 %');
-    expect(node.querySelectorAll('.wf-cumulative circle')).toHaveLength(3);
+    expect([...node.querySelectorAll('.wf-cumulative circle title')].map((title) => title.textContent)).toEqual(['Ventana 1: 100,00', 'Ventana 2: 80,00', 'Ventana 3: 120,00']);
     expect(node.querySelector('.evidence-bar[data-sign="negative"]')).not.toBeNull();
     expect(node.textContent).toContain('parámetros fijos');
     expect(node.querySelector('.wf-table thead').textContent).not.toMatch(/IS|parámetros/i);
+  });
+  it('uses persisted fold identities in cumulative titles and accessible label', () => {
+    const node = render([fold(0, 100), fold(2, 40)]);
+    expect([...node.querySelectorAll('.wf-cumulative circle title')].map((title) => title.textContent)).toEqual(['Ventana 1: 100,00', 'Ventana 3: 140,00']);
+    expect(node.querySelector('.wf-cumulative').getAttribute('aria-label')).toContain('Ventana 3: 140,00');
+  });
+  it('uses only the documented provenance currency', () => {
+    const metrics = [fold(0, 100)];
+    const node = render(metrics, { provenance_json: { available: true, value: { robustness_backtest_kwargs: { currency: 'USD' } } } });
+    expect(node.querySelector('.wf-table caption').textContent).toContain('USD');
+    expect(node.querySelector('[data-field="net_profit"]').textContent).toBe('100,00 USD');
+    expect(node.querySelector('.wf-cumulative title').textContent).toBe('Ventana 1: 100,00 USD');
+    expect(render(metrics).querySelector('.wf-table caption').textContent).toContain('divisa no documentada');
+  });
+  it('does not link mismatched dates, retain the conflicting measurement and withhold aggregates', () => {
+    const metric = fold(0, 100);
+    const node = render([metric], { fold_windows_json: { value: [{ index: 0, from_date: '2024-01-03', to_date: '2024-01-04' }] } });
+    expect(node.querySelector('.wf-table tbody').textContent).toContain('Conflicto');
+    expect(node.querySelector('.wf-table tbody').textContent).toContain('100,00');
+    expect(node.textContent).toContain('Ventana declarada sin vínculo');
+    expect(node.querySelector('[data-wf-stat="total_net_profit"]').textContent).toContain('No disponible');
+    expect(node.querySelector('.wf-cumulative')).toBeNull();
+  });
+  it('retains the unique window independently when metric identities are duplicated', () => {
+    const metrics = [fold(0, 100, { from_date: null, to_date: null }), fold(0, 40, { from_date: null, to_date: null })];
+    const node = render(metrics, { fold_windows_json: { value: [{ index: 0, from_date: '2024-01-01', to_date: '2024-01-02' }] } });
+    expect(node.textContent).toContain('Ventana declarada sin vínculo: 01 ene 2024 → 02 ene 2024');
+    expect(node.querySelector('[data-wf-stat="total_net_profit"]').textContent).toContain('No disponible');
+  });
+  it('does not display normalized invalid dates', () => {
+    const node = render([fold(0, 100, { from_date: '2024-02-30', to_date: '2024-03-02' })]);
+    expect(node.querySelector('.wf-table tbody tr td').textContent).toBe('Fechas no disponibles');
+    expect(node.querySelector('[data-field="days"]').textContent).toBe('No disponible');
   });
   it('does not fabricate totals, cumulative values or CV for missing profits', () => {
     const node = render([fold(0, 10), fold(1, null), fold(2, 20)]);
