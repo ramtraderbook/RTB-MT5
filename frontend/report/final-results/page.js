@@ -1126,7 +1126,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         return comparison * (catalogueSort.direction === "ascending" ? 1 : -1);
       });
     }
-    const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
+    const shortHeaders = { dd: 'DD monetario (%)', ratio: 'Beneficio / DD' };
+    const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}"${shortHeaders[key] ? ` aria-label="${escape(label)}" title="${escape(label)}"` : ''}>${shortHeaders[key] || label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
     const rows = ordered.map(item => {
       const m = item.metrics || {}, href = escape(detailLink(item)), title = escape(strategyTitle(item));
       // The standard qualifier is stated once in the caption; a row keeps it only when it differs.
@@ -1341,7 +1342,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const summaryDisplay = (item) => {
     if (item.status !== "available") return "—";
     if (typeof item.value === "boolean") return item.value ? "Sí" : "No";
-    if (typeof item.value === "number") return `${formatDisplayNumber(item.value, item.unit === "account_currency" ? "money" : item.unit === "percent" ? "percent" : "number")}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
+    if (typeof item.value === "number") return `${formatDisplayNumber(item.value, item.unit === "account_currency" ? "money" : item.unit === "percent" ? "percent" : item.unit === "ratio" ? "ratio" : item.unit === "days" ? "days" : "number")}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
     return item.value == null ? "—" : escape(item.value);
   };
   const summaryTone = (item) => {
@@ -1587,7 +1588,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   function sampleAdvisory(advisory) {
     if (!advisory || typeof advisory !== "object") return "";
     const count = (value) => typeof value === "number" && Number.isFinite(value)
-      ? value.toLocaleString("es", { maximumFractionDigits: 1 }) : "no disponible";
+      ? value.toLocaleString("es-ES", { maximumFractionDigits: 1, useGrouping: "always" }) : "no disponible";
     const status = {
       likely_conclusive: "Probablemente concluyente",
       likely_inconclusive: "Probablemente no concluyente",
@@ -1616,6 +1617,9 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       }
     }
     const title = strategyTitle(payload.identity);
+    const mcId = (payload.journey || []).find((row) => row.key === 'monte_carlo')?.backtest_id;
+    const mcRuns = [[payload.exploratory_is, 'IS exploratorio'], [isRun, 'IS seleccionado'], [payload.final_oos, 'OOS final']].filter(([run]) => Number.isSafeInteger(mcId) && mcId > 0 && run?.available && run.backtest_id === mcId);
+    const mcRunLabel = mcRuns.length === 1 ? mcRuns[0][1] : null;
     disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
       <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><div class="detail-meta"><span>${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</span>${sampleAdvisory(payload.oos_sample_advisory)}</div>${reason ? `<p class="verdict-reason"><strong>Motivo registrado</strong> · ${escape(reason)}</p>` : ""}</div><div class="detail-verdict">${badge(verdict).replace('class="badge', 'aria-describedby="verdict-description" class="badge')}<p class="verdict-caption">Evaluación para demo · no es recomendación de inversión</p><span id="verdict-description" class="visually-hidden">Veredicto de la evaluación completa para demo · lectura de evidencia registrada.</span></div></header>
@@ -1623,7 +1627,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ${recordedStages(railRows)}
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
-      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
+      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun), monteCarloRunLabel: mcRunLabel })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>${(payload.limitations || []).some((item) => ["Las muestras de balance son balance realizado, no equity flotante.", "Balance realizado, no equity flotante."].includes(knownLimitation(item))) ? "" : "Balance realizado, no equity flotante. "}Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     bindHeatmapNavigation(detail);

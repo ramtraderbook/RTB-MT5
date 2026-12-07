@@ -16,6 +16,28 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it('uses consistent precision in comparative human values without changing counts or absence', () => {
+    const values = (pf, win, dd, days, streak) => ({ summaryData: { values: [summaryItem('profit_factor', pf), summaryItem('win_rate_percent', win), summaryItem('max_drawdown_percent', dd), summaryItem('max_stagnation_days', days), summaryItem('extremes.max_loss_streak', streak)] }, trade_metrics: { mean_bars_per_trade: { ...metric({ mean: pf === 3 ? 13.8 : 16.82 }), approximate: true } }, metrics: { total_trades: 11 } });
+    const doc = documentFor(renderSummary(values(3, 50, 9.5, 3.67, 2), values(1.46, 36.22, 33.3, 4, 3), 'comparativo'));
+    const row = (label) => [...doc.querySelectorAll('tbody tr')].find((item) => item.cells[0]?.textContent === label);
+    expect(row('Factor de beneficio').cells[1].textContent).toBe('3,00 ×');
+    expect(row('Factor de beneficio').cells[2].textContent).toBe('1,46 ×');
+    expect(row('Acierto por deal de cierre').cells[1].textContent).toBe('50,00 %');
+    expect(row('DD del evento monetario').cells[1].textContent).toBe('9,50 %');
+    expect(row('DD del evento monetario').cells[3].textContent).toBe('+23,80 pp');
+    expect(row('Estancamiento').cells[1].textContent).toBe('3,67 días');
+    expect(row('Estancamiento').cells[2].textContent).toBe('4,00 días');
+    expect(row('Barras medias por operación').cells[1].textContent).toBe('≈ 13,80');
+    expect(row('Racha perdedora por tramo').cells[1].textContent).toBe('2');
+    expect(row('Operaciones MT5').cells[1].textContent).toBe('11');
+    expect(row('Beneficio neto').cells[1].textContent).toBe('No disponible');
+    expect(doc.querySelector('table.summary-comparison-table')).not.toBeNull();
+  });
+  it('allocates comparable-table labels 40 percent without changing number alignment', () => {
+    const css = readFileSync('report/final-results/polish.css', 'utf8');
+    expect(css).toMatch(/\.summary-comparison-table[^}]*table-layout:\s*fixed/s);
+    expect(css).toMatch(/\.summary-comparison-table[^}]*:first-child[^}]*width:\s*40%/s);
+  });
   it.each(['is', 'oos'])('shows headline facts only in the indicators in %s', (view) => {
     const sample = { ...oos, metrics: { ...oos.metrics, max_drawdown: 12, profit_factor: 1.5, final_balance: 1030 }, model: 'M4', symbol: 'XAUUSD', timeframe: 'H1' };
     const doc = documentFor(renderSummary(sample, sample, view));
@@ -133,7 +155,7 @@ describe("summary rendering", () => {
     const headers = [...doc.querySelectorAll('thead th')].map((node) => node.textContent);
     expect(headers).toContain('IS revalidado M4 autenticado · 01 ene 2022 → 31 oct 2025'); expect(headers).toContain('OOS final M4 autenticado · 01 nov 2025 → 31 oct 2026');
     const text = doc.body.textContent;
-    for (const expected of ['+0,41 ×', '-2,79 ×', '+1', '-3', '+6 pp', '-351,00', '+311,20', '+54,10', 'OOS +365,30']) expect(text).toContain(expected);
+    for (const expected of ['+0,41 ×', '-2,79 ×', '+1', '-3', '+6,00 pp', '-351,00', '+311,20', '+54,10', 'OOS +365,30']) expect(text).toContain(expected);
   });
   it("omits missing context and puts raw provenance in a collapsed disclosure", () => {
     const doc = documentFor(renderSummary(is, oos, 'oos'));
@@ -169,11 +191,11 @@ describe("summary rendering", () => {
     const doc = documentFor(renderSummary(is, sample, "oos"));
     const hero = doc.querySelector('.summary-hero');
     expect(hero.textContent).toContain('30,00 USD');
-    expect(doc.querySelector('.summary-kpis').textContent).toContain('1,5');
+    expect(doc.querySelector('.summary-kpis').textContent).toContain('1,50 ×');
     expect(doc.querySelector('.summary-kpis').textContent).toContain('12,00 USD');
     expect(hero.textContent).toContain('1.030,00 USD');
     const text = doc.querySelector('.summary-statistics').textContent;
-    for (const expected of ['15,00 USD', '-7,00 USD', '3', '2 días', '≈ 12,5']) expect(text).toContain(expected);
+    for (const expected of ['15,00 USD', '-7,00 USD', '3', '2,00 días', '≈ 12,50']) expect(text).toContain(expected);
   });
   it("shows unavailable reasons and payload provenance without inventing zeros", () => {
     const sample = { ...oos, trade_metrics: { status: 'unavailable', reason: 'sin registro <riesgo>' } };
@@ -207,7 +229,7 @@ describe("summary rendering", () => {
     const a = { ...is, summaryData: { values: [{ field: 'win_rate_percent', status: 'available', value: 25 }] } };
     const b = { ...oos, summaryData: { values: [{ field: 'win_rate_percent', status: 'available', value: 31 }] } };
     const html = renderSummary(a, b, 'comparativo');
-    expect(html).toContain('6 pp');
+    expect(html).toContain('6,00 pp');
     expect(html).toContain('-3');
   });
   it("compares independent runs and combines monthly results without summing them", () => {

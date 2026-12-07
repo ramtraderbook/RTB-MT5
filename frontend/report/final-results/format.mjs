@@ -26,6 +26,6 @@ export function formatSpanishNumber(value) {
 }
 
 export function formatDisplayNumber(value, kind = "number") {
-  const fixed = kind === "money" || kind === "percent";
+  const fixed = ["money", "percent", "probability", "ratio", "multiple", "R", "days", "bars"].includes(kind);
   return new Intl.NumberFormat("es-ES", { minimumFractionDigits: fixed ? 2 : 0, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
 }

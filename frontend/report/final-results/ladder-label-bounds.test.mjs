@@ -38,10 +38,7 @@ describe("Monte Carlo label bounds at the actual rendered font size (S76)", () =
           }),
         })));
         expect(plots).toHaveLength(3);
-        expect(plots[0].labels).toHaveLength(0);
-        expect(plots[1].labels).toHaveLength(0);
-        expect(plots[2].labels.length).toBeGreaterThan(0);
-        for (const plot of plots.slice(2)) {
+        for (const plot of plots) {
           const baselines = plot.labels.map(l => l.baseline).sort((a, b) => a - b);
           expect(baselines[0]).toBeGreaterThan(0);
           for (let i = 1; i < baselines.length; i++) expect(baselines[i] - baselines[i - 1]).toBeGreaterThanOrEqual(17);

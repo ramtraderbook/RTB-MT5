@@ -265,10 +265,13 @@ function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, ke
   if (!values.length) return "";
   const low = minOf(values), high = maxOf(values);
   const x = (value) => Number((LADDER_LEFT + (high === low ? 0.5 : (value - low) / (high - low)) * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
-  const trackY = LADDER_TOP + LADDER_LANE;
+  const trackY = LADDER_TOP + Math.max(keyed ? drawn.length : 1, 1) * LADDER_LANE;
   const height = keyed ? trackY + 10 : trackY + 34;
   const dotMarks = keyed
-    ? drawn.map((dot) => `<g data-quantile="${e(dot.key)}"><title>${e(dot.key)}: ${e(money(dot.value))}</title><circle cx="${x(dot.value)}" cy="${trackY}" r="4"/></g>`).join("")
+    ? drawn.map((dot, index) => {
+      const at = x(dot.value), laneY = LADDER_TOP + index * LADDER_LANE;
+      return `<g data-quantile="${e(dot.key)}"><title>${e(dot.key)}: ${e(money(dot.value))}</title><line class="ladder-stem" x1="${at}" x2="${at}" y1="${laneY + 3}" y2="${trackY}"/><text class="ladder-label" x="${at}" y="${laneY}" text-anchor="${ladderAnchor(at)}">${e(dot.key)}</text><circle cx="${at}" cy="${trackY}" r="4"/></g>`;
+    }).join("")
     : drawn.map((dot) => `<circle data-level="${e(dot.key)}" cx="${x(dot.value)}" cy="${trackY}" r="3.5"/>`).join("");
   const originalMark = Number.isFinite(original)
     ? `<rect class="ladder-original" data-marker="original" data-x="${x(original)}" x="${x(original) - 4}" y="${trackY - 4}" width="8" height="8" transform="rotate(45 ${x(original)} ${trackY})"/><text class="ladder-label" x="${x(original)}" y="${LADDER_TOP}" text-anchor="${ladderAnchor(x(original))}">Original</text>` : "";
@@ -276,7 +279,7 @@ function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, ke
     ? `<rect class="ladder-worst" data-marker="worst_observed" data-x="${x(worst)}" x="${x(worst) - 1.5}" y="${trackY - 9}" width="3" height="18"/><text class="ladder-label" x="${x(worst)}" y="${trackY + 24}" text-anchor="${ladderAnchor(x(worst))}">Peor observado</text>` : "";
   return `<svg class="ladder-plot" data-measure="${measure}" viewBox="0 0 360 ${height}" role="img" aria-label="${e(ariaLabel)}"><line class="ladder-range" x1="${x(low)}" x2="${x(high)}" y1="${trackY}" y2="${trackY}"/>${dotMarks}${originalMark}${worstMark}</svg>`;
 }
-function monteCarlo(row, currency) {
+function monteCarlo(row, currency, runLabel) {
   const data = fieldValue(row.result_json) || {};
   const profitLevels = [["P10", data.profit_p10], ["P50", data.profit_p50], ["P90", data.profit_p90]];
   const drawdownLevels = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]];
@@ -289,7 +292,7 @@ function monteCarlo(row, currency) {
   const percentileRow = (entries, measure) => `<div class="percentile-row"${measure ? ` data-measure="${measure}"` : ""}>${entries.some(([, value]) => Number.isFinite(value))
     ? entries.map(([label, value]) => Number.isFinite(value) ? `<div><span>${label}</span><strong>${money(value)}</strong></div>` : `<div class="cell-null"><span>${label}</span><strong>No disponible</strong></div>`).join("")
     : '<p class="unavailable">Percentiles no disponibles.</p>'}</div>`;
-  return `<div class="journey-visual mc-opening"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isSafeInteger(row.backtest_id) && row.backtest_id > 0 ? `Backtest de referencia: ${e(row.backtest_id)}` : 'Backtest de referencia no documentado'}.</p><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><div><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(profitLevels, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}${percentileRow(profitLevels)}</div><div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdownLevels, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}${percentileRow(drawdownLevels, "drawdown")}</div></div></div>${monteCarloTradeSummary(row, data, currency)}${monteCarloDistribution(row, data, currency)}`;
+  return `<div class="journey-visual mc-opening"><div><h4>Otra secuencia, otro resultado</h4><p>${runLabel ? `Simulación sobre ${e(runLabel)}` : 'Ejecución de referencia no identificada'}${Number.isSafeInteger(row.backtest_id) && row.backtest_id > 0 ? ` (backtest n.º ${e(row.backtest_id)})` : ''}. La divisa se documenta por separado para esta simulación.</p><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><div><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(profitLevels, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}${percentileRow(profitLevels)}</div><div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdownLevels, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}${percentileRow(drawdownLevels, "drawdown")}</div></div></div>${monteCarloTradeSummary(row, data, currency)}${monteCarloDistribution(row, data, currency)}`;
 }
 // T4.2. The stored per-simulation metric distribution, read as the backend projected
 // it (`recorded`, `not_recorded`, `malformed`) and never recomputed. Rows are levels,
@@ -586,7 +589,7 @@ export function journeyPresentation(rows, context = {}) {
       coverage.push(`<section data-journey-key="${e(row.key)}"><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
       return;
     }
-    const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined) : facts([["Resultado", result(row.passed)]]);
+    const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined, context.monteCarloRunLabel) : facts([["Resultado", result(row.passed)]]);
     analytical.push(`<section class="journey-entry" data-journey-key="${e(row.key)}"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
   });
   return `<section id="recorrido" class="section"><header class="section-heading"><span>03</span><h2>Del hallazgo a la prueba final</h2><p>Evidencia de evaluación</p></header><div class="journey">${analytical.join("")}</div>${coverage.length ? `<details class="stage-coverage panel"><summary>Cobertura y verificación de ejecución · ${coverage.length} registros</summary>${coverage.join("")}</details>` : ""}</section>`;

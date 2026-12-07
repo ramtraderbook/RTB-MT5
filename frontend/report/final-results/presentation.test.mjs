@@ -174,10 +174,10 @@ describe("typed final report presentation", () => {
   });
   it('names the simulation backtest only when its identity is recorded', () => {
     const recorded = host(journeyPresentation([{ key: 'monte_carlo', available: true, backtest_id: 42, result_json: { value: {} } }]));
-    expect(recorded.querySelector('.mc-opening').textContent).toContain('Backtest de referencia: 42');
+    expect(recorded.querySelector('.mc-opening').textContent).toContain('Ejecución de referencia no identificada (backtest n.º 42)');
     expect(recorded.querySelector('.mc-opening').textContent).toContain('divisa no documentada');
     const missing = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: {} } }]));
-    expect(missing.querySelector('.mc-opening').textContent).toContain('Backtest de referencia no documentado');
+    expect(missing.querySelector('.mc-opening').textContent).toContain('Ejecución de referencia no identificada');
   });
   it("keeps sensitivity context visible and makes common configuration and point evidence separately expandable", () => {
     const row = densityRow();
@@ -335,7 +335,7 @@ describe("typed final report presentation", () => {
     const data = { profit_p10: -5, profit_p50: 0, profit_p90: 30, dd_p50: 2, losing_streak_max: 0, losing_streak_p50: 4, losing_streak_p90: 7 };
     const node = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: data } }]));
     const plot = node.querySelector('.ladder-plot[data-measure="balance"]');
-    expect(plot.querySelectorAll('text.ladder-label')).toHaveLength(0);
+    expect([...plot.querySelectorAll('text.ladder-label')].map((item) => item.textContent)).toEqual(['P10', 'P50', 'P90']);
     expect(plot.querySelector('[data-quantile="P10"] title')?.textContent).toContain('P10');
     expect(plot.getAttribute('aria-label')).toContain('P10');
     expect(node.querySelector('.percentile-row').textContent).toContain('P10');
@@ -357,7 +357,7 @@ describe("typed final report presentation", () => {
       const groups = [...plot.querySelectorAll("[data-quantile]")];
       expect(groups.length).toBeGreaterThan(1);
       for (const group of groups) expect(group.querySelector("title").textContent).toContain(group.getAttribute("data-quantile"));
-      expect(plot.querySelectorAll('text.ladder-label')).toHaveLength(0);
+      expectLabelLanesFit(plot);
       const dotX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
       expect(new Set(dotX).size).toBe(1);
     }

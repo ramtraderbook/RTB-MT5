@@ -349,6 +349,29 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it('abbreviates catalogue headings while retaining their accessible names', async () => {
+    const catalogue = { ...EMPTY_CATALOGUE, total: 1, items: [{ candidate_id: 'sample', strategy_id: 'Example', symbol: 'XAUUSD', timeframe: 'H1', metrics: {} }] };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(catalogue)))), async (document) => {
+      await vi.waitFor(() => expect(document.querySelector('.card')).not.toBeNull());
+      document.querySelector('[data-catalogue-view="table"]').click();
+      const dd = document.querySelector('[data-catalogue-sort="dd"]');
+      expect(dd.textContent).toBe('DD monetario (%)');
+      expect(dd.getAttribute('aria-label')).toBe('DD del evento de DD monetario máximo (%)');
+      const ratio = document.querySelector('[data-catalogue-sort="ratio"]');
+      expect(ratio.textContent).toBe('Beneficio / DD');
+      expect(ratio.getAttribute('aria-label')).toBe('Beneficio / DD monetario máx.');
+    });
+  });
+  it('groups the sample-advisory trade count without changing fractional estimates', async () => {
+    const payload = capturedApiDto();
+    payload.oos_sample_advisory = { status: 'likely_inconclusive', expected_oos_trades: 15.5, trades_needed: 1173 };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector('.sample-advisory')).not.toBeNull());
+      expect(document.querySelector('.sample-advisory summary').textContent).toContain('15,5 / 1.173');
+    });
+  });
   it("renders the recorded positive-inconclusive outcome and reason", async () => {
     const payload = capturedApiDto();
     payload.verdict = "positive_inconclusive";
@@ -1759,6 +1782,8 @@ describe("evidenced position-opening headlines", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".journey .mc-trade-summary")).not.toBeNull());
       const summary = document.querySelector(".journey .mc-trade-summary");
+      const opening = document.querySelector('.journey .mc-opening');
+      expect(opening.textContent).toContain(mcBacktestId === 42 ? 'Simulación sobre IS seleccionado (backtest n.º 42)' : 'Ejecución de referencia no identificada');
       expect(summary.textContent).toContain(`Esperanza matemática por operación · ${expected || "divisa no documentada"}`);
       expect(summary.textContent).not.toMatch(/\bGBP\b/);
       for (const other of ["EUR", "USD"].filter((code) => code !== expected)) expect(summary.textContent).not.toMatch(new RegExp(`\\b${other}\\b`));
@@ -1906,7 +1931,7 @@ describe("evidenced position-opening headlines", () => {
       sort('asset'); expect(names()).toEqual(['Alpha', 'Beta', 'Gamma', 'Zulu']);
       // Headers reuse the cards' exact metric labels; the opening count is shown but not sortable.
       const headers = [...document.querySelectorAll('.catalogue-table thead th')].map(th => th.textContent.trim());
-      for (const label of ['Beneficio / DD monetario máx.', 'DD del evento de DD monetario máximo (%)', 'Aperturas con evidencia de ciclo', 'Operaciones documentadas']) expect(headers).toContain(label);
+      for (const label of ['Beneficio / DD', 'DD monetario (%)', 'Aperturas con evidencia de ciclo', 'Operaciones documentadas']) expect(headers).toContain(label);
       expect(headers).not.toContain('DD máx. %');
       expect([...document.querySelectorAll('.catalogue-table thead th')].find(th => th.textContent.trim() === 'Aperturas con evidencia de ciclo').querySelector('button')).toBeNull();
       document.querySelector('[data-catalogue-view="cards"]').click();
