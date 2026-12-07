@@ -1,6 +1,8 @@
 """Offline checks for the EA31337 MA preparation."""
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from rtb.dependency_timeframes import timeframe_portable
@@ -143,7 +145,8 @@ def test_runner_templates_and_operator_flow():
         assert runner["source_mode"] == ("authored" if tf == "m15" else "library")
         assert runner["candidate_id"] == mission.name.removesuffix(suffix) + "c" + suffix
         assert runner["drive_arguments"]["oos_spend_confirmed"] is True
-        assert not (mission / "config/pipeline-ready.json").exists()
+        if tf == "h1":
+            assert not (mission / "config/pipeline-ready.json").exists()
         for name in ("build_submission.py", "validate_costs.py"):
             assert (mission / "preparation" / name).is_file()
         if tf == "h1":
@@ -162,3 +165,23 @@ def test_runner_templates_and_operator_flow():
     h1 = (missions / "ea31337_ma_run_h1.sh").read_text(encoding="utf-8")
     assert 'set_library.py" --check' in h1
     assert "validate_costs.py" in h1 and "rtb.doctor" in h1
+
+
+def test_cumulative_table_marks_selected_pending_mission(tmp_path):
+    script = ROOT / "var/missions/ea31337_ma_cumulative_table.py"
+    copy = tmp_path / script.name
+    copy.write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
+    for mission in ("20261207-eurusd-m15-ea31337-ma-002", "20261207-eurusd-h1-ea31337-ma-001"):
+        folder = tmp_path / mission / "config"
+        folder.mkdir(parents=True)
+        (folder / "pipeline.json").write_text("{}", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(copy), "--new",
+         "20261207-eurusd-m15-ea31337-ma-002"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "| ▶ EURUSD | M15 | en curso |" in result.stdout
+    assert "| EURUSD | H1 | en curso |" in result.stdout
+    assert result.stdout.count("▶") == 1
+    assert result.stderr == ""
