@@ -6,9 +6,41 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+_TRANSIENT_POWERSHELL_ATTEMPTS = 3
+_TRANSIENT_POWERSHELL_BASE_DELAY_SECONDS = 0.25
+_TRANSIENT_POWERSHELL_STDERR = "Thread failed to start."
+
+
+def _is_transient_powershell_startup_failure(
+    completed: subprocess.CompletedProcess[str],
+) -> bool:
+    return (
+        completed.returncode == 1
+        and completed.stderr.strip() == _TRANSIENT_POWERSHELL_STDERR
+    )
+
+
+def _run_powershell(script: str) -> subprocess.CompletedProcess[str]:
+    command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+    for attempt in range(1, _TRANSIENT_POWERSHELL_ATTEMPTS + 1):
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            shell=False,
+        )
+        if not _is_transient_powershell_startup_failure(completed):
+            return completed
+        if attempt < _TRANSIENT_POWERSHELL_ATTEMPTS:
+            time.sleep(_TRANSIENT_POWERSHELL_BASE_DELAY_SECONDS * attempt)
+    return completed
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,14 +80,7 @@ def list_terminal_processes() -> tuple[ProcessInfo, ...]:
         "ConvertTo-Json -Compress"
     )
     try:
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-            shell=False,
-        )
+        completed = _run_powershell(script)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ProcessInventoryError(f"process inventory failed: {error}") from error
     if completed.returncode != 0:
@@ -72,23 +97,13 @@ def list_terminal_processes() -> tuple[ProcessInfo, ...]:
 
 def process_info(pid: int) -> ProcessInfo | None:
     """Return one PID's verifiable identity, without signalling it."""
-    completed = subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            '$p=Get-CimInstance Win32_Process -Filter "ProcessId=' + str(pid) + '"; '
-            "$p | Select-Object ProcessId, ParentProcessId, ExecutablePath, "
-            "CommandLine, CreationDate | "
-            "ConvertTo-Json -Compress",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-        shell=False,
+    script = (
+        '$p=Get-CimInstance Win32_Process -Filter "ProcessId=' + str(pid) + '"; '
+        "$p | Select-Object ProcessId, ParentProcessId, ExecutablePath, "
+        "CommandLine, CreationDate | "
+        "ConvertTo-Json -Compress"
     )
+    completed = _run_powershell(script)
     if completed.returncode != 0 or not completed.stdout.strip():
         return None
     try:
@@ -123,10 +138,7 @@ def list_processes() -> tuple[ProcessInfo, ...]:
         "ExecutablePath, CommandLine, CreationDate | ConvertTo-Json -Compress"
     )
     try:
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, check=False, timeout=15, shell=False,
-        )
+        completed = _run_powershell(script)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ProcessInventoryError(f"complete process inventory failed: {error}") from error
     if completed.returncode != 0 or not completed.stdout.strip():
@@ -149,10 +161,7 @@ def list_process_names() -> dict[int, str]:
         "ConvertTo-Json -Compress"
     )
     try:
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, check=False, timeout=15, shell=False,
-        )
+        completed = _run_powershell(script)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ProcessInventoryError(f"process name inventory failed: {error}") from error
     if completed.returncode != 0 or not completed.stdout.strip():
