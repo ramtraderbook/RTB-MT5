@@ -363,8 +363,9 @@ describe("final-results routes and chart inspection", () => {
       const badge = document.querySelector(".detail-head .badge");
       const caption = document.querySelector(".verdict-caption");
       expect(caption.textContent).toBe("Evaluación para demo · no es recomendación de inversión");
+      expect(document.querySelector('.detail-head').textContent.match(/recomendación de inversión/g)).toHaveLength(1);
       expect(badge.getAttribute("aria-describedby")).toBe("verdict-description");
-      expect(document.getElementById("verdict-description").textContent).toBe("Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.");
+      expect(document.getElementById("verdict-description").textContent).toBe("Veredicto de la evaluación completa para demo · lectura de evidencia registrada.");
     });
   });
 

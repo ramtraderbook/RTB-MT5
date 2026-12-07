@@ -6,7 +6,7 @@
 .summary-content :is(h3, h4, .summary-hero > div:first-child > p:first-child):has(.summary-currency-note) { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .summary-currency-note { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: normal; text-transform: none; white-space: nowrap; }
 .summary-statistics { align-items: start; }
-.summary-hero { position: relative; }
+.summary-hero { position: relative; grid-template-columns: minmax(0, 1fr); }
 .summary-hero .summary-currency-note { position: absolute; right: 24px; top: 20px; }
 .summary-hero > div:first-child > p:first-child { padding-right: 90px; }
 .rail-scroll-arrow { display: none; }

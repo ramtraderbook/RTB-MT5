@@ -16,14 +16,27 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it.each(['is', 'oos'])('shows headline facts only in the indicators in %s', (view) => {
+    const sample = { ...oos, metrics: { ...oos.metrics, max_drawdown: 12, profit_factor: 1.5, final_balance: 1030 }, model: 'M4', symbol: 'XAUUSD', timeframe: 'H1' };
+    const doc = documentFor(renderSummary(sample, sample, view));
+    const hero = doc.querySelector('.summary-hero');
+    expect(Boolean(hero.querySelector('.summary-hero-facts'))).toBe(false);
+    expect(hero.textContent).toContain('30,00');
+    expect(hero.textContent).toContain('1.030,00');
+    expect(hero.textContent).toContain('M4 · XAUUSD · H1');
+    for (const label of ['Factor de beneficio', 'DD monetario máximo', 'Operaciones MT5']) {
+      expect(hero.textContent).not.toContain(label);
+      expect(doc.querySelector('.summary-kpis').textContent).toContain(label);
+    }
+  });
   it.each(['is', 'oos'])('keeps currency notes in their titles and the hero grid intact in %s', (view) => {
     const sample = { ...oos, metrics: { ...oos.metrics, max_drawdown: 179.9 }, summaryData: { values: [{ field: 'gross_profit', ...metric(48.18) }] } };
     const doc = documentFor(renderSummary(sample, sample, view));
     const hero = doc.querySelector('.summary-hero');
-    expect(hero.children.length).toBe(2);
+    expect(hero.children.length).toBe(1);
     expect(hero.firstElementChild.textContent).toContain('Beneficio neto');
     expect(hero.firstElementChild.querySelector('p .summary-currency-note')).not.toBeNull();
-    expect(hero.lastElementChild.className).toBe('summary-hero-facts');
+    expect(Boolean(hero.querySelector('.summary-hero-facts'))).toBe(false);
     const indicators = [...doc.querySelectorAll('section.panel')].find((section) => section.querySelector('h3')?.textContent.includes('Indicadores principales'));
     expect(indicators.querySelector('h3 .summary-currency-note')).not.toBeNull();
     const operations = [...doc.querySelectorAll('.summary-statistics section')].find((section) => section.querySelector('h4')?.textContent.includes('Operaciones'));
@@ -156,8 +169,8 @@ describe("summary rendering", () => {
     const doc = documentFor(renderSummary(is, sample, "oos"));
     const hero = doc.querySelector('.summary-hero');
     expect(hero.textContent).toContain('30,00 USD');
-    expect(hero.textContent).toContain('1,5');
-    expect(hero.textContent).toContain('12,00 USD');
+    expect(doc.querySelector('.summary-kpis').textContent).toContain('1,5');
+    expect(doc.querySelector('.summary-kpis').textContent).toContain('12,00 USD');
     expect(hero.textContent).toContain('1.030,00 USD');
     const text = doc.querySelector('.summary-statistics').textContent;
     for (const expected of ['15,00 USD', '-7,00 USD', '3', '2 días', '≈ 12,5']) expect(text).toContain(expected);

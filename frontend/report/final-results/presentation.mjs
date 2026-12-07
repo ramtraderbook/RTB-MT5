@@ -265,13 +265,10 @@ function ladderSvg({ measure, ariaLabel, dots, original = null, worst = null, ke
   if (!values.length) return "";
   const low = minOf(values), high = maxOf(values);
   const x = (value) => Number((LADDER_LEFT + (high === low ? 0.5 : (value - low) / (high - low)) * (LADDER_RIGHT - LADDER_LEFT)).toFixed(2));
-  const trackY = LADDER_TOP + Math.max(keyed ? drawn.length : 1, 1) * LADDER_LANE;
+  const trackY = LADDER_TOP + LADDER_LANE;
   const height = keyed ? trackY + 10 : trackY + 34;
   const dotMarks = keyed
-    ? drawn.map((dot, index) => {
-      const laneY = LADDER_TOP + index * LADDER_LANE, at = x(dot.value);
-      return `<g data-quantile="${e(dot.key)}"><line class="ladder-stem" x1="${at}" x2="${at}" y1="${laneY + 3}" y2="${trackY}"/><text class="ladder-label" x="${at}" y="${laneY}" text-anchor="${ladderAnchor(at)}">${e(dot.key)}</text><circle cx="${at}" cy="${trackY}" r="4"/></g>`;
-    }).join("")
+    ? drawn.map((dot) => `<g data-quantile="${e(dot.key)}"><title>${e(dot.key)}: ${e(money(dot.value))}</title><circle cx="${x(dot.value)}" cy="${trackY}" r="4"/></g>`).join("")
     : drawn.map((dot) => `<circle data-level="${e(dot.key)}" cx="${x(dot.value)}" cy="${trackY}" r="3.5"/>`).join("");
   const originalMark = Number.isFinite(original)
     ? `<rect class="ladder-original" data-marker="original" data-x="${x(original)}" x="${x(original) - 4}" y="${trackY - 4}" width="8" height="8" transform="rotate(45 ${x(original)} ${trackY})"/><text class="ladder-label" x="${x(original)}" y="${LADDER_TOP}" text-anchor="${ladderAnchor(x(original))}">Original</text>` : "";
@@ -546,7 +543,7 @@ function ruinControl(row) {
 function monteCarloTradeSummary(row, data, currency) {
   const [control, controlText] = ruinControl(row);
   const unit = currency || "divisa no documentada";
-  return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas · operaciones", n(data.losing_streak_max)], ["Racha de pérdidas P50 · operaciones", n(data.losing_streak_p50)], ["Racha de pérdidas P90 · operaciones", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
+  return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas", n(data.losing_streak_max)], ["Racha de pérdidas P50", n(data.losing_streak_p50)], ["Racha de pérdidas P90", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
 // The strip lists every journey row in its recorded order and reads the same fields as the

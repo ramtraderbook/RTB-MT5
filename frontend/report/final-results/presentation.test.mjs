@@ -331,6 +331,19 @@ describe("typed final report presentation", () => {
     expect(node.querySelector(".percentile-summary").textContent).toContain("42");
   });
 
+  it('labels percentiles only on cards and names streak units once', () => {
+    const data = { profit_p10: -5, profit_p50: 0, profit_p90: 30, dd_p50: 2, losing_streak_max: 0, losing_streak_p50: 4, losing_streak_p90: 7 };
+    const node = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: data } }]));
+    const plot = node.querySelector('.ladder-plot[data-measure="balance"]');
+    expect(plot.querySelectorAll('text.ladder-label')).toHaveLength(0);
+    expect(plot.querySelector('[data-quantile="P10"] title')?.textContent).toContain('P10');
+    expect(plot.getAttribute('aria-label')).toContain('P10');
+    expect(node.querySelector('.percentile-row').textContent).toContain('P10');
+    const summary = node.querySelector('.mc-trade-summary');
+    expect(summary.querySelector('h4').textContent).toBe('Rachas de pérdidas · operaciones');
+    expect([...summary.querySelectorAll('dt')].slice(0, 3).every((item) => !item.textContent.includes('operaciones'))).toBe(true);
+    expect(summary.textContent).toContain('No disponible');
+  });
   it("keeps coincident persisted quantiles on one position and gives each key its own lane", () => {
     /* Every zero drawdown is a real result, and it put four labels on one x. The ladder
      * only changes the drawing: keys, values and dot positions are exactly what the
@@ -343,12 +356,10 @@ describe("typed final report presentation", () => {
     for (const plot of plots) {
       const groups = [...plot.querySelectorAll("[data-quantile]")];
       expect(groups.length).toBeGreaterThan(1);
-      for (const group of groups) expect(group.querySelector("text").textContent).toBe(group.getAttribute("data-quantile"));
-      const laneY = groups.map((group) => group.querySelector("text").getAttribute("y"));
-      expect(new Set(laneY).size).toBe(laneY.length);
+      for (const group of groups) expect(group.querySelector("title").textContent).toContain(group.getAttribute("data-quantile"));
+      expect(plot.querySelectorAll('text.ladder-label')).toHaveLength(0);
       const dotX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
       expect(new Set(dotX).size).toBe(1);
-      expectLabelLanesFit(plot);
     }
     // A narrow spread keeps one distinct, ordered position per measured value.
     const close = { n_simulations: 1000, profit_p10: 0, profit_p50: 0.001, profit_p90: 0.002, dd_p50: 0, dd_p80: 0.001, dd_p90: 0.002, dd_p95: 10 };
@@ -389,9 +400,9 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
   it("shows the stored losing streaks in trades, with the maximum as the worst observed simulation", () => {
     const node = summary(journeyPresentation([mcRow(stored)]));
     expect(node).not.toBeNull();
-    expect(fact(node, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("11");
-    expect(fact(node, "Racha de pérdidas P50 · operaciones")).toBe("4");
-    expect(fact(node, "Racha de pérdidas P90 · operaciones")).toBe("7");
+    expect(fact(node, "Racha máxima de pérdidas consecutivas")).toBe("11");
+    expect(fact(node, "Racha de pérdidas P50")).toBe("4");
+    expect(fact(node, "Racha de pérdidas P90")).toBe("7");
     expect(node.textContent).toContain("Peor racha observada en las simulaciones registradas; no es un máximo garantizado.");
   });
 
@@ -437,11 +448,11 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
 
   it("distinguishes recorded zeros from missing legacy values", () => {
     const zeros = summary(journeyPresentation([mcRow({ ...stored, losing_streak_max: 0, losing_streak_p50: 0, expectancy_ci_mid: 0, risk_of_ruin: 0 })]));
-    expect(fact(zeros, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("0");
+    expect(fact(zeros, "Racha máxima de pérdidas consecutivas")).toBe("0");
     expect(fact(zeros, "Esperanza por operación P50")).toBe("0,00");
     expect(fact(zeros, "Frecuencia de ruina simulada")).toBe("0,00 %");
     const legacy = summary(journeyPresentation([mcRow({ n_simulations: 1000, profit_p50: 10, dd_p95: 5, losing_streak_max: Number.NaN })]));
-    for (const label of ["Racha máxima de pérdidas consecutivas · operaciones", "Racha de pérdidas P90 · operaciones", "Esperanza por operación P2,5", "Frecuencia de ruina simulada"]) {
+    for (const label of ["Racha máxima de pérdidas consecutivas", "Racha de pérdidas P90", "Esperanza por operación P2,5", "Frecuencia de ruina simulada"]) {
       expect(fact(legacy, label)).toBe("No disponible");
     }
   });
