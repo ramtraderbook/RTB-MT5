@@ -96,7 +96,7 @@ describe("report refinement reader contracts", () => {
     const host = node(journeyPresentation([{ key: "monte_carlo", available: true, result_json: field({ n_simulations: 1000, profit_p10: -100, profit_p50: 200, profit_p90: 900, dd_p50: 100, dd_p90: 500, prob_end_negative: 0.312 }) }]));
     expect(host.querySelector(".ladder-plot")).not.toBeNull();
     expect(host.querySelectorAll('.ladder-plot [data-quantile]')).toHaveLength(5);
-    expect(host.textContent).toContain("31,2 %");
+    expect(host.textContent).toContain("31,20 %");
     expect(host.querySelector(".histogram")).toBeNull();
   });
   it("defaults to dark before styles and loads a CSP-safe persistent theme bootstrap", () => {

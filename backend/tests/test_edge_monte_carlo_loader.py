@@ -15,7 +15,7 @@ from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.robustness.reference import load_monte_carlo_reference
 from rtb.storage import db
 from rtb.storage.campaigns import MonteCarloResultRepository
-from rtb.storage.repositories import DealRepository
+from rtb.storage.repositories import BacktestOpeningRepository, DealRepository
 
 
 @pytest.fixture
@@ -32,6 +32,10 @@ def evidence(tmp_path):
         series=_series(), config=_config(), usage=_SAFE_USAGE,
         now_utc="2020-06-01T00:00:00Z", backtest_id=backtest_id,
     )
+    BacktestOpeningRepository(conn).record(
+        backtest_id=backtest_id, opening_balance=10000,
+        opening_balance_at_utc="2020-01-01T00:00:00Z",
+    )
     yield conn, campaign, candidate, result
     conn.close()
 
@@ -43,8 +47,30 @@ def test_load_matches_persisted_without_writes(evidence):
         conn, campaign_row_id=campaign.id, candidate_row_id=candidate.id
     )
     assert loaded.available, loaded.reason
+    assert loaded.initial_capital == 10000
     assert loaded.rows[1].net_profit == pytest.approx(result.profit_p50)
+    stored = MonteCarloResultRepository(conn).get(candidate.id)
+    distribution = json.loads(stored.result_json)["distribution"]
+    dd = next(metric for metric in distribution["metrics"] if metric["name"] == "max_drawdown_pct")
+    assert loaded.rows[0].max_drawdown_percent == pytest.approx(dd["original"])
+    for level, value in zip(distribution["levels"], dd["quantiles"], strict=True):
+        row = next(row for row in loaded.rows if row.confidence == level)
+        assert row.max_drawdown_percent == pytest.approx(value)
     assert conn.total_changes == changes
+
+
+def test_missing_recorded_capital_does_not_use_config(evidence, monkeypatch):
+    from rtb.robustness import reference
+
+    conn, campaign, candidate, _ = evidence
+    monkeypatch.setattr(reference, "opening_balance_for", lambda *_: None)
+    loaded = load_monte_carlo_reference(
+        conn, campaign_row_id=campaign.id, candidate_row_id=candidate.id
+    )
+    assert loaded.available, loaded.reason
+    assert all(row.max_drawdown_percent is None for row in loaded.rows)
+    assert loaded.initial_capital is None
+    assert loaded.max_drawdown_percent_reason
 
 
 @pytest.fixture

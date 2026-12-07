@@ -1,0 +1,41 @@
+.money-amount { display: inline-flex; align-items: baseline; gap: .25em; white-space: nowrap; }
+.money-value { white-space: nowrap; overflow-wrap: normal; }
+.currency-unavailable { display: inline-block; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.summary-content :is(.summary-hero-facts, .summary-kpis) .money-amount { display: inline-flex; font: inherit; color: inherit; }
+.summary-content :is(.summary-hero-facts, .summary-kpis) .money-value { display: inline; font: inherit; color: inherit; }
+.summary-content :is(h3, h4, .summary-hero > div:first-child > p:first-child):has(.summary-currency-note) { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.summary-currency-note { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: normal; text-transform: none; white-space: nowrap; }
+.summary-statistics { align-items: start; }
+.summary-hero { position: relative; grid-template-columns: minmax(0, 1fr); max-width: 48rem; }
+.summary-content .summary-unavailable { white-space: nowrap; overflow-wrap: normal; }
+.summary-content .summary-comparison-table { table-layout: fixed; min-width: 48rem; }
+.summary-content .summary-comparison-table th:first-child { width: 40%; }
+.summary-content .summary-comparison-table td { text-align: right; }
+.optimization-point .parameter-map dd { white-space: nowrap; overflow-wrap: normal; flex-shrink: 0; }
+.optimization-point .parameter-map dt { min-width: 0; overflow-wrap: anywhere; }
+.optimization-point { overflow-x: auto; }
+@media (max-width: 1400px) { .optimization-points { grid-template-columns: 1fr; } }
+.summary-hero .summary-currency-note { position: absolute; right: 24px; top: 20px; }
+.summary-hero > div:first-child > p:first-child { padding-right: 90px; }
+.rail-scroll-arrow { display: none; }
+@media (max-width: 900px) {
+  .stage-rail-container[data-rail-overflow="true"] .stage-rail { margin-inline: 38px; }
+  .stage-rail-container[data-rail-overflow="true"] .rail-scroll-arrow { display: block; position: absolute; z-index: 2; top: 50%; min-width: 32px; min-height: 36px; padding: 2px 6px; transform: translateY(-30%); background: var(--paper); color: var(--heading); }
+  .stage-rail-container .rail-previous { left: 0; }
+  .stage-rail-container .rail-next { right: 0; }
+  .stage-rail-container[data-rail-overflow="true"] .rail-scroll-arrow:disabled { display: none; }
+  .stage-rail-container[data-rail-start="true"]::before, .stage-rail-container[data-rail-end="true"]::after { content: ""; position: absolute; z-index: 1; pointer-events: none; bottom: 0; width: 52px; height: 56px; }
+  .stage-rail-container[data-rail-start="true"]::before { left: 0; background: linear-gradient(to right, var(--ground), transparent); }
+  .stage-rail-container[data-rail-end="true"]::after { right: 0; background: linear-gradient(to left, var(--ground), transparent); }
+}
+.edge-scroll-frame { position: relative; min-width: 0; }
+.edge-scroll-cue { display: none; color: var(--muted); font-size: 11px; margin: 4px 0; }
+.edge-scroll-frame[data-overflow="true"] .edge-scroll-cue { display: block; }
+.edge-scroll-frame[data-overflow="true"]::after { content: ""; position: absolute; right: 0; top: 0; bottom: 20px; width: 30px; pointer-events: none; background: linear-gradient(to right, transparent, var(--paper)); }
+.edge-mc-scroll tbody th:first-child, .edge-mc-scroll .edge-groups th:first-child { position: sticky; left: 0; }
+
+/* Keep each percentile legible even when the stage rail narrows the panel. */
+#recorrido .percentile-row strong { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 1100px) {
+  #recorrido .percentile-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

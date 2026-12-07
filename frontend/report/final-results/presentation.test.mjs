@@ -24,7 +24,7 @@ describe("typed final report presentation", () => {
     const node = host(parameterDisclosure({ receipt_context: { available: true, requested_parameters: parameters, effective_parameters: { ...parameters, InpStopAtrMultiple: 2.25 } } }));
     expect(node.querySelector("details").open).toBe(false);
     expect(node.querySelectorAll("[data-parameter]")).toHaveLength(10);
-    expect([...node.querySelectorAll('[data-parameter="InpStopAtrMultiple"] dd')].map((row) => row.textContent)).toEqual(["2", "2.25"]);
+    expect([...node.querySelectorAll('[data-parameter="InpStopAtrMultiple"] dd')].map((row) => row.textContent)).toEqual(["2", "2,25"]);
     expect(node.querySelector('[data-parameter="InpSmaPeriod"] dd').textContent).toBe("200");
   });
   it("humanizes persisted identities without a Turtle-only name fallback", () => {
@@ -40,6 +40,14 @@ describe("typed final report presentation", () => {
     expect(node.textContent).toContain("Original entry"); expect(node.textContent).toContain("Original exit");
     expect(node.querySelectorAll("[data-parameter]")).toHaveLength(0);
     expect([...node.querySelectorAll("details")].every((details) => !details.open)).toBe(true);
+  });
+  it("keeps numeric originals byte-exact in the complete evidence disclosure", () => {
+    const row = { key: 'monte_carlo', available: true, result_json: { value: { dd_p50: 1028.93, parameter: 1.6 } } };
+    const node = host(journeyPresentation([row]));
+    const raw = node.querySelector('.raw-evidence pre').textContent;
+    expect(raw).toBe(JSON.stringify(row, null, 2));
+    expect(raw).toContain('1028.93');
+    expect(raw).toContain('1.6');
   });
   it("retains full deep and broad evidence safely in a closed disclosure", () => {
     const value = { values: Array.from({ length: 120 }, (_, i) => ({ index: i, value: `<value-${i}>` })) };
@@ -130,7 +138,7 @@ describe("typed final report presentation", () => {
     for (const [i, el] of rows.entries()) {
       for (const key of ["stop", "target"]) {
         const cell = el.querySelector(`[data-parameter="${key}"]`);
-        expect(cell.querySelector(".sensitivity-parameter-value").textContent).toBe(String(row.grid_points_json.value[i].params[key]));
+        expect(cell.querySelector(".sensitivity-parameter-value").textContent).toBe(String(row.grid_points_json.value[i].params[key]).replace('.', ','));
         expect(cell.closest("details")).toBe(node.querySelector(".sensitivity-point-details"));
       }
       expect(fields.every((key) => el.querySelector(`[data-field="${key}"]`))).toBe(true);
@@ -141,7 +149,7 @@ describe("typed final report presentation", () => {
     expect(rows[1].querySelector(".sensitivity-base-label").textContent).toBe("Base");
     expect(node.querySelector(".sensitivity-evidence-legend").textContent).toContain("Configuración base");
     expect(rows[0].querySelector('[data-parameter="stop"]').dataset.parameterChange).toBe("true");
-    expect(rows[0].querySelector('[data-parameter="stop"]').textContent).toContain("≠ Base: 1.75");
+    expect(rows[0].querySelector('[data-parameter="stop"]').textContent).toContain("≠ Base: 1,75");
     expect(rows[2].querySelector('[data-parameter="stop"]').dataset.parameterChange).not.toBe("true");
     expect(rows[2].querySelector('[data-parameter="target"]').dataset.parameterChange).toBe("true");
     expect(node.querySelector(".raw-evidence pre").textContent).toBe(JSON.stringify(row, null, 2));
@@ -155,6 +163,21 @@ describe("typed final report presentation", () => {
     expect(node.querySelector('[data-point-index="7"]').textContent).toContain("No disponible");
     row.grid_points_json.value.push({ ...row.grid_points_json.value[0] });
     expect(host(journeyPresentation([row])).querySelector(".sensitivity-common [data-parameter]")).toBeNull();
+  });
+  it('collapses linkage details while retaining the visible interpretation limit', () => {
+    const node = host(journeyPresentation([sensitivityRow()]));
+    const technical = [...node.querySelectorAll('details')].find((item) => item.querySelector('summary')?.textContent === 'Detalle técnico');
+    expect(technical?.open).toBe(false);
+    expect(technical?.textContent).toContain('La identidad de punto debe ser única');
+    expect(technical?.textContent).toContain('Vinculado');
+    expect(node.querySelector('.sensitivity-interpretation-limit')?.textContent).toContain('no equivale a cero');
+  });
+  it('names the simulation backtest only when its identity is recorded', () => {
+    const recorded = host(journeyPresentation([{ key: 'monte_carlo', available: true, backtest_id: 42, result_json: { value: {} } }]));
+    expect(recorded.querySelector('.mc-opening').textContent).toContain('Ejecución de referencia no identificada (backtest n.º 42)');
+    expect(recorded.querySelector('.mc-opening').textContent).toContain('divisa no documentada');
+    const missing = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: {} } }]));
+    expect(missing.querySelector('.mc-opening').textContent).toContain('Ejecución de referencia no identificada');
   });
   it("keeps sensitivity context visible and makes common configuration and point evidence separately expandable", () => {
     const row = densityRow();
@@ -172,7 +195,7 @@ describe("typed final report presentation", () => {
     expect(node.querySelector(".journey-visual").closest("details")).toBeNull();
     const legend = node.querySelector(".sensitivity-evidence-legend");
     expect(legend).not.toBeNull();
-    expect(legend.closest("details")).toBeNull();
+    expect(legend.closest("details").querySelector("summary").textContent).toBe("Detalle técnico");
     expect(legend.textContent).toContain("Registro vinculado por índice");
     expect(legend.textContent).toContain("Configuración base");
     row.grid_points_json.value = Array.from({ length: 9 }, (_, index) => ({ index, offset: index, params: { lookback: index } }));
@@ -269,7 +292,7 @@ describe("typed final report presentation", () => {
       expected_payoff: null, max_drawdown: -Infinity, max_drawdown_percent: "0" }] } });
     const node = host(journeyPresentation([row]));
     for (const key of ["net_profit", "profit_factor", "expected_payoff", "max_drawdown", "max_drawdown_percent", "total_trades"]) {
-      expect(node.querySelector(`[data-point-index="0"] [data-field="${key}"]`).textContent).toBe(key === "max_drawdown_percent" ? "0 %" : "0");
+      expect(node.querySelector(`[data-point-index="0"] [data-field="${key}"]`).textContent).toBe(key === "max_drawdown_percent" ? "0,00 %" : "0");
       expect(node.querySelector(`[data-point-index="1"] [data-field="${key}"]`).textContent).toBe("No disponible");
     }
     // Every entry keeps its slot: the nonfinite sensitivity point is a "sin dato" slot, not a dropped bar.
@@ -308,6 +331,19 @@ describe("typed final report presentation", () => {
     expect(node.querySelector(".percentile-summary").textContent).toContain("42");
   });
 
+  it('labels percentiles only on cards and names streak units once', () => {
+    const data = { profit_p10: -5, profit_p50: 0, profit_p90: 30, dd_p50: 2, losing_streak_max: 0, losing_streak_p50: 4, losing_streak_p90: 7 };
+    const node = host(journeyPresentation([{ key: 'monte_carlo', available: true, result_json: { value: data } }]));
+    const plot = node.querySelector('.ladder-plot[data-measure="balance"]');
+    expect([...plot.querySelectorAll('text.ladder-label')].map((item) => item.textContent)).toEqual(['P10', 'P50', 'P90']);
+    expect(plot.querySelector('[data-quantile="P10"] title')?.textContent).toContain('P10');
+    expect(plot.getAttribute('aria-label')).toContain('P10');
+    expect(node.querySelector('.percentile-row').textContent).toContain('P10');
+    const summary = node.querySelector('.mc-trade-summary');
+    expect(summary.querySelector('h4').textContent).toBe('Rachas de pérdidas · operaciones');
+    expect([...summary.querySelectorAll('dt')].slice(0, 3).every((item) => !item.textContent.includes('operaciones'))).toBe(true);
+    expect(summary.textContent).toContain('No disponible');
+  });
   it("keeps coincident persisted quantiles on one position and gives each key its own lane", () => {
     /* Every zero drawdown is a real result, and it put four labels on one x. The ladder
      * only changes the drawing: keys, values and dot positions are exactly what the
@@ -320,12 +356,10 @@ describe("typed final report presentation", () => {
     for (const plot of plots) {
       const groups = [...plot.querySelectorAll("[data-quantile]")];
       expect(groups.length).toBeGreaterThan(1);
-      for (const group of groups) expect(group.querySelector("text").textContent).toBe(group.getAttribute("data-quantile"));
-      const laneY = groups.map((group) => group.querySelector("text").getAttribute("y"));
-      expect(new Set(laneY).size).toBe(laneY.length);
+      for (const group of groups) expect(group.querySelector("title").textContent).toContain(group.getAttribute("data-quantile"));
+      expectLabelLanesFit(plot);
       const dotX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
       expect(new Set(dotX).size).toBe(1);
-      expectLabelLanesFit(plot);
     }
     // A narrow spread keeps one distinct, ordered position per measured value.
     const close = { n_simulations: 1000, profit_p10: 0, profit_p50: 0.001, profit_p90: 0.002, dd_p50: 0, dd_p80: 0.001, dd_p90: 0.002, dd_p95: 10 };
@@ -366,9 +400,9 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
   it("shows the stored losing streaks in trades, with the maximum as the worst observed simulation", () => {
     const node = summary(journeyPresentation([mcRow(stored)]));
     expect(node).not.toBeNull();
-    expect(fact(node, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("11");
-    expect(fact(node, "Racha de pérdidas P50 · operaciones")).toBe("4");
-    expect(fact(node, "Racha de pérdidas P90 · operaciones")).toBe("7");
+    expect(fact(node, "Racha máxima de pérdidas consecutivas")).toBe("11");
+    expect(fact(node, "Racha de pérdidas P50")).toBe("4");
+    expect(fact(node, "Racha de pérdidas P90")).toBe("7");
     expect(node.textContent).toContain("Peor racha observada en las simulaciones registradas; no es un máximo garantizado.");
   });
 
@@ -376,7 +410,7 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     const node = summary(journeyPresentation([mcRow(stored)]));
     expect(node.textContent).toContain("Esperanza matemática por operación · divisa no documentada");
     expect(fact(node, "Esperanza por operación P2,5")).toBe("-1,25");
-    expect(fact(node, "Esperanza por operación P50")).toBe("2,5");
+    expect(fact(node, "Esperanza por operación P50")).toBe("2,50");
     expect(fact(node, "Esperanza por operación P97,5")).toBe("6,75");
     expect(node.textContent).not.toMatch(/\bUSD\b|\bEUR\b|\bGBP\b/);
   });
@@ -384,7 +418,7 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
   it("names the currency only when the caller supplies the Monte Carlo baseline's own currency", () => {
     const node = summary(journeyPresentation([mcRow(stored)], { monteCarloCurrency: "EUR" }));
     expect(node.textContent).toContain("Esperanza matemática por operación · EUR");
-    expect(fact(node, "Esperanza por operación P50")).toBe("2,5 EUR");
+    expect(fact(node, "Esperanza por operación P50")).toBe("2,50 EUR");
   });
 
   // T8: the ruin note states what the frozen policy actually did with this frequency.
@@ -393,7 +427,7 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
   const ruinNote = (riskPolicy) => summary(journeyPresentation([mcRow(stored, riskPolicy === undefined ? {} : { risk_policy: riskPolicy })])).querySelector("[data-ruin-control]");
   it.each([
     ["applied", { status: "declared", value: enabled },
-      "Control aplicado por la política de riesgo congelada: cuenta como ruina una pérdida del 40 % del capital inicial, y una frecuencia superior al 1 % de las simulaciones rechaza el candidato."],
+      "Control aplicado por la política de riesgo congelada: cuenta como ruina una pérdida del 40,00 % del capital inicial, y una frecuencia superior al 1,00 % de las simulaciones rechaza el candidato."],
     ["descriptive", { status: "declared", value: { ...enabled, ruin_enabled: false, ruin_critical_loss_pct: null, ruin_max_frequency_pct: null } },
       "La política de riesgo congelada no declaró un límite de ruina: la frecuencia es un resultado descriptivo, no un control aplicado."],
     ["legacy", { status: "not_declared", value: null },
@@ -409,16 +443,16 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     expect(node.dataset.ruinControl).toBe(control);
     expect(node.textContent).toBe(`Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${text}`);
     expect(node.parentElement.textContent).not.toContain("Este registro no conserva el umbral de ruina");
-    expect(fact(node.parentElement, "Frecuencia de ruina simulada")).toBe("1,2 %");
+    expect(fact(node.parentElement, "Frecuencia de ruina simulada")).toBe("1,20 %");
   });
 
   it("distinguishes recorded zeros from missing legacy values", () => {
     const zeros = summary(journeyPresentation([mcRow({ ...stored, losing_streak_max: 0, losing_streak_p50: 0, expectancy_ci_mid: 0, risk_of_ruin: 0 })]));
-    expect(fact(zeros, "Racha máxima de pérdidas consecutivas · operaciones")).toBe("0");
-    expect(fact(zeros, "Esperanza por operación P50")).toBe("0");
-    expect(fact(zeros, "Frecuencia de ruina simulada")).toBe("0 %");
+    expect(fact(zeros, "Racha máxima de pérdidas consecutivas")).toBe("0");
+    expect(fact(zeros, "Esperanza por operación P50")).toBe("0,00");
+    expect(fact(zeros, "Frecuencia de ruina simulada")).toBe("0,00 %");
     const legacy = summary(journeyPresentation([mcRow({ n_simulations: 1000, profit_p50: 10, dd_p95: 5, losing_streak_max: Number.NaN })]));
-    for (const label of ["Racha máxima de pérdidas consecutivas · operaciones", "Racha de pérdidas P90 · operaciones", "Esperanza por operación P2,5", "Frecuencia de ruina simulada"]) {
+    for (const label of ["Racha máxima de pérdidas consecutivas", "Racha de pérdidas P90", "Esperanza por operación P2,5", "Frecuencia de ruina simulada"]) {
       expect(fact(legacy, label)).toBe("No disponible");
     }
   });
@@ -427,7 +461,7 @@ describe("persisted Monte Carlo streak, expectancy and ruin summaries", () => {
     const node = host(journeyPresentation([mcRow(stored)], { monteCarloCurrency: "EUR" }));
     const headline = node.querySelector(".journey-visual > div:first-child .compact-facts");
     expect(fact(headline, "Resultado")).toBe("Criterio no superado");
-    expect(fact(headline, "DD observado")).toBe("12 EUR");
+    expect(fact(headline, "DD observado")).toBe("12,00 EUR");
     expect([...node.querySelectorAll(".ladder-plot")].map((svg) => svg.dataset.measure)).toEqual(["balance", "drawdown"]);
   });
 
@@ -464,7 +498,7 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     expect(rows.map((cells) => cells[0])).toEqual(["Secuencia original", ...LEVELS.map((level) => `${level} %`), "Peor observado", "Simulaciones definidas / evaluadas"]);
     const heads = [...node.querySelectorAll(".mc-distribution-table thead th")].map((th) => th.textContent);
     expect(heads).toEqual(["Nivel", "Beneficio neto (% capital inicial)", "Drawdown máximo (EUR)", "Retorno / drawdown"]);
-    expect(rows[1][1]).toBe("50 %");
+    expect(rows[1][1]).toBe("50,00 %");
     expect(rows[10][2]).toBe("99");
     expect(rows[0][3]).toBe("No disponible");
     expect(rows[12][3]).toBe("0 / 4 (4 drawdown cero)");
@@ -484,11 +518,11 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
   // a legacy or unrecorded policy may have used the configured reference amount.
   it.each([
     ["recorded", { status: "declared", value: policy }, "Beneficio neto (% capital inicial)",
-      "Porcentajes de beneficio y drawdown sobre el capital inicial registrado (1000 EUR), no sobre el pico."],
+      "Porcentajes de beneficio y drawdown sobre el capital inicial registrado (1.000,00 EUR), no sobre el pico."],
     ["reference", { status: "not_declared", value: null }, "Beneficio neto (% capital de referencia)",
-      "Porcentajes de beneficio y drawdown sobre el capital de referencia del criterio heredado (1000 EUR): el depósito inicial de las operaciones o el capital configurado, sin verificar como capital inicial registrado; no sobre el pico."],
+      "Porcentajes de beneficio y drawdown sobre el capital de referencia del criterio heredado (1.000,00 EUR): el depósito inicial de las operaciones o el capital configurado, sin verificar como capital inicial registrado; no sobre el pico."],
     ["unverified", { status: "malformed", value: null }, "Beneficio neto (% capital de referencia)",
-      "Porcentajes de beneficio y drawdown sobre el capital de referencia (1000 EUR); sin una política de riesgo registrada no se puede verificar su procedencia; no sobre el pico."],
+      "Porcentajes de beneficio y drawdown sobre el capital de referencia (1.000,00 EUR); sin una política de riesgo registrada no se puede verificar su procedencia; no sobre el pico."],
   ])("labels the calculation capital as %s", (basis, riskPolicy, head, note) => {
     const node = section(journeyPresentation([row({ ...recorded, risk_policy: riskPolicy })], { monteCarloCurrency: "EUR" }));
     const basisNote = node.querySelector("[data-capital-basis]");
@@ -496,7 +530,7 @@ describe("T4.2 stored Monte Carlo metric distribution in the journey", () => {
     expect(basisNote.textContent).toContain(note);
     expect([...node.querySelectorAll("thead th")].map((th) => th.textContent)[1]).toBe(head);
     if (basis !== "recorded") expect(node.textContent).not.toContain("capital inicial registrado (");
-    expect([...node.querySelectorAll(".mc-distribution-table tbody tr")][1].children[1].textContent).toBe("50 %");
+    expect([...node.querySelectorAll(".mc-distribution-table tbody tr")][1].children[1].textContent).toBe("50,00 %");
   });
 
   // T8 correction: the storage projection calls ANY retained dictionary "declared". Only
@@ -911,7 +945,7 @@ describe("T5 Monte Carlo ladders and the shared table idiom", () => {
     expect([...profit.querySelectorAll("[data-quantile]")].map((group) => group.dataset.quantile)).toEqual(["P10", "P90"]);
     expect(profit.getAttribute("aria-label")).toContain("P50 No disponible");
     const profitRow = node.querySelector(".percentile-row:not([data-measure])");
-    expect([...profitRow.children].map((cell) => cell.textContent)).toEqual(["P10-5", "P50No disponible", "P9030"]);
+    expect([...profitRow.children].map((cell) => cell.textContent)).toEqual(["P10-5,00", "P50No disponible", "P9030,00"]);
     expect(profitRow.children[1].classList.contains("cell-null")).toBe(true);
     const dotX = [...profit.querySelectorAll("circle")].map((circle) => Number(circle.getAttribute("cx")));
     expect(dotX).toEqual([16, 344]);
@@ -971,7 +1005,7 @@ describe("evidence bars (T6)", () => {
     expect(bars[1].querySelector(".bar-fill.negative").getAttribute("x")).toBe("0");
     expect(bars[1].querySelector(".bar-fill.negative").getAttribute("width")).toBe("66.67");
     expect(bars[2].querySelector(".bar-fill").getAttribute("width")).toBe("0");
-    expect(bars.map((bar) => bar.querySelector(".bar-value").textContent)).toEqual(["50", "-100", "0"]);
+    expect(bars.map((bar) => bar.querySelector(".bar-value").textContent)).toEqual(["50,00", "-100,00", "0,00"]);
   });
   it("colours the sign classes with the green and red tokens", () => {
     expect(css).toMatch(/\.bar-track \.positive\s*\{[^}]*fill:\s*var\(--green\)/);
@@ -984,7 +1018,7 @@ describe("evidence bars (T6)", () => {
     expect(baseline).toHaveLength(1);
     expect(node.querySelectorAll(".bar-baseline")).toHaveLength(2);
     const headline = node.querySelector('[data-headline="robust_point_fraction"]');
-    expect(headline.textContent).toContain("75 %");
+    expect(headline.textContent).toContain("75,00 %");
     expect(headline.textContent).toContain("Fracción robusta");
   });
   it("keeps a missing metric as a sin dato slot, never zero and never dropped", () => {
@@ -1016,7 +1050,7 @@ describe("evidence bars (T6)", () => {
     expect(bars).toHaveLength(2);
     expect(bars[0].querySelector(".bar-axis-label").textContent).toBe(`${formatSpanishDate(from)} → ${formatSpanishDate(to)}`);
     expect(bars[1].dataset.state).toBe("no-data");
-    expect(node.querySelector('[data-headline="profitable_fold_fraction"]').textContent).toContain("50 %");
+    expect(node.querySelector('[data-headline="profitable_fold_fraction"]').textContent).toContain("50,00 %");
     expect(node.querySelectorAll(".bar-baseline")).toHaveLength(0);
   });
   it("renders a missing fraction as unavailable, not zero", () => {

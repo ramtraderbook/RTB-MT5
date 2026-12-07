@@ -8,20 +8,22 @@
 .edge-sensitivity-table col:not(:first-child) { width: 20%; }
 .edge-sensitivity-table th, .edge-sensitivity-table td { padding: var(--space-2); border-bottom: 1px solid var(--line); vertical-align: baseline; overflow-wrap: anywhere; }
 .edge-sensitivity-table tbody th { text-align: left; }
-.edge-sensitivity-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.edge-sensitivity-table .num { text-align: center; font-variant-numeric: tabular-nums; }
 .edge-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
-.edge-scroll table { width: max-content; min-width: 100%; }
-.edge-scroll th, .edge-scroll td { white-space: nowrap; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); vertical-align: baseline; }
-.edge-scroll tbody th { text-align: left; }
-.edge-scroll .num { text-align: right; font-variant-numeric: tabular-nums; }
+.edge-scroll table { width: 100%; min-width: 780px; table-layout: fixed; font-size: 12px; }
+.edge-scroll th, .edge-scroll td { padding: 5px 1px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.edge-scroll thead th { text-align: center; font-size: 13px; font-weight: 600; }
+@media (min-width: 1280px) { .edge-scroll table { min-width: 0; } }
+.edge-scroll thead th:first-child, .edge-scroll tbody th { text-align: left; }
+.edge-scroll .num { text-align: center; font-variant-numeric: tabular-nums; }
+.edge-scroll tbody td { white-space: nowrap; }
+.edge-scroll .edge-units th { color: var(--muted); font-size: 10px; font-weight: 400; }
+.edge-scroll tr[hidden] { display: none; }
 .edge-scroll-cue { font-weight: 600; }
-.edge-mc-scroll { background: linear-gradient(to right, var(--paper) 30%, transparent) left / 32px 100% local no-repeat, linear-gradient(to left, var(--paper) 30%, transparent) right / 32px 100% local no-repeat, linear-gradient(to right, var(--line), transparent) left / 14px 100% scroll no-repeat, linear-gradient(to left, var(--line), transparent) right / 14px 100% scroll no-repeat; }
-.edge-mc-scroll th:first-child { position: sticky; left: 0; z-index: 2; background: var(--paper); }
-.edge-mc-scroll thead th:first-child { z-index: 3; background: var(--surface); }
-.edge-scroll .edge-highlight > * { background: var(--positive-ground); }
-.edge-scroll .edge-highlight > :first-child { box-shadow: inset 4px 0 var(--green); }
-.edge-scroll .edge-original-row > * { background: var(--surface); font-weight: 600; }
-.edge-scroll .edge-original-row > :first-child { box-shadow: inset 4px 0 var(--link); }
+.edge-mc-scroll tbody th:first-child, .edge-mc-scroll .edge-groups th:first-child { position: sticky; left: 0; z-index: 2; background: var(--paper); }
+.edge-mc-scroll .edge-groups th:first-child { z-index: 3; background: var(--surface); }
+.edge-scroll .edge-highlight > * { border-top: 1px solid var(--link); border-bottom: 1px solid var(--link); }
+.edge-scroll .edge-original-row > * { font-weight: 600; }
 .edge-methods { border: 1px solid var(--line); background: var(--surface); padding: var(--space-3); margin: var(--space-4) 0; }
 .edge-methods h5, .edge-methods p { margin: var(--space-1) 0; }
 .edge-chart { margin: var(--space-4) 0; }
@@ -40,3 +42,43 @@
 .edge-legend .legend-median::before { background: var(--link); }
 .edge-legend .legend-inner::before { background: var(--link); opacity: .4; }
 .edge-legend .legend-outer::before { opacity: .5; }
+
+.edge-reference h4, .edge-chart figcaption { font-size: 16px; font-weight: 700; }
+.edge-subtitle { color: var(--heading); font-size: 12px; font-weight: 600; margin: 4px 0; }
+.edge-note, .edge-read, .edge-readout, .edge-slider { color: var(--muted); font-size: 10px; margin: 5px 0; }
+.edge-read summary { color: var(--link); cursor: pointer; }
+.edge-sensitivity-table { font-size: 12px; }
+.edge-sensitivity-table thead th { font-size: 13px; font-weight: 600; }
+.edge-reference .data-table thead th.num, .edge-reference .data-table tbody td.num { text-align: center; }
+.edge-reference .data-table tbody td { color: var(--text); background: transparent; }
+.edge-reference .data-table tbody th { background: transparent; }
+.edge-reference .edge-mc-scroll tbody th:first-child { background: var(--paper); }
+.edge-delta { font-size: 9px; }
+.edge-good { color: var(--green); }
+.edge-bad { color: var(--red); }
+.edge-neutral { color: var(--muted); }
+.edge-chart svg { height: 455px; }
+.edge-chart { --edge-band: #79b7ff; --edge-original: #ffcf80; }
+[data-theme="light"] .edge-chart { --edge-band: #1d70ae; --edge-original: #93500a; }
+.edge-band-outer { fill: var(--edge-band); opacity: .18; }
+.edge-band-inner { fill: var(--edge-band); opacity: .42; }
+.edge-band-edge { fill: none; stroke: var(--edge-band); stroke-width: 1; }
+.edge-band-edge-outer { opacity: .65; }
+.edge-band-edge-inner { opacity: .85; }
+.edge-median { stroke: var(--edge-band); stroke-dasharray: 6 4; }
+.edge-original { stroke: var(--edge-original); stroke-width: 3; }
+.edge-chart svg .edge-capital { stroke: var(--muted); stroke-dasharray: 3 3; }
+.edge-chart svg .edge-capital-label { fill: var(--muted); font-size: 10px; }
+.edge-chart svg .edge-end-label { font-size: 11px; }
+.edge-chart svg .edge-end-original { fill: var(--edge-original); font-size: 13px; font-weight: 700; }
+.edge-legend .legend-original::before { height: 0; border-top: 3px solid var(--edge-original); background: none; }
+.edge-legend .legend-median::before { height: 0; border-top: 2px dashed var(--edge-band); background: none; }
+.edge-legend .legend-inner::before, .edge-legend .legend-outer::before { border: 1px solid var(--edge-band); box-sizing: border-box; opacity: 1; }
+.edge-legend .legend-inner::before { background: color-mix(in srgb, var(--edge-band) 42%, transparent); }
+.edge-legend .legend-outer::before { background: color-mix(in srgb, var(--edge-band) 18%, transparent); }
+.edge-legend .edge-final-values { flex-basis: 100%; }
+.edge-legend .edge-final-values::before { display: none; }
+.edge-reference p.edge-note { color: var(--muted); font-size: 10px !important; }
+.edge-slider, .edge-readout { display: block; margin-left: var(--edge-plot-left, 45px); margin-right: var(--edge-plot-right, 120px); }
+.edge-slider input { display: block; width: calc(100% + 16px); margin: 4px -8px; padding: 0; border: 0; }
+.edge-chart svg .edge-axis-unit { font-size: 10px; fill: var(--muted); }

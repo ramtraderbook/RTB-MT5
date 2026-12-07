@@ -243,6 +243,32 @@ def test_visual_catalogue_uses_only_complete_final_evaluations(tmp_path: Path) -
     assert all(item["mini_series"]["available"] is False for item in payload["items"])
 
 
+def test_catalogue_currency_matches_its_final_oos_detail(tmp_path: Path, monkeypatch) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    original = report_projection._detail
+
+    def detail_with_currency(conn, item, artifact_root=None):
+        detail = original(conn, item, artifact_root)
+        final = detail["final_oos"]
+        final["available"] = True
+        final["currency"] = ({"status": "available", "value": "USD"}
+                             if item.candidate_id == "cand_approved" else None)
+        return detail
+
+    monkeypatch.setattr(report_projection, "_detail", detail_with_currency)
+    client = _client(database, tmp_path)
+    items = client.get("/final-results-report").json()["items"]
+    assert len(items) == 2
+    for item in items:
+        detail = client.get(item["detail_url"]).json()
+        assert item["currency"] == detail["final_oos"]["currency"]
+    assert {item["candidate_id"]: item["currency"] for item in items}["cand_approved"] == {
+        "status": "available", "value": "USD"
+    }
+    assert any(item["currency"] is None for item in items)
+
+
 def test_registryless_catalogue_links_resolve_only_the_emitted_source(tmp_path: Path) -> None:
     database = tmp_path / "catalog.db"
     _seed_catalog(database)

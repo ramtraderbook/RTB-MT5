@@ -9,57 +9,154 @@ const labels = {
   payout_ratio: 'Ratio ganancia / pérdida', expectancy: 'Esperanza matemática · divisa del informe', max_loss: 'Pérdida máxima · divisa del informe',
   stability_r_squared: 'Estabilidad (R²)', trade_count: 'Número de operaciones',
 };
-const mcFields = ['net_profit', 'max_drawdown_percent', 'profit_factor', 'stagnation_trades', 'win_rate_percent', 'return_to_drawdown', 'sqn', 'average_trade', 'max_consecutive_losses', 'payout_ratio', 'expectancy', 'max_loss'];
-const shortLabels = ['Beneficio', 'DD máx.', 'Factor benef.', 'Estanc.', 'Aciertos', 'Ret/DD', 'SQN', 'Prom. trade', 'Rachas pérd.', 'Payout', 'Esperanza', 'Pérd. máx.'];
+const mcFields = ['net_profit', 'average_trade', 'max_drawdown_percent', 'stagnation_trades', 'max_consecutive_losses', 'max_loss', 'profit_factor', 'win_rate_percent', 'return_to_drawdown', 'sqn', 'payout_ratio'];
+const shortLabels = ['Benef.', 'Media', 'DD máx.', 'Estanc.', 'Racha', 'Pérd. máx.', 'Factor', 'Acierto', 'Ret/DD', 'SQN', 'Payout'];
+const mcUnits = ['divisa', 'divisa', '% inicial', 'oper.', 'oper.', 'divisa', 'ratio', '%', 'ratio', 'ratio', 'ratio'];
+const keyLevels = new Set([null, 50, 80, 90, 95, 99, 100]);
 const integers = new Set(['stagnation_trades', 'stagnation_days', 'max_consecutive_losses', 'trade_count']);
 const percentages = new Set(['max_drawdown_percent', 'win_rate_percent', 'percent']);
 const signed = new Set(['net_profit', 'average_trade', 'expectancy', 'max_loss']);
 const note = '<p>Valores de referencia descriptivos: no son un criterio ni un veredicto y no autorizan gasto OOS ni exportación.</p>';
-const number = (value, field, median = false) => new Intl.NumberFormat('es-ES', { minimumFractionDigits: integers.has(field) ? (median && !Number.isInteger(value) ? 1 : 0) : 2, maximumFractionDigits: integers.has(field) ? (median ? 1 : 0) : 2, useGrouping: 'always' }).format(value) + (percentages.has(field) ? ' %' : '');
+const number = (value, field, median = false) => new Intl.NumberFormat('es-ES', { minimumFractionDigits: integers.has(field) ? (median && field !== 'stagnation_days' && !Number.isInteger(value) ? 1 : 0) : 2, maximumFractionDigits: integers.has(field) ? (median && field !== 'stagnation_days' ? 1 : 0) : 2, useGrouping: 'always' }).format(value) + (percentages.has(field) ? ' %' : '');
 const cell = (value, reason, field, median = false) => Number.isFinite(value)
   ? `<td class="num${signed.has(field) && value !== 0 ? (value > 0 ? ' sign-positive' : ' sign-negative') : ''}">${e(number(value, field, median))}</td>`
-  : `<td class="num cell-null" title="${e(reason || 'La evidencia no proporciona este valor')}">No disponible</td>`;
+  : `<td class="num cell-null" title="${e(reason || 'La evidencia no proporciona este valor')}">—</td>`;
 const unavailable = (block) => `<p class="unavailable">No disponible: ${e(block?.reason || 'evidencia no disponible')}</p>`;
+const capitalNumber = (value) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2, useGrouping: 'always' }).format(value);
 const counts = (row) => `Vecinos disponibles: ${e(row.available_neighbours)} · no disponibles: ${e(row.unavailable_neighbours)}`;
 
 export function renderSensitivityReference(block) {
   if (!block?.available) return `<section class="edge-reference"><h4>Referencia de sensibilidad</h4>${note}${unavailable(block)}</section>`;
   const data = block.rows || [];
   const shared = data.length && data.every((row) => row.available_neighbours === data[0].available_neighbours && row.unavailable_neighbours === data[0].unavailable_neighbours);
-  const rows = data.map((row) => `<tr><th scope="row">${e(labels[row.metric] || row.metric)}${shared ? '' : `<small>${counts(row)}</small>`}</th>${cell(row.original, row.original_reason, row.metric)}${cell(row.median, row.median_reason, row.metric, true)}${cell(row.median_as_percent_of_original, row.percent_reason, 'percent')}</tr>`).join('');
-  return `<section class="edge-reference"><h4>Referencia de sensibilidad</h4><div class="edge-notes">${note}<p>Punto base: ${e(block.baseline_point)} (sensitivity:0) · Vecinos: ${e(block.neighbour_count)}</p><p>Cómo leer esta tabla: compara el valor original con la mediana de los vecinos y su porcentaje respecto al original.</p>${shared ? `<p>${counts(data[0])}</p>` : ''}</div><table class="data-table edge-sensitivity-table"><colgroup><col><col><col><col></colgroup><thead><tr><th>Métrica</th><th class="num">Original</th><th class="num">Mediana</th><th class="num" title="Mediana como % del original">% del original</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  const lowerBetter = new Set(['max_drawdown_percent', 'stagnation_trades', 'stagnation_days']);
+  const neutral = new Set(['trade_count']);
+  const rows = data.map((row) => {
+    const value = row.median_as_percent_of_original;
+    const direction = value > 100 ? 1 : value < 100 ? -1 : 0;
+    const quality = neutral.has(row.metric) || !direction ? 'edge-neutral' : (direction * (lowerBetter.has(row.metric) ? -1 : 1) > 0 ? 'edge-good' : 'edge-bad');
+    const percent = Number.isFinite(value) ? `<td class="num">${e(number(value, 'percent'))}${direction ? ` <span class="edge-delta ${quality}" aria-label="${direction > 0 ? 'aumento' : 'disminución'}">${direction > 0 ? '▲' : '▼'}</span>` : ''}</td>` : cell(value, row.percent_reason, 'percent');
+    return `<tr><th scope="row">${e(labels[row.metric] || row.metric)}${shared ? '' : `<small>${counts(row)}</small>`}</th>${cell(row.original, row.original_reason, row.metric)}${cell(row.median, row.median_reason, row.metric, true)}${percent}</tr>`;
+  }).join('');
+  return `<section class="edge-reference"><h4>Referencia de sensibilidad</h4><p class="edge-subtitle">Punto original y mediana de ${e(block.neighbour_count)} vecinos</p><p class="edge-note">Comparación descriptiva de parámetros vecinos.</p><details class="edge-read"><summary>ⓘ Cómo leer</summary><p>La mediana se expresa como porcentaje del original; el color indica si el cambio es favorable o desfavorable.${shared ? ` ${counts(data[0])}` : ''}</p></details><table class="data-table edge-sensitivity-table"><colgroup><col><col><col><col></colgroup><thead><tr><th>Métrica</th><th class="num">Original</th><th class="num">Mediana</th><th class="num" title="Mediana como % del original">% del original</th></tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 
-function bandChart(bands) {
+function bandChart(bands, capital, width = 900) {
   if (!Array.isArray(bands) || !bands.length || !bands.every((p) => ['trade_index', 'original', 'p5', 'p25', 'p50', 'p75', 'p95'].every((k) => Number.isFinite(p[k])))) return '<p class="unavailable">Curvas de balance no disponibles.</p>';
   const values = bands.flatMap((p) => [p.original, p.p5, p.p25, p.p50, p.p75, p.p95]);
-  const min = Math.min(...values), max = Math.max(...values), first = bands[0].trade_index, last = bands[bands.length - 1].trade_index;
-  const x = (v) => 105 + (last === first ? 0 : (v - first) / (last - first) * 675);
-  const y = (v) => 215 - (max === min ? 0.5 : (v - min) / (max - min)) * 175;
+  if (Number.isFinite(capital)) values.push(capital);
+  const rawMin = Math.min(...values), rawMax = Math.max(...values);
+  const rough = Math.max((rawMax - rawMin) / 4, 1);
+  const magnitude = 10 ** Math.floor(Math.log10(rough));
+  const step = magnitude * ([1, 2, 5, 10].find((factor) => factor * magnitude >= rough) || 10);
+  const min = Math.floor(rawMin / step) * step, max = Math.max(min + step, Math.ceil(rawMax / step) * step);
+  const first = bands[0].trade_index, last = bands[bands.length - 1].trade_index;
+  const end = bands[bands.length - 1];
+  const left = Math.max(number(min, 'trade_count').length, number(max, 'trade_count').length) * 7 + 7;
+  const compact = width < 850;
+  const endText = ['p95', 'p75', 'p50', 'original', 'p25', 'p5'].map((key) => ({ key, text: `${key === 'original' ? 'Original' : key.toUpperCase()} ${number(end[key], 'money')}` }));
+  if (Number.isFinite(capital)) endText.push({ key: 'capital', text: `Capital inicial ${capitalNumber(capital)}` });
+  const right = compact ? 10 : Math.max(...endText.map(({ key, text }) => text.length * (key === 'original' ? 7 : key === 'capital' ? 5.5 : 6))) + 10;
+  const plotEnd = Math.max(left + 30, width - right);
+  const x = (v) => left + (last === first ? 0 : (v - first) / (last - first) * (plotEnd - left));
+  const y = (v) => 410 - (v - min) / (max - min) * 370;
   const points = (key, seq = bands) => seq.map((p) => `${x(p.trade_index).toFixed(2)},${y(p[key]).toFixed(2)}`);
   const line = (key) => `M${points(key).join(' L')}`;
   const area = (low, high) => `M${[...points(high), ...points(low, [...bands].reverse())].join(' L')} Z`;
-  const yTicks = (max === min ? [max] : Array.from({ length: 5 }, (_, i) => max - (max - min) * i / 4)).map((value) => `<line class="edge-gridline" x1="105" y1="${y(value)}" x2="780" y2="${y(value)}"/><text class="edge-y-tick" x="98" y="${y(value)}" text-anchor="end" dominant-baseline="middle">${e(number(value, 'money'))}</text>`).join('');
+  const yTicks = Array.from({ length: Math.round((max - min) / step) + 1 }, (_, i) => max - step * i).map((value) => `<line class="edge-gridline" x1="${left}" y1="${y(value)}" x2="${plotEnd}" y2="${y(value)}"/><text class="edge-y-tick" x="${left - 7}" y="${y(value)}" text-anchor="end" dominant-baseline="middle">${e(number(value, 'trade_count'))}</text>`).join('');
   const xValues = [...new Set([first, Math.round((first + last) / 2), last])];
-  const xTicks = xValues.map((value) => `<text class="edge-x-tick" x="${x(value)}" y="235" text-anchor="${value === first ? 'start' : value === last ? 'end' : 'middle'}">${e(formatSpanishNumber(value))}</text>`).join('');
-  return `<figure class="edge-chart"><figcaption>Balance original y bandas simuladas</figcaption><div class="edge-legend"><span class="legend-original">Original</span><span class="legend-median">P50</span><span class="legend-inner">P25–P75</span><span class="legend-outer">P5–P95</span></div><svg viewBox="0 0 800 260" role="img" aria-label="Balance original y bandas percentiles por operación">${yTicks}<path class="edge-band-outer" d="${area('p5', 'p95')}"/><path class="edge-band-inner" d="${area('p25', 'p75')}"/><path class="edge-median" d="${line('p50')}"/><path class="edge-original" d="${line('original')}"/><line x1="105" y1="215" x2="780" y2="215"/><line x1="105" y1="40" x2="105" y2="215"/>${xTicks}<text x="442" y="255" text-anchor="middle">Operación #</text><text x="8" y="25">Balance</text></svg></figure>`;
+  const xTicks = xValues.map((value) => `<text class="edge-x-tick" x="${x(value)}" y="430" text-anchor="${value === first ? 'start' : value === last ? 'end' : 'middle'}">${e(formatSpanishNumber(value))}</text>`).join('');
+  const endpoints = ['p95', 'p75', 'p50', 'original', 'p25', 'p5'].map((key) => ({ key, value: end[key], pos: y(end[key]) })).sort((a, b) => a.pos - b.pos);
+  endpoints.forEach((point, i) => { point.pos = Math.max(point.pos, i ? endpoints[i - 1].pos + 18 : 20); });
+  if (endpoints.at(-1).pos > 420) { const shift = endpoints.at(-1).pos - 420; endpoints.forEach((point) => { point.pos -= shift; }); }
+  if (Number.isFinite(capital)) {
+    const capitalY = y(capital);
+    const belowCapacity = Math.max(0, Math.floor((420 - capitalY - 4) / 18));
+    const aboveCapacity = Math.max(0, Math.floor((capitalY - 24) / 18));
+    const naturalAbove = endpoints.filter((p) => p.pos < capitalY).length;
+    const split = Math.max(endpoints.length - belowCapacity, Math.min(aboveCapacity, naturalAbove));
+    const above = endpoints.slice(0, split), below = endpoints.slice(split);
+    for (let i = above.length - 1, limit = capitalY - 22; i >= 0; i--) { above[i].pos = Math.min(above[i].pos, limit); limit = above[i].pos - 18; }
+    for (let i = 0, limit = capitalY + 22; i < below.length; i++) { below[i].pos = Math.max(below[i].pos, limit); limit = below[i].pos + 18; }
+  }
+  const endLabels = compact ? '' : endpoints.map((p) => `<text class="edge-end-label${p.key === 'original' ? ' edge-end-original' : ''}" x="${plotEnd + 8}" y="${p.pos}">${e(p.key === 'original' ? 'Original' : p.key.toUpperCase())} ${e(number(p.value, 'money'))}</text>`).join('');
+  const capitalLine = Number.isFinite(capital) ? `<line class="edge-capital" x1="${left}" x2="${plotEnd}" y1="${y(capital)}" y2="${y(capital)}"/>${compact ? '' : `<text class="edge-capital-label" x="${plotEnd + 8}" y="${y(capital)}" dominant-baseline="middle">Capital inicial ${e(capitalNumber(capital))}</text>`}` : '';
+  const legendValues = compact ? `<span class="edge-final-values">${endText.map(({ text }) => e(text)).join(' · ')}</span>` : '';
+  return `<figure class="edge-chart" data-plot-left="${left}" data-plot-right="${width - plotEnd}"><figcaption>Balance original y bandas simuladas</figcaption><div class="edge-legend"><span class="legend-original">Original</span><span class="legend-median">P50</span><span class="legend-inner">P25–P75</span><span class="legend-outer">P5–P95</span>${legendValues}</div><svg viewBox="0 0 ${width} 455" role="img" aria-label="Balance original y bandas percentiles por operación">${yTicks}${capitalLine}<path class="edge-band-outer" d="${area('p5', 'p95')}"/><path class="edge-band-inner" d="${area('p25', 'p75')}"/>${['p5', 'p95', 'p25', 'p75'].map((key) => `<path class="edge-band-edge ${key === 'p5' || key === 'p95' ? 'edge-band-edge-outer' : 'edge-band-edge-inner'}" d="${line(key)}"/>`).join('')}<path class="edge-median" d="${line('p50')}"/><path class="edge-original" d="${line('original')}"/>${endLabels}${xTicks}<text class="edge-axis-unit" x="0" y="20">Balance · divisa del informe</text><text x="${(left + plotEnd) / 2}" y="450" text-anchor="middle">Operación #</text></svg><label class="edge-slider">Operación <input type="range" min="0" max="${bands.length - 1}" value="${bands.length - 1}" data-edge-operation></label><p class="edge-readout" data-edge-readout aria-live="polite"></p></figure>`;
 }
 export function renderMonteCarloReference(block) {
   if (!block?.available) return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4>${note}${unavailable(block)}</section>`;
-  const rows = (block.rows || []).map((row) => `<tr data-confidence="${e(row.confidence ?? 'original')}" class="${row.confidence === 95 ? 'edge-highlight' : row.confidence == null ? 'edge-original-row' : ''}"><th scope="row">${row.confidence == null ? 'Original' : `${e(row.confidence)} %`}</th>${mcFields.map((field) => cell(row[field], 'Métrica no definida para la evidencia o alguna simulación', field)).join('')}</tr>`).join('');
-  return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4><div class="edge-notes">${note}<p>Cómo leer esta tabla: cada nivel indica el valor que ese porcentaje de simulaciones iguala o supera; las columnas son distribuciones independientes.</p><p class="edge-scroll-cue">Desliza horizontalmente para ver todas las columnas →</p></div><div class="edge-scroll data-table-wrap edge-mc-scroll" role="region" tabindex="0" aria-label="Tabla de referencia Monte Carlo"><table class="data-table"><thead><tr><th>Confianza</th>${mcFields.map((key, i) => `<th class="num" title="${e(labels[key])}">${e(shortLabels[i])}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><aside class="edge-methods"><h5>Métodos de simulación</h5><p>${(block.methods || []).map(e).join(' · ') || 'No disponible'} · Simulaciones: ${Number.isFinite(block.simulation_count) ? e(formatSpanishNumber(block.simulation_count)) : 'No disponible'}</p></aside>${bandChart(block.bands)}</section>`;
+  const rows = (block.rows || []).map((row) => `<tr data-confidence="${e(row.confidence ?? 'original')}"${keyLevels.has(row.confidence) ? '' : ' hidden'} class="${row.confidence === 95 ? 'edge-highlight' : row.confidence == null ? 'edge-original-row' : ''}"><th scope="row">${row.confidence == null ? 'Original' : row.confidence === 100 ? 'Peor' : `${e(row.confidence)} %`}</th>${mcFields.map((field) => cell(row[field], field === 'max_drawdown_percent' ? block.max_drawdown_percent_reason : 'Métrica no definida para la evidencia o alguna simulación', field)).join('')}</tr>`).join('');
+  const methods = { cost: 'costes', reorder: 'reordenación', bootstrap: 'remuestreo', dropout: 'exclusión', shuffle: 'reordenación' };
+  const methodText = (block.methods || []).map((method) => methods[method] || method).join(', ') || 'métodos no disponibles';
+  const capitalText = Number.isFinite(block.initial_capital) ? capitalNumber(block.initial_capital) : 'no disponible';
+  return `<section class="edge-reference"><h4>Referencia Monte Carlo</h4><div class="edge-scroll-frame" data-overflow="false"><div class="edge-scroll data-table-wrap edge-mc-scroll" role="region" tabindex="0" aria-label="Tabla de referencia Monte Carlo"><table class="data-table"><thead><tr class="edge-groups"><th rowspan="3" scope="col">Nivel</th><th colspan="2" scope="colgroup">Resultado</th><th colspan="4" scope="colgroup">Riesgo</th><th colspan="5" scope="colgroup">Calidad</th></tr><tr>${mcFields.map((key, i) => `<th scope="col" class="num" title="${e(labels[key])}">${e(shortLabels[i])}</th>`).join('')}</tr><tr class="edge-units">${mcUnits.map((unit) => `<th class="num">${e(unit)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div><span class="edge-scroll-cue" aria-hidden="true">Desliza →</span></div><button type="button" data-edge-levels aria-expanded="false">Ver todos los niveles</button><p class="edge-note">DD sobre capital inicial de ${e(capitalText)} · ${Number.isFinite(block.simulation_count) ? e(number(block.simulation_count, 'trade_count')) : '—'} simulaciones: ${e(methodText)} · estancamiento en operaciones</p>${bandChart(block.bands, block.initial_capital)}</section>`;
 }
 
+const referenceCaches = new WeakMap();
 export async function mountEdgeReference(root, url, fetcher = fetch) {
+  if (!referenceCaches.has(fetcher)) referenceCaches.set(fetcher, new Map());
+  const referenceCache = referenceCaches.get(fetcher);
   const panels = ['sensitivity', 'monte_carlo'].map((key) => root.querySelector(`#stage-panel-${key}`));
-  const slots = panels.map((panel) => { if (!panel) return null; const slot = root.ownerDocument.createElement('div'); (panel.querySelector('.journey-entry > .panel') || panel.querySelector('.panel') || panel).append(slot); slot.textContent = 'Cargando referencias…'; return slot; });
+  const slots = panels.map((panel, i) => { const result = []; if (panel) { const slot = root.ownerDocument.createElement('div'); (panel.querySelector('.journey-entry > .panel') || panel.querySelector('.panel') || panel).append(slot); result.push(slot); } const summary = root.querySelector(`[data-edge-summary="${i ? 'monte_carlo' : 'sensitivity'}"]`); if (summary) result.push(summary); result.forEach((slot) => { slot.textContent = 'Cargando referencias…'; }); return result; });
   try {
-    const response = await fetcher(url, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error('request failed');
-    const payload = await response.json();
-    if (slots[0]) slots[0].innerHTML = renderSensitivityReference(payload.sensitivity);
-    if (slots[1]) slots[1].innerHTML = renderMonteCarloReference(payload.monte_carlo);
+    if (!referenceCache.has(url)) {
+      const request = fetcher(url, { headers: { Accept: 'application/json' } }).then((response) => { if (!response.ok) throw new Error('request failed'); return response.json(); });
+      referenceCache.set(url, request);
+      request.catch(() => { if (referenceCache.get(url) === request) referenceCache.delete(url); });
+    }
+    const payload = await referenceCache.get(url);
+    slots[0].forEach((slot) => { slot.innerHTML = renderSensitivityReference(payload.sensitivity); });
+    slots[1].forEach((slot) => {
+      slot.innerHTML = renderMonteCarloReference(payload.monte_carlo);
+      if (payload.monte_carlo?.available) {
+        const oldDistribution = panels[1]?.querySelector('.mc-distribution');
+        if (oldDistribution) oldDistribution.hidden = true;
+        const scroller = slot.querySelector('.edge-mc-scroll');
+        const updateOverflow = () => { scroller.parentElement.dataset.overflow = String(scroller.scrollWidth > scroller.clientWidth); };
+        scroller.addEventListener('scroll', updateOverflow);
+        updateOverflow();
+        if (typeof ResizeObserver !== 'undefined') {
+          const overflowObserver = new ResizeObserver(() => {
+            if (!scroller.isConnected && root.isConnected) { overflowObserver.disconnect(); return; }
+            updateOverflow();
+          });
+          overflowObserver.observe(scroller);
+        }
+        const chart = slot.querySelector('.edge-chart');
+        if (chart && typeof ResizeObserver !== 'undefined') {
+          const observer = new ResizeObserver((entries) => {
+            const width = Math.round(entries[0].contentRect.width);
+            if (!width || !chart.isConnected && root.isConnected) { if (!chart.isConnected && root.isConnected) observer.disconnect(); return; }
+            const replacement = root.ownerDocument.createElement('div');
+            replacement.innerHTML = bandChart(payload.monte_carlo.bands, payload.monte_carlo.initial_capital, Math.max(300, width));
+            const next = replacement.querySelector('.edge-chart');
+            chart.style.setProperty('--edge-plot-left', `${next.dataset.plotLeft}px`);
+            chart.style.setProperty('--edge-plot-right', `${next.dataset.plotRight}px`);
+            chart.querySelector('svg').replaceWith(next.querySelector('svg'));
+            chart.querySelector('.edge-legend').replaceWith(next.querySelector('.edge-legend'));
+          });
+          observer.observe(chart);
+        }
+        const slider = slot.querySelector('[data-edge-operation]');
+        const readout = slot.querySelector('[data-edge-readout]');
+        if (slider && readout) {
+          const update = () => { const p = payload.monte_carlo.bands[Number(slider.value)]; readout.textContent = `Operación ${formatSpanishNumber(p.trade_index)} · Original ${number(p.original, 'money')} · P5 ${number(p.p5, 'money')} · P25 ${number(p.p25, 'money')} · P50 ${number(p.p50, 'money')} · P75 ${number(p.p75, 'money')} · P95 ${number(p.p95, 'money')}`; };
+          slider.addEventListener('input', update); update();
+        }
+        const toggle = slot.querySelector('[data-edge-levels]');
+        toggle?.addEventListener('click', () => {
+          const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+          toggle.setAttribute('aria-expanded', String(expanded));
+          toggle.textContent = expanded ? 'Ver niveles principales' : 'Ver todos los niveles';
+          slot.querySelectorAll('tr[data-confidence]').forEach((row) => {
+            const level = row.dataset.confidence === 'original' ? null : Number(row.dataset.confidence);
+            row.hidden = !expanded && !keyLevels.has(level);
+          });
+        });
+      }
+    });
   } catch {
-    slots.forEach((slot) => { if (slot) slot.textContent = 'No fue posible cargar los valores de referencia.'; });
+    slots.flat().forEach((slot) => { slot.textContent = 'No fue posible cargar los valores de referencia.'; });
   }
 }

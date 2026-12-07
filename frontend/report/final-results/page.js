@@ -2,7 +2,7 @@ import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosu
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
-import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
+import { formatSpanishDate, formatSpanishNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
 import { mountEdgeReference } from "./edge-reference.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
@@ -921,8 +921,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     node.textContent = value == null ? "No disponible" : String(value);
     return node.innerHTML;
   };
-  const number = (value, suffix = "") => (typeof value === "number" ? `${formatSpanishNumber(value)}${suffix}` : "No disponible");
-  const money = (value, currency = null) => number(value, currency ? ` ${currency}` : "");
+  const number = (value, suffix = "") => (typeof value === "number" ? `${formatDisplayNumber(value)}${suffix}` : "No disponible");
+  const money = (value, currency = null) => moneyHtml(value, currency) ?? "No disponible";
   const isHistorical = (run) => run?.kind === "historical_reported_is" || run?.kind === "historical_reported_oos";
   const availableFact = (fact) => fact?.status === "available" && typeof fact.value === "string" && fact.value.trim() ? fact.value : null;
   const runCurrency = (run) => availableFact(run?.currency) || availableFact(run?.snapshot?.context?.currency) || availableFact(run?.receipt_context?.currency);
@@ -1126,7 +1126,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
         return comparison * (catalogueSort.direction === "ascending" ? 1 : -1);
       });
     }
-    const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}">${label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
+    const shortHeaders = { dd: 'DD monetario (%)', ratio: 'Beneficio / DD' };
+    const headers = tableColumns.map(([key, label, read]) => read ? `<th role="columnheader" scope="col" aria-sort="${catalogueSort?.key === key ? catalogueSort.direction : "none"}"><button type="button" data-catalogue-sort="${key}"${shortHeaders[key] ? ` aria-label="${escape(label)}" title="${escape(label)}"` : ''}>${shortHeaders[key] || label}</button></th>` : `<th role="columnheader" scope="col"><span class="catalogue-mobile-sr-only">${label}</span></th>`).join("");
     const rows = ordered.map(item => {
       const m = item.metrics || {}, href = escape(detailLink(item)), title = escape(strategyTitle(item));
       // The standard qualifier is stated once in the caption; a row keeps it only when it differs.
@@ -1341,7 +1342,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const summaryDisplay = (item) => {
     if (item.status !== "available") return "—";
     if (typeof item.value === "boolean") return item.value ? "Sí" : "No";
-    if (typeof item.value === "number") return `${formatSpanishNumber(item.value)}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
+    if (typeof item.value === "number") return `${formatDisplayNumber(item.value, item.unit === "account_currency" ? "money" : item.unit === "percent" ? "percent" : item.unit === "ratio" ? "ratio" : item.unit === "days" ? "days" : "number")}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
     return item.value == null ? "—" : escape(item.value);
   };
   const summaryTone = (item) => {
@@ -1571,10 +1572,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<section class="historical-metrics" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><details class="technical-catalog"><summary>Definición y procedencia · catálogo completo</summary><header class="snapshot-head"><h3>${escapeText(title || run.label || "Resultado histórico documentado")}</h3><p class="snapshot-reason">Valores copiados del informe histórico; identidad de bytes, no autenticación de ejecución. Los costes no documentados permanecen no disponibles.</p></header><h4 class="snapshot-subhead">Resumen técnico de 19 campos</h4>${summarySectionHtml({ summary: documented.summary }, true, run?.capital?.source === "first_recorded_curve_sample")}<h4 class="snapshot-subhead">Grupos documentados</h4><div class="snapshot-groups">${groups}</div>${documentedRecordsHtml(documented.records)}</details></section>`;
   }
 
-  // Monte Carlo resamples one frozen baseline backtest. Its amounts are named with the
-  // account currency the result itself retained (T8) or with a displayed run that IS that
-  // backtest; another run of the same candidate is not evidence for it. Two records that
-  // disagree are never resolved by picking one, so the default is an explicit unknown.
+  // Monte Carlo names currency only when its own result retained it. A displayed run
+  // with the same backtest may reveal a conflict, but cannot fill in a missing unit.
   function monteCarloCurrency(payload, isRun) {
     const row = (payload.journey || []).find((item) => item?.key === "monte_carlo");
     const retained = row ? evidencedAccountCurrency(row.result_json) : null;
@@ -1582,14 +1581,14 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const match = Number.isInteger(backtestId) ? [payload.exploratory_is, isRun, payload.final_oos].find((run) => run?.backtest_id === backtestId) : null;
     const displayed = match ? runCurrency(match) : null;
     if (retained && displayed && retained !== displayed) return null;
-    return retained || displayed || null;
+    return retained || null;
   }
 
   // Advisory only: expected vs needed final-OOS trades; missing numbers stay unavailable.
   function sampleAdvisory(advisory) {
     if (!advisory || typeof advisory !== "object") return "";
     const count = (value) => typeof value === "number" && Number.isFinite(value)
-      ? value.toLocaleString("es", { maximumFractionDigits: 1 }) : "no disponible";
+      ? value.toLocaleString("es-ES", { maximumFractionDigits: 1, useGrouping: "always" }) : "no disponible";
     const status = {
       likely_conclusive: "Probablemente concluyente",
       likely_inconclusive: "Probablemente no concluyente",
@@ -1618,14 +1617,17 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       }
     }
     const title = strategyTitle(payload.identity);
+    const mcId = (payload.journey || []).find((row) => row.key === 'monte_carlo')?.backtest_id;
+    const mcRuns = [[payload.exploratory_is, 'IS exploratorio'], [isRun, 'IS seleccionado'], [payload.final_oos, 'OOS final']].filter(([run]) => Number.isSafeInteger(mcId) && mcId > 0 && run?.available && run.backtest_id === mcId);
+    const mcRunLabel = mcRuns.length === 1 ? mcRuns[0][1] : null;
     disposeCharts(detail);
     detail.innerHTML = `<nav class="breadcrumb" aria-label="Ubicación"><a class="back" href="?${state.query}">← Resultados finales</a><span>${escape(sourceLabel(payload.source))} · ${escape(assetName(payload.identity.symbol))}</span></nav>
-      <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><div class="detail-meta"><span>${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</span>${sampleAdvisory(payload.oos_sample_advisory)}</div>${reason ? `<p class="verdict-reason"><strong>Motivo registrado</strong> · ${escape(reason)}</p>` : ""}</div><div class="detail-verdict">${badge(verdict).replace('class="badge', 'aria-describedby="verdict-description" class="badge')}<p class="verdict-caption">Evaluación para demo · no es recomendación de inversión</p><span id="verdict-description" class="visually-hidden">Veredicto de la evaluación completa para demo · lectura de evidencia registrada, no recomendación de inversión.</span></div></header>
+      <header class="detail-head"><div><p class="kicker">Informe de estrategia <span class="visually-hidden">· ${escape(sourceLabel(payload.source))}</span></p><h1>${escape(title)}</h1><div class="detail-meta"><span>${escape(payload.identity.symbol)} · ${escape(payload.identity.timeframe)} · Registrada ${escape(humanDate(payload.recorded_summary?.recorded_at_utc || payload.final_oos?.recorded_at_utc))}</span>${sampleAdvisory(payload.oos_sample_advisory)}</div>${reason ? `<p class="verdict-reason"><strong>Motivo registrado</strong> · ${escape(reason)}</p>` : ""}</div><div class="detail-verdict">${badge(verdict).replace('class="badge', 'aria-describedby="verdict-description" class="badge')}<p class="verdict-caption">Evaluación para demo · no es recomendación de inversión</p><span id="verdict-description" class="visually-hidden">Veredicto de la evaluación completa para demo · lectura de evidencia registrada.</span></div></header>
       ${payload.campaign_spec?.OOS_IS_CONTAMINATED ? `<aside class="notice quality-warning" role="note"><strong>OOS previamente explorado</strong><span>La campaña declara que estos datos ya se utilizaron para elegir la configuración. La aprobación registra la finalización del proceso, no valida una ventaja ni un OOS independiente.</span>${rawDisclosure("Advertencia original de la campaña", payload.campaign_spec.OOS_IS_CONTAMINATED)}</aside>` : ""}
       ${recordedStages(railRows)}
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
-      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun) })}
+      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun), monteCarloRunLabel: mcRunLabel })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>${(payload.limitations || []).some((item) => ["Las muestras de balance son balance realizado, no equity flotante.", "Balance realizado, no equity flotante."].includes(knownLimitation(item))) ? "" : "Balance realizado, no equity flotante. "}Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     bindHeatmapNavigation(detail);
@@ -1635,6 +1637,24 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const main = document.createElement('div'); main.className = 'stage-main';
     const railContainer = document.createElement('div'); railContainer.className = 'stage-rail-container';
     rail.before(layout); layout.append(railContainer, main); railContainer.append(rail);
+    railContainer.insertAdjacentHTML('beforeend', '<button type="button" class="rail-scroll-arrow rail-previous" data-rail-previous aria-label="Desplazar etapas a la izquierda">←</button><button type="button" class="rail-scroll-arrow rail-next" data-rail-next aria-label="Desplazar etapas a la derecha">→</button>');
+    const previous = railContainer.querySelector('[data-rail-previous]'), next = railContainer.querySelector('[data-rail-next]');
+    const updateRail = () => {
+      const remaining = Math.max(0, rail.scrollWidth - rail.clientWidth);
+      railContainer.dataset.railOverflow = String(remaining > 1);
+      previous.disabled = rail.scrollLeft <= 1;
+      next.disabled = rail.scrollLeft >= remaining - 1;
+      railContainer.dataset.railStart = String(!previous.disabled);
+      railContainer.dataset.railEnd = String(!next.disabled);
+    };
+    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: 'smooth' });
+    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: 'smooth' });
+    rail.addEventListener('scroll', updateRail, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => { if (!rail.isConnected) { observer.disconnect(); return; } updateRail(); });
+      observer.observe(rail);
+    }
+    updateRail();
     const selector = detail.querySelector('.selector');
     const runview = byId('runview');
     const resultPanel = document.createElement('div'); resultPanel.id = 'stage-result'; resultPanel.setAttribute('role', 'tabpanel');
@@ -1649,7 +1669,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       main.append(panel); stagePanels.set(key, panel); return panel;
     };
     const summaryPanel = makePanel('summary', null);
-    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button></div><div class="summary-content"></div>`;
+    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button><button type="button" data-summary-view="sensitivity" aria-pressed="false">Sensibilidad</button><button type="button" data-summary-view="monte_carlo" aria-pressed="false">Monte Carlo</button></div><div class="summary-content"></div><div data-edge-summary="sensitivity" hidden>No disponible: falta la identidad de la referencia.</div><div data-edge-summary="monte_carlo" hidden>No disponible: falta la identidad de la referencia.</div>`;
     const summaryRun = (run, phase) => {
       const window = run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window;
       return { ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase),
@@ -1662,7 +1682,10 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     summaryPanel.querySelector('[data-summary-view="oos"]').textContent = summaryOos.summaryLabel || 'OOS';
     const showSummary = (view) => {
       summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));
-      summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);
+      const edgeView = ['sensitivity', 'monte_carlo'].includes(view);
+      summaryPanel.querySelector('.summary-content').hidden = edgeView;
+      summaryPanel.querySelectorAll('[data-edge-summary]').forEach((slot) => { slot.hidden = slot.dataset.edgeSummary !== view; });
+      if (!edgeView) summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);
     };
     summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => { button.onclick = () => showSummary(button.dataset.summaryView); });
     showSummary('oos');
@@ -1766,6 +1789,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       rail.querySelector('[role="tablist"]').setAttribute('aria-orientation', narrow ? 'horizontal' : 'vertical');
       position.textContent = `Etapa ${tabs.indexOf(tab) + 1} de ${tabs.length} · ${tab.querySelector('strong')?.textContent || ''}`;
       if (narrow) tab.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+      updateRail();
       if (focus) tab.focus();
       if (scroll) { const rect = main.getBoundingClientRect(); const offset = narrow ? railContainer.getBoundingClientRect().height : 0; if (narrow) main.style.scrollMarginTop = `${offset}px`; else main.style.removeProperty('scroll-margin-top'); if (rect.top < offset || rect.top >= window.innerHeight) main.scrollIntoView({ block: 'start' }); }
     };

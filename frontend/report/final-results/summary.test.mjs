@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderSummary } from "./summary.mjs";
 import { JSDOM } from "jsdom";
@@ -15,6 +16,80 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it('uses consistent precision in comparative human values without changing counts or absence', () => {
+    const values = (pf, win, dd, days, streak) => ({ summaryData: { values: [summaryItem('profit_factor', pf), summaryItem('win_rate_percent', win), summaryItem('max_drawdown_percent', dd), summaryItem('max_stagnation_days', days), summaryItem('extremes.max_loss_streak', streak)] }, trade_metrics: { mean_bars_per_trade: { ...metric({ mean: pf === 3 ? 13.8 : 16.82 }), approximate: true } }, metrics: { total_trades: 11 } });
+    const doc = documentFor(renderSummary(values(3, 50, 9.5, 3.67, 2), values(1.46, 36.22, 33.3, 4, 3), 'comparativo'));
+    const row = (label) => [...doc.querySelectorAll('tbody tr')].find((item) => item.cells[0]?.textContent === label);
+    expect(row('Factor de beneficio').cells[1].textContent).toBe('3,00 ×');
+    expect(row('Factor de beneficio').cells[2].textContent).toBe('1,46 ×');
+    expect(row('Acierto por deal de cierre').cells[1].textContent).toBe('50,00 %');
+    expect(row('DD del evento monetario').cells[1].textContent).toBe('9,50 %');
+    expect(row('DD del evento monetario').cells[3].textContent).toBe('+23,80 pp');
+    expect(row('Estancamiento').cells[1].textContent).toBe('3,67 días');
+    expect(row('Estancamiento').cells[2].textContent).toBe('4,00 días');
+    expect(row('Barras medias por operación').cells[1].textContent).toBe('≈ 13,80');
+    expect(row('Racha perdedora por tramo').cells[1].textContent).toBe('2');
+    expect(row('Operaciones MT5').cells[1].textContent).toBe('11');
+    expect(row('Beneficio neto').cells[1].textContent).toBe('No disponible');
+    expect(doc.querySelector('table.summary-comparison-table')).not.toBeNull();
+  });
+  it('allocates comparable-table labels 40 percent without changing number alignment', () => {
+    const css = readFileSync('report/final-results/polish.css', 'utf8');
+    expect(css).toMatch(/\.summary-comparison-table[^}]*table-layout:\s*fixed/s);
+    expect(css).toMatch(/\.summary-comparison-table[^}]*:first-child[^}]*width:\s*40%/s);
+  });
+  it.each(['is', 'oos'])('shows headline facts only in the indicators in %s', (view) => {
+    const sample = { ...oos, metrics: { ...oos.metrics, max_drawdown: 12, profit_factor: 1.5, final_balance: 1030 }, model: 'M4', symbol: 'XAUUSD', timeframe: 'H1' };
+    const doc = documentFor(renderSummary(sample, sample, view));
+    const hero = doc.querySelector('.summary-hero');
+    expect(Boolean(hero.querySelector('.summary-hero-facts'))).toBe(false);
+    expect(hero.textContent).toContain('30,00');
+    expect(hero.textContent).toContain('1.030,00');
+    expect(hero.textContent).toContain('M4 · XAUUSD · H1');
+    for (const label of ['Factor de beneficio', 'DD monetario máximo', 'Operaciones MT5']) {
+      expect(hero.textContent).not.toContain(label);
+      expect(doc.querySelector('.summary-kpis').textContent).toContain(label);
+    }
+  });
+  it.each(['is', 'oos'])('keeps currency notes in their titles and the hero grid intact in %s', (view) => {
+    const sample = { ...oos, metrics: { ...oos.metrics, max_drawdown: 179.9 }, summaryData: { values: [{ field: 'gross_profit', ...metric(48.18) }] } };
+    const doc = documentFor(renderSummary(sample, sample, view));
+    const hero = doc.querySelector('.summary-hero');
+    expect(hero.children.length).toBe(1);
+    expect(hero.firstElementChild.textContent).toContain('Beneficio neto');
+    expect(hero.firstElementChild.querySelector('p .summary-currency-note')).not.toBeNull();
+    expect(Boolean(hero.querySelector('.summary-hero-facts'))).toBe(false);
+    const indicators = [...doc.querySelectorAll('section.panel')].find((section) => section.querySelector('h3')?.textContent.includes('Indicadores principales'));
+    expect(indicators.querySelector('h3 .summary-currency-note')).not.toBeNull();
+    const operations = [...doc.querySelectorAll('.summary-statistics section')].find((section) => section.querySelector('h4')?.textContent.includes('Operaciones'));
+    expect(operations.firstElementChild.tagName).toBe('H4');
+    expect(operations.querySelector('h4 .summary-currency-note')).not.toBeNull();
+    expect(operations.querySelectorAll('.currency-unavailable')).toHaveLength(1);
+  });
+  it('aligns statistics independently and places the hero note at the card edge', () => {
+    const css = readFileSync('report/final-results/polish.css', 'utf8');
+    expect(css).toMatch(/\.summary-statistics\s*\{[^}]*align-items:\s*start/s);
+    expect(css).toMatch(/\.summary-hero\s*\{[^}]*position:\s*relative/s);
+    expect(css).toMatch(/\.summary-hero[^}]*\.summary-currency-note\s*\{[^}]*right:/s);
+  });
+  it('overrides summary money typography without styling the caveat like a value', () => {
+    const css = readFileSync('report/final-results/polish.css', 'utf8');
+    expect(css).toMatch(/\.summary-content[^}]*\.money-amount[^}]*font:\s*inherit/s);
+    expect(css).toMatch(/\.summary-content[^}]*\.money-value[^}]*font:\s*inherit/s);
+    expect(css).toMatch(/\.summary-currency-note[^}]*color:\s*var\(--muted\)/s);
+  });
+  it('separates absent currency from zero and leaves unavailable values unavailable', () => {
+    const sample = { ...oos, metrics: { ...oos.metrics, total_net_profit: 0, max_drawdown: 12 }, summaryData: { values: [{ field: 'gross_profit', ...metric(0) }] } };
+    const doc = documentFor(renderSummary(is, sample));
+    const hero = doc.querySelector('.summary-hero');
+    expect(hero.querySelector('.money-value').textContent).toBe('0,00');
+    const badge = hero.querySelector('.currency-unavailable');
+    expect(badge.textContent).toBe('n/d');
+    expect(badge.title).toBe('Divisa no documentada en la evidencia');
+    expect(badge.getAttribute('aria-label')).toBe(badge.title);
+    expect(doc.querySelector('.summary-statistics .currency-unavailable')).not.toBeNull();
+    expect(doc.body.textContent).toContain('No disponible');
+  });
   it("marks signed economics and monthly magnitude while preserving neutral zero", () => {
     const sample = { ...oos, summaryData: { values: [summaryItem('net_profit', -30), summaryItem('gross_profit', 20), summaryItem('gross_loss', -10)] }, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 1, net_change: 10 }, { year: 2025, month: 2, net_change: -100 }, { year: 2025, month: 3, net_change: 0 }]) } };
     const doc = documentFor(renderSummary(is, sample));
@@ -40,7 +115,7 @@ describe("summary rendering", () => {
   });
   it("qualifies derived and conflicting capital", () => {
     const derived = { ...oos, capital: { available: true, initial: 10000, derived: true } };
-    expect(documentFor(renderSummary(is, derived)).body.textContent).toContain('Balance inicial derivado 10.000,00');
+    expect(documentFor(renderSummary(is, derived)).body.textContent).toContain('Balance inicial derivado 10.000');
     const conflict = { ...derived, trade_metrics: { ...oos.trade_metrics, provenance: { capital: 'tester_execution_profiles.profile_json.deposit vs backtest_openings.opening_balance' } } };
     const text = documentFor(renderSummary(is, conflict)).querySelector('.summary-run-context').textContent;
     expect(text).toContain('Capital en conflicto');
@@ -75,18 +150,18 @@ describe("summary rendering", () => {
     const a = { ...is, summaryLabel: 'IS revalidado M4 autenticado', summaryWindow: '01 ene 2022 → 31 oct 2025', currency: { status: 'available', value: 'USD' }, capital: { available: true, initial: 10000 }, summaryData: { values: [summaryItem('profit_factor', 1.24), summaryItem('return_to_max_drawdown', 5.18), summaryItem('win_rate_percent', 25)] }, trade_metrics: { ...is.trade_metrics, monthly_returns: metric([{ year: 2025, month: 10, net_change: -351 }]) } };
     const b = { ...oos, summaryLabel: 'OOS final M4 autenticado', summaryWindow: '01 nov 2025 → 31 oct 2026', currency: { status: 'available', value: 'USD' }, capital: { available: true, initial: 10000 }, summaryData: { values: [summaryItem('profit_factor', 1.65), summaryItem('return_to_max_drawdown', 2.39), summaryItem('win_rate_percent', 31)] }, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 11, net_change: 311.2 }, { year: 2025, month: 12, net_change: 54.1 }]) } };
     const hero = documentFor(renderSummary(a, b, 'oos')).body.textContent;
-    for (const text of ['OOS final M4 autenticado', '01 nov 2025 → 31 oct 2026', 'Capital inicial 10.000,00 USD', '1,65 ×']) expect(hero).toContain(text);
+    for (const text of ['OOS final M4 autenticado', '01 nov 2025 → 31 oct 2026', 'Capital inicial 10.000 USD', '1,65 ×']) expect(hero).toContain(text);
     const doc = documentFor(renderSummary(a, b, 'comparativo'));
     const headers = [...doc.querySelectorAll('thead th')].map((node) => node.textContent);
     expect(headers).toContain('IS revalidado M4 autenticado · 01 ene 2022 → 31 oct 2025'); expect(headers).toContain('OOS final M4 autenticado · 01 nov 2025 → 31 oct 2026');
     const text = doc.body.textContent;
-    for (const expected of ['+0,41 ×', '-2,79 ×', '+1', '-3', '+6 pp', '-351,00', '+311,20', '+54,10', 'OOS +365,30']) expect(text).toContain(expected);
+    for (const expected of ['+0,41 ×', '-2,79 ×', '+1', '-3', '+6,00 pp', '-351,00', '+311,20', '+54,10', 'OOS +365,30']) expect(text).toContain(expected);
   });
   it("omits missing context and puts raw provenance in a collapsed disclosure", () => {
     const doc = documentFor(renderSummary(is, oos, 'oos'));
     expect(doc.body.textContent).not.toContain('Capital inicial');
     const withoutCurrency = documentFor(renderSummary(is, { ...oos, capital: { available: true, initial: 10000 } }, 'oos')).body.textContent;
-    expect(withoutCurrency).toContain('Capital inicial 10.000,00');
+    expect(withoutCurrency).toContain('Capital inicial 10.000');
     expect(withoutCurrency).not.toContain('Capital inicial 10.000,00 · divisa no documentada');
     const zero = documentFor(renderSummary(is, { ...oos, trade_metrics: { ...oos.trade_metrics, monthly_returns: metric([{ year: 2025, month: 11, net_change: 0 }]) } }, 'oos')).querySelector('.summary-monthly');
     expect(zero.textContent).toContain('+0,00');
@@ -116,11 +191,11 @@ describe("summary rendering", () => {
     const doc = documentFor(renderSummary(is, sample, "oos"));
     const hero = doc.querySelector('.summary-hero');
     expect(hero.textContent).toContain('30,00 USD');
-    expect(hero.textContent).toContain('1,5');
-    expect(hero.textContent).toContain('12,00 USD');
+    expect(doc.querySelector('.summary-kpis').textContent).toContain('1,50 ×');
+    expect(doc.querySelector('.summary-kpis').textContent).toContain('12,00 USD');
     expect(hero.textContent).toContain('1.030,00 USD');
     const text = doc.querySelector('.summary-statistics').textContent;
-    for (const expected of ['15,00 USD', '-7,00 USD', '3', '2 días', '≈ 12,5']) expect(text).toContain(expected);
+    for (const expected of ['15,00 USD', '-7,00 USD', '3', '2,00 días', '≈ 12,50']) expect(text).toContain(expected);
   });
   it("shows unavailable reasons and payload provenance without inventing zeros", () => {
     const sample = { ...oos, trade_metrics: { status: 'unavailable', reason: 'sin registro <riesgo>' } };
@@ -154,7 +229,7 @@ describe("summary rendering", () => {
     const a = { ...is, summaryData: { values: [{ field: 'win_rate_percent', status: 'available', value: 25 }] } };
     const b = { ...oos, summaryData: { values: [{ field: 'win_rate_percent', status: 'available', value: 31 }] } };
     const html = renderSummary(a, b, 'comparativo');
-    expect(html).toContain('6 pp');
+    expect(html).toContain('6,00 pp');
     expect(html).toContain('-3');
   });
   it("compares independent runs and combines monthly results without summing them", () => {

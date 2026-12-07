@@ -26,6 +26,7 @@ def report_asset(name: str) -> str:
 FINAL_RESULTS_ASSETS = frozenset(
     {
         "page.css",
+        "polish.css",
         "page.js",
         "edge-reference.mjs",
         "edge-reference.css",

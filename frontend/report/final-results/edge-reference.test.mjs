@@ -13,21 +13,37 @@ const monte = { available: true, methods: ['shuffle'], simulation_count: 1000, r
 ] };
 function dom(html) { const el = document.createElement('div'); el.innerHTML = html; return el; }
 describe('referencias descriptivas', () => {
+  it('tracks horizontal overflow and keeps the scroll region keyboard accessible', async () => {
+    const root = dom('<div id="stage-panel-monte_carlo"></div>');
+    await mountEdgeReference(root, '/overflow', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: monte }) }));
+    const scroller = root.querySelector('.edge-mc-scroll');
+    const frame = scroller.parentElement;
+    expect(scroller.tabIndex).toBe(0);
+    expect(scroller.getAttribute('aria-label')).toBe('Tabla de referencia Monte Carlo');
+    expect(frame.querySelector('.edge-scroll-cue').textContent).toBe('Desliza →');
+    Object.defineProperties(scroller, { scrollWidth: { configurable: true, value: 800 }, clientWidth: { configurable: true, value: 400 } });
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(frame.dataset.overflow).toBe('true');
+    Object.defineProperty(scroller, 'scrollWidth', { configurable: true, value: 400 });
+    scroller.dispatchEvent(new Event('scroll'));
+    expect(frame.dataset.overflow).toBe('false');
+  });
   it('renders sensitivity rows, counts and null reasons safely', () => {
     const el = dom(renderSensitivityReference(sensitivity));
-    expect(el.textContent).toContain('Punto base: 0'); expect(el.textContent).toContain('Vecinos: 2');
+    expect(el.textContent).toContain('Punto original y mediana de 2 vecinos');
     expect(el.textContent).toContain('Estancamiento (días)'); expect(el.textContent).toContain('50');
-    expect(el.querySelector('[title="sin <datos>"]').textContent).toBe('No disponible');
+    expect(el.querySelector('[title="sin <datos>"]').textContent).toBe('—');
     expect(el.querySelector('datos')).toBeNull();
   });
   it('renders Monte Carlo table, highlight, methods and four chart paths', () => {
     const el = dom(renderMonteCarloReference(monte));
-    expect(el.textContent).toContain('Original'); expect(el.textContent).toContain('Métodos de simulación');
-    expect(el.textContent).toContain('shuffle'); expect(el.textContent).toContain('Simulaciones: 1000');
+    expect(el.textContent).toContain('Original'); expect(el.textContent).toContain('reordenación');
+    expect(el.textContent).toContain('1.000 simulaciones');
     expect(el.querySelector('[data-confidence="95"]').classList.contains('edge-highlight')).toBe(true);
-    expect(el.querySelector('svg').querySelectorAll('path')).toHaveLength(4);
+    expect(el.querySelector('svg').querySelectorAll('path')).toHaveLength(8);
+    expect(el.querySelectorAll('.edge-band-edge')).toHaveLength(4);
     expect(el.textContent).toContain('Operación'); expect(el.textContent).toContain('Balance');
-    expect(el.textContent).toContain('No disponible');
+    expect(el.querySelector('.cell-null').textContent).toBe('—');
   });
   it('puts references in stage cards and presents compact accessible tables and chart', async () => {
     const root = dom('<div id="stage-panel-sensitivity"><section class="journey-entry"><div class="panel">existing</div></section></div><div id="stage-panel-monte_carlo"><section class="journey-entry"><div class="panel">existing</div></section></div>');
@@ -42,7 +58,7 @@ describe('referencias descriptivas', () => {
     expect(mc.querySelector('th[title="Resultado medio por operación · divisa del informe"]')).not.toBeNull();
     expect(mc.querySelector('[data-confidence="original"]').classList.contains('edge-original-row')).toBe(true);
     expect(mc.querySelector('.edge-scroll').classList.contains('data-table-wrap')).toBe(true);
-    expect(mc.querySelector('svg').getAttribute('viewBox')).toBe('0 0 800 260');
+    expect(mc.querySelector('svg').getAttribute('viewBox')).toBe('0 0 900 455');
     expect(mc.querySelector('.edge-legend').textContent).toContain('P25–P75');
   });
   it('renders every sensitivity percentage and preserves half-integer medians', () => {
@@ -55,21 +71,20 @@ describe('referencias descriptivas', () => {
     expect(el.querySelector('thead th:last-child').textContent).toBe('% del original');
     expect(el.querySelector('thead th:last-child').title).toBe('Mediana como % del original');
     const rendered = [...el.querySelectorAll('tbody tr')];
-    expect(rendered.map((row) => row.querySelector('td:last-child').textContent)).toEqual(['101,58 %', '116,67 %', 'No disponible']);
-    expect(rendered.map((row) => row.querySelector('td:nth-of-type(2)').textContent)).toEqual(['96,5', '14', '1,5']);
+    expect(rendered.map((row) => row.querySelector('td:last-child').textContent.trim())).toEqual(['101,58 % ▲', '116,67 % ▲', '—']);
+    expect(rendered.map((row) => row.querySelector('td:nth-of-type(2)').textContent)).toEqual(['96,5', '14', '2']);
     expect(el.querySelector('.edge-sensitivity-table')).not.toBeNull();
   });
   it('renders chart ticks with consistently grouped money and a scroll cue', () => {
     const block = { ...monte, bands: monte.bands.map((p, i) => ({ ...p, original: i ? 13045.2 : 8483.79, p5: 8483.79, p25: 9000, p50: 10000, p75: 12000, p95: 13045.2 })) };
     const el = dom(renderMonteCarloReference(block));
     const ticks = [...el.querySelectorAll('.edge-y-tick')];
-    expect(ticks).toHaveLength(5);
-    expect(ticks[0].textContent).toBe('13.045,20');
-    expect(ticks[4].textContent).toBe('8.483,79');
-    expect(el.querySelectorAll('.edge-gridline')).toHaveLength(5);
+    expect(ticks.length).toBeGreaterThanOrEqual(2);
+    expect(ticks[0].textContent).toBe('14.000');
+    expect(ticks.at(-1).textContent).toBe('8.000');
+    expect(el.querySelectorAll('.edge-gridline')).toHaveLength(ticks.length);
     expect(el.querySelectorAll('.edge-x-tick').length).toBeGreaterThanOrEqual(2);
-    expect(el.querySelector('.edge-scroll-cue').textContent).toContain('Desliza');
-    expect(el.querySelector('.edge-notes').textContent).toContain('Cómo leer esta tabla');
+    expect(el.querySelector('.edge-note').textContent).toContain('DD sobre capital inicial');
   });
   it('retains per-row neighbour notes when counts differ', () => {
     const block = { ...sensitivity, rows: [...sensitivity.rows, { ...sensitivity.rows[0], available_neighbours: 2, unavailable_neighbours: 0 }] };
@@ -80,6 +95,132 @@ describe('referencias descriptivas', () => {
     const el = dom(renderSensitivityReference({ available: false, reason: '<script>fallo</script>' }));
     expect(el.textContent).toContain('<script>fallo</script>'); expect(el.querySelector('script')).toBeNull();
     expect(dom(renderMonteCarloReference({ available: false, reason: 'sin evidencia' })).textContent).toContain('sin evidencia');
+  });
+  it('shows key levels and toggles the remaining levels in the unified table', async () => {
+    const levels = [null, 50, 60, 70, 80, 90, 92, 95, 97, 98, 99, 100];
+    const full = { ...monte, rows: levels.map((confidence) => ({ confidence, net_profit: 2381.1, max_drawdown_percent: 2.64 })) };
+    const root = dom('<div id="stage-panel-monte_carlo"><div class="mc-distribution"><div class="comparison-table-region">old table</div></div></div>');
+    await mountEdgeReference(root, '/endpoint', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: full }) }));
+    const table = root.querySelector('.edge-mc-scroll table');
+    expect([...table.querySelectorAll('tbody tr:not([hidden])')].map((r) => r.firstElementChild.textContent)).toEqual(['Original', '50 %', '80 %', '90 %', '95 %', '99 %', 'Peor']);
+    expect(table.textContent).toContain('2.381,10');
+    expect(table.textContent).not.toContain('Esperanza');
+    expect([...table.querySelectorAll('.edge-groups th')].map((th) => th.textContent)).toEqual(['Nivel', 'Resultado', 'Riesgo', 'Calidad']);
+    expect(root.querySelector('.mc-distribution').hidden).toBe(true);
+    const toggle = root.querySelector('[data-edge-levels]');
+    toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(table.querySelectorAll('tbody tr:not([hidden])')).toHaveLength(12);
+    toggle.click();
+    expect(table.querySelectorAll('tbody tr:not([hidden])')).toHaveLength(7);
+  });
+  it('retains the persisted table when the reference is unavailable', async () => {
+    const root = dom('<div id="stage-panel-monte_carlo"><div class="mc-distribution"><div class="comparison-table-region">old table</div></div></div>');
+    await mountEdgeReference(root, '/endpoint', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: { available: false } }) }));
+    expect(root.querySelector('.mc-distribution').hidden).toBe(false);
+  });
+  it('uses compact headers and translates the declared methods', () => {
+    const el = dom(renderMonteCarloReference({ ...monte, methods: ['cost', 'reorder', 'bootstrap', 'dropout'] }));
+    expect([...el.querySelectorAll('thead tr:nth-child(2) th')].map((th) => th.textContent)).toEqual(['Benef.', 'Media', 'DD máx.', 'Estanc.', 'Racha', 'Pérd. máx.', 'Factor', 'Acierto', 'Ret/DD', 'SQN', 'Payout']);
+    expect([...el.querySelectorAll('.edge-groups th')].map((th) => th.colSpan)).toEqual([1, 2, 4, 5]);
+    expect(el.querySelector('.edge-note').textContent).toContain('costes, reordenación, remuestreo, exclusión');
+  });
+  it('shares reference results with summary slots and preserves interactions', async () => {
+    const root = dom('<div id="stage-panel-sensitivity"></div><div id="stage-panel-monte_carlo"></div><div data-edge-summary="sensitivity"></div><div data-edge-summary="monte_carlo"></div>');
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity, monte_carlo: monte }) });
+    await mountEdgeReference(root, '/shared', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[data-edge-summary="sensitivity"]').innerHTML).toBe(root.querySelector('#stage-panel-sensitivity > div').innerHTML);
+    expect(root.querySelector('[data-edge-summary="monte_carlo"]').innerHTML).toBe(root.querySelector('#stage-panel-monte_carlo > div').innerHTML);
+    root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').click();
+    expect(root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').getAttribute('aria-expanded')).toBe('true');
+  });
+  it('caches each candidate and isolates late responses after switching', async () => {
+    const root = dom('<div data-edge-summary="sensitivity"></div>');
+    let resolveOld;
+    const fetcher = vi.fn((url) => url === '/old' ? new Promise((resolve) => { resolveOld = resolve; }) : Promise.resolve({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'nuevo' } }) }));
+    const old = mountEdgeReference(root, '/old', fetcher);
+    root.innerHTML = '<div data-edge-summary="sensitivity"></div>';
+    await mountEdgeReference(root, '/new', fetcher);
+    resolveOld({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'antiguo' } }) });
+    await old;
+    await mountEdgeReference(root, '/new', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(root.textContent).toContain('nuevo');
+    expect(root.textContent).not.toContain('antiguo');
+  });
+  it('shows unavailable reasons in summary slots', async () => {
+    const root = dom('<div data-edge-summary="sensitivity"></div><div data-edge-summary="monte_carlo"></div>');
+    await mountEdgeReference(root, '/missing', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'sin vecinos' }, monte_carlo: { available: false, reason: 'sin simulaciones' } }) }));
+    expect(root.querySelector('[data-edge-summary="sensitivity"]').textContent).toContain('sin vecinos');
+    expect(root.querySelector('[data-edge-summary="monte_carlo"]').textContent).toContain('sin simulaciones');
+  });
+  it('reflows both charts to container width and aligns the slider with the plot', async () => {
+    const callbacks = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb) { callbacks.push(cb); } observe() {} disconnect() {} };
+    try {
+      const root = dom('<div id="stage-panel-monte_carlo"></div><div data-edge-summary="monte_carlo"></div>');
+      await mountEdgeReference(root, '/resize', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: { ...monte, initial_capital: 100 } }) }));
+      expect(callbacks).toHaveLength(4);
+      for (const [i, slot] of [...root.querySelectorAll('.edge-chart')].entries()) {
+        const chartCallback = callbacks[i * 2 + 1];
+        chartCallback([{ contentRect: { width: 1200 } }]);
+        let svg = slot.querySelector('svg'), line = svg.querySelector('.edge-gridline');
+        expect(svg.getAttribute('viewBox')).toBe('0 0 1200 455');
+        expect(Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))).toBeGreaterThan(900);
+        expect(slot.style.getPropertyValue('--edge-plot-left')).toBe(`${line.getAttribute('x1')}px`);
+        expect(slot.style.getPropertyValue('--edge-plot-right')).toBe(`${1200 - Number(line.getAttribute('x2'))}px`);
+        chartCallback([{ contentRect: { width: 450 } }]);
+        svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
+        expect((Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))) / 450).toBeGreaterThanOrEqual(0.8);
+        expect(svg.querySelectorAll('.edge-end-label')).toHaveLength(0);
+        expect(slot.querySelector('.edge-legend').textContent).toContain('P95 120,00');
+        expect(slot.querySelector('.edge-legend').textContent).toContain('Capital inicial 100');
+        chartCallback([{ contentRect: { width: 1000 } }]);
+        svg = slot.querySelector('svg'); line = svg.querySelector('.edge-gridline');
+        expect(svg.getAttribute('viewBox')).toBe('0 0 1000 455');
+        expect(svg.hasAttribute('preserveAspectRatio')).toBe(false);
+        expect(Number(line.getAttribute('x2'))).toBeGreaterThan(800);
+      }
+    } finally { globalThis.ResizeObserver = original; }
+  });
+  it('places the capital label on the reference line', () => {
+    const el = dom(renderMonteCarloReference({ ...monte, initial_capital: 100 }));
+    const line = el.querySelector('.edge-capital');
+    const label = el.querySelector('.edge-capital-label');
+    expect(Number(label.getAttribute('x'))).toBeGreaterThan(Number(line.getAttribute('x2')));
+    expect(Number(label.getAttribute('y'))).toBe(Number(line.getAttribute('y1')));
+    expect(label.textContent).toBe('Capital inicial 100');
+    const positions = [...el.querySelectorAll('.edge-end-label')].map((node) => Number(node.getAttribute('y')));
+    expect(positions.every((pos) => Math.abs(pos - Number(label.getAttribute('y'))) >= 22)).toBe(true);
+    const whole = dom(renderMonteCarloReference({ ...monte, initial_capital: 10000 }));
+    expect(whole.querySelector('.edge-note').textContent).toContain('capital inicial de 10.000 ·');
+    const fractional = dom(renderMonteCarloReference({ ...monte, initial_capital: 10000.25 }));
+    expect(fractional.querySelector('.edge-note').textContent).toContain('10.000,25');
+    expect(fractional.querySelector('.edge-capital-label').textContent).toContain('10.000,25');
+    expect(el.querySelector('.edge-axis-unit').textContent).toContain('divisa');
+  });
+  it('marks sensitivity changes according to metric direction without colouring trade counts', () => {
+    const rows = ['net_profit', 'max_drawdown_percent', 'stagnation_trades', 'trade_count'].map((metric) => ({ ...sensitivity.rows[0], metric, median_as_percent_of_original: 110 }));
+    const el = dom(renderSensitivityReference({ ...sensitivity, rows }));
+    expect(el.textContent).toContain('Punto original y mediana de 2 vecinos');
+    expect(el.querySelector('summary').textContent).toContain('Cómo leer');
+    const chips = [...el.querySelectorAll('tbody tr')].map((row) => row.querySelector('.edge-delta'));
+    expect(chips.map((chip) => chip?.classList.contains('edge-good') || false)).toEqual([true, false, false, false]);
+    expect(chips.map((chip) => chip?.classList.contains('edge-bad') || false)).toEqual([false, true, true, false]);
+  });
+  it('provides a chart readout and separated endpoint labels', async () => {
+    const root = dom('<div id="stage-panel-monte_carlo"></div>');
+    await mountEdgeReference(root, '/endpoint', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: monte }) }));
+    const labels = [...root.querySelectorAll('.edge-end-label')];
+    expect(labels).toHaveLength(6);
+    expect(root.querySelector('.edge-end-original').textContent).toContain('Original 105,00');
+    const positions = labels.map((label) => Number(label.getAttribute('y'))).sort((a, b) => a - b);
+    expect(positions.every((value, i) => i === 0 || value - positions[i - 1] >= 16)).toBe(true);
+    const slider = root.querySelector('[data-edge-operation]');
+    slider.value = '0'; slider.dispatchEvent(new Event('input'));
+    expect(root.querySelector('[data-edge-readout]').textContent).toContain('Operación 0');
   });
   it('fails softly in both panels when fetch rejects', async () => {
     const root = dom('<div id="stage-panel-sensitivity">existente</div><div id="stage-panel-monte_carlo">existente</div>');
