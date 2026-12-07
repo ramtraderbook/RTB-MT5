@@ -13,9 +13,9 @@
   "mainPath": ["shortlist", "sensitivity", "walkForward", "monteCarlo", "screen", "model4"],
   "nodes": [
     { "id": "shortlist", "lane": "tests", "col": 0, "type": "database", "label": "Shortlist Model 1", "sublabel": "parámetros fijados", "width": 150 },
-    { "id": "sensitivity", "lane": "tests", "col": 1, "type": "security", "label": "Sensibilidad", "sublabel": "parámetros vecinos", "width": 150 },
+    { "id": "sensitivity", "lane": "tests", "col": 1, "type": "security", "label": "Sensibilidad", "sublabel": "distribution-v1 (vecinos)", "width": 165 },
     { "id": "walkForward", "lane": "tests", "col": 2, "type": "security", "label": "Walk-forward", "sublabel": "folds de entrenamiento", "width": 150 },
-    { "id": "monteCarlo", "lane": "tests", "col": 3, "type": "security", "label": "Monte Carlo", "sublabel": "remuestrea operaciones", "width": 150 },
+    { "id": "monteCarlo", "lane": "tests", "col": 3, "type": "security", "label": "Monte Carlo", "sublabel": "montecarlo:policy-v1 + costos", "width": 185 },
     { "id": "screen", "lane": "screening", "col": 4, "type": "external", "label": "Pre-Model4 screening", "sublabel": "continue / reject", "width": 160 },
     { "id": "model4", "lane": "handoff", "col": 4, "type": "backend", "label": "Hacia Model 4", "sublabel": "OOS aún intacto", "width": 150 }
   ],
@@ -32,8 +32,8 @@
       "dot": "cyan",
       "title": "Qué prueba cada etapa",
       "items": [
-        "Sensibilidad usa el criterio de distribución declarado; walk-forward clásico usa tramos in-sample.",
-        "Monte Carlo remuestrea operaciones persistidas; no ejecuta otro backtest de MT5."
+        "Sensibilidad evalúa parámetros vecinos bajo distribution-v1; walk-forward clásico evalúa tramos in-sample.",
+        "Monte Carlo aplica montecarlo:policy-v1 con estrés de costos obligatorio sobre operaciones persistidas; no ejecuta otro backtest de MT5."
       ]
     },
     {
@@ -46,10 +46,10 @@
     },
     {
       "dot": "rose",
-      "title": "Por qué OOS sigue intacto",
+      "title": "Evidencia persistida y OOS intacto",
       "items": [
-        "Un gate fallido antes de OOS rechaza al candidato sin gastar la única mirada de la campaña.",
-        "La evidencia de robustez se persiste y se reutiliza al reanudar el drive."
+        "Un gate fallido antes de OOS rechaza al candidato sin gastar la única mirada de la campaña; la evidencia se reutiliza al reanudar.",
+        "La evidencia persistida de Sensibilidad y Monte Carlo alimenta también las tablas de referencia de solo lectura en Final Results (Original/Median/% y confianza 50–100% estilo SQX + abanico de balance): estrictamente descriptivas, nunca gates."
       ]
     }
   ]

@@ -5172,7 +5172,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 
         <!-- Edge paths -->
-        <path data-edge-from="authorize" data-edge-to="capture" data-edge-key="0" data-edge-id="authorize_capture" data-composition-points="541,145;541,243;586,243" d="M 541 145 L 541 243 L 586 243" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="authorize" data-edge-to="capture" data-edge-key="0" data-edge-id="authorize_capture" data-composition-points="541,145;541,243;578.5,243" d="M 541 145 L 541 243 L 578.5 243" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="capture" data-edge-to="select" data-edge-label="campaign_id" data-edge-key="1" data-edge-id="capture_select" data-composition-points="661,269;661,290;781,290;781,341" d="M 661 269 L 661 290 L 781 290 L 781 341" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="declarations" data-edge-to="authorize" data-edge-label="revisar alcance" data-edge-key="2" data-edge-id="declarations_authorize" data-composition-points="376,119;466,119" d="M 376 119 L 466 119" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="idea" data-edge-to="declarations" data-edge-key="3" data-edge-id="idea_declarations" data-composition-points="198,119;226,119" d="M 198 119 L 226 119" class="a-default" stroke-width="1.4" marker-end="url(#arrowhead)"/>
@@ -5215,15 +5215,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <text data-detail="context" x="541" y="131" class="t-muted" font-size="8" text-anchor="middle">decisión humana</text>
         </g>
 
-        <g id="node-capture" data-node-id="capture" data-node-label="Doctor captura" tabindex="0" role="button" aria-label="Focus Doctor captura, perfil, ticks, campaña, Doctor y autoridad" aria-pressed="false" data-node-kind="backend" data-node-sublabel="perfil, ticks, campaña" data-node-context="Doctor y autoridad">
-          <title>Doctor captura · perfil, ticks, campaña · Doctor y autoridad</title>
-          <rect x="586" y="217" width="150" height="52" rx="6" class="c-mask"/>
-          <rect x="586" y="217" width="150" height="52" rx="6" class="c-backend" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(592 223) scale(0.6875)">
+        <g id="node-capture" data-node-id="capture" data-node-label="Doctor captura" tabindex="0" role="button" aria-label="Focus Doctor captura, perfil (+ campaña acomp.), Doctor y autoridad" aria-pressed="false" data-node-kind="backend" data-node-sublabel="perfil (+ campaña acomp.)" data-node-context="Doctor y autoridad">
+          <title>Doctor captura · perfil (+ campaña acomp.) · Doctor y autoridad</title>
+          <rect x="578.5" y="217" width="165" height="52" rx="6" class="c-mask"/>
+          <rect x="578.5" y="217" width="165" height="52" rx="6" class="c-backend" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(584.5 223) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="661" y="238" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Doctor captura</text>
-          <text data-detail="context" x="661" y="255" class="t-muted" font-size="8" text-anchor="middle">perfil, ticks, campaña</text>
+          <text data-detail="context" x="661" y="255" class="t-muted" font-size="8" text-anchor="middle">perfil (+ campaña acomp.)</text>
         </g>
 
         <g id="node-select" data-node-id="select" data-node-label="Revisar y elegir" tabindex="0" role="button" aria-label="Focus Revisar y elegir, Work on this campaign, React y sesión MCP: bindings distintos" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Work on this campaign" data-node-context="React y sesión MCP: bindings distintos">
@@ -5479,7 +5479,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Qué queda fijado</h3>
         </div>
         <ul>
-          <li>&bull; La creación fija ventanas, límites, funnel-v1, criterio de sensibilidad y pin OOS professional v4 o none explícito.</li>
+          <li>&bull; Se fijan ventanas, límites, funnel-v1, distribution-v1, montecarlo:policy-v1, real_tick_admission_policy (real-ticks-only), broker_clock explícito (iana/dst_schedule) y pin OOS professional v4 o none.</li>
           <li>&bull; El OOS se reserva una sola vez; screening_opt_in queda inmutable desde la creación.</li>
         </ul>
       </div>
@@ -5498,11 +5498,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot slate"></div>
-          <h3>Límite de responsabilidad</h3>
+          <h3>Modo acompañado vs. desatendido</h3>
         </div>
         <ul>
-          <li>&bull; Acompañado: checkpoints humanos, screening_opt_in=true y confirmación OOS por drive.</li>
-          <li>&bull; Desatendido: screening_opt_in=false; decisiones, OOS, pins y presupuestos anticipados; scripts/run_unattended_mission.py.</li>
+          <li>&bull; Acompañado: Doctor crea campaña y perfil, con screening_opt_in=true, checkpoints humanos y confirmación OOS por drive.</li>
+          <li>&bull; Desatendido: Doctor (--prepare-professional-profile) captura solo el perfil y authorize_unattended_mission crea la campaña con screening_opt_in=false y presupuestos anticipados (scripts/run_unattended_mission.py).</li>
         </ul>
       </div>
     </div>
