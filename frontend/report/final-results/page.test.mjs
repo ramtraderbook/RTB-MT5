@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
 import { configureCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate, reportedCalendarInstant } from "./charts.mjs";
 import { applyFakeTokens, createFakeCharts } from "./chart-fake.mjs";
-import { formatSpanishNumber } from "./format.mjs";
+import { formatSpanishNumber, formatDisplayNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 
 const finalResultsDirectory = fileURLToPath(pathToFileURL(`${process.cwd()}/report/final-results/`));
@@ -577,6 +577,23 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it('formats each recorded IS and OOS money value with grouped two-decimal precision', async () => {
+    const payload = capturedApiDto();
+    payload.selected_is = mockRecordedRun('selected_is', 22, 1596.43, 'authenticated');
+    payload.selected_model4_is = payload.selected_is;
+    payload.final_oos = mockRecordedRun('final_oos', 33, 42.4);
+    payload.historical_reported_is = { available: false };
+    payload.historical_reported_oos = { available: false };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      window.history.pushState(null, '', `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe('42,40');
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe('1.596,43');
+    });
+  });
+
   it.each(["approved", "rejected"])("renders all own recorded roles without upgrading provenance for %s", async (verdict) => {
     const payload = capturedApiDto();
     Object.assign(payload, { verdict, exploratory_is: mockRecordedRun("initial_is", 11, 0),
@@ -588,12 +605,12 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
-      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe(formatSpanishNumber(999));
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe("999,00");
       document.querySelector("[data-view='is']").click();
-      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe(formatSpanishNumber(123));
+      expect(document.querySelector("#runview [data-summary-field='net_profit'] dd span").textContent).toBe("123,00");
       expect(document.querySelector("#runview .scalar-detail-notice").textContent).toContain("Resultados registrados de esta ejecución");
       expect(document.querySelector("#runview .archive-detail-notice")).toBeNull();
-      expect(document.querySelector('[data-phase="exploratory-is"] [data-summary-field="net_profit"] dd span').textContent).toBe("0");
+      expect(document.querySelector('[data-phase="exploratory-is"] [data-summary-field="net_profit"] dd span').textContent).toBe("0,00");
       expect(payload.exploratory_is.authentication.status).toBe("recorded_only");
       expect(payload.final_oos.authentication.status).toBe("recorded_only");
     });
@@ -619,7 +636,7 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("[data-view='is']")).not.toBeNull());
       document.querySelector("[data-view='is']").click();
-      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatSpanishNumber(1000));
+      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatDisplayNumber(1000, "money"));
       expect([...document.querySelectorAll("#runview [data-summary-group]")].map((el) => el.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
       expect(document.querySelector("#runview [data-summary-table-field='native_total_trades']").textContent).toContain("Operaciones según MT5");
       const notice = document.querySelector("#runview .archive-detail-notice");
@@ -810,7 +827,7 @@ describe("final-results routes and chart inspection", () => {
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
       document.querySelector("[data-view='is']").click();
-      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatSpanishNumber(legacyNet));
+      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatDisplayNumber(legacyNet, "money"));
       expect(document.querySelector("#runview").textContent).toContain("identidad de bytes, no autenticación de ejecución");
     });
     payload.selected_is.snapshot = { available: true, identity: { role: "final_oos", schema_version: 99 }, summary: payload.selected_is.documented_metrics.summary };
@@ -1245,8 +1262,8 @@ describe("evidenced position-opening headlines", () => {
       });
     });
     it.each([
-      // Keep number()'s es-ES grouping rule: four digits stay ungrouped.
-      [1500, "available", "1500"], [15000, "available", "15.000"], [0, "available", "0"],
+      // Counts use grouped es-ES formatting.
+      [1500, "available", "1.500"], [15000, "available", "15.000"], [0, "available", "0"],
       ["<script>alert(1)</script>", "available", null],
       [1500, "unavailable", null], [-1, "available", null],
       [1.5, "available", null], [2 ** 53, "available", null], [true, "available", null],
@@ -1619,8 +1636,8 @@ describe("evidenced position-opening headlines", () => {
       expect(phase.querySelector(".phase-trades").textContent).toContain("Aperturas con evidencia de ciclo: 1");
       expect(phase.querySelector(".phase-trades").textContent).not.toContain("2");
       expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dt').textContent).toContain("DD monetario máximo");
-      expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9 %");
-      expect(document.querySelector('#runview [data-summary-table-field="balance_drawdown_relative_percent"]').textContent).toContain("14 %");
+      expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9,00 %");
+      expect(document.querySelector('#runview [data-summary-table-field="balance_drawdown_relative_percent"]').textContent).toContain("14,00 %");
       const chart = document.querySelector("#runview .chart-frame");
       chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       const output = document.querySelector("#runview output").textContent;
@@ -2976,9 +2993,9 @@ describe("final-results visual DOM contracts", () => {
     expect(nativeDd.textContent).toContain("DD del evento de DD monetario máximo");
     expect(nativeDd.textContent).toContain("7,75 %");
     expect(document.querySelector("#runview [data-summary-table-field='balance_drawdown_relative_percent']").textContent).toContain("8,25 %");
-    expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_maximal_percent']").textContent).toContain("9,5 %");
+    expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_maximal_percent']").textContent).toContain("9,50 %");
     expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_relative_percent']").textContent).toContain("—");
-    for (const [identifier, reading] of [["max_loss_streak", "0"], ["max_win_streak", "2"], ["average_net_win", "12,5"], ["average_net_loss", "-7,5"], ["largest_win", "20,5"], ["largest_loss", "-11,5"], ["net_win_rate_percent", "44 %"], ["average_hold_days", "4,25"], ["median_hold_days", "2,5"]]) {
+    for (const [identifier, reading] of [["max_loss_streak", "0"], ["max_win_streak", "2"], ["average_net_win", "12,5"], ["average_net_loss", "-7,5"], ["largest_win", "20,5"], ["largest_loss", "-11,5"], ["net_win_rate_percent", "44,00 %"], ["average_hold_days", "4,25"], ["median_hold_days", "2,5"]]) {
       expect(document.querySelector(`#runview [data-summary-table-field='${identifier}']`)?.textContent, identifier).toContain(reading);
     }
     expect(document.querySelector("#runview [data-summary-table-field='losing_trade_count']")).toBeNull();

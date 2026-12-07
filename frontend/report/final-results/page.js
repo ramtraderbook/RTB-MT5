@@ -2,7 +2,7 @@ import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosu
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
-import { formatSpanishDate, formatSpanishNumber, moneyHtml } from "./format.mjs";
+import { formatSpanishDate, formatSpanishNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
 import { mountEdgeReference } from "./edge-reference.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
@@ -921,7 +921,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     node.textContent = value == null ? "No disponible" : String(value);
     return node.innerHTML;
   };
-  const number = (value, suffix = "") => (typeof value === "number" ? `${formatSpanishNumber(value)}${suffix}` : "No disponible");
+  const number = (value, suffix = "") => (typeof value === "number" ? `${formatDisplayNumber(value)}${suffix}` : "No disponible");
   const money = (value, currency = null) => moneyHtml(value, currency) ?? "No disponible";
   const isHistorical = (run) => run?.kind === "historical_reported_is" || run?.kind === "historical_reported_oos";
   const availableFact = (fact) => fact?.status === "available" && typeof fact.value === "string" && fact.value.trim() ? fact.value : null;
@@ -1341,7 +1341,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const summaryDisplay = (item) => {
     if (item.status !== "available") return "—";
     if (typeof item.value === "boolean") return item.value ? "Sí" : "No";
-    if (typeof item.value === "number") return `${formatSpanishNumber(item.value)}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
+    if (typeof item.value === "number") return `${formatDisplayNumber(item.value, item.unit === "account_currency" ? "money" : item.unit === "percent" ? "percent" : "number")}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
     return item.value == null ? "—" : escape(item.value);
   };
   const summaryTone = (item) => {

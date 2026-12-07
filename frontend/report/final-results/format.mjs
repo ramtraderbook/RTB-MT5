@@ -16,11 +16,16 @@ export function formatSpanishDate(value) {
 
 export function moneyHtml(value, currency = null, prefix = "") {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  const amount = new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
+  const amount = formatDisplayNumber(value, "money");
   const unit = typeof currency === "string" && currency.trim() ? ` ${currency.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;")}` : ' <span class="currency-unavailable" title="Divisa no documentada en la evidencia" aria-label="Divisa no documentada en la evidencia">n/d</span>';
-  return `<span class="money-value">${prefix}${amount}</span>${unit}`;
+  return `<span class="money-amount" data-currency="${currency && currency.trim() ? "documented" : "unknown"}"><span class="money-value">${prefix}${amount}</span>${unit}</span>`;
 }
 
 export function formatSpanishNumber(value) {
   return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(value);
+}
+
+export function formatDisplayNumber(value, kind = "number") {
+  const fixed = kind === "money" || kind === "percent";
+  return new Intl.NumberFormat("es-ES", { minimumFractionDigits: fixed ? 2 : 0, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
 }

@@ -1,12 +1,12 @@
 import { translatedRules } from "./narrative.mjs";
-import { formatSpanishDate, formatSpanishNumber, parseUtcTime } from "./format.mjs";
+import { formatSpanishDate, formatDisplayNumber, parseUtcTime } from "./format.mjs";
 import { maxOf, minOf } from "./helpers.mjs";
 
 export const escapeHtml = (value) => String(value == null ? "No disponible" : value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const e = escapeHtml;
-const n = (value, suffix = "") => Number.isFinite(value) ? `${formatSpanishNumber(value)}${suffix}` : "No disponible";
+const n = (value, suffix = "") => Number.isFinite(value) ? `${formatDisplayNumber(value, suffix === " %" ? "percent" : "number")}${suffix}` : "No disponible";
 const percentage = (value) => Number.isFinite(value) ? n(value * 100, " %") : "No disponible";
-const money = (value, currency) => n(value, currency ? ` ${currency}` : "");
+const money = (value, currency) => Number.isFinite(value) ? `${formatDisplayNumber(value, "money")}${currency ? ` ${currency}` : ""}` : "No disponible";
 // Shared table idiom (T1). A sortable column keeps the EXACT underlying value in
 // `data-sort-value` (the number as the payload carries it, never the formatted text), so a
 // sort cannot re-round or re-parse a displayed figure. A cell without the attribute is
@@ -75,7 +75,7 @@ export function sourceLabel(source) {
   if (!source) return "Fuente registrada";
   if (source.id === "operational" || source.source_id === "operational") return "Base operativa";
   if ((source.id || source.source_id || "").startsWith("pilot-")) return `Piloto ${source.campaign_id?.match(/\d+$/)?.[0] || source.label?.match(/\d+$/)?.[0] || "registrado"}`;
-  return source.label || humanize(source.id || source.source_id);
+  return source.label?.replace(/\bcorrected mission\b/gi, "Misión corregida") || humanize(source.id || source.source_id);
 }
 export function strategyTitle(identity) {
   const name = identity.display_name || identity.strategy_id || "Estrategia registrada";
@@ -89,7 +89,7 @@ const PARAMETER_LABELS = { InpMacdFast: "MACD · período rápido", InpMacdSlow:
 export const parameterLabel = (key) => PARAMETER_LABELS[key] || humanize(key);
 export function parameterTable(values) {
   if (!values || typeof values !== "object") return '<p class="unavailable">Parámetros no disponibles.</p>';
-  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : value)}</dd></div>`).join("")}</dl>`;
+  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : typeof value === "number" ? formatDisplayNumber(value) : value)}</dd></div>`).join("")}</dl>`;
 }
 export function parameterDisclosure(run) {
   const context = run?.receipt_context;
@@ -206,7 +206,7 @@ function sameSensitivityValue(a, b) {
     && keys.every((key) => Object.hasOwn(b, key) && sameSensitivityValue(a[key], b[key]));
 }
 const sensitivityParams = (point) => point?.params && typeof point.params === "object" && !Array.isArray(point.params) ? point.params : null;
-const sensitivityValue = (value) => typeof value === "number" ? String(value) : JSON.stringify(value);
+const sensitivityValue = (value) => typeof value === "number" ? formatDisplayNumber(value) : JSON.stringify(value);
 function sensitivityColumns(evidence, points) {
   const keys = [...new Set(evidence.flatMap(({ point }) => Object.keys(sensitivityParams(point) || {})))];
   const complete = evidence.length === points.length && evidence.every(({ point }) => sensitivityParams(point));
@@ -290,7 +290,7 @@ function monteCarlo(row, currency) {
   };
   // A level the payload lacks is an explicit unavailable slot, never a zero.
   const percentileRow = (entries, measure) => `<div class="percentile-row"${measure ? ` data-measure="${measure}"` : ""}>${entries.some(([, value]) => Number.isFinite(value))
-    ? entries.map(([label, value]) => Number.isFinite(value) ? `<div><span>${label}</span><strong>${n(value)}</strong></div>` : `<div class="cell-null"><span>${label}</span><strong>No disponible</strong></div>`).join("")
+    ? entries.map(([label, value]) => Number.isFinite(value) ? `<div><span>${label}</span><strong>${money(value)}</strong></div>` : `<div class="cell-null"><span>${label}</span><strong>No disponible</strong></div>`).join("")
     : '<p class="unavailable">Percentiles no disponibles.</p>'}</div>`;
   return `<div class="journey-visual mc-opening"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><div><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(profitLevels, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}${percentileRow(profitLevels)}</div><div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdownLevels, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}${percentileRow(drawdownLevels, "drawdown")}</div></div></div>${monteCarloTradeSummary(row, data, currency)}${monteCarloDistribution(row, data, currency)}`;
 }
@@ -607,7 +607,7 @@ export function strategyPresentation(payload) {
   const entry = fieldValue(behavior.entry_description) || signals.entry_description;
   const exit = fieldValue(behavior.exit_description) || signals.exit_description;
   const narrative = translatedRules(entry, exit);
-  const riskText = `${risk.mode === "fixed_cash_risk" ? `Riesgo planificado de ${n(risk.risk_per_trade)} por operación, en la moneda de la cuenta. Las pérdidas pueden superarlo por gaps o deslizamiento.` : `Modo declarado: ${humanize(risk.mode)}.`} ${execution.max_positions != null ? `Máximo de posiciones: ${execution.max_positions}.` : ""} ${risk.min_lot != null ? `Lote mínimo: ${n(risk.min_lot)}.` : ""} ${risk.max_lot != null ? `Lote máximo: ${n(risk.max_lot)}.` : ""}`;
+  const riskText = `${risk.mode === "fixed_cash_risk" ? `Riesgo planificado de ${n(risk.risk_per_trade)} por operación, en la moneda de la cuenta. Las pérdidas pueden superarlo por huecos de precio o deslizamiento.` : `Modo declarado: ${humanize(risk.mode)}.`} ${execution.max_positions != null ? `Máximo de posiciones: ${execution.max_positions}.` : ""} ${risk.min_lot != null ? `Lote mínimo: ${n(risk.min_lot)}.` : ""} ${risk.max_lot != null ? `Lote máximo: ${n(risk.max_lot)}.` : ""}`;
   const rules = [["Cuándo entra", narrative?.entry || (execution.evaluate_on === "closed_bar" ? "Evalúa sobre vela cerrada. La condición completa se conserva en el diseño original; no se infiere a partir del nombre." : "La condición completa se conserva en el diseño original; no se infiere a partir del nombre.")], ["Cuándo sale", narrative?.exit || "Consulte la regla original de salida: no hay una traducción verificada para esta descripción."], ["Cómo controla el riesgo", riskText]];
   return `<section id="como-opera" class="section"><header class="section-heading"><span>02</span><h2>Cómo opera</h2><p>Reglas respaldadas por el diseño</p></header><div class="strategy-grid"><section class="panel strategy-rules"><p class="strategy-description">${e(narrative?.idea || "Estrategia definida por sus condiciones de entrada, salida y riesgo registradas.")}</p><ol class="logic-rules">${rules.map(([heading,text]) => `<li><h3>${heading}</h3><p>${e(text)}</p></li>`).join("")}</ol><p class="muted">Diseño de estrategia persistido · ${e(({ VERIFIED: "Verificado", GENERATED: "Generado" }[design.status] || humanize(design.status)))}</p>${rawDisclosure("Diseño y reglas originales completos", design)}</section><section class="panel selected-parameters"><h3>Configuración seleccionada</h3><p class="muted">${origin}</p>${parameterTable(selected)}${rawDisclosure("Identidad y ventanas exactas", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, campaign_window: payload.campaign_window })}</section></div></section>`;
 }
