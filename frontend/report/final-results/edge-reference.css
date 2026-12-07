@@ -1,17 +1,42 @@
-.edge-reference { margin: 1.5rem 0; }
-.edge-reference h4 { margin-bottom: .5rem; }
-.edge-reference th small { display: block; font-weight: normal; }
-.edge-scroll { overflow-x: auto; max-width: 100%; }
+.edge-reference { margin-top: var(--space-5); min-width: 0; border-top: 1px solid var(--line); padding-top: var(--space-4); }
+.edge-reference h4 { margin-bottom: var(--space-2); }
+.edge-reference th small { display: block; font-weight: normal; color: var(--muted); }
+.edge-notes { color: var(--muted); font-size: 12px; margin: var(--space-2) 0 var(--space-3); }
+.edge-notes p { margin: var(--space-1) 0; }
+.edge-sensitivity-table { width: 100%; table-layout: fixed; }
+.edge-sensitivity-table col:first-child { width: 40%; }
+.edge-sensitivity-table col:not(:first-child) { width: 20%; }
+.edge-sensitivity-table th, .edge-sensitivity-table td { padding: var(--space-2); border-bottom: 1px solid var(--line); vertical-align: baseline; overflow-wrap: anywhere; }
+.edge-sensitivity-table tbody th { text-align: left; }
+.edge-sensitivity-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.edge-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
 .edge-scroll table { width: max-content; min-width: 100%; }
-.edge-scroll th, .edge-scroll td { white-space: nowrap; }
-.edge-highlight { background: rgba(91, 150, 214, .22); }
-.edge-methods { border: 1px solid currentColor; padding: .8rem; margin: 1rem 0; }
-.edge-methods h5, .edge-methods p { margin: .25rem 0; }
-.edge-chart { margin: 1rem 0; }
-.edge-chart svg { display: block; width: 100%; max-width: 800px; height: auto; }
-.edge-chart svg line { stroke: currentColor; }
-.edge-chart svg text { fill: currentColor; font-size: 11px; }
-.edge-band-outer { fill: rgba(91, 150, 214, .2); }
-.edge-band-inner { fill: rgba(91, 150, 214, .4); }
-.edge-median { fill: none; stroke: #618aca; stroke-width: 2; }
-.edge-original { fill: none; stroke: #e58b34; stroke-width: 2.5; }
+.edge-scroll th, .edge-scroll td { white-space: nowrap; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); vertical-align: baseline; }
+.edge-scroll tbody th { text-align: left; }
+.edge-scroll .num { text-align: right; font-variant-numeric: tabular-nums; }
+.edge-scroll-cue { font-weight: 600; }
+.edge-mc-scroll { background: linear-gradient(to right, var(--paper) 30%, transparent) left / 32px 100% local no-repeat, linear-gradient(to left, var(--paper) 30%, transparent) right / 32px 100% local no-repeat, linear-gradient(to right, var(--line), transparent) left / 14px 100% scroll no-repeat, linear-gradient(to left, var(--line), transparent) right / 14px 100% scroll no-repeat; }
+.edge-mc-scroll th:first-child { position: sticky; left: 0; z-index: 2; background: var(--paper); }
+.edge-mc-scroll thead th:first-child { z-index: 3; background: var(--surface); }
+.edge-scroll .edge-highlight > * { background: var(--positive-ground); }
+.edge-scroll .edge-highlight > :first-child { box-shadow: inset 4px 0 var(--green); }
+.edge-scroll .edge-original-row > * { background: var(--surface); font-weight: 600; }
+.edge-scroll .edge-original-row > :first-child { box-shadow: inset 4px 0 var(--link); }
+.edge-methods { border: 1px solid var(--line); background: var(--surface); padding: var(--space-3); margin: var(--space-4) 0; }
+.edge-methods h5, .edge-methods p { margin: var(--space-1) 0; }
+.edge-chart { margin: var(--space-4) 0; }
+.edge-chart figcaption { color: var(--heading); font-weight: 600; }
+.edge-chart svg { display: block; width: 100%; height: auto; }
+.edge-chart svg line { stroke: var(--line); }
+.edge-chart svg text { fill: var(--text); font-size: 14px; }
+.edge-chart svg .edge-gridline { stroke: var(--line); opacity: .5; }
+.edge-band-outer { fill: var(--line); opacity: .35; }
+.edge-band-inner { fill: var(--link); opacity: .28; }
+.edge-median { fill: none; stroke: var(--link); stroke-width: 2; }
+.edge-original { fill: none; stroke: var(--heading); stroke-width: 2.5; }
+.edge-legend { display: flex; flex-wrap: wrap; gap: var(--space-3); color: var(--muted); font-size: .875em; }
+.edge-legend span::before { content: ''; display: inline-block; width: 1.2em; height: .65em; margin-right: .4em; background: var(--line); }
+.edge-legend .legend-original::before { background: var(--heading); }
+.edge-legend .legend-median::before { background: var(--link); }
+.edge-legend .legend-inner::before { background: var(--link); opacity: .4; }
+.edge-legend .legend-outer::before { opacity: .5; }

@@ -1,7 +1,9 @@
 """Read-only descriptive Monte Carlo reference values.
 
 Confidence c uses the c-th percentile for adverse-high measures and the
-(100-c)-th percentile for adverse-low measures, with linear interpolation.
+(100-c)-th percentile for adverse-low measures, with linear interpolation for
+continuous metrics. Integer-valued adverse-high metrics use the higher observed
+simulation value instead, avoiding fractional trades or streaks.
 A metric is unavailable if any simulated value is undefined: dropping those
 runs would overstate what the requested fraction of all simulations meets.
 Dropped trades are excluded from trade statistics but remain flat chart steps.
@@ -119,7 +121,8 @@ def build_monte_carlo_reference(series: PnLSeries, config: MonteCarloConfig) -> 
                 sample = [getattr(row, field) for row in samples]
                 values.append(None if any(v is None for v in sample) else float(np.percentile(
                     sample, confidence if field in adverse_high else 100 - confidence,
-                    method="linear")))
+                    method="higher" if field in {"stagnation_trades", "max_consecutive_losses"}
+                    else "linear")))
             rows.append(ReferenceRow(confidence, *values))
         equity = series.starting_balance + np.column_stack((
             np.zeros(matrix.shape[0]), np.cumsum(matrix, axis=1)))

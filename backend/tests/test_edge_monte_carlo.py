@@ -4,6 +4,7 @@ import json
 import numpy as np
 import pytest
 
+from rtb.analytics.series_metrics import trade_metrics
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.input import PnLSeries
 from rtb.robustness.reference import build_monte_carlo_reference
@@ -30,6 +31,11 @@ def test_reference_quantiles_and_bands_are_deterministic():
     peaks = np.maximum.accumulate(equity, axis=1)
     drawdowns = np.max((peaks - equity) / peaks * 100, axis=1)
     assert result.rows[5].max_drawdown_percent == pytest.approx(np.percentile(drawdowns, 90))
+    metrics = [trade_metrics(tuple(row), starting_capital=100) for row in matrix]
+    for row in result.rows[1:]:
+        for field in ("stagnation_trades", "max_consecutive_losses"):
+            samples = [getattr(metric, field) for metric in metrics]
+            assert getattr(row, field) == np.percentile(samples, row.confidence, method="higher")
     assert result.bands[-1].p5 == pytest.approx(np.percentile(equity[:, -1], 5))
     assert result.bands[-1].original == 106
     json.dumps(dataclasses.asdict(result), allow_nan=False)
