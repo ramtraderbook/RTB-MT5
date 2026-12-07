@@ -1,0 +1,141 @@
+"""Offline checks for the EA31337 MA preparation."""
+import json
+import re
+from pathlib import Path
+
+from rtb.dependency_timeframes import timeframe_portable
+from rtb.flow.models import StrategyDesign
+from rtb.flow.staticcheck import run_static_checks
+from rtb.flow.validator import validate_strategy_design_for_registration
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.sensitivity.grid import generate_perturbation_grid
+
+ROOT = Path(__file__).parents[1]
+SOURCE = ROOT / "mql5/strategies/ea31337_ma/ea31337_ma.mq5"
+DESIGN = SOURCE.with_name("design.example.json")
+
+
+def test_design_and_portable_static_checks():
+    design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
+    validate_strategy_design_for_registration(design)
+    source = SOURCE.read_text(encoding="utf-8")
+    assert timeframe_portable(source)
+    report = run_static_checks(source, design, require_dependency_declarations=True)
+    assert report.passed, report
+    for token in (
+        "iMA(_Symbol,PERIOD_CURRENT",
+        "Trade_OpenLongChecked",
+        "Trade_OpenShortChecked",
+        "Trade_CloseAllOwn",
+        "Risk_LotForCashRisk",
+        "EMPTY_VALUE",
+    ):
+        assert token in source
+
+
+def test_approved_grid_contract():
+    design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
+    params = {p.name: p for p in design.parameters}
+    for name, expected in {
+        "MaPeriod": (26, 14, 38, 6),
+        "OpenLevelPips": (0.2, 0, 0.4, 0.1),
+        "CloseLossPips": (80, 20, 140, 20),
+        "CloseTimeBars": (30, 10, 50, 10),
+    }.items():
+        p = params[name]
+        assert (p.default, p.minimum, p.maximum, p.step) == expected
+
+
+def test_source_is_chart_relative_and_checks_closed_bar_inputs():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert not re.search(r"EURUSD|PERIOD_(M|H|D|W)\d*\b|D'\d{4}", source)
+    for fragment in (
+        "CopyBuffer(g_ma,0,1,3,ma)==3",
+        "iOpen(_Symbol,PERIOD_CURRENT,i+1)",
+        "i<3 && valid",
+        "!MathIsValidNumber(ma[i])",
+        "!MathIsValidNumber(op[i])",
+        "ma[i]==EMPTY_VALUE",
+        "op[i]==EMPTY_VALUE",
+        "if(!valid)",
+        "ma[0]>ma[1] && ma[1]>ma[2]",
+        "ma[0]<ma[1] && ma[1]<ma[2]",
+        "Trade_OpenLongChecked(g_ctx,lot,sl,tp)",
+        "Trade_OpenShortChecked(g_ctx,lot,sl,tp)",
+        "Trade_CloseAllOwn(g_ctx)!=1",
+    ):
+        assert fragment in source
+    assert not re.search(r"\b(?:OrderSend|OrderSendAsync|PositionClose)\s*\(", source)
+
+
+def test_mission_profiles_and_grid():
+    design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
+    params = {p.name: p.default for p in design.parameters}
+    for tf in ("m15", "h1"):
+        mission = ROOT / f"var/missions/20261207-eurusd-{tf}-ea31337-ma-001"
+        prep = json.loads((mission / "profile-preparation.json").read_text(encoding="utf-8"))
+        auth = json.loads((mission / "authorization.json").read_text(encoding="utf-8"))
+        pipe = load_pipeline_config_file(mission / "config/pipeline.json")
+        assert prep["campaign_id"] == mission.name
+        assert prep["period"] == tf.upper() and prep["symbol"] == "EURUSD"
+        assert prep["spec"]["reference_capital"] == 10000
+        assert prep["spec"]["risk_per_operation_usd"] == 50
+        assert prep["screening_opt_in"] is False
+        assert (prep["train_start_utc"], prep["train_end_utc"]) == (
+            "2022-01-01T00:00:00Z", "2025-10-31T00:00:00Z"
+        )
+        assert (prep["oos_start_utc"], prep["oos_end_utc"]) == (
+            "2025-11-01T00:00:00Z", "2026-08-30T00:00:00Z"
+        )
+        assert auth["allow_final_oos"] is True
+        assert auth["prior_family_policy"] == auth["prior_family_unverified_policy"] == "stop"
+        raw_pipeline = json.loads((mission / "config/pipeline.json").read_text(encoding="utf-8"))
+        assert raw_pipeline["oos_promotion_policy"] == "professional"
+        assert raw_pipeline["execution_fidelity"]["name"] == "funnel-v1"
+        risk = raw_pipeline["monte_carlo"]["risk_policy"]
+        assert (risk["max_drawdown_pct"], risk["min_profit_p10_pct"],
+                risk["ruin_critical_loss_pct"], risk["ruin_max_frequency_pct"]) == (25, 1, 75, 5)
+        points = generate_optimization_grid(params, pipe.optimization)
+        assert len(points) == 81
+        for name, expected in {
+            "MaPeriod": {20, 26, 32}, "OpenLevelPips": {0.1, 0.2, 0.3},
+            "CloseLossPips": {40, 80, 120}, "CloseTimeBars": {20, 30, 40},
+        }.items():
+            assert {round(p.params[name], 4) for p in points} == expected
+        for point in points:
+            assert len(generate_perturbation_grid(point.params, pipe.sensitivity)) == 9
+        costs = (mission / "preparation/validate_costs.py").read_text(encoding="utf-8")
+        assert 'CEILINGS = {"EURUSD": (4, 8.4)}' in costs
+        assert '(0, 4, 0, 8.4)' in costs
+
+
+def test_runner_templates_and_operator_flow():
+    missions = ROOT / "var/missions"
+    for tf in ("m15", "h1"):
+        mission = missions / f"20261207-eurusd-{tf}-ea31337-ma-001"
+        runner = json.loads((mission / "runner-prepare.json").read_text(encoding="utf-8"))[
+            "prepare"
+        ]
+        assert runner["source_mode"] == ("authored" if tf == "m15" else "library")
+        assert runner["candidate_id"] == mission.name.removesuffix("001") + "c001"
+        assert runner["drive_arguments"]["oos_spend_confirmed"] is True
+        assert not (mission / "config/pipeline-ready.json").exists()
+        for name in ("build_submission.py", "validate_costs.py"):
+            assert (mission / "preparation" / name).is_file()
+        if tf == "h1":
+            decl = runner["library_declaration"]
+            assert decl["version_id"] is None and decl["expected_manifest_sha256"] is None
+            assert decl["profile_id"] is None and decl["evaluation_windows"] == []
+            assert decl["requested_inputs"]["MaPeriod"] == 26
+            assert decl["requested_inputs"]["OpenLevelPips"] == 0.2
+            assert (mission / "preparation/set_library.py").is_file()
+            assert (mission / "preparation/register_exact_version.py").is_file()
+        else:
+            assert (mission / runner["source_path"]).read_bytes() == SOURCE.read_bytes()
+    for name in ("run_m15.sh", "register_m15.sh", "run_h1.sh", "cumulative_table.py",
+                 "batch_preflight.py"):
+        assert (missions / f"ea31337_ma_{name}").is_file()
+    h1 = (missions / "ea31337_ma_run_h1.sh").read_text(encoding="utf-8")
+    assert 'set_library.py" --check' in h1
+    assert "validate_costs.py" in h1 and "rtb.doctor" in h1
