@@ -1,3 +1,4 @@
+import hashlib
 import json
 from argparse import Namespace
 from dataclasses import replace
@@ -40,7 +41,7 @@ def _deps(monkeypatch, profile):
     })
 
 
-def _ini(monkeypatch, tmp_path, profile):
+def _ini(monkeypatch, tmp_path, profile, **account):
     deps = _deps(monkeypatch, profile)
     approved, experts = _research_terminal_under(tmp_path)
     (experts / "candidate.ex5").write_bytes(b"compiled")
@@ -49,7 +50,7 @@ def _ini(monkeypatch, tmp_path, profile):
         approved, experts / "candidate.ex5", symbol="EURUSD", period="H1",
         from_date=date(2025, 1, 1), to_date=date(2025, 1, 2),
         runner=FakeBacktestRunner(write_report=True), research_prefix=str(tmp_path),
-        cwd=tmp_path / "job",
+        cwd=tmp_path / "job", **account,
     )
     return (tmp_path / "job" / "tester.ini").read_bytes()
 
@@ -194,6 +195,54 @@ def test_service_driver_uses_profile_account_and_provenance(monkeypatch, tmp_pat
             compose_usage_fn=lambda _: fixtures._SAFE_USAGE,
             stage_fn=lambda _stack, _drive, item: item,
             resolve_identity_fn=lambda _: strategy,
+        )
+
+
+@pytest.mark.parametrize("account", [
+    {"deposit": 9000.0}, {"currency": "GBP"}, {"leverage": 100},
+    {"deposit": 9000.0, "currency": "GBP", "leverage": 100},
+])
+def test_conflicting_account_is_refused_before_writing_ini(monkeypatch, tmp_path, account):
+    from rtb.orchestrator.errors import InputBindingError
+
+    profile = SimpleNamespace(deposit=5000.0, currency="EUR", leverage=30)
+    with pytest.raises(InputBindingError):
+        _ini(monkeypatch, tmp_path, profile, **account)
+    assert not (tmp_path / "job" / "tester.ini").exists()
+
+
+def test_equal_account_keywords_are_accepted(monkeypatch, tmp_path):
+    profile = SimpleNamespace(deposit=5000.0, currency="EUR", leverage=30)
+    ini = _ini(monkeypatch, tmp_path, profile, deposit=5000, currency="EUR", leverage=30)
+    assert "Deposit=5000.0\r\nCurrency=EUR\r\nLeverage=30\r\n" in ini.decode("utf-16-le")
+
+
+def test_null_walk_forward_provenance_keeps_historical_mismatch_error(monkeypatch, tmp_path):
+    from backend.tests.test_orchestrator_driver import _artifacts, _configs
+
+    from rtb.orchestrator import driver
+    from rtb.orchestrator.errors import InputBindingError
+    from rtb.orchestrator.models import TesterDeps
+
+    stored = SimpleNamespace(
+        fold_windows_json="[]", fold_metrics_json="[]", provenance_json="null",
+        provenance_sha256=hashlib.sha256(b"null").hexdigest(),
+    )
+    monkeypatch.setattr(driver, "WalkForwardResultRepository", lambda _: SimpleNamespace(
+        get=lambda _: stored,
+    ))
+    monkeypatch.setattr(driver, "build_walk_forward_result", lambda *_: object())
+    monkeypatch.setattr(driver, "generate_fold_windows", lambda *_: ())
+    approved, _ = _research_terminal_under(tmp_path)
+    campaign = SimpleNamespace(id=1, campaign_id="campaign", train_start_utc="2022-01-01",
+                               oos_start_utc="2023-01-01")
+    candidate = SimpleNamespace(id=1, campaign_id=1, candidate_id="candidate",
+                                lineage_strategy_id=None)
+    with pytest.raises(InputBindingError, match="^persisted walk-forward evidence provenance "
+                       "does not match its inputs$"):
+        driver._load_persisted_walk_forward_result(
+            object(), approved=approved, campaign=campaign, candidate=candidate, params={},
+            artifacts=_artifacts(), configs=_configs(), deps=TesterDeps(),
         )
 
 

@@ -428,6 +428,11 @@ def _bind_m1_profile_account(deps: TesterDeps, profile: object) -> TesterDeps:
     run_backtest_fn = deps.run_backtest_fn
 
     def run_profile_backtest(*args, **kwargs):
+        for key, expected in account.items():
+            if key in kwargs and kwargs[key] != expected:
+                raise InputBindingError(
+                    f"requested {key} conflicts with the campaign execution profile"
+                )
         kwargs.update(account)
         return run_backtest_fn(*args, **kwargs)
 
@@ -3651,7 +3656,8 @@ def _load_persisted_walk_forward_result(
     )
     try:
         stored_provenance = json.loads(stored.provenance_json)
-        has_account = "m1_profile_account" in stored_provenance
+        has_account = (isinstance(stored_provenance, dict)
+                       and "m1_profile_account" in stored_provenance)
     except (TypeError, ValueError) as exc:
         raise InputBindingError("persisted walk-forward provenance is malformed") from exc
     account = _walk_forward_account(deps, artifacts, configs) if has_account else None
