@@ -34,6 +34,27 @@ def test_design_and_portable_static_checks():
         assert token in source
 
 
+def test_weighted_price_and_ma_method_fixed_defaults():
+    paths = [
+        DESIGN,
+        ROOT / "var/missions/20261207-eurusd-m15-ea31337-ma-002/preparation/design.json",
+    ]
+    for path in paths:
+        design = StrategyDesign.model_validate_json(path.read_text(encoding="utf-8"))
+        params = {p.name: p for p in design.parameters}
+        for name, value in (("AppliedPrice", 7), ("MaMethod", 3)):
+            param = params[name]
+            assert (param.default, param.minimum, param.maximum, param.optimizable) == (
+                value, value, value, False
+            )
+    h1_builder = ROOT / (
+        "var/missions/20261207-eurusd-h1-ea31337-ma-001/preparation/build_submission.py"
+    )
+    builder = h1_builder.read_text(encoding="utf-8")
+    assert "20261207-eurusd-m15-ea31337-ma-002" in builder
+    assert 'SOURCE.parent / "design.json"' in builder
+
+
 def test_approved_grid_contract():
     design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
     params = {p.name: p for p in design.parameters}
@@ -73,7 +94,8 @@ def test_mission_profiles_and_grid():
     design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
     params = {p.name: p.default for p in design.parameters}
     for tf in ("m15", "h1"):
-        mission = ROOT / f"var/missions/20261207-eurusd-{tf}-ea31337-ma-001"
+        suffix = "002" if tf == "m15" else "001"
+        mission = ROOT / f"var/missions/20261207-eurusd-{tf}-ea31337-ma-{suffix}"
         prep = json.loads((mission / "profile-preparation.json").read_text(encoding="utf-8"))
         auth = json.loads((mission / "authorization.json").read_text(encoding="utf-8"))
         pipe = load_pipeline_config_file(mission / "config/pipeline.json")
@@ -113,12 +135,13 @@ def test_mission_profiles_and_grid():
 def test_runner_templates_and_operator_flow():
     missions = ROOT / "var/missions"
     for tf in ("m15", "h1"):
-        mission = missions / f"20261207-eurusd-{tf}-ea31337-ma-001"
+        suffix = "002" if tf == "m15" else "001"
+        mission = missions / f"20261207-eurusd-{tf}-ea31337-ma-{suffix}"
         runner = json.loads((mission / "runner-prepare.json").read_text(encoding="utf-8"))[
             "prepare"
         ]
         assert runner["source_mode"] == ("authored" if tf == "m15" else "library")
-        assert runner["candidate_id"] == mission.name.removesuffix("001") + "c001"
+        assert runner["candidate_id"] == mission.name.removesuffix(suffix) + "c" + suffix
         assert runner["drive_arguments"]["oos_spend_confirmed"] is True
         assert not (mission / "config/pipeline-ready.json").exists()
         for name in ("build_submission.py", "validate_costs.py"):
@@ -133,7 +156,7 @@ def test_runner_templates_and_operator_flow():
             assert (mission / "preparation/register_exact_version.py").is_file()
         else:
             assert (mission / runner["source_path"]).read_bytes() == SOURCE.read_bytes()
-    for name in ("run_m15.sh", "register_m15.sh", "run_h1.sh", "cumulative_table.py",
+    for name in ("run_m15_002.sh", "register_m15.sh", "run_h1.sh", "cumulative_table.py",
                  "batch_preflight.py"):
         assert (missions / f"ea31337_ma_{name}").is_file()
     h1 = (missions / "ea31337_ma_run_h1.sh").read_text(encoding="utf-8")

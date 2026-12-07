@@ -88,9 +88,9 @@
     {
       "name": "AppliedPrice",
       "type": "int",
-      "default": 6,
-      "minimum": 6,
-      "maximum": 6,
+      "default": 7,
+      "minimum": 7,
+      "maximum": 7,
       "step": 1,
       "optimizable": false
     },
