@@ -5,6 +5,8 @@ import { reportHref } from "../api/reports";
 import type {
   CandidateDossierResponse,
   MetricProjection,
+  FunnelSearchCostProjection,
+  ReportFunnelSearchCostProjection,
   ReportResponse,
 } from "../api/types";
 import { ErrorMessage } from "./ErrorMessage";
@@ -49,6 +51,22 @@ export function MetricTable({ metrics }: { metrics: MetricProjection[] }) {
   );
 }
 
+function FunnelSearchCost({ cost, report = false }: { cost: FunnelSearchCostProjection | ReportFunnelSearchCostProjection; report?: boolean }) {
+  const significance = cost as ReportFunnelSearchCostProjection;
+  return <section>
+    <h4>Funnel grid</h4>
+    {cost.status === "unavailable" ? <p>Unavailable — {cost.reason ?? "Reason unavailable"}</p> : <>
+      <p>Trial count: {cost.trial_count ?? "Unavailable"}</p>
+      <h5>Selection counts</h5>
+      <ul>{Object.entries(cost.selection_counts).map(([key, count]) => <li key={key}>{displayEnum(key)}: {count}</li>)}</ul>
+      <h5>Validation counts</h5>
+      <ul>{Object.entries(cost.validation_counts).map(([key, count]) => <li key={key}>{displayEnum(key)}: {count}</li>)}</ul>
+      {report && <p>Undeflated confidence: {significance.undeflated_confidence ?? "Unavailable"} · Deflated confidence: {significance.deflated_confidence ?? "Unavailable"}</p>}
+    </>}
+    <p>Approximate search-cost evidence — not a gate</p>
+  </section>;
+}
+
 function ReportList({ reports }: { reports: ReportResponse[] }) {
   return (
     <ul>
@@ -58,6 +76,7 @@ function ReportList({ reports }: { reports: ReportResponse[] }) {
             {report.title ?? report.stage ?? report.name}
           </a>{" "}
           <small>({report.slug}; {displayEnum(report.kind)})</small>
+          {report.funnel_search_cost && <FunnelSearchCost cost={report.funnel_search_cost} report />}
         </li>
       ))}
     </ul>
@@ -95,6 +114,7 @@ function EvidenceOverview({ dossier }: { dossier: CandidateDossierResponse }) {
         <div><dt>OOS</dt><dd>{evidence.oos_status}</dd></div>
         <div><dt>Total search cost</dt><dd>{evidence.total_search_cost}</dd></div>
       </dl>
+      {evidence.funnel_search_cost && <FunnelSearchCost cost={evidence.funnel_search_cost} />}
     </section>
   );
 }

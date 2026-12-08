@@ -241,6 +241,43 @@ describe("professional decision summary", () => {
   });
 });
 
+describe("funnel search-cost evidence", () => {
+  it("shows selection and validation counts without inventing significance in the dossier", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), { status: 200 })));
+    const dossier = {
+      candidate: candidateResponse(), outcome: "CANDIDATE_REJECTED", outcome_reason: "Persisted.",
+      timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+      screening: null, funnel_calibration: null, professional_summary: null, optimization_trials: [],
+      professional_evidence: {
+        integrity: "PASS", next_action: "Review", oos_status: "PASS", total_search_cost: 4,
+        staged_search: { integrity: "PASS", selection_total: 4, categories: {}, validation_counts: {}, roots: {}, policy: {}, shortlist: null, attempts: [] },
+        profile: null, causality: null, true_walk_forward: null, attempts: [], walk_forward_checkpoints: [], summary_lineage_sha256: null,
+        funnel_search_cost: { source: "funnel-grid", status: "complete", reason: null, trial_count: 4, selection_counts: { screening_model1_m1_ohlc: 3, winner_revalidation_model4: 1 }, validation_counts: { final_oos_model4: 1 } },
+      },
+    } as CandidateDossierResponse;
+    const { rerender } = render(<MemoryRouter><EvaluationDossier dossier={dossier} /></MemoryRouter>);
+    expect(screen.getByText("Funnel grid")).toBeInTheDocument();
+    expect(screen.getByText("Trial count: 4")).toBeInTheDocument();
+    expect(screen.getByText("screening model1 m1 ohlc: 3")).toBeInTheDocument();
+    expect(screen.getByText("final oos model4: 1")).toBeInTheDocument();
+    expect(screen.getByText("Approximate search-cost evidence — not a gate")).toBeInTheDocument();
+    rerender(<MemoryRouter><EvaluationDossier dossier={{ ...dossier, professional_evidence: { ...dossier.professional_evidence!, funnel_search_cost: { source: "funnel-grid", status: "unavailable", reason: "Missing receipts", trial_count: null, selection_counts: {}, validation_counts: {} } } }} /></MemoryRouter>);
+    expect(screen.getByText("Unavailable — Missing receipts")).toBeInTheDocument();
+    expect(screen.queryByText("Trial count: 4")).not.toBeInTheDocument();
+    rerender(<MemoryRouter><EvaluationDossier dossier={{ ...dossier, professional_evidence: { ...dossier.professional_evidence!, funnel_search_cost: null } }} /></MemoryRouter>);
+    expect(screen.queryByText("Funnel grid")).not.toBeInTheDocument();
+  });
+
+  it("shows report-specific undeflated and deflated confidence together", async () => {
+    const report = { ...reportResponse(), slug: "candidate-1", funnel_search_cost: { source: "funnel-grid", status: "complete", reason: null, trial_count: 4, selection_counts: { screening_model1_m1_ohlc: 4 }, validation_counts: {}, undeflated_confidence: 0.8, deflated_confidence: 0.3 } };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([report]), { status: 200, headers: { "Content-Type": "application/json" } })));
+    render(<MemoryRouter><ReportCatalogue slugs={["candidate-1"]} /></MemoryRouter>);
+    expect(await screen.findByText("Undeflated confidence: 0.8 · Deflated confidence: 0.3")).toBeInTheDocument();
+    expect(screen.getByText("Trial count: 4")).toBeInTheDocument();
+    expect(screen.getByText("Approximate search-cost evidence — not a gate")).toBeInTheDocument();
+  });
+});
+
 describe("dossier metric values and optimization trials", () => {
   it("keeps unavailable reasons and source while formatting metric values without converting ratios", () => {
     render(<MetricTable metrics={[
