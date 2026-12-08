@@ -64,6 +64,21 @@ implicitly or describe its protected-session draft as verified operation.
   `uv sync --locked --all-extras`; use `uv lock --check` to check the lock.
 - On Windows invoke backend tools with `./.venv/Scripts/python.exe` or activate
   that environment first. Do not substitute an ad-hoc editable install.
+- The root `.venv` is shared by concurrent sessions. Never manually install,
+  uninstall or upgrade its packages with `pip` or `uv pip`, or use `uv add` or
+  `uv remove` without an authorized dependency change. Change it only with
+  `uv sync --locked --all-extras` from the repository root; omitting
+  `--all-extras` removes extras and breaks other sessions.
+- A `ModuleNotFoundError` for a locked dependency (for example `anyio` under
+  `rtb.mcp`) is an environment fault, not a code regression. Confirm with
+  `uv sync --locked --all-extras --dry-run`, then repair with the same command
+  without `--dry-run`. Do not diagnose test failures until it is complete.
+- Worktrees under `.worktrees/` running long suites or needing isolation use
+  their own environment, for example
+  `UV_PROJECT_ENVIRONMENT=<worktree>/.venv-<name> uv sync --locked --all-extras`,
+  then point the worktree `.venv` at it. Before removing a worktree, remove any
+  `.venv` or `frontend/node_modules` junction with `rmdir` first so shared
+  targets are not deleted.
 - React, Vite and TypeScript live under `frontend/` and have a separate test
   runner.
 
