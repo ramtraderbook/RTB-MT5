@@ -246,6 +246,33 @@ def test_null_walk_forward_provenance_keeps_historical_mismatch_error(monkeypatc
         )
 
 
+def test_profile_wrapper_preserves_bound_method_introspection():
+    from rtb.orchestrator.driver import _bind_m1_profile_account
+    from rtb.orchestrator.errors import InputBindingError
+    from rtb.orchestrator.models import TesterDeps
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *args, **kwargs):
+            self.calls.append(kwargs)
+
+    recorder = Recorder()
+    original = recorder.run
+    deps = _bind_m1_profile_account(
+        TesterDeps(run_backtest_fn=original),
+        SimpleNamespace(deposit=5000.0, currency="EUR", leverage=30),
+    )
+    assert deps.run_backtest_fn.__self__ is recorder
+    assert deps.run_backtest_fn.__wrapped__ is original
+    deps.run_backtest_fn(None, None)
+    assert recorder.calls == [{"deposit": 5000.0, "currency": "EUR", "leverage": 30}]
+    with pytest.raises(InputBindingError):
+        deps.run_backtest_fn(None, None, deposit=9000.0)
+    assert len(recorder.calls) == 1
+
+
 def test_integer_default_profile_preserves_ini_bytes(monkeypatch, tmp_path):
     historical = _ini(monkeypatch, tmp_path / "historical", None)
     profiled = _ini(monkeypatch, tmp_path / "profiled", SimpleNamespace(

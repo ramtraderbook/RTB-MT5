@@ -427,17 +427,27 @@ def _bind_m1_profile_account(deps: TesterDeps, profile: object) -> TesterDeps:
     })
     run_backtest_fn = deps.run_backtest_fn
 
-    def run_profile_backtest(*args, **kwargs):
-        for key, expected in account.items():
-            if key in kwargs and kwargs[key] != expected:
-                raise InputBindingError(
-                    f"requested {key} conflicts with the campaign execution profile"
-                )
-        kwargs.update(account)
-        return run_backtest_fn(*args, **kwargs)
+    class ProfileBacktest:
+        __slots__ = ()
+
+        @property
+        def __wrapped__(self):
+            return run_backtest_fn
+
+        def __getattr__(self, name):
+            return getattr(run_backtest_fn, name)
+
+        def __call__(self, *args, **kwargs):
+            for key, expected in account.items():
+                if key in kwargs and kwargs[key] != expected:
+                    raise InputBindingError(
+                        f"requested {key} conflicts with the campaign execution profile"
+                    )
+            kwargs.update(account)
+            return run_backtest_fn(*args, **kwargs)
 
     return dataclasses.replace(
-        deps, run_backtest_fn=run_profile_backtest, m1_profile_account=account,
+        deps, run_backtest_fn=ProfileBacktest(), m1_profile_account=account,
         m1_default_account=None,
     )
 
