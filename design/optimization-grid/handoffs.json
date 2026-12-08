@@ -7,9 +7,8 @@
       "queued": false,
       "sentAt": "2026-12-08T00:46:43.929Z",
       "startedAt": "2026-12-08T00:46:53.347Z",
-      "implementedAt": "2026-12-08T04:09:22.502Z",
-      "note": "Implemented on branch feat/optimization-grid-report (worktree .worktrees/optimization-grid); not merged.",
-      "previewUrl": "http://127.0.0.1:8031/reports/final-results.html?source=discovered-9557de437ae9c8495b84ffa250b43c6041347bfbbc9bb4a7080dc517ea37ada7&candidate=20261102-xauusd-h1-macd-rsi-candidate-004#etapa-optimization"
+      "implementedAt": "2026-12-08T18:38:55.100Z",
+      "note": "Implemented and delivered to main; branch feat/optimization-grid-report removed after verifying its content is contained in main (2026-12-08)."
     }
   }
 }
