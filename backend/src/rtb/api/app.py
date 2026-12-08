@@ -115,6 +115,7 @@ from rtb.api.routes.research import router as research_router
 from rtb.api.routes.results_source import router as results_source_router
 from rtb.api.routes.strategy_library import router as strategy_library_router
 from rtb.api.routes.strategy_library_export import router as strategy_library_export_router
+from rtb.api.routes.walk_forward_policy import router as walk_forward_policy_router
 from rtb.api.routes.workflow import router as workflow_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
@@ -274,6 +275,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     # `rtb.api.results_viewer` and is untouched by this route.
     app.include_router(results_source_router)
     app.include_router(campaigns_router)
+    app.include_router(walk_forward_policy_router)
     app.include_router(final_results_router)
     app.include_router(edge_reference_router)
     app.include_router(packages_router)
