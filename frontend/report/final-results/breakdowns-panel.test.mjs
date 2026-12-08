@@ -105,6 +105,35 @@ it('maps breakdown bar classes to the signed profit and loss tokens', () => {
   expect(css).toMatch(/\.breakdowns__positive\s*\{\s*fill:\s*var\(--green\)/);
   expect(css).toMatch(/\.breakdowns__negative\s*\{\s*fill:\s*var\(--red\)/);
 });
+it('thins crowded values on resize and restores them when space returns', () => {
+  const dom = new JSDOM('<div></div>'); const host = dom.window.document.querySelector('div'); let observer;
+  dom.window.ResizeObserver = class { constructor(cb) { this.cb = cb; observer = this; } observe() {} disconnect() {} };
+  const trades = Array.from({ length: 7 }, (_, i) => ({ ...ledger(123456).trades[0], open_time: `2024-01-0${i + 1}T00:00:00Z`, close_time: `2024-01-0${i + 1}T01:00:00Z` }));
+  mountBreakdowns(host, { selected_model4_is: { trade_ledger: { status: 'available', trades } }, final_oos: { trade_ledger: { status: 'available', trades: [] } } });
+  const plot = host.querySelector('.breakdowns__day .breakdowns__plot-content');
+  observer.cb([{ target: plot, contentRect: { width: 140 } }]);
+  const values = [...plot.querySelectorAll('.breakdowns__value')];
+  expect(values.some(value => value.getAttribute('visibility') === 'hidden')).toBe(true);
+  expect(host.querySelector('.breakdowns__day .breakdowns__bar').getAttribute('aria-label')).toContain('123.456');
+  observer.cb([{ target: plot, contentRect: { width: 1000 } }]);
+  expect(values.every(value => value.getAttribute('visibility') !== 'hidden')).toBe(true);
+});
+it('thins month and hour labels together with counts and restores them on resize', () => {
+  const dom = new JSDOM('<div></div>'); const host = dom.window.document.querySelector('div'); let observer;
+  dom.window.ResizeObserver = class { constructor(cb) { this.cb = cb; observer = this; } observe() {} disconnect() {} };
+  mountBreakdowns(host, { selected_model4_is: { trade_ledger: ledger(123) }, final_oos: { trade_ledger: ledger(50) } });
+  for (const selector of ['.breakdowns__month', '.breakdowns__hour']) {
+    const chart = host.querySelector(selector), plot = chart.querySelector('.breakdowns__plot-content');
+    observer.cb([{ target: plot, contentRect: { width: 140 } }]);
+    const items = [...chart.querySelectorAll('.breakdowns__labels > span')];
+    expect(items.filter(item => item.classList.contains('breakdowns__label--hidden')).length).toBeGreaterThan(0);
+    expect(items.filter(item => !item.classList.contains('breakdowns__label--hidden')).length).toBeGreaterThan(0);
+    expect(chart.querySelectorAll('.breakdowns__bucket-values tbody tr')).toHaveLength(items.length);
+    expect(chart.querySelectorAll('.breakdowns__bar[aria-label]')).toHaveLength(items.length);
+    observer.cb([{ target: plot, contentRect: { width: 1000 } }]);
+    expect(items.filter(item => item.classList.contains('breakdowns__label--hidden'))).toHaveLength(selector.includes('hour') ? 12 : 0);
+  }
+});
 it('shows missing evidence rather than charts', () => {
   const doc = new JSDOM('<div></div>').window.document; const host = doc.querySelector('div');
   mountBreakdowns(host, {}); expect(host.textContent).toContain('No disponible'); expect(host.querySelector('.breakdowns__bar')).toBeNull();

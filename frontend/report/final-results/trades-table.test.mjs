@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
 import { mountTradesTable } from './trades-table.mjs';
 
 const trade = (sequence, net, close_time, direction = 'long', symbol = 'XAUUSD') => ({ sequence, ticket: sequence, symbol, direction, open_time: '2022-01-05T12:00:00', open_price: 1817.8300000000002, volume: 0.1, close_time, close_price: 1818.5, commission: -1, swap: -0.5, net, balance_after: 100 + net, close_comment: '<exit>', duration_seconds: 101100, fifo_assumed: sequence === 1 });
@@ -23,6 +24,12 @@ it('renders compact segmented filters, summary and semantic table cells without 
   expect(host.querySelector('.breakdowns__pill--oos').textContent).toBe('OOS');
   expect(host.querySelector('td[data-column="close_comment"]').getAttribute('title')).toBe('<exit>');
   expect(host.querySelector('[style]')).toBeNull();
+});
+it('keeps the scroll cue from tinting table text', () => {
+  const css = readFileSync('report/final-results/page.css', 'utf8');
+  const rule = css.match(/\.trades-table__scroll\s*\{([^}]*)\}/)[1];
+  expect(rule).not.toContain('color-mix(in srgb, var(--text)');
+  expect(rule).toContain('background: var(--paper)');
 });
 it('shows the scroll hint only for overflowing nonempty results and updates on resize', () => {
   const dom = new JSDOM('<div></div>'); const host = dom.window.document.querySelector('div');

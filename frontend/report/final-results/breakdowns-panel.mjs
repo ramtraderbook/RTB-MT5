@@ -84,7 +84,7 @@ export function mountBreakdowns(container, payload) {
       bar.append(svgNode('rect', { x, y: Math.min(zero, valueY), width: step * 0.64, height: Math.max(1, Math.abs(zero - valueY)), class: row.net < 0 ? 'breakdowns__negative' : 'breakdowns__positive' }));
       const value = svgNode('text', { x: x + step * 0.32, y: row.net < 0 ? Math.min(129, valueY + 10) : Math.max(9, valueY - 3), 'text-anchor': 'middle', class: `breakdowns__value${rows.length === 24 ? ' breakdowns__value--hover' : ''}` });
       value.textContent = `${row.net > 0 ? '+' : ''}${formatSpanishNumber(Math.round(row.net), 0, true)}`; bar.append(value); svg.append(bar);
-      const label = node('span'); label.append(node('span', rows.length === 24 ? (i % 2 === 0 ? row.label.slice(0, 2) : '') : row.label), node('small', row.count)); labels.append(label);
+      const label = node('span'); label.append(node('span', rows.length === 24 ? row.label.slice(0, 2) : row.label), node('small', row.count)); labels.append(label);
     });
     const accessible = node('table', null, 'breakdowns__bucket-values'); const caption = node('caption', title); accessible.append(caption);
     const head = node('thead'), headRow = node('tr'); for (const label of ['Período', 'Neto', 'Operaciones']) { const th = node('th', label); th.scope = 'col'; headRow.append(th); } head.append(headRow); accessible.append(head);
@@ -101,10 +101,21 @@ export function mountBreakdowns(container, payload) {
       const step = (measured - left - right) / rows.length;
       svg.setAttribute('viewBox', `0 0 ${measured} 140`);
       svg.querySelectorAll(':scope > line').forEach(line => line.setAttribute('x2', measured - right));
+      const maxLabelWidth = Math.max(...rows.map(row => Math.max((rows.length === 24 ? row.label.slice(0, 2) : row.label).length, String(row.count).length) * 7));
+      let interval = Math.max(rows.length === 24 ? 2 : 1, Math.ceil((maxLabelWidth + 4) / step));
+      if (rows.length === 24 && interval > 2) interval = interval <= 3 ? 3 : Math.ceil(interval / 6) * 6;
+      labels.querySelectorAll(':scope > span').forEach((item, i) => item.classList.toggle('breakdowns__label--hidden', i % interval !== 0));
+      let lastRight = -Infinity;
       svg.querySelectorAll('.breakdowns__bar').forEach((bar, i) => {
         const x = left + i * step + step * 0.18;
         const rect = bar.querySelector('rect'); rect.setAttribute('x', x); rect.setAttribute('width', step * 0.64);
-        bar.querySelector('text').setAttribute('x', x + step * 0.32);
+        const value = bar.querySelector('text'), center = x + step * 0.32;
+        value.setAttribute('x', center);
+        const measuredWidth = value.getComputedTextLength?.() || 0;
+        const textWidth = Math.max(measuredWidth, value.textContent.length * 6.6);
+        const show = center - textWidth / 2 >= lastRight + 2;
+        value.setAttribute('visibility', show ? 'visible' : 'hidden');
+        if (show) lastRight = center + textWidth / 2;
       });
     };
     resizeObserver?.observe(plot);
