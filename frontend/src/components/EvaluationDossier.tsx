@@ -101,6 +101,38 @@ export function ReportCatalogue({ slugs }: { slugs: string[] }) {
   );
 }
 
+function explainReason(reason: string): string {
+  if (reason.startsWith("true_walk_forward:rejected:")) return `True walk-forward rejected — ${reason}`;
+  if (reason.includes("true-walk-forward-budget-unavailable")) return `True walk-forward Model4 dispatch budget unavailable; operator decision required — ${reason}`;
+  return reason;
+}
+
+function TrueWalkForwardResult({ dossier }: { dossier: CandidateDossierResponse }) {
+  const evidence = dossier.professional_evidence;
+  const reference = evidence?.true_walk_forward;
+  if (!evidence || !reference) return null;
+  const windows = evidence.walk_forward_checkpoints.flatMap((checkpoint) => {
+    if (checkpoint.kind !== "VALIDATION") return [];
+    const metrics = checkpoint.payload.metrics;
+    if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) return [];
+    const values = metrics as Record<string, unknown>;
+    if (typeof values.net_profit !== "number" || !Number.isFinite(values.net_profit) ||
+        typeof values.total_trades !== "number" || !Number.isFinite(values.total_trades)) return [];
+    return [{ index: checkpoint.fold_index, profit: values.net_profit, trades: values.total_trades }];
+  });
+  return <section aria-label="True walk-forward result">
+    <h3>True walk-forward result</h3>
+    <p>Verdict: {reference.status} · record {reference.record_id} · <code>{reference.sha256}</code></p>
+    {windows.length > 0 && <>
+      <p>Persisted validation checkpoint metrics; reference status indicates evidence integrity.</p>
+      <table><caption>Forward validation windows (checkpoint index)</caption>
+        <thead><tr><th scope="col">Window index</th><th scope="col">Net profit</th><th scope="col">Trades</th></tr></thead>
+        <tbody>{windows.map((window) => <tr key={window.index}><th scope="row">{window.index}</th><td>{window.profit}</td><td>{window.trades}</td></tr>)}</tbody>
+      </table>
+    </>}
+  </section>;
+}
+
 function EvidenceOverview({ dossier }: { dossier: CandidateDossierResponse }) {
   if (!dossier.professional_evidence) return null;
   const evidence = dossier.professional_evidence;
@@ -180,7 +212,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
       <header className="dossier-outcome">
         <h2>{dossier.candidate.candidate_id}</h2>
         <p><strong>Outcome:</strong> {outcomeLabel(dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? dossier.candidate.state : dossier.outcome, dossier.oos_outcome ?? dossier.candidate.oos_outcome)}</p>
-        <p><strong>Reason:</strong> {dossier.outcome_reason}</p>
+        <p><strong>Reason:</strong> {explainReason(dossier.outcome_reason)}</p>
         <OosEvidence positive={dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" || dossier.outcome === "CANDIDATE_POSITIVE_INCONCLUSIVE"} outcome={dossier.oos_outcome ?? dossier.candidate.oos_outcome} advisory={dossier.oos_sample_advisory ?? dossier.candidate.oos_sample_advisory} />
         {dossier.design ? (
           <>
@@ -207,6 +239,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
       </aside>
 
       <EvidenceOverview dossier={dossier} />
+      <TrueWalkForwardResult dossier={dossier} />
 
       {/* Additive: a dossier served without the retained-extension read model renders
           exactly as it did before, and never invents a role table. */}
@@ -218,7 +251,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
           {dossier.timeline.map((stage) => (
             <li key={stage.key}>
               <h4>{stage.label}: {displayEnum(stage.status)}</h4>
-              <p>{stage.reason ?? "No reason was persisted."}</p>
+              <p>{stage.reason ? explainReason(stage.reason) : "No reason was persisted."}</p>
               <p><small>Source: {stage.source}{stage.occurred_at_utc ? ` · ${stage.occurred_at_utc}` : ""}</small></p>
               {stage.key === "monte_carlo" && <MonteCarloDrawdownChart stage={stage} />}
               {stage.key === "monte_carlo" && <MonteCarloVisualizationState state={visualization} />}

@@ -129,15 +129,15 @@ function mergeRawObject(raw: string, updates: Record<string, string>): string {
   return result;
 }
 
-function applyRawWalkForward(raw: string, policy: WalkForwardPolicy["walk_forward"]): string {
+function applyRawWalkForward(raw: string, policy: object, section = "walk_forward"): string {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected an object");
   // Locate the existing nested object without serializing any operator-entered number.
   let marker = "__rtb_walk_forward_marker__";
   while (raw.includes(marker)) marker += "_";
   const record = parsed as Record<string, unknown>;
-  const hasWalkForward = Object.hasOwn(record, "walk_forward");
-  const probe = mergeRawObject(raw, { walk_forward: JSON.stringify(marker) });
+  const hasWalkForward = Object.hasOwn(record, section);
+  const probe = mergeRawObject(raw, { [section]: JSON.stringify(marker) });
   const prefix = probe.indexOf(JSON.stringify(marker));
   const suffixLength = probe.length - prefix - JSON.stringify(marker).length;
   const existing = hasWalkForward ? raw.slice(prefix, raw.length - suffixLength) : "{}";
@@ -146,7 +146,7 @@ function applyRawWalkForward(raw: string, policy: WalkForwardPolicy["walk_forwar
   const merged = mergeRawObject(nested, Object.fromEntries(
     Object.entries(policy).map(([key, value]) => [key, JSON.stringify(value)]),
   ));
-  return mergeRawObject(raw, { walk_forward: merged });
+  return mergeRawObject(raw, { [section]: merged });
 }
 
 export function CampaignCreatePage() {
@@ -163,6 +163,16 @@ export function CampaignCreatePage() {
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
   const [policyApplyError, setPolicyApplyError] = useState<string | null>(null);
+  const applyTruePolicy = (policy: NonNullable<NonNullable<WalkForwardPolicy["true_walk_forward"]>["config"]>): boolean => {
+    try {
+      setRobustnessConfig(applyRawWalkForward(robustnessConfig, policy, "true_walk_forward"));
+      setPolicyApplyError(null);
+      return true;
+    } catch {
+      setPolicyApplyError("Cannot apply the policy: robustness JSON must be a valid object without duplicate keys.");
+      return false;
+    }
+  };
   const applyPolicy = (policy: WalkForwardPolicy["walk_forward"]): boolean => {
     try {
       setRobustnessConfig(applyRawWalkForward(robustnessConfig, policy));
@@ -394,7 +404,8 @@ export function CampaignCreatePage() {
           <input value={campaignId} onChange={(event) => setCampaignId(event.target.value)} />
         </label>
         <CampaignGuidedConfig onLimits={setLimits} onRobustness={setRobustnessConfig}
-          timeframe={timeframe} trainStart={trainStart} oosStart={oosStart} onApplyPolicy={applyPolicy} />
+          timeframe={timeframe} trainStart={trainStart} oosStart={oosStart} onApplyPolicy={applyPolicy}
+          onApplyTruePolicy={applyTruePolicy} />
         {policyApplyError && <p role="alert">{policyApplyError}</p>}
         {/* OUTSIDE the label, deliberately. A `<small>` nested inside it
             becomes part of the field's accessible name, so the control

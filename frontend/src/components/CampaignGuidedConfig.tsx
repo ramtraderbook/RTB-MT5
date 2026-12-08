@@ -11,6 +11,7 @@ type Props = {
   trainStart?: string;
   oosStart?: string;
   onApplyPolicy?: (value: WalkForwardPolicy["walk_forward"]) => boolean;
+  onApplyTruePolicy?: (value: NonNullable<NonNullable<WalkForwardPolicy["true_walk_forward"]>["config"]>) => boolean;
 };
 
 type CollectionRows = Record<string, Array<Record<string, string>>>;
@@ -109,7 +110,7 @@ function childrenFor(
 }
 
 export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", trainStart = "",
-  oosStart = "", onApplyPolicy }: Props) {
+  oosStart = "", onApplyPolicy, onApplyTruePolicy }: Props) {
   const [fields, setFields] = useState<CampaignCreationField[] | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [collections, setCollections] = useState<CollectionRows>({});
@@ -241,6 +242,15 @@ export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", t
     setValues(next);
     if (!onApplyPolicy) publish(next, collections, fields);
   };
+  const applyTrueRecommendation = () => {
+    if (resolved?.kind !== "ok") return;
+    const policy = resolved.data.true_walk_forward?.config;
+    if (!policy || (onApplyTruePolicy && !onApplyTruePolicy(policy))) return;
+    const next = { ...values, ...Object.fromEntries(Object.entries(policy).map(([key, value]) =>
+      [`robustness_config.true_walk_forward.${key}`, String(value)])) };
+    setValues(next);
+    if (!onApplyTruePolicy) publish(next, collections, fields);
+  };
   const policyFields = fields.filter(isPolicyField);
   const costFields = fields.filter(isCostField);
   const costLabel = (field: CampaignCreationField) =>
@@ -262,6 +272,14 @@ export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", t
       <p>Folds depend on timeframe; minimum 230 days per fold, ≥66% profitable folds, and maximum profit share scales with fold count.</p>
       <p>{Object.entries(resolved.data.walk_forward).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>
       <button type="button" onClick={applyRecommendation}>Apply recommended walk-forward policy ({resolved.data.policy_version})</button>
+    </div>}
+    {resolved?.kind === "ok" && resolved.data.true_walk_forward && <div>
+      <h4>True walk-forward recommendation</h4>
+      <p>Adds Model4 forward validation before final OOS; about 4 windows × (shortlist + 1) Model4 runs.</p>
+      {resolved.data.true_walk_forward.config ? <>
+        <p>{Object.entries(resolved.data.true_walk_forward.config).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>
+        <button type="button" onClick={applyTrueRecommendation}>Apply recommended true walk-forward (funnel stage)</button>
+      </> : <p>Not available for {timeframe}: {resolved.data.true_walk_forward.reason ?? "reason unavailable"}</p>}
     </div>}
     {resolved?.kind === "validationError" && <p role="alert">
       {resolved.fieldErrors.map((item) => item.message).join("; ")}

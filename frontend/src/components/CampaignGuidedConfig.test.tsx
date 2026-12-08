@@ -35,6 +35,43 @@ const schema = {
 };
 
 describe("CampaignGuidedConfig", () => {
+  it("offers true walk-forward without applying it until requested", async () => {
+    const config = { mode: "ANCHORED", train_days: 545, validation_days: 182, step_days: 182,
+      n_windows: 4, min_trades_per_forward_window: 10, min_profitable_fold_fraction: 0.75,
+      max_fold_profit_share: 0.5, funnel_stage: true };
+    const fields = Object.entries(config).map(([name, value]) => ({
+      path: `robustness_config.true_walk_forward.${name}`,
+      kind: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "string",
+      required: false, nullable: false, collection: false, write_once: true,
+    }));
+    const policy = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      true_walk_forward: { config, reason: null } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("walk-forward-policy") ? policy : { ...schema, fields: [...schema.fields, ...fields] }))));
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness}
+      timeframe="H1" trainStart="2020-01-01" oosStart="2025-01-01" />);
+    const apply = await screen.findByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" });
+    expect(screen.getByText(/4 windows × \(shortlist \+ 1\) Model4 runs/)).toBeInTheDocument();
+    expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).not.toBeChecked();
+    await user.click(apply);
+    expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).toBeChecked();
+    expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).true_walk_forward).toEqual(config);
+  });
+
+  it("shows the backend reason when true walk-forward is unavailable", async () => {
+    const policy = { policy_version: "v1", walk_forward: { n_folds: 3, min_fold_days: 230,
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.6 },
+      true_walk_forward: { config: null, reason: "timeframe not supported" } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("walk-forward-policy") ? policy : schema))));
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={vi.fn()}
+      timeframe="H4" trainStart="2020-01-01" oosStart="2025-01-01" />);
+    expect(await screen.findByText(/timeframe not supported/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" })).not.toBeInTheDocument();
+  });
   it("offers the resolved policy without overwriting edited folds until applied", async () => {
     const policy = { policy_version: "classic-wf-policy-v1", walk_forward: {
       n_folds: 6, min_fold_days: 230, min_trades_per_fold: 10,

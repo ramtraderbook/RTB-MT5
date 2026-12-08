@@ -69,6 +69,20 @@ describe("ReportCatalogue", () => {
 });
 
 describe("professional decision summary", () => {
+  it("explains true walk-forward rejection and budget pause without hiding the persisted reasons", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]))));
+    render(<MemoryRouter><EvaluationDossier dossier={{
+      candidate: candidateResponse({ state: "CANDIDATE_REJECTED" }), outcome: "CANDIDATE_REJECTED",
+      outcome_reason: "true_walk_forward:rejected:quantity=total_forward_net_profit:value=-5:threshold=0.0",
+      timeline: [{ key: "test", label: "Pipeline", status: "failed", reason: "true-walk-forward-budget-unavailable",
+        occurred_at_utc: null, source: "transition_log", metrics: [], thresholds: [] }],
+      optimization_attempts: [], optimization_trials: [], design: null, report_slugs: [], limitations: [],
+      screening: null, funnel_calibration: null, professional_summary: null, professional_evidence: null,
+    }} /></MemoryRouter>);
+    expect(screen.getByText(/True walk-forward rejected/)).toHaveTextContent("quantity=total_forward_net_profit:value=-5:threshold=0.0");
+    expect(screen.getByText(/Model4 dispatch budget unavailable/)).toHaveTextContent("true-walk-forward-budget-unavailable");
+    expect(screen.queryByRole("region", { name: "True walk-forward result" })).not.toBeInTheDocument();
+  });
   it("renders independently verified lineage and the next operator action without controls", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), {
       status: 200, headers: { "Content-Type": "application/json" },
@@ -101,11 +115,22 @@ describe("professional decision summary", () => {
         causality: { record_id: 8, status: "PASS", sha256: "b".repeat(64), recorded_at_utc: "2026-01-01T00:00:00Z" },
         true_walk_forward: { record_id: 9, status: "PASS", sha256: "c".repeat(64), recorded_at_utc: "2026-01-02T00:00:00Z" },
         attempts: [{ attempt_id: "attempt-wfo", stage: "true_walk_forward", ordinal: 1, state: "COMMITTED", verdict: "PASS", receipt_sha256: "e".repeat(64), evidence_valid: true, dispatched_at_utc: "2026-01-01T00:00:00Z", committed_at_utc: "2026-01-01T01:00:00Z" }],
-        walk_forward_checkpoints: [{ kind: "TRIAL", fold_index: 0, ordinal: 1, payload: { score: 2 }, payload_sha256: "f".repeat(64) }],
+        walk_forward_checkpoints: [
+          { kind: "TRIAL", fold_index: 0, ordinal: 1, payload: { metrics: { net_profit: 999, total_trades: 99 } }, payload_sha256: "f".repeat(64) },
+          { kind: "VALIDATION", fold_index: 0, ordinal: 0, payload: { metrics: { net_profit: 42, total_trades: 12 } }, payload_sha256: "a".repeat(64) },
+          { kind: "VALIDATION", fold_index: 1, ordinal: 0, payload: { metrics: { net_profit: 0, total_trades: 0 } }, payload_sha256: "b".repeat(64) },
+        ],
       }, optimization_trials: [],
     }} /></MemoryRouter>);
     expect(screen.getByRole("heading", { name: "Evidence overview" })).toBeInTheDocument();
     expect(screen.getByText("Review approved package and reproducibility lineage.")).toBeInTheDocument();
+    const wfo = screen.getByRole("region", { name: "True walk-forward result" });
+    expect(wfo).toHaveTextContent("Verdict: PASS");
+    expect(wfo).toHaveTextContent("record 9");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("42");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("12");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("0");
+    expect(within(wfo).getByRole("table")).not.toHaveTextContent("999");
     await userEvent.setup().click(screen.getByText("Technical evidence and lineage"));
     expect(screen.getByText("research-1")).toBeInTheDocument();
     expect(screen.getByText("attempt-wfo")).toBeInTheDocument();
