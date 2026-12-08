@@ -107,6 +107,7 @@ from rtb.reports_root import (
     metrics_path_for,
     monte_carlo_path_for,
     parse_report_stem,
+    read_report_funnel_search_cost,
     read_report_metrics,
     read_report_monte_carlo,
     read_report_provenance,
@@ -190,6 +191,7 @@ class ReportSink(Protocol):
         orphan_policy: OrphanPolicy | None = ...,
         cost_model: CostModel | None = ...,
         trial_count: int | None = ...,
+        funnel_search_cost: dict[str, object] | None = ...,
         role_snapshot: dict[str, Any] | None = ...,
     ) -> ReportOutcome: ...
 
@@ -432,6 +434,7 @@ class ReportWriter:
         orphan_policy: OrphanPolicy | None = None,
         cost_model: CostModel | None = None,
         trial_count: int | None = None,
+        funnel_search_cost: dict[str, object] | None = None,
         role_snapshot: dict[str, Any] | None = None,
     ) -> ReportOutcome:
         """`trial_count` is how many designs sharing this candidate's
@@ -472,12 +475,21 @@ class ReportWriter:
             orphan_policy=orphan_policy,
         )
         search_cost = search_cost_of(analysis, trial_count=trial_count)
+        funnel_payload = None
+        if funnel_search_cost is not None:
+            count = funnel_search_cost.get("trial_count")
+            if (funnel_search_cost.get("status") != "complete"
+                    or type(count) is not int or count < 1):
+                count = None
+            funnel_report = search_cost_of(analysis, trial_count=count)
+            funnel_payload = {**funnel_search_cost, **search_cost_payload(funnel_report)}
         document = render_backtest_page(
             analysis,
             generated_at=generated_at,
             cost_model=cost_model,
             trial_count=trial_count,
             search_cost=search_cost,
+            funnel_search_cost=funnel_payload,
             role_snapshot=role_snapshot,
         )
         path = self._write_new_backtest(
@@ -489,6 +501,7 @@ class ReportWriter:
             analysis.summary,
             driven=bool(identity.driven),
             search_cost=search_cost,
+            funnel_search_cost=funnel_payload,
         )
         self._refresh_index(generated_at)
         return ReportOutcome(
@@ -904,6 +917,7 @@ class ReportWriter:
         *,
         driven: bool,
         search_cost: SearchCostReport | None,
+        funnel_search_cost: dict[str, object] | None = None,
     ) -> None:
         """Write the headline-metric sidecar beside a written report.
 
@@ -934,6 +948,7 @@ class ReportWriter:
             max_stagnation_days=summary.max_stagnation_days,
             trade_count=summary.trade_count,
             search_cost=search_cost,
+            funnel_search_cost=funnel_search_cost,
         )
 
     def _write_metric_payload(
@@ -947,6 +962,7 @@ class ReportWriter:
         max_stagnation_days: float | None,
         trade_count: int | None,
         search_cost: SearchCostReport | None = None,
+        funnel_search_cost: dict[str, object] | None = None,
     ) -> None:
         """Serialise the five headline numbers beside a written report.
 
@@ -974,6 +990,8 @@ class ReportWriter:
             }
             if search_cost is not None:
                 payload[SEARCH_COST_KEY] = search_cost_payload(search_cost)
+            if funnel_search_cost is not None:
+                payload["funnel_search_cost"] = funnel_search_cost
             self._write(
                 metrics_path_for(report_path),
                 json.dumps(payload, indent=2, sort_keys=True) + "\n",
@@ -1132,6 +1150,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     url=f"{directory.name}/{report.name}",
                     metrics=read_report_metrics(report),
                     search_cost=read_report_search_cost(report),
+                    funnel_search_cost=read_report_funnel_search_cost(report),
                     monte_carlo=read_report_monte_carlo(report),
                     kind=classify_report(stage, read_report_provenance(report)),
                 )

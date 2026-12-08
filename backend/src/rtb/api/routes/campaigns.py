@@ -937,6 +937,10 @@ def _professional_evidence_projection(
         true_walk_forward=true_wfo_reference,
         total_search_cost=total_search_cost,
         staged_search=StagedSearchCostProjection.model_validate(staged_search),
+        funnel_search_cost=(
+            StagedOptimizationRepository(conn).funnel_search_cost(candidate.id)
+            if is_funnel else None
+        ),
         attempts=[
             ProfessionalAttemptProjection(
                 attempt_id=item.attempt_id,

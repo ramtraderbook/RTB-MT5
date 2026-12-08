@@ -235,6 +235,11 @@ def test_professional_dossier_is_select_only_and_never_infers_pass_from_incomple
         "profile": None,
         "causality": None,
         "true_walk_forward": None,
+        "funnel_search_cost": {
+            "source": "funnel-grid", "status": "unavailable",
+            "reason": "funnel plan is unavailable", "trial_count": None,
+            "selection_counts": {}, "validation_counts": {},
+        },
             "total_search_cost": 0,
             "staged_search": {
                 "integrity": "LEGACY",

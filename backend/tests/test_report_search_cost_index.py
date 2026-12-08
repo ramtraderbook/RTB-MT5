@@ -298,6 +298,83 @@ def test_metric_fields_remain_the_performance_summary_contract() -> None:
     )
 
 
+def test_funnel_search_cost_snapshot_and_api_match_stamped_evidence(tmp_path: Path) -> None:
+    evidence = {
+        "source": "funnel-grid", "status": "complete", "reason": None,
+        "trial_count": 4, "selection_counts": {"screening_model1_m1_ohlc": 3,
+            "winner_revalidation_model4": 1}, "validation_counts": {"final_oos_model4": 1},
+    }
+    outcome = ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+        _report(), RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001",
+                               stage="in-sample"), trial_count=1, funnel_search_cost=evidence,
+    )
+    page = (tmp_path / "index.html").read_text(encoding="utf-8")
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>',
+                      page, re.DOTALL)
+    snapshot = json.loads(match.group(1))["reports"][0]["funnel_search_cost"]
+    response = _client(tmp_path).get("/reports")
+    assert response.status_code == 200
+    api = response.json()[0]["funnel_search_cost"]
+    assert api == snapshot
+    assert api["source"] == "funnel-grid"
+    assert api["status"] == "complete"
+    assert api["trial_count"] == 4
+    assert api["validation_counts"] == {"final_oos_model4": 1}
+    assert api["undeflated_confidence"] is not None
+    assert api["deflated_confidence"] is not None
+    assert _sidecar(outcome.page_path)["search_cost"]["trial_count"] == 1
+
+
+def test_funnel_invalid_count_suppresses_deflated_claim_without_hiding_report(
+    tmp_path: Path,
+) -> None:
+    evidence = {"source": "funnel-grid", "status": "complete", "reason": None,
+                "trial_count": 4, "selection_counts": {"screening_model1_m1_ohlc": 4},
+                "validation_counts": {}}
+    outcome = ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+        _report(), RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001",
+                               stage="in-sample"), trial_count=1, funnel_search_cost=evidence,
+    )
+    payload = _sidecar(outcome.page_path)
+    payload["funnel_search_cost"]["trial_count"] = True
+    metrics_path_for(outcome.page_path).write_text(json.dumps(payload), encoding="utf-8")
+    response = _client(tmp_path).get("/reports")
+    assert response.status_code == 200
+    row = response.json()[0]
+    assert row["name"] == outcome.page_path.name
+    cost = row["funnel_search_cost"]
+    assert cost["status"] == "unavailable"
+    assert cost["trial_count"] is None
+    assert cost["deflated_confidence"] is None
+    assert cost["reason"]
+    assert row["search_cost"]["trial_count"] == 1
+
+
+@pytest.mark.parametrize("damage", ["unknown_category", "wrong_total", "missing_caveat"])
+def test_funnel_corruption_cannot_publish_deflated_confidence(tmp_path: Path, damage: str) -> None:
+    evidence = {"source": "funnel-grid", "status": "complete", "reason": None,
+                "trial_count": 4, "selection_counts": {"screening_model1_m1_ohlc": 3,
+                    "winner_revalidation_model4": 1}, "validation_counts": {}}
+    outcome = ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+        _report(), RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001",
+                               stage="in-sample"), trial_count=1, funnel_search_cost=evidence,
+    )
+    payload = _sidecar(outcome.page_path)
+    cost = payload["funnel_search_cost"]
+    if damage == "unknown_category":
+        cost["selection_counts"] = {"unknown": 4}
+    elif damage == "wrong_total":
+        cost["selection_counts"]["winner_revalidation_model4"] = 2
+    else:
+        cost["approximate"] = False
+    metrics_path_for(outcome.page_path).write_text(json.dumps(payload), encoding="utf-8")
+    row = _client(tmp_path).get("/reports").json()[0]["funnel_search_cost"]
+    assert row["deflated_confidence"] is None
+    if damage != "missing_caveat":
+        assert row["status"] == "unavailable"
+        assert row["trial_count"] is None
+
+
 def test_one_fixed_series_matches_the_independent_arithmetic_everywhere(
     tmp_path: Path,
 ) -> None:

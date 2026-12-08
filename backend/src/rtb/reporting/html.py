@@ -416,6 +416,7 @@ def build_payload(
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
+    funnel_search_cost: dict[str, object] | None = None,
     role_snapshot: dict[str, Any] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> dict[str, object]:
@@ -463,6 +464,7 @@ def build_payload(
         "search_cost": search_cost_payload(
             search_cost or search_cost_of(analysis, trial_count=trial_count)
         ),
+        **({"funnel_search_cost": funnel_search_cost} if funnel_search_cost is not None else {}),
         "costs": (
             adjustment_payload(adjust_for_costs(analysis.trades, cost_model))
             if cost_model is not None and not cost_model.is_free
@@ -561,6 +563,7 @@ def render_backtest_page(
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
+    funnel_search_cost: dict[str, object] | None = None,
     role_snapshot: dict[str, Any] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> str:
@@ -590,6 +593,7 @@ def render_backtest_page(
             cost_model=cost_model,
             trial_count=trial_count,
             search_cost=search_cost,
+            funnel_search_cost=funnel_search_cost,
             role_snapshot=role_snapshot,
             oos_outcome=oos_outcome,
         )
@@ -636,6 +640,26 @@ def render_backtest_page(
         sec_costs_note=escape_html(_label("sec_costs_note")),
         crumb_here=escape_html(_label("crumb_backtest")),
     )
+    if funnel_search_cost is not None:
+        count = funnel_search_cost.get("trial_count")
+        undeflated = funnel_search_cost.get("undeflated_confidence")
+        deflated = funnel_search_cost.get("deflated_confidence")
+        if count is not None and undeflated is not None and deflated is not None:
+            text = (
+                f"funnel-grid: {count} selection attempts; undeflated confidence "
+                f"{undeflated:.4f}; deflated confidence {deflated:.4f}. "
+                "Approximate search-cost evidence; not a gate."
+            )
+        else:
+            text = "funnel-grid: unavailable — " + str(
+                funnel_search_cost.get("reason") or "insufficient significance evidence"
+            )
+        document = document.replace(
+            '<div class="verdict" id="sc-verdict">',
+            '<p id="funnel-search-cost">' + escape_html(text) + '</p>'
+            '<div class="verdict" id="sc-verdict">',
+            1,
+        )
     return inject_assets(document, css=assets.css, js=assets.js, payload=payload)
 
 

@@ -2819,6 +2819,226 @@ class StagedOptimizationRepository:
         ).fetchone()
         return row[0] if row is not None else None
 
+    def funnel_search_cost(self, candidate_id: int) -> dict[str, object]:
+        """Project authenticated funnel search breadth without changing decision evidence."""
+        from rtb.exploratory_receipt_snapshot import ExploratoryReceiptSnapshot
+        from rtb.optimization.models import FunnelSelectionResult
+        from rtb.optimization.staged_reconstruction import reconstruct_funnel_promotion
+
+        unavailable: dict[str, object] = {
+            "source": "funnel-grid", "status": "unavailable", "reason": None,
+            "trial_count": None, "selection_counts": {}, "validation_counts": {},
+        }
+        try:
+            plan = self.get_plan(candidate_id)
+            if plan is None:
+                raise ValueError("funnel plan is unavailable")
+            document = json.loads(plan.plan_json)
+            if document.get("selection_only") is not True or document.get("schema_version") != 3:
+                raise ValueError("funnel selection plan is invalid")
+            promotion = self._conn.execute(
+                "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
+                "promotion_sha256 FROM staged_promotions WHERE candidate_id=?", (candidate_id,),
+            ).fetchone()
+            selection = self._conn.execute(
+                "SELECT promotion_sha256,selection_root_sha256,result_json,result_sha256 "
+                "FROM staged_selection_results WHERE candidate_id=?", (candidate_id,),
+            ).fetchone()
+            if promotion is None or selection is None:
+                raise ValueError("funnel selection evidence is unavailable")
+            if _canonical_document(selection[2], "funnel selection") != selection[3]:
+                raise ValueError("funnel selection digest differs")
+            supplied = FunnelSelectionResult(**json.loads(selection[2]))
+            dispatches = self.list_dispatches(candidate_id)
+            if any(row.stage not in {"SCREENING_MODEL1_M1_OHLC", "WFO_SELECTION_MODEL4"}
+                   for row in dispatches):
+                raise ValueError("unsupported staged selection category")
+
+            def resolve(stage: str, expected: tuple[int, ...]) -> dict[int, dict[str, object]]:
+                rows = [row for row in dispatches if row.stage == stage]
+                if {row.point_ordinal for row in rows} != set(expected):
+                    raise ValueError("screening dispatch set differs from plan")
+                resolved = {}
+                for ordinal in expected:
+                    history = [row for row in rows if row.point_ordinal == ordinal]
+                    for index, row in enumerate(history):
+                        claim = self._conn.execute(
+                            "SELECT 1 FROM staged_attempt_claims WHERE dispatch_id=?",
+                            (row.dispatch_id,),
+                        ).fetchone()
+                        if claim is None or row.search_cost_charge != 1:
+                            raise ValueError("screening dispatch charge is incomplete")
+                        outcome = self._stored_outcome(row.dispatch_id)
+                        if outcome is None:
+                            if index + 1 == len(history) or self.replacement_for(
+                                row.dispatch_id
+                            ) != history[index + 1].dispatch_id:
+                                raise ValueError("screening retry lineage is incomplete")
+                            continue
+                        payload = json.loads(outcome[1])
+                        if payload.get("dispatch_id") != row.dispatch_id or outcome[2] is None:
+                            raise ValueError("screening outcome binding is incomplete")
+                        receipt = ExploratoryReceiptSnapshot.from_json(outcome[2])
+                        identity = json.loads(row.identity_json)
+                        reservation = json.loads(receipt.reservation_json)
+                        if (receipt.dispatch_id != row.dispatch_id
+                                or receipt.plan_sha256 != plan.plan_sha256
+                                or reservation.get("parameters_json") != json.dumps(
+                                    identity.get("parameters"), sort_keys=True,
+                                    separators=(",", ":"),
+                                )):
+                            raise ValueError("screening receipt binding differs")
+                        if index + 1 == len(history):
+                            if outcome[0] != "PASS":
+                                raise ValueError("screening terminal outcome is incomplete")
+                            resolved[ordinal] = payload
+                return resolved
+
+            _, promoted = reconstruct_funnel_promotion(
+                plan_json=plan.plan_json, plan_sha256=plan.plan_sha256,
+                promotion_row=tuple(promotion), resolve=resolve,
+            )
+            winner = promoted.shortlist[0]
+            expected = FunnelSelectionResult(
+                plan.plan_sha256, promoted.canonical_sha256(), winner.ordinal,
+                winner.parameters_json,
+                hashlib.sha256(promoted.canonical_json().encode()).hexdigest(),
+            )
+            if (supplied != expected or selection[0] != expected.promotion_sha256
+                    or selection[1] != expected.selection_root_sha256):
+                raise ValueError("funnel selection root differs")
+            calibration = self._conn.execute(
+                "SELECT outcome,selected_shortlist_position FROM funnel_calibration_results "
+                "WHERE candidate_id=?", (candidate_id,),
+            ).fetchone()
+            if calibration is None:
+                raise ValueError("funnel revalidation evidence is unavailable")
+            ledger = ProfessionalAttemptRepository(self._conn, self._authority).ledger(
+                candidate_id=candidate_id, stage="winner-revalidation", snapshot_only=True,
+            )
+            if not ledger.complete:
+                raise ValueError("funnel revalidation attempts are incomplete")
+            rows = self._conn.execute(
+                "SELECT shortlist_position,model1_ordinal,parameters_json,professional_attempt_id,"
+                "verdict,receipt_sha256 FROM decisive_revalidation_attempts "
+                "WHERE candidate_id=? ORDER BY shortlist_position", (candidate_id,),
+            ).fetchall()
+            if not rows or len(rows) > len(promoted.shortlist):
+                raise ValueError("funnel revalidation shortlist is incomplete")
+            by_id = {attempt.attempt_id: attempt for attempt in ledger.attempts}
+            for position in range(1, len(rows) + 1):
+                history = [attempt for attempt in ledger.attempts
+                           if attempt.shortlist_position == position]
+                if ([attempt.retry_ordinal for attempt in history]
+                        != list(range(1, len(history) + 1))
+                        or not history or history[-1].attempt_id != rows[position - 1][3]
+                        or any(json.loads(attempt.identity_json).get("requested_parameters_json")
+                               != rows[position - 1][2] for attempt in history)):
+                    raise ValueError("funnel revalidation retry binding differs")
+            for index, row in enumerate(rows):
+                position, ordinal, parameters, attempt_id, verdict, receipt = row
+                point = promoted.shortlist[index]
+                attempt = by_id.get(attempt_id)
+                if (position != index + 1 or ordinal != point.ordinal
+                        or parameters != point.parameters_json or attempt is None
+                        or attempt.shortlist_position != position
+                        or attempt.receipt_sha256 != receipt
+                        or verdict not in {"PASS", "FAIL"}):
+                    raise ValueError("funnel revalidation shortlist binding differs")
+            expected_verdicts = {
+                "FIRST_PASS": ["PASS"], "SECOND_PASS": ["FAIL", "PASS"],
+                "NONE_PASS": ["FAIL"] * len(promoted.shortlist),
+            }
+            if ([row[4] for row in rows] != expected_verdicts.get(calibration[0])
+                    or calibration[1] != (len(rows) if calibration[0] != "NONE_PASS" else None)
+                    or any(attempt.shortlist_position not in range(1, len(rows) + 1)
+                           for attempt in ledger.attempts)):
+                raise ValueError("funnel revalidation outcome differs")
+            wfo_rows = [row for row in dispatches if row.stage == "WFO_SELECTION_MODEL4"]
+            if not wfo_rows and (
+                self._conn.execute(
+                    "SELECT 1 FROM professional_stage_attempts "
+                    "WHERE candidate_id=? AND stage LIKE 'wfo-train-%' LIMIT 1", (candidate_id,),
+                ).fetchone()
+                or self._conn.execute(
+                    "SELECT 1 FROM true_walk_forward_checkpoints "
+                    "WHERE candidate_id=? AND kind='PLAN' LIMIT 1", (candidate_id,),
+                ).fetchone()
+            ):
+                raise ValueError("WFO selection plan or professional attempts cannot be bound")
+            if wfo_rows:
+                checkpoint = self._conn.execute(
+                    "SELECT payload_json FROM true_walk_forward_checkpoints "
+                    "WHERE candidate_id=? AND kind='PLAN'", (candidate_id,),
+                ).fetchone()
+                if checkpoint is None:
+                    raise ValueError("WFO selection plan is unavailable")
+                folds = json.loads(checkpoint[0])["folds"]
+                expected_wfo = {(fold_index, ordinal)
+                                for fold_index, fold in enumerate(folds)
+                                for ordinal in range(len(fold["trials"]))}
+                actual_wfo = {(json.loads(row.identity_json)["fold_index"], row.point_ordinal)
+                              for row in wfo_rows}
+                if not expected_wfo or actual_wfo != expected_wfo:
+                    raise ValueError("WFO selection dispatch set is incomplete")
+                linked_wfo_attempts: set[str] = set()
+                for fold_index, ordinal in expected_wfo:
+                    history = [row for row in wfo_rows if row.point_ordinal == ordinal
+                               and json.loads(row.identity_json)["fold_index"] == fold_index]
+                    for index, row in enumerate(history):
+                        claim = self._conn.execute(
+                            "SELECT 1 FROM staged_attempt_claims WHERE dispatch_id=?",
+                            (row.dispatch_id,),
+                        ).fetchone()
+                        if claim is None or row.search_cost_charge != 1:
+                            raise ValueError("WFO selection dispatch charge is incomplete")
+                        outcome = self._stored_outcome(row.dispatch_id)
+                        if outcome is None:
+                            if (index + 1 == len(history)
+                                    or self.replacement_for(row.dispatch_id)
+                                    != history[index + 1].dispatch_id):
+                                raise ValueError("WFO selection retry lineage is incomplete")
+                            continue
+                        identity = json.loads(row.identity_json)
+                        payload = self._storage_safe_authenticated_ranking(
+                            row, objective_name=identity["objective_name"],
+                            minimum_trades=identity["minimum_trades"],
+                        )
+                        linked_wfo_attempts.add(payload["attempt_id"])
+                persisted_wfo = {
+                    row[0] for row in self._conn.execute(
+                        "SELECT attempt_id FROM professional_stage_attempts "
+                        "WHERE candidate_id=? AND stage LIKE 'wfo-train-%'", (candidate_id,),
+                    ).fetchall()
+                }
+                if linked_wfo_attempts != persisted_wfo:
+                    raise ValueError("WFO selection professional attempts cannot be bound")
+            stages = self._conn.execute(
+                "SELECT stage,COUNT(*) FROM professional_stage_attempts WHERE candidate_id=? "
+                "AND (stage LIKE 'wfo-validate-%' OR stage='final-oos') GROUP BY stage",
+                (candidate_id,),
+            ).fetchall()
+            validation = {"wfo_validation_model4": 0, "final_oos_model4": 0}
+            for stage, count in stages:
+                validated = ProfessionalAttemptRepository(self._conn, self._authority).ledger(
+                    candidate_id=candidate_id, stage=stage, snapshot_only=True,
+                )
+                if not validated.complete or len(validated.attempts) != count:
+                    raise ValueError(f"{stage} validation attempts cannot be authenticated")
+                validation["final_oos_model4" if stage == "final-oos"
+                           else "wfo_validation_model4"] += count
+            counts = {"screening_model1_m1_ohlc": len(dispatches) - len(wfo_rows),
+                      "winner_revalidation_model4": len(ledger.attempts)}
+            if wfo_rows:
+                counts["wfo_selection_model4"] = len(wfo_rows)
+            return {"source": "funnel-grid", "status": "complete", "reason": None,
+                    "trial_count": sum(counts.values()), "selection_counts": counts,
+                    "validation_counts": validation}
+        except (
+            AttributeError, IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError
+        ) as exc:
+            return {**unavailable, "reason": str(exc) or "funnel evidence is invalid"}
+
     def lineage_snapshot_storage_safe(self, candidate_id: int) -> dict[str, object] | None:
         """Project staged evidence using only persisted canonical and signed material.
 

@@ -2066,6 +2066,42 @@ def _professional_oos_result(
         )
 
 
+def _emit_funnel_initial_is_report(
+    deps: TesterDeps,
+    *,
+    conn: sqlite3.Connection,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    binding: StrategyBinding,
+) -> None:
+    """Publish a new report from the authenticated initial IS snapshot, without dispatch."""
+    if deps.report_sink is None:
+        return
+    try:
+        evidence = CandidateBacktestRepository(conn).get_evidence(candidate.id, "in-sample")
+        if evidence is None:
+            return
+        params = json.loads(evidence.inputs_json)
+        retained = _retained_initial_is_report(
+            conn, campaign=campaign, candidate=candidate, binding=binding, params=params,
+        )
+        if retained is None:
+            return
+        report, ingested = retained
+        _emit_backtest_report(
+            deps, report, conn=conn, campaign=campaign, candidate=candidate,
+            artifacts=artifacts, stage="in-sample",
+            window_from=_parse_date(campaign.train_start_utc),
+            window_to=_in_sample_upper_bound(campaign),
+            role_snapshot=_committed_initial_is_role_snapshot(
+                conn, candidate=candidate, ingested=ingested
+            ),
+        )
+    except Exception:
+        _LOG.exception("funnel initial in-sample report could not be re-emitted")
+
+
 def _emit_backtest_report(
     deps: TesterDeps,
     report: object,
@@ -2127,26 +2163,48 @@ def _emit_backtest_report(
             window_to=window_to,
         )
         trial_count = _search_trial_count(conn, artifacts)
+        extra: dict[str, object] = {}
         if role_snapshot is not None and _sink_accepts_role_snapshot(sink):
-            outcome = sink.emit_backtest(
-                report, identity, trial_count=trial_count, role_snapshot=role_snapshot
-            )
-        else:
-            if role_snapshot is not None:
-                # A STRUCTURAL COMPATIBILITY STATEMENT, not a rendering failure: the
-                # sink predates the retained extension, so the stage is reported the
-                # way it was always reported, with the extension's absence stated on
-                # the page rather than the page being lost.
-                _LOG.info(
-                    "report sink %s does not accept the retained role extension; stage "
-                    "%s is emitted with the legacy call shape and no extension attached",
-                    type(sink).__name__,
-                    stage,
-                )
-            outcome = sink.emit_backtest(report, identity, trial_count=trial_count)
+            extra["role_snapshot"] = role_snapshot
+        elif role_snapshot is not None:
+            _LOG.info("report sink %s does not accept retained role evidence", type(sink).__name__)
+        if _sink_accepts_funnel_search_cost(sink):
+            try:
+                ExecutionFidelityRepository(conn).require(campaign.id)
+            except ValueError:
+                pass
+            else:
+                try:
+                    extra["funnel_search_cost"] = (
+                        StagedOptimizationRepository(conn).funnel_search_cost(candidate.id)
+                    )
+                except Exception:
+                    _LOG.exception("funnel search-cost evidence is unavailable")
+                    extra["funnel_search_cost"] = {
+                        "source": "funnel-grid", "status": "unavailable",
+                        "reason": "funnel evidence authority is unavailable", "trial_count": None,
+                        "selection_counts": {}, "validation_counts": {},
+                    }
+        outcome = sink.emit_backtest(report, identity, trial_count=trial_count, **extra)
         _LOG.info("backtest report written: %s", outcome.page_path)
     except Exception:
         _LOG.exception("operator report generation failed for stage %s", stage)
+
+
+def _sink_accepts_funnel_search_cost(sink: object) -> bool:
+    import inspect
+
+    try:
+        parameters = inspect.signature(sink.emit_backtest).parameters.values()  # type: ignore[attr-defined]
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD
+        or (item.name == "funnel_search_cost" and item.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+        ))
+        for item in parameters
+    )
 
 
 def _sink_accepts_role_snapshot(sink: object) -> bool:
@@ -4163,6 +4221,10 @@ def _step_optimized(
                     raise CausalityPreconditionError(
                         "funnel revalidation producer returned unsupported evidence"
                     )
+                _emit_funnel_initial_is_report(
+                    deps, conn=conn, campaign=campaign, candidate=candidate,
+                    artifacts=artifacts, binding=binding,
+                )
                 if revalidation.verdict == "FAIL":
                     record_revalidation_rejection(
                         conn, campaign=campaign, candidate=candidate,

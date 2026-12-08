@@ -46,6 +46,7 @@ __all__ = [
     "METRIC_FIELDS",
     "SEARCH_COST_FIELDS",
     "SEARCH_COST_KEY",
+    "FUNNEL_SEARCH_COST_KEY",
     "SEARCH_COST_VERDICTS",
     "PHASE_CANDIDATE",
     "PHASE_DESIGN",
@@ -66,6 +67,7 @@ __all__ = [
     "read_report_provenance",
     "read_report_monte_carlo",
     "read_report_search_cost",
+    "read_report_funnel_search_cost",
     "split_stage",
     "validate_monte_carlo_distribution",
 ]
@@ -207,6 +209,7 @@ one-field-at-a-time rule at the layer above it.
 """
 
 SEARCH_COST_KEY = "search_cost"
+FUNNEL_SEARCH_COST_KEY = "funnel_search_cost"
 SEARCH_COST_FIELDS = (
     "verdict",
     "trade_count",
@@ -584,6 +587,11 @@ def read_report_search_cost(report_path: Path) -> dict[str, object] | None:
     if not isinstance(nested, dict):
         return None
 
+    return _parse_search_cost(nested)
+
+
+def _parse_search_cost(nested: dict[str, object]) -> dict[str, object]:
+    """Validate shared significance fields without importing the reporting package."""
     result: dict[str, object] = {}
     verdict = nested.get("verdict")
     if isinstance(verdict, str) and verdict in SEARCH_COST_VERDICTS:
@@ -615,6 +623,56 @@ def read_report_search_cost(report_path: Path) -> dict[str, object] | None:
         if result.get("confident") is True:
             result.pop("confident")
     return result
+
+
+def read_report_funnel_search_cost(report_path: Path) -> dict[str, object] | None:
+    """Read and validate the separate funnel evidence, failing closed on ambiguity."""
+    try:
+        payload = json.loads(metrics_path_for(report_path).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get(FUNNEL_SEARCH_COST_KEY), dict):
+        return None
+    nested = payload[FUNNEL_SEARCH_COST_KEY]
+    if nested.get("source") != "funnel-grid":
+        return None
+    parsed = _parse_search_cost(nested)
+    selection = nested.get("selection_counts")
+    validation = nested.get("validation_counts")
+    selection_keys = {"screening_model1_m1_ohlc", "winner_revalidation_model4",
+                      "wfo_selection_model4"}
+    validation_keys = {"wfo_validation_model4", "final_oos_model4"}
+
+    def valid_counts(value: object, allowed: set[str]) -> bool:
+        return (isinstance(value, dict) and set(value) <= allowed
+                and all(type(count) is int and count >= 0 for count in value.values()))
+
+    count = parsed.get("trial_count")
+    complete = (
+        nested.get("status") == "complete"
+        and valid_counts(selection, selection_keys)
+        and valid_counts(validation, validation_keys)
+        and type(count) is int and count > 0
+        and sum(selection.values()) == count
+        and selection.get("screening_model1_m1_ohlc", 0) > 0
+        and selection.get("winner_revalidation_model4", 0) > 0
+    )
+    reason = nested.get("reason")
+    if not complete:
+        parsed["trial_count"] = None
+        parsed.pop("deflated_confidence", None)
+        parsed.pop("selection_bar", None)
+        parsed["charged"] = False
+        parsed["confident"] = False
+    return {
+        "source": "funnel-grid", "status": "complete" if complete else "unavailable",
+        "reason": None if complete else (
+            reason if isinstance(reason, str) and reason else "funnel search evidence is incomplete"
+        ),
+        "selection_counts": selection if complete else {},
+        "validation_counts": validation if complete else {},
+        **{field: parsed.get(field) for field in SEARCH_COST_FIELDS},
+    }
 
 
 def parse_report_stem(stem: str) -> tuple[str | None, str | None]:
