@@ -1,0 +1,34 @@
+{
+  "title": "Resultados finales · etapa Resumen",
+  "brief": "quiero agregar una nueva etapa en el riel de etapas, al inicio!!! quiero un resumen semejante al resumen que veras en la siguiente imagen!!! ... maquetalo!!",
+  "artboards": [
+    {
+      "file": "01-reference-dense.html",
+      "title": "Referencia densa",
+      "tradeoff": "Máxima densidad, familiar para usuarios de StrategyQuant.",
+      "width": 1440,
+      "height": 1542
+    },
+    {
+      "file": "02-rtb-native.html",
+      "title": "RTB nativo",
+      "tradeoff": "Jerarquía más clara; muestra menos detalle a la vez.",
+      "width": 1440,
+      "height": 1244
+    },
+    {
+      "file": "03-is-vs-oos.html",
+      "title": "IS vs OOS",
+      "tradeoff": "Prioriza la comparación entre ejecuciones independientes; las ventanas no tienen igual duración.",
+      "width": 1440,
+      "height": 1277
+    },
+    {
+      "file": "04-dense-is-oos-compare.html",
+      "title": "Resumen denso · IS / OOS / Comparativo",
+      "tradeoff": "Conserva el detalle de cada ejecución y añade comparación; requiere cambiar de vista.",
+      "width": 1440,
+      "height": 1563
+    }
+  ]
+}
