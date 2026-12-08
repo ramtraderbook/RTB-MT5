@@ -6,6 +6,7 @@ import {
   getExecutionProfiles,
 } from "../api/campaigns";
 import type { ApiResult } from "../api/client";
+import type { WalkForwardPolicy } from "../api/walkForwardPolicy";
 import type {
   CampaignResponse,
   ExecutionProfileCompatibilityResponse,
@@ -76,6 +77,78 @@ const CANONICAL_EXECUTION_FIDELITY = {
   schema_version: 1,
 };
 
+// Preserve raw numeric literals and unrelated fields while replacing only the policy keys.
+function mergeRawObject(raw: string, updates: Record<string, string>): string {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected an object");
+  const start = raw.indexOf("{");
+  let pos = start + 1;
+  const spans = new Map<string, [number, number]>();
+  const skip = () => { while (/\s/.test(raw[pos] ?? "") && pos < raw.length) pos++; };
+  const stringEnd = () => {
+    pos++;
+    while (pos < raw.length) {
+      if (raw[pos] === "\\") { pos += 2; continue; }
+      if (raw[pos++] === '"') return;
+    }
+  };
+  skip();
+  while (raw[pos] !== "}") {
+    const keyStart = pos;
+    stringEnd();
+    const key = JSON.parse(raw.slice(keyStart, pos)) as string;
+    if (spans.has(key)) throw new Error("Duplicate keys");
+    skip(); pos++; skip();
+    const valueStart = pos;
+    if (raw[pos] === '"') stringEnd();
+    else if (raw[pos] === "{" || raw[pos] === "[") {
+      let depth = 0;
+      do {
+        if (raw[pos] === '"') { stringEnd(); continue; }
+        if (raw[pos] === "{" || raw[pos] === "[") depth++;
+        if (raw[pos] === "}" || raw[pos] === "]") depth--;
+        pos++;
+      } while (depth > 0);
+    } else {
+      while (pos < raw.length && !/[\s,}\]]/.test(raw[pos])) pos++;
+    }
+    spans.set(key, [valueStart, pos]);
+    skip();
+    if (raw[pos] === ",") { pos++; skip(); }
+  }
+  const missing = Object.entries(updates).filter(([key]) => !spans.has(key));
+  let result = raw.slice(0, pos) + (missing.length ?
+    `${spans.size ? "," : ""}${missing.map(([key, value]) => `${JSON.stringify(key)}:${value}`).join(",")}` : "") + raw.slice(pos);
+  const replacements = Object.entries(updates).flatMap(([key, value]) => {
+    const span = spans.get(key);
+    return span ? [{ start: span[0], end: span[1], value }] : [];
+  }).sort((a, b) => b.start - a.start);
+  for (const replacement of replacements) {
+    result = result.slice(0, replacement.start) + replacement.value + result.slice(replacement.end);
+  }
+  return result;
+}
+
+function applyRawWalkForward(raw: string, policy: WalkForwardPolicy["walk_forward"]): string {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected an object");
+  // Locate the existing nested object without serializing any operator-entered number.
+  let marker = "__rtb_walk_forward_marker__";
+  while (raw.includes(marker)) marker += "_";
+  const record = parsed as Record<string, unknown>;
+  const hasWalkForward = Object.hasOwn(record, "walk_forward");
+  const probe = mergeRawObject(raw, { walk_forward: JSON.stringify(marker) });
+  const prefix = probe.indexOf(JSON.stringify(marker));
+  const suffixLength = probe.length - prefix - JSON.stringify(marker).length;
+  const existing = hasWalkForward ? raw.slice(prefix, raw.length - suffixLength) : "{}";
+  if (!existing.trim().startsWith("{")) throw new Error("Expected a walk-forward object");
+  const nested = existing;
+  const merged = mergeRawObject(nested, Object.fromEntries(
+    Object.entries(policy).map(([key, value]) => [key, JSON.stringify(value)]),
+  ));
+  return mergeRawObject(raw, { walk_forward: merged });
+}
+
 export function CampaignCreatePage() {
   const [campaignId, setCampaignId] = useState(todayPrefix);
   const [trainStart, setTrainStart] = useState("");
@@ -89,6 +162,17 @@ export function CampaignCreatePage() {
   const [spec, setSpec] = useState("{}");
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
+  const [policyApplyError, setPolicyApplyError] = useState<string | null>(null);
+  const applyPolicy = (policy: WalkForwardPolicy["walk_forward"]): boolean => {
+    try {
+      setRobustnessConfig(applyRawWalkForward(robustnessConfig, policy));
+      setPolicyApplyError(null);
+      return true;
+    } catch {
+      setPolicyApplyError("Cannot apply the policy: robustness JSON must be a valid object without duplicate keys.");
+      return false;
+    }
+  };
   const [screeningOptIn, setScreeningOptIn] = useState(false);
   const [oosPromotionPolicy, setOosPromotionPolicy] =
     useState<OOSPromotionPolicySelection>("professional");
@@ -309,7 +393,9 @@ export function CampaignCreatePage() {
           Campaign ID
           <input value={campaignId} onChange={(event) => setCampaignId(event.target.value)} />
         </label>
-        <CampaignGuidedConfig onLimits={setLimits} onRobustness={setRobustnessConfig} />
+        <CampaignGuidedConfig onLimits={setLimits} onRobustness={setRobustnessConfig}
+          timeframe={timeframe} trainStart={trainStart} oosStart={oosStart} onApplyPolicy={applyPolicy} />
+        {policyApplyError && <p role="alert">{policyApplyError}</p>}
         {/* OUTSIDE the label, deliberately. A `<small>` nested inside it
             becomes part of the field's accessible name, so the control
             stops answering to "Campaign ID" — for a screen reader and,

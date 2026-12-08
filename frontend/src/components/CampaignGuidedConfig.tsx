@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCampaignCreationSchema } from "../api/campaigns";
 import type { CampaignCreationField } from "../api/types";
+import { getWalkForwardPolicy, type WalkForwardPolicy } from "../api/walkForwardPolicy";
+import type { ApiResult } from "../api/client";
 
 type Props = {
   onLimits: (value: string) => void;
   onRobustness: (value: string) => void;
+  timeframe?: string;
+  trainStart?: string;
+  oosStart?: string;
+  onApplyPolicy?: (value: WalkForwardPolicy["walk_forward"]) => boolean;
 };
 
 type CollectionRows = Record<string, Array<Record<string, string>>>;
@@ -102,11 +108,25 @@ function childrenFor(
   return fields.filter((field) => field.path.startsWith(`${prefix}.`));
 }
 
-export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
+export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", trainStart = "",
+  oosStart = "", onApplyPolicy }: Props) {
   const [fields, setFields] = useState<CampaignCreationField[] | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [collections, setCollections] = useState<CollectionRows>({});
   const [error, setError] = useState<string | null>(null);
+  const [recommendation, setRecommendation] = useState<{
+    key: string; result: ApiResult<WalkForwardPolicy>;
+  } | null>(null);
+  const policyKey = JSON.stringify([timeframe, trainStart, oosStart]);
+
+  useEffect(() => {
+    if (!timeframe || !trainStart || !oosStart) return;
+    let active = true;
+    void getWalkForwardPolicy(timeframe, trainStart, oosStart).then((result) => {
+      if (active) setRecommendation({ key: policyKey, result });
+    });
+    return () => { active = false; };
+  }, [timeframe, trainStart, oosStart, policyKey]);
 
   const publish = useCallback((
     next: Record<string, string>, rows: CollectionRows, descriptors: CampaignCreationField[],
@@ -211,6 +231,16 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
     publish(next, collections, fields);
   };
 
+  const resolved = recommendation?.key === policyKey ? recommendation.result : null;
+  const applyRecommendation = () => {
+    if (resolved?.kind !== "ok") return;
+    const policy = resolved.data.walk_forward;
+    if (onApplyPolicy && !onApplyPolicy(policy)) return;
+    const next = { ...values, ...Object.fromEntries(Object.entries(policy).map(([key, value]) =>
+      [`robustness_config.walk_forward.${key}`, String(value)])) };
+    setValues(next);
+    if (!onApplyPolicy) publish(next, collections, fields);
+  };
   const policyFields = fields.filter(isPolicyField);
   const costFields = fields.filter(isCostField);
   const costLabel = (field: CampaignCreationField) =>
@@ -228,6 +258,17 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
 
   return <section>
     <h3>Guided immutable configuration</h3>
+    {resolved?.kind === "ok" && <div>
+      <p>Folds depend on timeframe; minimum 230 days per fold, ≥66% profitable folds, and maximum profit share scales with fold count.</p>
+      <p>{Object.entries(resolved.data.walk_forward).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>
+      <button type="button" onClick={applyRecommendation}>Apply recommended walk-forward policy ({resolved.data.policy_version})</button>
+    </div>}
+    {resolved?.kind === "validationError" && <p role="alert">
+      {resolved.fieldErrors.map((item) => item.message).join("; ")}
+    </p>}
+    {resolved && resolved.kind !== "ok" && resolved.kind !== "validationError" && <p>
+      {resolved.kind === "notFound" ? resolved.detail : resolved.message}
+    </p>}
     <p>Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 &gt; 0; el peor vecino se informa pero no veta.</p>
     {policyFields.length > 0 && <fieldset>
       <legend>Monte Carlo risk policy (required)</legend>
