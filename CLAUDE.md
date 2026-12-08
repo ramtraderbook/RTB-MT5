@@ -331,12 +331,15 @@ request capital is refused.
 
 ## Evaluation pipeline
 
-For terminal preparation of a new `zone-median-v2` campaign, merge the paired
-campaign/bundle and drive JSON fragments documented in
+For every new terminal mission, use both `zone-median-v2` campaign/bundle and
+drive JSON snippets by default unless the operator explicitly chooses legacy v1;
+merge them as documented in
 [config/README.md](config/README.md#terminal-preparation-promotion-policy).
-They are partial snippets, not runnable configurations. On a persisted-pin
-mismatch, use a drive config matching that immutable pin; a v2 change requires a
-new campaign rather than editing history.
+They are partial snippets, not runnable configurations. Resume existing campaigns
+with their persisted pins unchanged. On a persisted-pin mismatch, use a drive
+config matching that immutable pin; a v2 change requires a new campaign rather
+than editing history. The unattended runner's `--config` takes the prepared
+mission manifest; the orchestrator drive's `--config` takes the pipeline file.
 
 Every new campaign pins its OOS promotion policy write-once at creation:
 `professional` (the canonical v4 profile) or an explicit `none` (the legacy
