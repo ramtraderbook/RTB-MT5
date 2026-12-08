@@ -31,18 +31,21 @@ S6 (review, verbatim from L1): "recuerda auditar con skil dia del jucio lo que c
 
 ## Tasks
 
-T1 [S1] Backend classic walk-forward policy resolver + API exposure + tests. Route: gentle-ai-worker. Commit: pending
-T2 [S1,S4] Frontend creation form applies the per-timeframe policy defaults + tests. Route: gentle-ai-worker. Commit: pending
-T3 [S2] Record real funnel trial count and feed deflated significance (reports/API, visible only) + tests. Route: gentle-ai-worker. Commit: pending
-T4 [S2,S4] Frontend shows trial count and deflated significance next to undeflated figures + tests. Route: gentle-ai-worker. Commit: pending
-T5 [S3] True walk-forward stage under funnel-v1 (opt-in pin, M15-H1 policy, gate before final OOS) + tests. Risk: items 3, 6. Route: gentle-ai-worker. Commit: pending
-T6 [S3,S4] Frontend shows true walk-forward pin/result for funnel campaigns + tests. Route: gentle-ai-worker. Commit: pending
-T7 [S5] Docs: CLAUDE.md, docs/BACKTESTING.md, openspec specs. Route: gentle-ai-worker. Commit: pending
-T8 [S6] Judgment day on T3 and T5. Route: jd-judge-a/b. Commit: n/a
-T9 [S4] Visual audit of changed frontend views (playwright). Route: parent/verify. Commit: n/a
+T1 [S1] Backend classic walk-forward policy resolver + API exposure + tests. Route: gentle-ai-worker. Commit: e6faea7e
+T2 [S1,S4] Frontend creation form applies the per-timeframe policy defaults + tests. Route: gentle-ai-worker. Commit: 20c80210
+T3 [S2] Record real funnel trial count and feed deflated significance (reports/API, visible only) + tests. Route: gentle-ai-worker. Commit: 4d3b6baa
+T4 [S2,S4] Frontend shows trial count and deflated significance next to undeflated figures + tests. Route: gentle-ai-worker. Commit: 9a21e640
+T5 [S3] True walk-forward stage under funnel-v1 (opt-in pin, M15-H1 policy, gate before final OOS) + tests. Risk: items 3, 6. Route: gentle-ai-worker. Commit: 9be982b1, 8ee9e3fc, 5739ef77 (JD fixes)
+T6 [S3,S4] Frontend shows true walk-forward pin/result for funnel campaigns + tests. Route: gentle-ai-worker. Commit: 6e6b2fc5
+T7 [S5] Docs: CLAUDE.md, docs/BACKTESTING.md, openspec specs. Route: gentle-ai-worker. Commit: 9be43b82
+T8 [S6] Judgment day on T3 and T5. Route: jd-judge-a/b. Result: 10 severe rows (JD-A-001..008, JD-B-001, JD-B-002); round 1 fixed 8, round 2 fixed 2 fix-line regressions; all verified by both judges. Warnings left informational: JD-A-009..012, JD-B-003..008.
+T9 [S4] Visual audit of changed frontend views (playwright). Route: parent/verify. Result: /create-campaign H1 and H4 recommendations applied correctly; candidate dossier shows funnel grid trial count and unavailable reason; no page errors. No candidate with TWF evidence exists yet to view.
 
 ## Log
 
 L1 (user, verbatim): "si dale acepto!! implementa los 3 pasos!!! recuerda auditar con skil dia del jucio lo que correponda.... recuerda que tambien debemos modificar el frontend seegun lo que correponda y auditar visualmente... y si tienes que actualizar documentacion pues lo haces..."
 L2 (evidence): 656 mission DBs: 638 pin classic WF 3/365/10/0.6/0.65, 18 pin n_folds=2; all funnel-v1; true_walk_forward_results 0 rows. True WFO is skipped because driver runs it only when `configs.execution_fidelity is None` (backend/src/rtb/orchestrator/driver.py:3982-4001). Mission WF values are written per mission in bundle.json/config/pipeline.json; no code template exists. Classic class defaults are n_folds=5, min_fold_days=30.
 L3 (decision): T5 follows the existing true-WFO spec (openspec/specs/walk-forward-robustness/spec.md:252-275): frozen shortlist is the training search space, Model4 selection and validation; runs after winner-revalidation and before final OOS so a FAIL never spends the OOS look.
+L4 (decision): T3 funnel count is report-only; professional OOS promotion keeps its existing search_cost input (backend/src/rtb/campaign/professional_gates.py:125). Reference candidate 20261102-xauusd-h1-macd-rsi-candidate-004: funnel trial_count 26 (25 M1 grid + 1 Model4 revalidation), status complete.
+L5 (decision): Judgment day JD-A-008 made the TWF recommendation follow S3 literally: M15/M30/H1 only, ANCHORED 545/182/182 x 4, 0.75/0.50; otherwise disabled with a reason. Unattended missions need budget true_walk_forward_model4_dispatches covering n_windows*(shortlist+1); migrations 102-103 add that budget kind.
+L6 (slice boundary): feature spans ~4k authored lines in 9 commits on feat/walk-forward-policy; delivery shape (one PR vs chained) is the user's decision.
