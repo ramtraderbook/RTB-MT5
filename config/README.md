@@ -8,6 +8,26 @@
 
 For pipeline policy and operator authority, see [CLAUDE.md](../CLAUDE.md) and [Backtesting](../docs/BACKTESTING.md). The executable schemas and validators remain authoritative for configuration shape.
 
+## Terminal preparation: promotion policy
+
+For a new campaign selecting `zone-median-v2`, merge the fields from
+[the campaign/bundle snippet](templates/campaign-zone-median-v2.json) into
+`campaign.robustness_config.optimization`, and those from
+[the drive snippet](templates/pipeline-zone-median-v2.json) into the pipeline's
+`optimization`. These are partial JSON fragments, not runnable configurations:
+retain and supply all other operator-authorized values in both documents. The
+rule uses radius `"0.5"`; remove any nonzero v1-only `promotion_plateau_epsilon`
+and `promotion_minimum_neighbours`. Match all other pinned robustness sections,
+not just these fields. Pass the completed pipeline file via `--config`.
+
+If preflight refuses a mismatch, inspect the campaign's persisted robustness pin
+and compare it with the completed pipeline, then prepare a pipeline that
+canonicalizes identically to that pin and retry only under existing authority.
+The pin is write-once: do not edit historical evidence or change it to v2.
+If v2 is desired but the existing pin is v1, a new campaign with the required
+operator decisions is needed; do not silently repin. Omitted rules on both sides
+retain legacy v1 behavior.
+
 ## Execution fidelity funnel
 
 The current professional pipeline declares the closed `funnel-v1`

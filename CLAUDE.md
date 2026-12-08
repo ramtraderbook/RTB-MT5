@@ -331,6 +331,13 @@ request capital is refused.
 
 ## Evaluation pipeline
 
+For terminal preparation of a new `zone-median-v2` campaign, merge the paired
+campaign/bundle and drive JSON fragments documented in
+[config/README.md](config/README.md#terminal-preparation-promotion-policy).
+They are partial snippets, not runnable configurations. On a persisted-pin
+mismatch, use a drive config matching that immutable pin; a v2 change requires a
+new campaign rather than editing history.
+
 Every new campaign pins its OOS promotion policy write-once at creation:
 `professional` (the canonical v4 profile) or an explicit `none` (the legacy
 net-positive bar, distinct from a historical campaign with no row). Read the
