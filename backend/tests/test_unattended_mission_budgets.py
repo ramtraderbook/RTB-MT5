@@ -85,6 +85,96 @@ def test_every_count_budget_refuses_n_plus_one_after_n_minus_one_and_n(
         conn.close()
 
 
+def test_true_wfo_budget_is_separate_and_requires_explicit_declaration(tmp_path: Path) -> None:
+    kind = MissionExecutionBudgetKind("TRUE_WALK_FORWARD_MODEL4")
+    limits = MissionExecutionBudgetLimits.model_validate({
+        "true_walk_forward_model4_dispatches": 2, "wall_clock_seconds": 60,
+    })
+    conn, coordinator, mission = _active_mission(tmp_path / "wfo.db", limits=limits)
+    try:
+        assert _reserve(coordinator, mission.mission_id, kind, 1).reserved
+        assert _reserve(coordinator, mission.mission_id, kind, 2).reserved
+        with pytest.raises(ValueError, match="budget is exhausted"):
+            _reserve(coordinator, mission.mission_id, kind, 3)
+    finally:
+        conn.close()
+    conn, coordinator, mission = _active_mission(tmp_path / "no-wfo.db", limits=None)
+    try:
+        with pytest.raises(ValueError, match="true walk-forward.*budget"):
+            _reserve(coordinator, mission.mission_id, kind, 1)
+    finally:
+        conn.close()
+
+
+def test_true_wfo_ledger_guards_empty_and_cross_ledger_identities(tmp_path: Path) -> None:
+    import sqlite3
+
+    from rtb.storage.missions import mission_write_authority
+
+    limits = MissionExecutionBudgetLimits(
+        wall_clock_seconds=60, model1_dispatches=1, true_walk_forward_model4_dispatches=1,
+    )
+    conn, coordinator, mission = _active_mission(tmp_path / "wfo-identity.db", limits=limits)
+    try:
+        _reserve(coordinator, mission.mission_id, MissionExecutionBudgetKind.MODEL1, 1)
+        with mission_write_authority(conn):
+            for reservation in ("", "reservation-MODEL1-1"):
+                with pytest.raises(sqlite3.IntegrityError):
+                    conn.execute(
+                        "INSERT INTO unattended_mission_true_wfo_budget_reservations "
+                        "(mission_id,reservation_id,kind,logical_subject,intent_sha256,"
+                        "reserved_at_utc) "
+                        "VALUES (?,?,?,?,?,?)", (mission.mission_id, reservation,
+                         "TRUE_WALK_FORWARD_MODEL4", "subject", _SHA, "2026-01-01T00:00:00Z"),
+                    )
+    finally:
+        conn.close()
+
+
+def test_true_wfo_mission_authority_reserves_and_refuses_missing_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from rtb.orchestrator.__main__ import _MissionExecutionAuthority
+    from rtb.orchestrator.models import OperatorDecisionRequiredError
+
+    monkeypatch.setattr("rtb.operator_jobs.progress.claim_attribution_from_environment",
+                        lambda: ("job-1", "owner"))
+    monkeypatch.setattr(_MissionExecutionAuthority, "_assert_current_attribution", lambda _: None)
+    monkeypatch.setattr("rtb.orchestrator.__main__._now_utc_iso", lambda: "2026-01-01T00:00:00Z")
+    monkeypatch.setattr("rtb.mission.MissionCoordinator", lambda conn: MissionCoordinator(
+        conn, now_fn=lambda: _NOW,
+    ))
+    for budget in (None, 2):
+        limits = MissionExecutionBudgetLimits(
+            wall_clock_seconds=60, true_walk_forward_model4_dispatches=budget,
+        )
+        conn, _, mission = _active_mission(tmp_path / f"authority-{budget}.db", limits=limits)
+        try:
+            authority = _MissionExecutionAuthority(
+                conn, mission_id=mission.mission_id,
+                candidate=SimpleNamespace(id=1), campaign=SimpleNamespace(id=1),
+            )
+            if budget is None:
+                with pytest.raises(OperatorDecisionRequiredError, match="budget"):
+                    authority.require_true_wfo_budget()
+                assert conn.execute(
+                    "SELECT count(*) FROM unattended_mission_true_wfo_budget_reservations"
+                ).fetchone() == (0,)
+            else:
+                authority.require_true_wfo_budget()
+                authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-train-0;attempt=a")
+                authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-validate-0;attempt=b")
+                with pytest.raises(OperatorDecisionRequiredError, match="budget"):
+                    authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-train-1;attempt=c")
+                assert conn.execute(
+                    "SELECT count(*) FROM unattended_mission_true_wfo_budget_reservations"
+                ).fetchone() == (2,)
+        finally:
+            conn.close()
+
+
 def test_first_tester_dispatch_starts_persisted_clock_and_deadline_blocks_every_later_kind(
     tmp_path: Path,
 ) -> None:

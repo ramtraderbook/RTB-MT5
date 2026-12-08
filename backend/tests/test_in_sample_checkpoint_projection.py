@@ -166,6 +166,15 @@ class TestRecordOperatorDecisionPauseInSampleCheckpoint:
         assert "screening" not in record.unit.lower()
         assert "in-sample" in record.unit.lower()
 
+    def test_true_wfo_budget_pause_is_not_labelled_screening(self, monkeypatch):
+        record = _recorded_pause(
+            monkeypatch, final_state="OPTIMIZED", stopped_at="OPTIMIZED",
+            retry_hint="true-walk-forward-budget-unavailable",
+        )
+        assert record.activity_id == "true-walk-forward-budget"
+        assert "budget" in record.unit.lower()
+        assert "screening" not in record.unit.lower()
+
     def test_screening_hint_still_records_the_screening_pause(self, monkeypatch):
         """Control: the pre-existing screening branch is unchanged."""
         record = _recorded_pause(

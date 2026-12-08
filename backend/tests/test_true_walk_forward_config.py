@@ -26,10 +26,12 @@ def _numeric_spelling(config: ProfessionalWalkForwardConfig) -> str:
     )
 
 
-def test_representative_full_pin_stays_byte_identical_and_matches() -> None:
-    historical = ('{"max_fold_profit_share":0.65,"min_profitable_fold_fraction":0.6,'
+@pytest.mark.parametrize("threshold", ["1.0", "1"])
+def test_historical_full_pin_stays_byte_identical_and_matches(threshold: str) -> None:
+    historical = (f'{{"max_fold_profit_share":{threshold},'
+                  f'"min_profitable_fold_fraction":{threshold},'
                   '"min_trades_per_forward_window":10,"mode":"ANCHORED",'
-                  '"n_windows":1,"step_days":182,"train_days":545,"validation_days":182}')
+                  '"n_windows":1,"step_days":365,"train_days":730,"validation_days":365}')
     config = ProfessionalWalkForwardConfig.from_persisted_json(historical)
     assert config.funnel_stage is False
     assert config.canonical_json() == historical

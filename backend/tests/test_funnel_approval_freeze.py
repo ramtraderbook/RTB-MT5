@@ -92,12 +92,12 @@ def funnel(monkeypatch, request):
             "cand-1",
             dispatch.dispatch_id,
             dispatch.plan_sha256,
-            "generation-1",
+            "1" * 64,
             "a" * 64,
             "b" * 64,
             _json(point),
             "EURUSD",
-            "H1",
+            "M1",
             "2025-01-01T00:00:00Z",
             "2025-02-01T00:00:00Z",
             "c" * 64,
@@ -359,6 +359,183 @@ def test_native_funnel_freeze_uses_authenticated_model4_without_true_wfo(funnel)
     assert funnel.conn.execute("SELECT COUNT(*) FROM true_walk_forward_results").fetchone()[0] == 0
     _freeze(funnel)
     assert CandidateRepository(funnel.conn).get("cand-1").state == "APPROVED_FOR_DEMO"
+
+
+def test_opt_in_funnel_freeze_refuses_missing_true_wfo(funnel):
+    from rtb.campaign.errors import IncompleteApprovalEvidenceError
+    from rtb.storage.campaigns import CampaignTrueWalkForwardConfigRepository
+    from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
+
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 2, 365, 182, 182, funnel_stage=True,
+    )
+    CampaignTrueWalkForwardConfigRepository(funnel.conn).put_once(
+        funnel.campaign.id, config_json=config.canonical_json(),
+        recorded_at_utc="2026-08-14T00:00:00Z",
+    )
+    with pytest.raises(IncompleteApprovalEvidenceError):
+        _freeze(funnel)
+    assert CandidateRepository(funnel.conn).get("cand-1").state == "MONTE_CARLO_PASSED"
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL"])
+def test_real_funnel_wfo_producer_crash_resume_and_search_cost(funnel, monkeypatch, verdict):
+    from rtb.orchestrator.producers import (
+        ProfessionalBoundaryExecution,
+        build_true_walk_forward_producer,
+    )
+    from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+    from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
+    from rtb.walkforward.professional import (
+        TrueWalkForwardCheckpointRepository,
+        require_authenticated_true_walk_forward_failure,
+        require_authenticated_true_walk_forward_result,
+    )
+    from tests.test_professional_evidence import _receipt
+
+    row = funnel.conn.execute(
+        "SELECT professional_attempt_id FROM decisive_revalidation_attempts "
+        "WHERE candidate_id=1 AND verdict='PASS'"
+    ).fetchone()
+    winner = ProfessionalAttemptRepository(funnel.conn).require_passing_attempt(
+        attempt_id=row[0], candidate_id=1, stage="winner-revalidation"
+    )
+    from rtb.tester.receipt import TesterExecutionReceipt
+    original_identity = TesterExecutionReceipt.from_json(winner.receipt_json).reservation_identity
+    def reservation(_conn, _campaign, _candidate, _artifacts, parameters, *, stage, ordinal,
+                    from_date, to_date):
+        return dataclasses.replace(
+            original_identity, requested_parameters_json=_json(parameters),
+            generation_attempt_id="", generation_seed_sha256="", attestation_plan_sha256="",
+            requested_window_from_utc=f"{from_date.isoformat()}T00:00:00Z", 
+            requested_window_to_utc=f"{to_date.isoformat()}T00:00:00Z",
+            attempt_nonce=hashlib.sha256(f"cand-1:{stage}:{ordinal}".encode()).hexdigest()[:32],
+        )
+    monkeypatch.setattr("rtb.orchestrator.producers._reservation", reservation)
+    monkeypatch.setattr("rtb.orchestrator.producers._persisted_evaluation_mode", lambda *_: "tick")
+    calls = []
+    def boundary(**kwargs):
+        calls.append(kwargs["stage"])
+        identity = kwargs["reservation"]
+        base = _receipt()
+        receipt = dataclasses.replace(
+            base, reservation_identity=identity, recorded_at_utc="2026-08-14T00:00:04Z",
+            post_run_evidence=dataclasses.replace(
+                base.post_run_evidence, reservation_sha256=identity.canonical_sha256(),
+                causal_authority_sha256=identity.causal_authority_sha256,
+                effective_parameters_json=identity.requested_parameters_json,
+                actual_window_from_utc=identity.requested_window_from_utc,
+                actual_window_to_utc=identity.requested_window_to_utc,
+            ),
+        )
+        return ProfessionalBoundaryExecution(
+            receipt, 10.0 if verdict == "PASS" else -10.0, 30, report=_make_profitable_report()
+        )
+    reservations = []
+    producer = build_true_walk_forward_producer(
+        boundary, reserve_execution_fn=lambda kind, subject: reservations.append((kind, subject))
+    )
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 2, 20, 5, 5, max_fold_profit_share=1.0, funnel_stage=True,
+    )
+    arguments = dict(conn=funnel.conn, approved=None, campaign=funnel.campaign,
+                     candidate=funnel.candidate, artifacts=None,
+                     parameters=json.loads(funnel.candidate.params_json), config=config,
+                     optimization_config=None, now_fn=lambda: "2026-08-14T00:00:04Z")
+    append = TrueWalkForwardCheckpointRepository.append
+    crashed = [False]
+    def crash_after_validation(self, **kwargs):
+        saved = append(self, **kwargs)
+        if kwargs["kind"] == "VALIDATION" and kwargs["fold_index"] == 0 and not crashed[0]:
+            crashed[0] = True
+            raise SystemExit("after first validation")
+        return saved
+    monkeypatch.setattr(TrueWalkForwardCheckpointRepository, "append", crash_after_validation)
+    with pytest.raises(SystemExit, match="after first validation"):
+        producer(**arguments)
+    before = list(calls)
+    assert before.count("wfo-validate-0") == 1
+    producer(**arguments)
+    assert calls.count("wfo-validate-0") == 1
+    assert calls.count("wfo-validate-1") == 1
+    assert len(reservations) == 6
+    assert {kind for kind, _ in reservations} == {"TRUE_WALK_FORWARD_MODEL4"}
+    assert len({subject for _, subject in reservations}) == 6
+    cost = StagedOptimizationRepository(funnel.conn).funnel_search_cost(1)
+    assert cost["status"] == "complete", cost
+    if verdict == "PASS":
+        from rtb.storage.campaigns import CampaignTrueWalkForwardConfigRepository
+
+        result = require_authenticated_true_walk_forward_result(
+            funnel.conn, campaign_id=1, candidate_id=1,
+            attempt_repository=ProfessionalAttemptRepository(funnel.conn),
+        )
+        CampaignTrueWalkForwardConfigRepository(funnel.conn).put_once(
+            1, config_json=config.canonical_json(), recorded_at_utc="2026-08-14T00:00:00Z"
+        )
+        _freeze(funnel)
+        assert CandidateRepository(funnel.conn).get("cand-1").state == "APPROVED_FOR_DEMO"
+        # An unfinished OOS attempt must not invalidate already authenticated WFO on resume.
+        ProfessionalAttemptRepository(funnel.conn).reserve_durable(
+            candidate_id=1, stage="final-oos", ordinal=99,
+            identity=dataclasses.replace(original_identity, attempt_nonce="9" * 32),
+            dispatched_at_utc="2026-08-14T00:00:00Z",
+        )
+        require_authenticated_true_walk_forward_result(
+            funnel.conn, campaign_id=1, candidate_id=1,
+            attempt_repository=ProfessionalAttemptRepository(funnel.conn),
+        )
+    else:
+        result = require_authenticated_true_walk_forward_failure(
+            funnel.conn, campaign_id=1, candidate_id=1, config=config,
+            attempt_repository=ProfessionalAttemptRepository(funnel.conn),
+        )
+        from rtb.walkforward.errors import FoldExecutionError
+
+        plan = funnel.conn.execute(
+            "SELECT payload_json FROM true_walk_forward_checkpoints WHERE kind='PLAN'"
+        ).fetchone()[0]
+        payload = json.loads(plan)
+        payload["staged_shortlist_binding"]["promotion_sha256"] = "0" * 64
+        digest = hashlib.sha256(_json({
+            "candidate_id": 1, "fold_index": -1, "kind": "PLAN", "ordinal": 0,
+            "payload": payload,
+        }).encode()).hexdigest()
+        _corrupt(funnel.conn, "true_walk_forward_checkpoints", "SELECT 1")
+        funnel.conn.execute(
+            "UPDATE true_walk_forward_checkpoints SET payload_json=?,payload_sha256=? "
+            "WHERE kind='PLAN'", (_json(payload), digest),
+        )
+        with pytest.raises(FoldExecutionError):
+            require_authenticated_true_walk_forward_failure(
+                funnel.conn, campaign_id=1, candidate_id=1, config=config,
+                attempt_repository=ProfessionalAttemptRepository(funnel.conn),
+            )
+    assert len(result.folds) == 2
+    assert cost["selection_counts"]["wfo_selection_model4"] == 4
+    assert cost["validation_counts"]["wfo_validation_model4"] == 2
+
+
+def test_unattended_true_wfo_refuses_before_any_dispatch(funnel):
+    from rtb.orchestrator.models import OperatorDecisionRequiredError
+    from rtb.orchestrator.producers import build_true_walk_forward_producer
+    from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
+
+    calls = []
+    producer = build_true_walk_forward_producer(
+        lambda **kwargs: calls.append(kwargs), unattended=True
+    )
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 2, 20, 5, 5, funnel_stage=True,
+    )
+    with pytest.raises(OperatorDecisionRequiredError, match="budget"):
+        producer(conn=funnel.conn, approved=None, campaign=funnel.campaign,
+                 candidate=funnel.candidate, artifacts=None, parameters={}, config=config,
+                 optimization_config=None, now_fn=lambda: "now")
+    assert calls == []
+    assert funnel.conn.execute(
+        "SELECT COUNT(*) FROM true_walk_forward_checkpoints"
+    ).fetchone() == (0,)
 
 
 def _profiled_final_oos_binding(state) -> StrategyBinding:

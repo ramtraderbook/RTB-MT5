@@ -455,13 +455,22 @@ class MissionRepository:
             raise ValueError("reservation intent digest must be lowercase SHA-256")
         now = now.astimezone(UTC)
         reserved_at_utc = now.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        true_wfo = budget_kind is MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4
+        table = ("unattended_mission_true_wfo_budget_reservations" if true_wfo
+                 else "unattended_mission_budget_reservations")
         with mission_write_authority(self._conn), transaction(self._conn):
+            has_wfo_table = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='unattended_mission_true_wfo_budget_reservations'"
+            ).fetchone() is not None
+            if true_wfo and not has_wfo_table:
+                raise ValueError("true walk-forward budget ledger is unavailable")
             # Old schemas/test doubles remain inline; >=093 must have the column.
-            has_layout = self._conn.execute("PRAGMA user_version").fetchone()[0] >= 93
+            has_layout = not true_wfo and self._conn.execute("PRAGMA user_version").fetchone()[0] >= 93
             replay = self._conn.execute(
                 "SELECT mission_id,kind,logical_subject,intent_sha256"
                 + (",subject_layout_version " if has_layout else " ")
-                + "FROM unattended_mission_budget_reservations WHERE reservation_id=?",
+                + f"FROM {table} WHERE reservation_id=?",
                 (reservation_id,),
             ).fetchone()
             if replay is not None:
@@ -470,6 +479,12 @@ class MissionRepository:
                 exact = (replay[0], replay[1], submitted, replay[3])
                 if exact == (mission_id, budget_kind.value, logical_subject, intent_sha256):
                     return "replayed"
+                raise ValueError("reservation identity is already bound to different reservation")
+            other_table = ("unattended_mission_budget_reservations" if true_wfo
+                           else "unattended_mission_true_wfo_budget_reservations")
+            if (true_wfo or has_wfo_table) and self._conn.execute(
+                f"SELECT 1 FROM {other_table} WHERE reservation_id=?", (reservation_id,),
+            ).fetchone() is not None:
                 raise ValueError("reservation identity is already bound to different reservation")
             try:
                 record = self.get(mission_id)
@@ -496,16 +511,25 @@ class MissionRepository:
             if (minimum_remaining_seconds is not None
                     and minimum_remaining_seconds > (expires - now).total_seconds()):
                 raise ValueError("requested tester duration exceeds remaining mission expiry")
+            if true_wfo and (limits is None or limits.true_walk_forward_model4_dispatches is None):
+                raise ValueError("true walk-forward Model4 budget is not declared")
             if limits is None:
                 return "legacy_unbounded"
-            first_tester = self._conn.execute(
+            first_tester_sql = (
+                "SELECT min(reserved_at_utc) FROM ("
                 "SELECT reserved_at_utc FROM unattended_mission_budget_reservations "
                 "WHERE mission_id=? AND kind IN ('MODEL1','MODEL4_REVALIDATION','FINAL_OOS') "
-                "ORDER BY reserved_at_utc,rowid LIMIT 1",
-                (mission_id,),
+            )
+            if has_wfo_table:
+                first_tester_sql += (
+                    "UNION ALL SELECT reserved_at_utc "
+                    "FROM unattended_mission_true_wfo_budget_reservations WHERE mission_id=?"
+                )
+            first_tester = self._conn.execute(
+                first_tester_sql + ")", (mission_id, mission_id) if has_wfo_table else (mission_id,),
             ).fetchone()
             remaining_wall = limits.wall_clock_seconds
-            if first_tester is not None:
+            if first_tester is not None and first_tester[0] is not None:
                 started = datetime.fromisoformat(first_tester[0].replace("Z", "+00:00"))
                 remaining_wall -= (now - started).total_seconds()
                 if now >= started + timedelta(seconds=limits.wall_clock_seconds):
@@ -516,13 +540,13 @@ class MissionRepository:
             limit_field = {
                 MissionExecutionBudgetKind.MODEL1: "model1_dispatches",
                 MissionExecutionBudgetKind.MODEL4_REVALIDATION: "model4_revalidation_dispatches",
+                MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4: "true_walk_forward_model4_dispatches",
                 MissionExecutionBudgetKind.FINAL_OOS: "final_oos_dispatches",
                 MissionExecutionBudgetKind.DRIVE_ADMISSION: "drive_admissions",
                 MissionExecutionBudgetKind.TRANSIENT_RETRY: "global_transient_retries",
             }[budget_kind]
             consumed = int(self._conn.execute(
-                "SELECT count(*) FROM unattended_mission_budget_reservations "
-                "WHERE mission_id=? AND kind=?",
+                f"SELECT count(*) FROM {table} WHERE mission_id=? AND kind=?",
                 (mission_id, budget_kind.value),
             ).fetchone()[0])
             if consumed >= getattr(limits, limit_field):
@@ -553,7 +577,7 @@ class MissionRepository:
                 columns += ",subject_layout_version"
                 values += (int(parts is not None),)
             self._conn.execute(
-                f"INSERT INTO unattended_mission_budget_reservations({columns}) "
+                f"INSERT INTO {table}({columns}) "
                 f"VALUES({','.join('?' for _ in values)})", values,
             )
             if parts is not None:

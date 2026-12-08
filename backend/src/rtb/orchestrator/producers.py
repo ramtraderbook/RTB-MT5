@@ -1606,6 +1606,8 @@ def _execute_attempt(
     professional_profile,
     now_fn,
     before_prepare: Callable[[], None] | None = None,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
+    validate_budget_before_prepare: Callable[[str, str], None] | None = None,
 ) -> tuple[str, TesterExecutionReceipt, ForwardMetrics]:
     attempt = attempts.reserve_durable(
         candidate_id=candidate.id,
@@ -1634,6 +1636,12 @@ def _execute_attempt(
         )
     if attempt.execution_claim_token is not None:
         raise ValueError("claimed-uncommitted professional execution requires recovery")
+    if reserve_execution_fn is not None:
+        reserve_execution_fn(
+            "TRUE_WALK_FORWARD_MODEL4",
+            f"true-walk-forward;candidate={reservation.candidate_id};"
+            f"stage={stage};attempt={attempt.attempt_id}",
+        )
     claim = secrets.token_hex(32)
     job_id, owner_name = claim_attribution_from_environment()
     attempts.claim_execution_durable(
@@ -1650,7 +1658,10 @@ def _execute_attempt(
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,
-        before_prepare=before_prepare,
+        before_prepare=(
+            (lambda: validate_budget_before_prepare("TRUE_WALK_FORWARD_MODEL4", attempt.attempt_id))
+            if validate_budget_before_prepare is not None else before_prepare
+        ),
     )
     if execution.receipt is None:
         raise ValueError("professional boundary receipt is absent")
@@ -2020,6 +2031,7 @@ def build_final_oos_producer(
 
 def build_true_walk_forward_producer(
     boundary: ProfessionalBoundary, *, validate_before_prepare: Callable[[], None] | None = None,
+    unattended: bool = False, reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> Callable[..., object]:
     def produce(
         *,
@@ -2033,7 +2045,25 @@ def build_true_walk_forward_producer(
         optimization_config: OptimizationConfig,
         now_fn,
     ):
-        require_staged_decisive_authority(conn, candidate.id)
+        if config.funnel_stage:
+            if unattended:
+                raise OperatorDecisionRequiredError(
+                    reason="unattended true walk-forward Model4 budget is not authorized",
+                    retry_hint="true-walk-forward-budget-unavailable",
+                )
+            budget_preflight = getattr(reserve_execution_fn, "require_true_wfo_budget", None)
+            if budget_preflight is not None:
+                budget_preflight()
+            require_funnel_selection_authority(conn, candidate.id)
+            revalidation = FunnelCalibrationRepository(conn).outcome(candidate.id)
+            expected = json.dumps(
+                dict(parameters), sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            if (revalidation is None or revalidation.verdict != "PASS"
+                    or revalidation.selected_parameters_json != expected):
+                raise ValueError("true walk-forward requires the accepted Model4 winner")
+        else:
+            require_staged_decisive_authority(conn, candidate.id)
         windows = build_forward_windows(
             campaign.train_start_utc[:10], campaign.oos_start_utc[:10], config
         )
@@ -2185,7 +2215,15 @@ def build_true_walk_forward_producer(
                 ordinal=effective_ordinal,
                 professional_profile=profile,
                 now_fn=now_fn,
-                before_prepare=validate_before_prepare,
+                before_prepare=(
+                    validate_before_prepare
+                    if not config.funnel_stage or reserve_execution_fn is None else None
+                ),
+                reserve_execution_fn=reserve_execution_fn if config.funnel_stage else None,
+                validate_budget_before_prepare=(
+                    validate_before_prepare
+                    if config.funnel_stage and reserve_execution_fn is not None else None
+                ),
             )
             saved_attempt = attempts.require_passing_attempt(
                 attempt_id=attempt_id, candidate_id=candidate.id,
@@ -2267,7 +2305,15 @@ def build_true_walk_forward_producer(
                 ordinal=1,
                 professional_profile=profile,
                 now_fn=now_fn,
-                before_prepare=validate_before_prepare,
+                before_prepare=(
+                    validate_before_prepare
+                    if not config.funnel_stage or reserve_execution_fn is None else None
+                ),
+                reserve_execution_fn=reserve_execution_fn if config.funnel_stage else None,
+                validate_budget_before_prepare=(
+                    validate_before_prepare
+                    if config.funnel_stage and reserve_execution_fn is not None else None
+                ),
             )
             return ForwardValidationOutcome(metrics, receipt.canonical_sha256(), attempt_id)
 

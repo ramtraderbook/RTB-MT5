@@ -3874,6 +3874,91 @@ def _produce_revalidation_or_reject_inconclusive(
         raise
 
 
+def _run_true_walk_forward_gate(
+    conn, *, approved, campaign, candidate, params, artifacts, configs, usage, now_fn, deps,
+) -> bool:
+    """Produce or replay the pinned true-WFO gate; return True for a rejection."""
+    if configs.true_walk_forward is None:
+        raise FoldExecutionError(
+            "profile-bound campaign requires configured true walk-forward"
+        )
+    true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    if true_wfo is None:
+        if deps.true_walk_forward_fn is None:
+            raise InputBindingError(
+                "profile-bound campaign has no true walk-forward producer"
+            )
+        deps.true_walk_forward_fn(
+            conn=conn,
+            approved=approved,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            parameters=params,
+            config=configs.true_walk_forward,
+            optimization_config=configs.optimization,
+            now_fn=now_fn,
+        )
+        true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    if (
+        true_wfo is None
+        or true_wfo.campaign_id != campaign.id
+        or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
+        or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
+        != true_wfo.result_sha256
+    ):
+        raise FoldExecutionError(
+            "profile-bound campaign lacks complete true walk-forward evidence"
+        )
+    result = TrueWalkForwardResult.from_json(true_wfo.result_json)
+    _emit_robustness_page(
+        deps,
+        result,
+        config=configs.true_walk_forward,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="true-walk-forward",
+    )
+    if true_wfo.verdict == "FAIL":
+        record_true_walk_forward_rejection(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            config=configs.true_walk_forward,
+            now_utc=now_fn(),
+        )
+        return True
+    if true_wfo.verdict == "INCONCLUSIVE":
+        raise TrueWalkForwardInconclusiveError(
+            "profile-bound campaign true walk-forward evidence is "
+            "INCONCLUSIVE and write-once; re-driving the same candidate "
+            "cannot produce new evidence. Recovery: author and verify a new "
+            "strategy design, then run freeze_and_mint to mint a new candidate; "
+            "create a new campaign first if this campaign budget is exhausted."
+        )
+    if true_wfo.verdict != "PASS":
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward verdict is unsupported"
+        )
+    if result.evidence_kind != "true_walk_forward" or not result.folds:
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward summary is incomplete"
+        )
+    if true_walk_forward_verdict(result, configs.true_walk_forward) != "PASS":
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward PASS disagrees with its evidence"
+        )
+
+    if configs.execution_fidelity is not None:
+        require_authenticated_true_walk_forward_result(
+            conn, campaign_id=campaign.id, candidate_id=candidate.id,
+            attempt_repository=ProfessionalAttemptRepository(conn),
+        )
+    return False
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -3960,15 +4045,6 @@ def _step_optimized(
         ).fetchone()
         is not None
     )
-    if (
-        profile_bound
-        and configs.execution_fidelity is not None
-        and configs.true_walk_forward is not None
-        and configs.true_walk_forward.funnel_stage
-    ):
-        raise InputBindingError(
-            "funnel true walk-forward is not available; refusing final OOS dispatch"
-        )
     promotion_preflight: _OOSPromotionPreflight | None = None
     promotion_search_cost: int | None = None
     if configs.oos_promotion_policy is not None:
@@ -4117,79 +4193,11 @@ def _step_optimized(
                 )
 
         if profile_bound and configs.execution_fidelity is None:
-            if configs.true_walk_forward is None:
-                raise FoldExecutionError(
-                    "profile-bound campaign requires configured true walk-forward"
-                )
-            true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
-            if true_wfo is None:
-                if deps.true_walk_forward_fn is None:
-                    raise InputBindingError(
-                        "profile-bound campaign has no true walk-forward producer"
-                    )
-                deps.true_walk_forward_fn(
-                    conn=conn,
-                    approved=approved,
-                    campaign=campaign,
-                    candidate=candidate,
-                    artifacts=artifacts,
-                    parameters=params,
-                    config=configs.true_walk_forward,
-                    optimization_config=configs.optimization,
-                    now_fn=now_fn,
-                )
-                true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
-            if (
-                true_wfo is None
-                or true_wfo.campaign_id != campaign.id
-                or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
-                or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
-                != true_wfo.result_sha256
+            if _run_true_walk_forward_gate(
+                conn, approved=approved, campaign=campaign, candidate=candidate, params=params,
+                artifacts=artifacts, configs=configs, usage=usage, now_fn=now_fn, deps=deps,
             ):
-                raise FoldExecutionError(
-                    "profile-bound campaign lacks complete true walk-forward evidence"
-                )
-            result = TrueWalkForwardResult.from_json(true_wfo.result_json)
-            _emit_robustness_page(
-                deps,
-                result,
-                config=configs.true_walk_forward,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                stage="true-walk-forward",
-            )
-            if true_wfo.verdict == "FAIL":
-                record_true_walk_forward_rejection(
-                    conn,
-                    campaign=campaign,
-                    candidate=candidate,
-                    usage=usage,
-                    config=configs.true_walk_forward,
-                    now_utc=now_fn(),
-                )
                 return 0
-            if true_wfo.verdict == "INCONCLUSIVE":
-                raise TrueWalkForwardInconclusiveError(
-                    "profile-bound campaign true walk-forward evidence is "
-                    "INCONCLUSIVE and write-once; re-driving the same candidate "
-                    "cannot produce new evidence. Recovery: author and verify a new "
-                    "strategy design, then run freeze_and_mint to mint a new candidate; "
-                    "create a new campaign first if this campaign budget is exhausted."
-                )
-            if true_wfo.verdict != "PASS":
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward verdict is unsupported"
-                )
-            if result.evidence_kind != "true_walk_forward" or not result.folds:
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward summary is incomplete"
-                )
-            if true_walk_forward_verdict(result, configs.true_walk_forward) != "PASS":
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward PASS disagrees with its evidence"
-                )
-
         _log_oos_sample_advisory(conn, campaign=campaign, candidate=candidate)
         if profile_bound:
             # ONE capture channel per drive, created before EITHER Model4 role is
@@ -4262,6 +4270,13 @@ def _step_optimized(
                         if deps.report_sink is not None else None
                     ),
                 )
+                if configs.true_walk_forward is not None and configs.true_walk_forward.funnel_stage:
+                    if _run_true_walk_forward_gate(
+                        conn, approved=approved, campaign=campaign, candidate=candidate,
+                        params=params, artifacts=artifacts, configs=configs, usage=usage,
+                        now_fn=now_fn, deps=deps,
+                    ):
+                        return 0
                 if configs.oos_promotion_policy is not None:
                     assert promotion_search_cost is not None
                     assert selected_evidence is not None

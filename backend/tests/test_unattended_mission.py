@@ -780,6 +780,31 @@ def test_native_in_sample_checkpoint_requires_the_persisted_backtested_state(
     assert result.measured_outcome != "native_in_sample_operator_decision_required"
 
 
+def test_native_true_wfo_budget_pause_is_needs_decision(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path)
+    result = _in_sample_checkpoint_result(
+        coordinator, mission, "OPTIMIZED", retry_hint="true-walk-forward-budget-unavailable",
+        final_state="OPTIMIZED", stopped_at="OPTIMIZED",
+    )
+    assert (result.state, result.measured_outcome) == (
+        MissionState.NEEDS_DECISION, "native_true_walk_forward_budget_required",
+    )
+    assert coordinator.derive_native_outcome(mission.mission_id) == result
+
+
+@pytest.mark.parametrize("overrides", [
+    {"candidate_id": "foreign"}, {"campaign_id": "foreign"}, {"exit_code": False},
+    {"final_state": "BACKTESTED"}, {"stopped_at": "BACKTESTED"},
+    {"divergence_incident_id": "foreign"}, {"retry_hint": "screening-continue"},
+])
+def test_native_true_wfo_budget_pause_refuses_foreign_documents(tmp_path, overrides) -> None:
+    coordinator, mission = _admitted(tmp_path)
+    document = {"retry_hint": "true-walk-forward-budget-unavailable",
+                "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED"} | overrides
+    result = _in_sample_checkpoint_result(coordinator, mission, "OPTIMIZED", **document)
+    assert result.measured_outcome != "native_true_walk_forward_budget_required"
+
+
 def test_native_screening_checkpoint_projection_is_unchanged(tmp_path) -> None:
     """Control: the existing screening acceptance and reason are untouched."""
     coordinator, mission = _admitted(tmp_path, screening_opt_in=True)

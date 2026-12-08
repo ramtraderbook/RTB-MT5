@@ -165,9 +165,35 @@ class InterpretedMission:
     bundle: MissionBundle
 
 
+def _is_true_wfo_budget_pause(
+    *, state: object, exit_code: object, stdout: object, candidate_id: object, campaign_id: object,
+) -> bool:
+    """Recognize only this subject's native pre-OOS budget pause."""
+    if (state != "succeeded" or type(exit_code) is not int or exit_code != 0
+            or not isinstance(stdout, str) or not isinstance(candidate_id, str)
+            or not isinstance(campaign_id, str)):
+        return False
+    try:
+        document = json.loads(stdout)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(document, dict)
+        and document.get("kind") == "OPERATOR_DECISION_REQUIRED"
+        and type(document.get("exit_code")) is int and document["exit_code"] == 0
+        and document.get("candidate_id") == candidate_id
+        and document.get("campaign_id") == campaign_id
+        and document.get("retry_hint") == "true-walk-forward-budget-unavailable"
+        and "divergence_incident_id" in document and document["divergence_incident_id"] is None
+        and document.get("final_state") == "OPTIMIZED"
+        and document.get("stopped_at") == "OPTIMIZED"
+    )
+
+
 class MissionExecutionBudgetKind(StrEnum):
     MODEL1 = "MODEL1"
     MODEL4_REVALIDATION = "MODEL4_REVALIDATION"
+    TRUE_WALK_FORWARD_MODEL4 = "TRUE_WALK_FORWARD_MODEL4"
     FINAL_OOS = "FINAL_OOS"
     DRIVE_ADMISSION = "DRIVE_ADMISSION"
     TRANSIENT_RETRY = "TRANSIENT_RETRY"
@@ -179,6 +205,9 @@ class MissionExecutionBudgetLimits(BaseModel):
     model_config = _CONFIG
     model1_dispatches: int = Field(default=0, ge=0)
     model4_revalidation_dispatches: int = Field(default=0, ge=0)
+    true_walk_forward_model4_dispatches: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None,
+    )
     final_oos_dispatches: int = Field(default=0, ge=0)
     drive_admissions: int = Field(default=0, ge=0)
     global_transient_retries: int = Field(default=0, ge=0)
@@ -796,8 +825,10 @@ class MissionCoordinator:
                     raise ValueError("technical recovery has uncertain professional consumption")
             if self._conn.execute(
                 "SELECT 1 FROM unattended_mission_budget_reservations "
-                "WHERE mission_id=? AND kind IN ('MODEL4_REVALIDATION','FINAL_OOS')",
-                (mission_id,),
+                "WHERE mission_id=? AND kind IN ('MODEL4_REVALIDATION','FINAL_OOS') "
+                "UNION ALL SELECT 1 FROM unattended_mission_true_wfo_budget_reservations "
+                "WHERE mission_id=?", 
+                (mission_id, mission_id),
             ).fetchone() is not None:
                 raise ValueError("technical recovery has uncertain professional or OOS consumption")
             record = self._repo.get(str(mission_id))
@@ -1036,6 +1067,17 @@ class MissionCoordinator:
             return self._transition(
                 record, MissionState.NEEDS_DECISION, record.readiness,
                 "native_in_sample_operator_decision_required", effect_id,
+            )
+        if (
+            subjects_match and candidate_state == "OPTIMIZED"
+            and record.state is MissionState.ACTIVE and _is_true_wfo_budget_pause(
+                state=job_state, exit_code=exit_code, stdout=stdout,
+                candidate_id=binding[12], campaign_id=binding[14],
+            )
+        ):
+            return self._transition(
+                record, MissionState.NEEDS_DECISION, record.readiness,
+                "native_true_walk_forward_budget_required", effect_id,
             )
         if subjects_match and classify_native_operator_decision_required(
             state=job_state, exit_code=exit_code, stdout=stdout,

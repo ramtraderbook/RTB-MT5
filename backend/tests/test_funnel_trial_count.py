@@ -159,6 +159,35 @@ def test_report_adds_funnel_significance_without_changing_family_figure(tmp_path
     assert "funnel-search-cost" in page
 
 
+def test_true_wfo_identity_uses_accepted_funnel_attempt_profile():
+    from rtb.storage.evidence import ProfessionalAttemptSnapshotRepository
+
+    conn, result, fidelity = _selection()
+    raw = result.canonical_json()
+    conn.execute(
+        "INSERT INTO staged_selection_results VALUES (?,?,?,?,?,?)",
+        (1, result.promotion_sha256, result.selection_root_sha256, raw,
+         hashlib.sha256(raw.encode()).hexdigest(), "2026-08-27T00:00:00Z"),
+    )
+    _attempts(conn, ["PASS"])
+    _sql_finalize(conn, fidelity, outcome="FIRST_PASS")
+    _wfo_plan(conn, result)
+    selected = conn.execute(
+        "SELECT professional_attempt_id FROM decisive_revalidation_attempts "
+        "WHERE candidate_id=1 AND shortlist_position=1"
+    ).fetchone()[0]
+    attempt = ProfessionalAttemptSnapshotRepository(conn).require_passing_attempt_snapshot(
+        attempt_id=selected, candidate_id=1, stage="winner-revalidation"
+    )
+    ordinal, identity = StagedOptimizationRepository(conn).expected_wfo_dispatch_identity(
+        candidate_id=1, plan_sha256=result.plan_sha256, fold_index=0, professional_ordinal=1
+    )
+    assert ordinal == 0
+    assert json.loads(identity)["profile_sha256"] == json.loads(attempt.identity_json)[
+        "requested_profile_sha256"
+    ]
+
+
 def test_true_wfo_training_dispatch_adds_to_selection_cost():
     from rtb.storage.evidence import ProfessionalAttemptRepository
     from tests.test_professional_evidence import _receipt
@@ -213,6 +242,76 @@ def test_true_wfo_training_dispatch_adds_to_selection_cost():
     assert evidence["status"] == "complete", evidence
     assert evidence["trial_count"] == 5
     assert evidence["selection_counts"]["wfo_selection_model4"] == 1
+
+
+def test_multiple_true_wfo_folds_count_global_selection_ordinals():
+    from rtb.storage.evidence import ProfessionalAttemptRepository
+    from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
+    from tests.test_professional_evidence import _receipt
+
+    conn = _complete_funnel(wfo_context=True)
+    plan_sha, promotion_json, promotion_sha = conn.execute(
+        "SELECT plan_sha256,shortlist_json,promotion_sha256 FROM staged_promotions"
+    ).fetchone()
+    shortlist = [json.loads(p["parameters_json"]) for p in json.loads(promotion_json)["shortlist"]]
+    folds = [{"trials": shortlist, "window": {
+        "index": index, "train_from": "2025-01-01", "train_to": "2025-02-01",
+        "validation_from": "2025-02-02", "validation_to": "2025-02-03",
+    }} for index in range(2)]
+    TrueWalkForwardCheckpointRepository(conn).append(
+        candidate_id=1, kind="PLAN", fold_index=-1, ordinal=0,
+        payload={"campaign_id": 1, "folds": folds, "staged_shortlist_binding": {
+            "promotion_sha256": promotion_sha, "shortlist": shortlist,
+            "staged_plan_sha256": plan_sha,
+        }}, recorded_at_utc="now",
+    )
+    repo = StagedOptimizationRepository(conn)
+    attempts = ProfessionalAttemptRepository(conn)
+    for index in range(2):
+        ordinal, identity = repo.expected_wfo_dispatch_identity(
+            candidate_id=1, plan_sha256=plan_sha, fold_index=index, professional_ordinal=1,
+        )
+        dispatch = repo.dispatch(1, plan_sha, "WFO_SELECTION_MODEL4", ordinal, 1, identity, "now")
+        repo.claim(dispatch.dispatch_id, hashlib.sha256(f"claim-{index}".encode()).hexdigest(),
+                   '{"owner":"test"}', "now")
+        base = _receipt()
+        reservation = dataclasses.replace(
+            base.reservation_identity, candidate_id="cand-1", campaign_id="c-1",
+            requested_parameters_json=json.dumps(
+                shortlist[0], sort_keys=True, separators=(",", ":")
+            ),
+            requested_window_from_utc="2025-01-01T00:00:00Z",
+            requested_window_to_utc="2025-02-01T00:00:00Z",
+            attempt_nonce=hashlib.sha256(f"cand-1:wfo-train-{index}:1".encode()).hexdigest()[:32],
+        )
+        receipt = dataclasses.replace(
+            base, reservation_identity=reservation,
+            post_run_evidence=dataclasses.replace(
+                base.post_run_evidence, reservation_sha256=reservation.canonical_sha256(),
+                effective_parameters_json=reservation.requested_parameters_json,
+                actual_window_from_utc=reservation.requested_window_from_utc,
+                actual_window_to_utc=reservation.requested_window_to_utc,
+            ),
+        )
+        attempt = attempts.reserve_durable(
+            candidate_id=1, stage=f"wfo-train-{index}", ordinal=1, identity=reservation,
+            dispatched_at_utc="2026-08-14T00:00:00Z",
+        )
+        claim = hashlib.sha256(f"claim:{attempt.attempt_id}".encode()).hexdigest()
+        attempts.claim_execution_durable(attempt.attempt_id, claim_token=claim,
+                                         claimed_at_utc="2026-08-14T00:00:01Z")
+        attempts.commit(
+            attempt.attempt_id, outcome_json='{"max_drawdown":2,"net_profit":6,'
+            '"status":"completed","total_trades":4}', verdict="PASS", receipt=receipt,
+            committed_at_utc="2026-08-14T00:00:03Z", execution_claim_token=claim,
+        )
+        recovered = repo.recover_committed_ranking(dispatch.dispatch_id, "now")
+        repo.commit_outcome(dispatch.dispatch_id, "PASS", recovered[0], "now",
+                            receipt_json=recovered[1])
+    evidence = repo.funnel_search_cost(1)
+    assert evidence["status"] == "complete", evidence
+    assert evidence["trial_count"] == 6
+    assert evidence["selection_counts"]["wfo_selection_model4"] == 2
 
 
 def test_recovered_screening_retry_counts_both_claimed_dispatches():

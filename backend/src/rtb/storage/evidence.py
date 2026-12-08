@@ -1752,7 +1752,27 @@ class StagedOptimizationRepository:
             folds = payload["folds"]
             fold = folds[fold_index]
             window = fold["window"]
-            profile_sha256 = document["decisive_context"]["profile_sha256"]
+            profile_sha256 = document["decisive_context"].get("profile_sha256")
+            if profile_sha256 is None and document.get("selection_only") is True:
+                selected = self._conn.execute(
+                    "SELECT d.professional_attempt_id FROM funnel_calibration_results f "
+                    "JOIN decisive_revalidation_attempts d ON d.candidate_id=f.candidate_id "
+                    "AND d.shortlist_position=f.selected_shortlist_position "
+                    "WHERE f.candidate_id=? AND f.campaign_id=? "
+                    "AND f.outcome IN ('FIRST_PASS','SECOND_PASS') AND d.verdict='PASS'",
+                    (candidate_id, candidate[0]),
+                ).fetchone()
+                if selected is None:
+                    raise ValueError("accepted funnel revalidation is unavailable")
+                attempt = ProfessionalAttemptSnapshotRepository(
+                    self._conn, self._authority
+                ).require_passing_attempt_snapshot(
+                    attempt_id=selected[0], candidate_id=candidate_id,
+                    stage="winner-revalidation",
+                )
+                profile_sha256 = json.loads(attempt.identity_json)["requested_profile_sha256"]
+            if not isinstance(profile_sha256, str) or len(profile_sha256) != 64:
+                raise ValueError("WFO profile authority is invalid")
             policy_sha256 = hashlib.sha256(
                 _json_bytes(document["promotion_policy"])
             ).hexdigest()
@@ -2819,7 +2839,9 @@ class StagedOptimizationRepository:
         ).fetchone()
         return row[0] if row is not None else None
 
-    def funnel_search_cost(self, candidate_id: int) -> dict[str, object]:
+    def funnel_search_cost(
+        self, candidate_id: int, *, include_final_oos: bool = True
+    ) -> dict[str, object]:
         """Project authenticated funnel search breadth without changing decision evidence."""
         from rtb.exploratory_receipt_snapshot import ExploratoryReceiptSnapshot
         from rtb.optimization.models import FunnelSelectionResult
@@ -2974,7 +2996,7 @@ class StagedOptimizationRepository:
                 if checkpoint is None:
                     raise ValueError("WFO selection plan is unavailable")
                 folds = json.loads(checkpoint[0])["folds"]
-                expected_wfo = {(fold_index, ordinal)
+                expected_wfo = {(fold_index, fold_index * len(fold["trials"]) + ordinal)
                                 for fold_index, fold in enumerate(folds)
                                 for ordinal in range(len(fold["trials"]))}
                 actual_wfo = {(json.loads(row.identity_json)["fold_index"], row.point_ordinal)
@@ -3013,10 +3035,13 @@ class StagedOptimizationRepository:
                 }
                 if linked_wfo_attempts != persisted_wfo:
                     raise ValueError("WFO selection professional attempts cannot be bound")
+            validation_filter = (
+                "(stage LIKE 'wfo-validate-%' OR stage='final-oos')"
+                if include_final_oos else "stage LIKE 'wfo-validate-%'"
+            )
             stages = self._conn.execute(
                 "SELECT stage,COUNT(*) FROM professional_stage_attempts WHERE candidate_id=? "
-                "AND (stage LIKE 'wfo-validate-%' OR stage='final-oos') GROUP BY stage",
-                (candidate_id,),
+                f"AND {validation_filter} GROUP BY stage", (candidate_id,),
             ).fetchall()
             validation = {"wfo_validation_model4": 0, "final_oos_model4": 0}
             for stage, count in stages:

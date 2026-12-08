@@ -6667,6 +6667,52 @@ BEGIN SELECT RAISE(ABORT, 'backtest trade metrics identity is write-once'); END;
 """
 
 
+_MIGRATION_102_TRUE_WFO_MISSION_BUDGET = """
+-- Separate append-only ledger keeps existing reservation identities and foreign keys intact.
+CREATE TABLE unattended_mission_true_wfo_budget_reservations (
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    reservation_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK(kind='TRUE_WALK_FORWARD_MODEL4'),
+    logical_subject TEXT NOT NULL CHECK(length(logical_subject)>0),
+    intent_sha256 TEXT NOT NULL CHECK(length(intent_sha256)=64
+        AND intent_sha256 NOT GLOB '*[^0-9a-f]*'),
+    reserved_at_utc TEXT NOT NULL CHECK(
+        reserved_at_utc GLOB '????-??-??T??:??:??Z'
+        OR reserved_at_utc GLOB '????-??-??T??:??:??.??????Z'),
+    PRIMARY KEY(mission_id,reservation_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_true_wfo_budget_no_update
+BEFORE UPDATE ON unattended_mission_true_wfo_budget_reservations
+BEGIN SELECT RAISE(ABORT,'true walk-forward budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_true_wfo_budget_no_delete
+BEFORE DELETE ON unattended_mission_true_wfo_budget_reservations
+BEGIN SELECT RAISE(ABORT,'true walk-forward budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_true_wfo_budget_no_reinsert
+BEFORE INSERT ON unattended_mission_true_wfo_budget_reservations
+WHEN EXISTS(SELECT 1 FROM unattended_mission_true_wfo_budget_reservations
+    WHERE reservation_id=NEW.reservation_id OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'true walk-forward budget identity is immutable'); END;
+CREATE TRIGGER unattended_mission_true_wfo_budget_requires_write_authority
+BEFORE INSERT ON unattended_mission_true_wfo_budget_reservations
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+"""
+
+_MIGRATION_103_TRUE_WFO_MISSION_BUDGET_IDENTITY = """
+-- The two immutable ledgers share the public reservation identity namespace.
+CREATE TRIGGER unattended_mission_true_wfo_budget_identity_domain
+BEFORE INSERT ON unattended_mission_true_wfo_budget_reservations
+WHEN length(NEW.reservation_id)=0 OR EXISTS(
+    SELECT 1 FROM unattended_mission_budget_reservations
+    WHERE reservation_id=NEW.reservation_id)
+BEGIN SELECT RAISE(ABORT,'true walk-forward budget identity is invalid'); END;
+CREATE TRIGGER unattended_mission_budget_cross_wfo_identity
+BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN EXISTS(SELECT 1 FROM unattended_mission_true_wfo_budget_reservations
+    WHERE reservation_id=NEW.reservation_id)
+BEGIN SELECT RAISE(ABORT,'mission budget identity is already used'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6769,6 +6815,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (99, _MIGRATION_099_BACKTEST_TRADE_METRICS),
                     (100, _MIGRATION_100_TRADE_METRICS_ROWID_GUARD),
                     (101, _MIGRATION_101_TRADE_METRICS_REBUILD),
+                    (102, _MIGRATION_102_TRUE_WFO_MISSION_BUDGET),
+                    (103, _MIGRATION_103_TRUE_WFO_MISSION_BUDGET_IDENTITY),
 )
 
 

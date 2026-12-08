@@ -1242,9 +1242,27 @@ class _MissionExecutionAuthority:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
+    def require_true_wfo_budget(self) -> None:
+        """Require an explicit frozen WFO budget before creating checkpoint work."""
+        from rtb.mission import MissionExecutionBudgetLimits
+        from rtb.orchestrator.models import OperatorDecisionRequiredError
+        from rtb.storage.missions import MissionRepository
+
+        self._assert_current_attribution()
+        mission = MissionRepository(self.conn).get(self.mission_id)
+        raw = json.loads(mission.authorization_json).get("execution_budget")
+        limits = MissionExecutionBudgetLimits.model_validate(raw) if raw is not None else None
+        expired = self._utc_timestamp(mission.expires_at_utc) <= self._utc_timestamp(_now_utc_iso())
+        if (mission.state.value != "ACTIVE" or expired
+                or limits is None or not limits.true_walk_forward_model4_dispatches):
+            raise OperatorDecisionRequiredError(
+                reason="unattended true walk-forward Model4 budget is not authorized",
+                retry_hint="true-walk-forward-budget-unavailable",
+            )
+
     def validate_before_prepare(self, kind_text: str, attempt_id: str) -> None:
         """Refuse before tick preparation unless this exact claimed attempt remains live."""
-        if kind_text not in {"MODEL4_REVALIDATION", "FINAL_OOS"}:
+        if kind_text not in {"MODEL4_REVALIDATION", "TRUE_WALK_FORWARD_MODEL4", "FINAL_OOS"}:
             raise ValueError("unsupported mission decisive tester budget category")
         if not attempt_id:
             raise ValueError("mission early authority requires an attempt identity")
@@ -1269,6 +1287,8 @@ class _MissionExecutionAuthority:
         authority = self._recovery_authority()
         if authority is None:
             return
+        if kind_text == "TRUE_WALK_FORWARD_MODEL4":
+            raise ValueError("mission technical recovery does not authorize true walk-forward")
         (
             predecessor,
             authority_expiry,
@@ -1381,6 +1401,7 @@ class _MissionExecutionAuthority:
             raise ValueError("unsupported mission tester budget category") from exc
         if kind in {
             MissionExecutionBudgetKind.MODEL4_REVALIDATION,
+            MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4,
             MissionExecutionBudgetKind.FINAL_OOS,
         }:
             self.validate_before_prepare(kind.value, subject.split(";attempt=")[-1].split(";")[0])
@@ -1422,13 +1443,23 @@ class _MissionExecutionAuthority:
                 )
             return
         digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
-        reservation = MissionCoordinator(self.conn).reserve_execution_budget(
-            self.mission_id,
-            reservation_id=f"mission-{self.job_id}-{kind.value}-{digest[:32]}",
-            kind=kind,
-            logical_subject=subject,
-            intent_sha256=digest,
-        )
+        try:
+            reservation = MissionCoordinator(self.conn).reserve_execution_budget(
+                self.mission_id,
+                reservation_id=f"mission-{self.job_id}-{kind.value}-{digest[:32]}",
+                kind=kind,
+                logical_subject=subject,
+                intent_sha256=digest,
+            )
+        except ValueError as exc:
+            if kind is MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4 and "budget" in str(exc):
+                from rtb.orchestrator.models import OperatorDecisionRequiredError
+
+                raise OperatorDecisionRequiredError(
+                    reason=f"unattended true walk-forward Model4 budget: {exc}",
+                    retry_hint="true-walk-forward-budget-unavailable",
+                ) from exc
+            raise
         if reservation.replayed:
             raise ValueError(
                 "mission execution budget reservation replayed; refusing duplicate tester dispatch"
@@ -1459,6 +1490,11 @@ def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -
         recorder.begin(
             activity_id="oos-spend-confirmation", phase="COMPLETE",
             unit="Explicit authorization required before OOS expenditure", total_units=1,
+        )
+    elif getattr(outcome, "retry_hint", None) == "true-walk-forward-budget-unavailable":
+        recorder.begin(
+            activity_id="true-walk-forward-budget", phase="COMPLETE",
+            unit="Explicit true walk-forward Model4 budget required", total_units=1,
         )
     elif getattr(outcome, "retry_hint", None) == "confirm-in-sample-checkpoint":
         recorder.begin(
@@ -2070,6 +2106,7 @@ def _build_tester_deps(
         ),
         "true_walk_forward_fn": build_true_walk_forward_producer(
             boundary, validate_before_prepare=validate_before_prepare,
+            reserve_execution_fn=reserve_execution_fn,
         ),
         "final_oos_fn": build_final_oos_producer(
             boundary,
