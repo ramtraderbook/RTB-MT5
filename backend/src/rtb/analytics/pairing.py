@@ -100,7 +100,9 @@ def _closing_side(deal_type: str) -> str | None:
     return None
 
 
-def pair_deals(deals: Sequence[Deal]) -> PairingResult:
+def pair_deals(
+    deals: Sequence[Deal], *, fifo_assumed_tickets: set[int] | None = None
+) -> PairingResult:
     """FIFO-pair `deals` into `Trade` slices, per `(symbol, side)`, in
     `seq` order (never the timestamp value alone -- design decision "ordered by
     seq").
@@ -189,8 +191,9 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 # With no position identity a later close may target either
                 # leg. Mark this queue until every potentially misattributed
                 # leg is consumed; no Trade from that interval may escape.
-                pairing_ok = False
-                ambiguous_deal_count += 1
+                if fifo_assumed_tickets is None:
+                    pairing_ok = False
+                    ambiguous_deal_count += 1
                 ambiguous_keys.add(key)
             queue.append(
                 _OpenLeg(
@@ -255,7 +258,9 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 # Still consume the matched volume so the loop makes
                 # progress (never an infinite loop over the same leg).
                 deal_ambiguous = True
-            elif key not in ambiguous_keys:
+            elif key not in ambiguous_keys or fifo_assumed_tickets is not None:
+                if key in ambiguous_keys and fifo_assumed_tickets is not None:
+                    fifo_assumed_tickets.add(deal.deal_ticket)
                 entry_fraction = matched / leg.total_volume
                 exit_fraction = matched / deal.volume
                 trades.append(

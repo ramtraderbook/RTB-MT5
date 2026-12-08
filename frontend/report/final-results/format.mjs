@@ -21,8 +21,10 @@ export function moneyHtml(value, currency = null, prefix = "") {
   return `<span class="money-amount" data-currency="${currency && currency.trim() ? "documented" : "unknown"}"><span class="money-value">${prefix}${amount}</span>${unit}</span>`;
 }
 
-export function formatSpanishNumber(value) {
-  return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(value);
+export function formatSpanishNumber(value, digits = null, groupThousands = false) {
+  const options = digits == null ? { maximumFractionDigits: 2 } : { minimumFractionDigits: digits, maximumFractionDigits: digits };
+  if (groupThousands) options.useGrouping = "always";
+  return new Intl.NumberFormat("es-ES", options).format(value);
 }
 
 export function formatEvidenceNumber(value) {

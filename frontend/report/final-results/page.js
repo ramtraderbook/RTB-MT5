@@ -5,6 +5,9 @@ import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber, formatEvidenceNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
 import { mountEdgeReference } from "./edge-reference.mjs";
+import { mountEquityChart } from "./equity-chart.mjs";
+import { mountBreakdowns } from "./breakdowns-panel.mjs";
+import { mountTradesTable } from "./trades-table.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
@@ -909,6 +912,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 (function finalResultsPage() {
   "use strict";
 
+  let equityChart = null, breakdowns = null, trades = null;
+  const disposeEquityChart = () => { equityChart?.dispose(); equityChart = null; breakdowns?.dispose(); breakdowns = null; trades?.dispose(); trades = null; };
   const pageSize = 25;
   const state = { items: [], query: new URLSearchParams(location.search), total: 0, visibleDetailRoute: null };
   const byId = (id) => document.getElementById(id);
@@ -1617,6 +1622,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       }
     }
     const title = strategyTitle(payload.identity);
+    disposeEquityChart();
     const mcId = (payload.journey || []).find((row) => row.key === 'monte_carlo')?.backtest_id;
     const mcRuns = [[payload.exploratory_is, 'IS exploratorio'], [isRun, 'IS seleccionado'], [payload.final_oos, 'OOS final']].filter(([run]) => Number.isSafeInteger(mcId) && mcId > 0 && run?.available && run.backtest_id === mcId);
     const mcRunLabel = mcRuns.length === 1 ? mcRuns[0][1] : null;
@@ -1668,6 +1674,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       if (node) panel.append(node);
       main.append(panel); stagePanels.set(key, panel); return panel;
     };
+    const equityPanel = makePanel('equity', null);
+    equityPanel.innerHTML = '<div class="equity-chart-host"></div>';
+    const breakdownsPanel = makePanel('breakdowns', null);
+    breakdownsPanel.innerHTML = '<h2>Análisis de resultados</h2><div class="breakdowns-host"></div>';
+    const tradesPanel = makePanel('trades', null);
+    tradesPanel.innerHTML = '<h2>Operaciones</h2><div class="trades-table-host"></div>';
     const summaryPanel = makePanel('summary', null);
     summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button><button type="button" data-summary-view="sensitivity" aria-pressed="false">Sensibilidad</button><button type="button" data-summary-view="monte_carlo" aria-pressed="false">Monte Carlo</button></div><div class="summary-content"></div><div data-edge-summary="sensitivity" hidden>No disponible: falta la identidad de la referencia.</div><div data-edge-summary="monte_carlo" hidden>No disponible: falta la identidad de la referencia.</div>`;
     const summaryRun = (run, phase) => {
@@ -1771,6 +1783,9 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       panel.setAttribute('aria-labelledby', tab.id);
       const changed = activeKey !== key;
       activeKey = key;
+      if (key === 'equity' && !equityChart) equityChart = mountEquityChart(equityPanel.querySelector('.equity-chart-host'), payload, { chartLib: lightweightCharts });
+      if (key === 'breakdowns' && !breakdowns) breakdowns = mountBreakdowns(breakdownsPanel.querySelector('.breakdowns-host'), payload);
+      if (key === 'trades' && !trades) trades = mountTradesTable(tradesPanel.querySelector('.trades-table-host'), payload);
       if (resultKeys.includes(key)) {
         const row = (payload.journey || []).find((item) => item.key === key);
         const absent = !displayable[key] && view !== 'combined';
@@ -1848,6 +1863,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const generation = (detailGeneration += 1);
     hideRetry();
     if (!candidateId) {
+      disposeEquityChart();
       requestedRoute = { view: "catalogue", detailRoute: null };
       state.visibleDetailRoute = null;
       setBusy("detail", false);
@@ -1875,13 +1891,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");
-    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; state.visibleDetailRoute = null; selectDetailHash = null; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
+    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; state.visibleDetailRoute = null; selectDetailHash = null; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeEquityChart(); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
   }
 
   byId("filters").addEventListener("submit", (event) => { event.preventDefault(); state.query = catalogueQuery(new FormData(event.currentTarget)); state.items = []; updateUrl(); showRoute(); });
   byId("filters").addEventListener("reset", () => setTimeout(() => { state.query = new URLSearchParams(); state.items = []; updateUrl(); showRoute(); }));
   byId("more").onclick = () => loadCatalogue(true);
   document.addEventListener("keydown", (event) => { if (escapeState(event.key).hidden) document.querySelectorAll(".chart-tooltip").forEach((node) => { node.hidden = true; }); });
+  window.addEventListener("pagehide", disposeEquityChart);
+  window.addEventListener("pageshow", (event) => { if (event.persisted && !byId('detail').hidden) selectDetailHash?.(); });
   window.addEventListener("popstate", showRoute);
   window.addEventListener("hashchange", () => { if (!byId('detail').hidden) selectDetailHash?.(); });
   showRoute();

@@ -173,6 +173,46 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector('#stage-result').hidden).toBe(false);
     }, { stage: null });
   });
+  it("inserts the equity rail entry and lazily mounts once, disposing on detail replacement", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
+      const base = `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`;
+      window.history.pushState(null, '', base); window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(document.querySelector('[data-stage-key="summary"][aria-selected="true"]')).not.toBeNull());
+      const tabs = [...document.querySelectorAll('.stage-rail [role="tab"]')];
+      expect(tabs.map(tab => tab.dataset.stageKey)).toEqual(['summary', 'equity', 'breakdowns', 'trades', ...payload.journey.map(row => row.key), 'como-opera', 'evidencia']);
+      expect(tabs[2].textContent).toContain('Análisis de resultados');
+      expect(tabs[3].textContent).toContain('Operaciones');
+      expect(document.querySelector('.trades-table')).toBeNull();
+      tabs[3].click();
+      const trades = document.querySelector('.trades-table');
+      expect(trades).not.toBeNull();
+      tabs[0].click(); tabs[3].click();
+      expect(document.querySelectorAll('.trades-table')).toHaveLength(1);
+      expect(document.querySelector('.breakdowns')).toBeNull();
+      tabs[2].click();
+      const breakdowns = document.querySelector('.breakdowns');
+      expect(breakdowns).not.toBeNull();
+      tabs[0].click(); tabs[2].click();
+      expect(document.querySelectorAll('.breakdowns')).toHaveLength(1);
+      expect(tabs[1].textContent).toContain('Curva de capital');
+      expect(document.querySelector('.equity-chart')).toBeNull();
+      tabs[1].click();
+      const panel = document.getElementById(tabs[1].getAttribute('aria-controls'));
+      expect(panel.hidden).toBe(false);
+      expect(panel.querySelector('.equity-chart')).not.toBeNull();
+      expect([...panel.querySelectorAll('h2, h3')].filter(h => h.textContent === 'Curva de capital')).toHaveLength(1);
+      const chart = shellFake.charts.find(item => panel.contains(item.container));
+      expect(chart).toBeTruthy();
+      tabs[0].click(); tabs[1].click();
+      expect(shellFake.charts.filter(item => panel.contains(item.container))).toHaveLength(1);
+      window.history.pushState(null, '', '/reports/final-results.html?source=operational&candidate=other');
+      window.dispatchEvent(new window.PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(chart.removed).toBe(true));
+      expect(breakdowns.isConnected).toBe(false);
+      expect(trades.isConnected).toBe(false);
+    }, { stage: null });
+  });
   it("restores URL stages on popstate and replaces keyboard and selector navigation", async () => {
     const payload = capturedApiDto();
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
@@ -406,8 +446,8 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(10));
-      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 7);
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(13));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(4, 10);
       expect(items.map((item) => item.querySelector("strong").textContent)).toEqual(["Optimización", "Sensibilidad", "Walk-forward clásico", "Monte Carlo", "Walk-forward con reoptimización", "OOS final"]);
       // A non-boolean stored value is not evidence of a pass; an absent stage is never a failure.
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Pasada 1: Criterio superado · Pasada 2: Criterio no superado", "Criterio no superado", "No evaluado", "No evaluado", "No alcanzada", "Sin registro disponible"]);
@@ -424,7 +464,7 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
       const rail = document.querySelector('nav[aria-label="Etapas registradas"]');
       const tabs = [...rail.querySelectorAll('[role="tab"]')];
-      expect(tabs).toHaveLength(payload.journey.length + 3);
+      expect(tabs).toHaveLength(payload.journey.length + 6);
       expect(tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toContain("OOS final");
       expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
       expect(document.querySelector(".section-nav")).toBeNull();
@@ -457,11 +497,11 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
       const tabs = [...document.querySelectorAll('[role="tab"]')];
       const selected = () => tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
-      expect(tabs.length).toBe(payload.journey.length + 3);
+      expect(tabs.length).toBe(payload.journey.length + 6);
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       expect(document.activeElement).toBe(selected());
       expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
-      expect(shellFake.charts.every((chart) => chart.removed || !chart.container.closest('[hidden]'))).toBe(true);
+      expect(shellFake.charts.every((chart) => chart.removed || chart.container.closest('#stage-panel-equity') || !chart.container.closest('[hidden]'))).toBe(true);
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       expect(selected().dataset.stageKey).toBe("evidencia");
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
@@ -489,7 +529,7 @@ describe("final-results routes and chart inspection", () => {
       expect(selected().textContent).toContain("IS revalidado");
       document.querySelector('[data-view="combined"]').click();
       expect(selected().textContent).toContain("IS revalidado");
-      expect(shellFake.charts.every((chart) => chart.removed || !chart.container.closest('[hidden]'))).toBe(true);
+      expect(shellFake.charts.every((chart) => chart.removed || chart.container.closest('#stage-panel-equity') || !chart.container.closest('[hidden]'))).toBe(true);
     });
   });
 
@@ -570,7 +610,7 @@ describe("final-results routes and chart inspection", () => {
         window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
         window.dispatchEvent(new window.PopStateEvent("popstate"));
         await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
-        const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 3);
+        const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(4, 6);
         expect(items.map((item) => item.querySelector("small").textContent)).toEqual([label, "Sin registro disponible"]);
         expect(items[0].dataset.stageKey).toBe("true_walk_forward");
       });
@@ -587,8 +627,8 @@ describe("final-results routes and chart inspection", () => {
     await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload)))), async (document, window) => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
-      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(6));
-      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(1, 3);
+      await vi.waitFor(() => expect(document.querySelectorAll('.recorded-stages [role="tab"]')).toHaveLength(9));
+      const items = [...document.querySelectorAll('.recorded-stages [role="tab"]')].slice(4, 6);
       expect(items.map((item) => item.querySelector("small").textContent)).toEqual(["Ejecución registrada", "2 ejecuciones registradas"]);
       expect(items.map((item) => item.dataset.stageKey)).toEqual(["final_oos_m4", "professional_attempts"]);
       expect(document.querySelector(".recorded-stages").textContent).not.toMatch(/superad/i);

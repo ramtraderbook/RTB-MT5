@@ -599,10 +599,16 @@ function monteCarloTradeSummary(row, data, currency) {
   return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas", n(data.losing_streak_max)], ["Racha de pérdidas P50", n(data.losing_streak_p50)], ["Racha de pérdidas P90", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
+// Ordered analytics entries immediately after Resumen.
+const RESULT_ANALYTICS_TABS = [
+  ["equity", "Curva de capital", "IS · OOS · drawdown"],
+  ["breakdowns", "Análisis de resultados", "Año · mes · día · hora · duración"],
+  ["trades", "Operaciones", "Listado ordenable"],
+];
 // The strip lists every journey row in its recorded order and reads the same fields as the
 // journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
 export function recordedStages(rows) {
-  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical"><button type="button" role="tab" data-stage-key="summary"><strong>Resumen</strong><small>IS · OOS · comparativo</small></button>${rows.map((row) => {
+  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical"><button type="button" role="tab" data-stage-key="summary"><strong>Resumen</strong><small>IS · OOS · comparativo</small></button>${RESULT_ANALYTICS_TABS.map(([key, label, subtitle]) => `<button type="button" role="tab" data-stage-key="${e(key)}"><strong>${e(label)}</strong><small>${e(subtitle)}</small></button>`).join("")}${rows.map((row) => {
     const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
     // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
     if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");

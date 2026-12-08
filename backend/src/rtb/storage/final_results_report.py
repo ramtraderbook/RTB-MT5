@@ -45,6 +45,7 @@ from rtb.storage.final_results_evidence import (
 )
 from rtb.storage.schema import latest_version
 from rtb.storage.trade_metrics import read_trade_metrics
+from rtb.trade_ledger import trade_ledger
 
 
 def _json(value: object) -> Any:
@@ -1189,9 +1190,25 @@ def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str,
     }
 
 
+def _attach_trade_ledgers(conn: sqlite3.Connection, detail: dict[str, Any]) -> None:
+    selected, final = detail["selected_model4_is"], detail["final_oos"]
+    if selected.get("curve_attempt_binding_available"):
+        selected["trade_ledger"] = trade_ledger(conn, selected.get("backtest_id"))
+    else:
+        selected["trade_ledger"] = {
+            "status": "unavailable", "reason": "selected IS attempt binding is not verified",
+            "pairing": "fifo", "initial_balance": None, "trades": [],
+        }
+    final["trade_ledger"] = trade_ledger(conn, final.get("backtest_id"))
+
+
 def get_report_detail(conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | None:
     item = get_final_evaluation(conn, candidate_id)
-    return _detail(conn, item) if item is not None else None
+    if item is None:
+        return None
+    detail = _detail(conn, item)
+    _attach_trade_ledgers(conn, detail)
+    return detail
 
 
 ROLE_SNAPSHOT_ROLE_ORDER: tuple[RunRole, ...] = (
@@ -1763,6 +1780,7 @@ def get_multi_source_report_detail(
         ):
             return None
         detail = _detail(conn, item, source.artifact_root)
+        _attach_trade_ledgers(conn, detail)
         detail["source"] = {
             "id": source.source_id,
             "label": source.label,

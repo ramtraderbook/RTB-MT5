@@ -218,6 +218,7 @@ Root modules (same directory):
 | `research_binding.py` | Research session binding; no-rtb leaf. |
 | `serialization.py` | Shared JSON serialization; no-rtb leaf. |
 | `tester_log_retention.py` | Research terminal journal retention. |
+| `trade_ledger.py` | Read-only round-trip trade ledger for final-results reports. |
 
 ## Operator protocol
 
