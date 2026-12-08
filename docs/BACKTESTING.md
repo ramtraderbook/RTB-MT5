@@ -270,8 +270,15 @@ existing limits, and Model4 keeps its existing supervision.
 | Monte Carlo | None — resamples persisted deals | No | No |
 | Decisive revalidation (ordered shortlist) | Model4 real ticks | **Yes** | Yes — `selected_is` |
 | Causal evidence (funnel) | The accepted revalidation execution | Yes | Supplied by that run, not a separate role |
+| Opt-in funnel true walk-forward (after revalidation, before OOS) | Model4 | Yes | No |
 | Final out-of-sample | Model4 real ticks | **Yes** | Yes — `final_oos` |
 | Legacy true walk-forward, legacy causality | Model4 | Yes | No |
+
+For new pins, `GET /walk-forward-policy` recommends `classic-wf-policy-v1` from timeframe and in-sample geometry only, never candidate metrics. Targets are 6 folds for M1/M5/M15, 5 for M30/H1 and 3 for H2 and above, reduced to fit 230 days per fold (at least two); shorter ranges are refused. The recommendation uses 10 trades per fold, 0.66 profitable fraction and maximum profit share 0.65/0.60/0.50/0.45/0.40 for 2/3/4/5/6 folds. Explicit valid configurations remain accepted.
+
+The optional `true_walk_forward.funnel_stage` defaults to false and is omitted from canonical JSON when false, preserving historical pins. The recommendation, only for M15/M30/H1 with sufficient in-sample history, is ANCHORED with 545 training days and four 182-day validation windows stepped by 182 days, 0.75 profitable fraction and 0.50 maximum share. Creation refuses opt-in outside M15–H1 or geometry beyond in-sample. After winner revalidation the stage trains on the frozen shortlist and validates in Model4; FAIL rejects with `true_walk_forward:rejected:...`, while INCONCLUSIVE is a terminal technical stop without spending OOS. Approval binds the authenticated evidence. Unattended execution requires `true_walk_forward_model4_dispatches` covering `n_windows * (shortlist size + 1)`; unavailable budget pauses with `true-walk-forward-budget-unavailable`.
+
+`funnel_search_cost` reports measured funnel trial count in the dossier and reports index/API alongside approximate undeflated and deflated significance. It is report-only, never a gate, and does not change the OOS promotion `search_cost` input.
 
 Eligibility is determined by persisted state, the pinned policy and gate outcomes —
 not by this document. A candidate may legitimately never reach the later stages, and

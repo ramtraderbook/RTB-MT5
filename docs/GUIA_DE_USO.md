@@ -479,8 +479,10 @@ Esa ruta no crea una campaña. La única escritora de campaña es
 | 4. Admitir y ejecutar | Esperá `PIPELINE_ADMITTED`; el drive ligado a la misión compromete binding del job, intención OOS y presupuesto de admisión antes del lanzamiento. |
 | 5. Entregar y leer | Cuando el job nativo exacto esté terminal (`succeeded`, `failed`, `refused` o `lost`), obtené su digest desde `get_unattended_mission_progress` y entregalo. Mientras esté queued/running no hay digest entregable. No entregues textos de veredicto. |
 
-La autorización puede congelar presupuestos explícitos para Model1, revalidación Model4,
+La autorización puede congelar presupuestos explícitos para Model1, revalidación Model4, walk-forward verdadero Model4,
 OOS final, admisión de drive, reintentos transitorios globales y tiempo total transcurrido. FINAL_OOS es intención de autoridad del driver, no una acción del coordinador: la reconciliación no la convierte en `NEEDS_DECISION`.
+Para walk-forward verdadero optativo en `funnel-v1`, declare `true_walk_forward_model4_dispatches` suficiente para `n_windows * (tamaño de shortlist + 1)`; si no está disponible, el proceso pausa antes de OOS con `true-walk-forward-budget-unavailable`. Consulte `GET /walk-forward-policy` para recomendaciones basadas solo en temporalidad y geometría in-sample; las configuraciones explícitas válidas siguen admitidas. La etapa optativa usa Model4 después de la revalidación; FAIL rechaza e INCONCLUSIVE detiene técnicamente sin gastar OOS.
+
 Cada reserva se consume antes del despacho, es durable y compartida entre la autoría MCP y
 el driver nativo; sobrevive reinicios y concurrencia. Un trabajo incierto no libera su
 reserva. Repetir una reserva **no** autoriza repetir ejecución externa: autoría y driver la

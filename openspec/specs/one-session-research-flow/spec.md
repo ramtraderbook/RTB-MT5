@@ -6,6 +6,15 @@ Enable a research operator to create and bind a profile-backed campaign, author 
 
 ## Requirements
 
+### Requirement: Walk-Forward Recommendation and Funnel Opt-In
+
+Operators SHOULD consult `GET /walk-forward-policy` for new classic and true walk-forward pins; recommendations depend only on timeframe and in-sample geometry and explicit valid configurations remain accepted. `true_walk_forward.funnel_stage` is opt-in, defaults to false, and false is omitted from canonical JSON. Creation MUST refuse opt-in outside M15–H1 or geometry beyond in-sample. The opted-in Model4 stage follows winner revalidation and precedes OOS; failure rejects and inconclusive evidence stops technically without OOS spending. Unattended authorization requires `true_walk_forward_model4_dispatches` covering `n_windows * (shortlist size + 1)`; unavailable budget pauses with `true-walk-forward-budget-unavailable`.
+
+#### Scenario: Opt-in cannot fit the campaign
+- GIVEN an opted-in plan extending beyond in-sample
+- WHEN campaign creation is requested
+- THEN creation is refused
+
 ### Requirement: Research profile discovery and campaign creation
 
 The system MUST expose research-only MCP profile discovery that returns only persisted profiles accepted by the existing READY/selectable authority for the requested symbol, period, and required evaluation windows. The system MUST NOT present a merely stored, superseded, provenance-deficient, schema-invalid, professionally incompatible, or historically `INCONCLUSIVE` profile as selectable.

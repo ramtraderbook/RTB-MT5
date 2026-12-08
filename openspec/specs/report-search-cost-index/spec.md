@@ -6,6 +6,15 @@ Expose report search cost consistently through sidecars and aggregates.
 
 ## Requirements
 
+### Requirement: Funnel Trial Count Is Informational
+
+`funnel_search_cost` MUST expose the measured funnel trial count in the candidate dossier and reports index/API, with approximate undeflated and deflated significance where available. It MUST remain report-only and MUST NOT alter the OOS promotion `search_cost` input or introduce a gate. Missing evidence MUST NOT be invented.
+
+#### Scenario: Funnel count is available
+- GIVEN measured funnel trial-count evidence
+- WHEN the dossier or report index is read
+- THEN it is displayed as approximate search-cost evidence, not an approval gate
+
 ### Requirement: Sidecars Persist Typed Search Cost
 
 A sidecar MUST copy `SearchCostReport` into distinct `search_cost` fields: verdict, trial count, per-trade Sharpe, undeflated confidence, selection bar, deflated confidence, and approximation/status flags. Writers MUST NOT query attempts or recompute breadth; metrics/provenance MUST remain unchanged. Readers MUST accept only mappings, exact booleans, integer-or-null count, allowed verdicts, and finite-number-or-null metrics.

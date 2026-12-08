@@ -307,6 +307,8 @@ mode forbids source text/path and requires `library_declaration` fields
 Select among matching versions explicitly; a preview or source proof is not the
 target run's qualification. Refusal is not permission to author a duplicate.
 
+For new `walk_forward` and `true_walk_forward` pins, consult `GET /walk-forward-policy` using the timeframe and in-sample dates. Recommendations are not mandatory; explicit valid configurations remain accepted. For an unattended opted-in true walk-forward, declare `true_walk_forward_model4_dispatches` sufficient for `n_windows * (shortlist size + 1)`; unavailable budget pauses before OOS with `true-walk-forward-budget-unavailable`.
+
 The pipeline profile file and the stored professional `execution_profile_id`
 are different identities; neither is inferred from the other. The stored
 execution profile's captured deposit is the capital authority: a conflicting
@@ -338,7 +340,8 @@ stop. Older pins can show the same failure code as a plain rejection.
 | Funnel exploration (whole grid) | 1 | `build_optimization_producer` → `run_funnel_selection` |
 | Funnel robustness | 1 / none | sensitivity and classic walk-forward use M1; Monte Carlo resamples persisted deals |
 | Funnel decisive revalidation (ordered shortlist) | 4 | `build_revalidation_producer`, stage `winner-revalidation` |
-| Legacy true walk-forward (historical code path; not reachable for a campaign without a persisted fidelity pin) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
+| Funnel true walk-forward (optional, after winner revalidation and before OOS) | 4 | Frozen shortlist training and validation; `true_walk_forward.funnel_stage` |
+| Legacy true walk-forward (historical path, not reachable for a profile-bound campaign without a persisted fidelity pin) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
 | Sensitivity grid | 1 | `_measure_sensitivity` → `run_sensitivity` |
 | Classic walk-forward folds | 1 | `_measure_walk_forward` → `run_walk_forward` |
 | Monte Carlo | — | no backtest; resamples persisted deals |
@@ -437,7 +440,7 @@ Measurement runs evaluate the campaign's own window and declared capital.
 Separate every gate verdict from its measurement. MCP `ok` indicates that a
 tool ran, not that a gate passed; inspect the named verdict such as `passed`.
 
-Deflated Sharpe and its trial count are approximate search-cost evidence,
+`funnel_search_cost` exposes the measured funnel trial count in the dossier and reports index/API; it does not change the OOS promotion `search_cost` input. Deflated Sharpe and its trial count are approximate search-cost evidence,
 never a gate. Show the undeflated and deflated figures together with the trial
 count and caveat; do not assume missing search context is one trial.
 

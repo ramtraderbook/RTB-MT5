@@ -852,6 +852,7 @@
         <span class="flow-node pre">3. Monte Carlo (0 MT5)</span><span class="arrow">→</span>
         <span class="flow-node pre">4. Screening (opcional)</span><span class="arrow">→</span>
         <span class="flow-node m4">5. Revalidación M4 + Causalidad</span><span class="arrow">→</span>
+        <span class="flow-node m4">Walk-forward verdadero M4 (opcional)</span><span class="arrow">→</span>
         <span class="flow-node oos">6. Consentimiento + OOS M4 (1x)</span><span class="arrow">→</span>
         <span class="flow-node replay">7. Replay WF/Sens/MC</span><span class="arrow">→</span>
         <span class="flow-node" style="border-color:var(--green);color:#bbf7d0;">8. Freeze APPROVED_FOR_DEMO</span>
@@ -1227,7 +1228,7 @@ const PHASES = [
     changesParams: "Sensibilidad: SÍ (1 a la vez, por pasos o <code>percentage-oat-v1</code>). Walk-Forward: NO (fijos). Monte Carlo: NO (solo remuestrea trades).",
     does: [
       "<strong>Sensibilidad (OAT):</strong> admite OAT por pasos y <code>percentage-oat-v1</code> (<code>axis percent 10</code>, lanza <code>OatBudgetInsufficiency(GridSpecError)</code> si supera 50 puntos). Aplica <code>distribution-v1</code> (baseline &gt; 0, &gt;= 80% vecinos rentables, mediana &gt;= 50% baseline, p25 &gt; 0) y calcula la tabla descriptiva <strong>Original / Median / % of Original</strong> sobre 10 métricas (<code>sensitivity/reference.py</code>, solo lectura, nunca compuerta).",
-      "<strong>Walk-Forward clásico:</strong> parte IS en N folds contiguos (def. 5) con parámetros fijos en Model 1 (ganancia total &gt; 0, &gt;= 60% folds rentables, ningún fold &gt; 65% de ganancias).",
+      "<strong>Walk-Forward clásico:</strong> parte IS en N folds contiguos con parámetros fijos en Model 1; la cantidad y los umbrales dependen del pin.",
       "<strong>Monte Carlo (<code>montecarlo:policy-v1</code>):</strong> 1.000 simulaciones NumPy sobre deals de <code>sensitivity:0</code> en orden <code>cost → reorder → bootstrap → dropout</code> con <code>additional_adverse_cost_v2</code> (ruta FX4a observada en terminal + cotizaciones exact-close si la divisa de beneficio != divisa de cuenta). Produce la tabla descriptiva <strong>SQX-Style</strong> (<code>robustness/reference.py</code>: Original + 11 niveles 50–100% en 12 métricas adversas + bandas <code>p5/p25/p50/p75/p95</code>, nunca compuerta).",
       "<strong>Screening (si <code>screening_opt_in = True</code>):</strong> pausa para decisión humana <code>continue / reject</code> antes de Model 4."
     ],
@@ -1392,7 +1393,7 @@ const ROB_DATA = {
       "Exige 3 condiciones conjuntas: ganancia sumada <code>&gt; 0</code>, al menos <code>60%</code> de folds rentables (ej. 3 de 5), y que el mejor fold no aporte más del <code>65%</code> de todas las ganancias positivas."
     ],
     doesNot: [
-      "<strong>NO es Walk-Forward Optimization (WFO) adaptativo:</strong> no re-optimiza parámetros ventana a ventana (esa variante solo existe en código legacy fuera de <code>funnel-v1</code>).",
+      "<strong>NO es Walk-Forward Optimization (WFO) adaptativo:</strong> no re-optimiza parámetros ventana a ventana (la variante verdadera también puede activarse explícitamente en <code>funnel-v1</code> después de la revalidación y antes de OOS).",
       "NO mide sobre datos OOS ni con ticks reales (Model 4).",
       "NO mide drawdown o Sharpe por fold; evalúa ganancia neta y concentración temporal."
     ]
@@ -1470,9 +1471,9 @@ const MYTHS = [
   },
   {
     q: "Supuesto 3: «Walk-Forward re-optimiza parámetros en cada ventana para probar adaptación»",
-    verdict: "FALSO EN EL PIPELINE ACTUAL (funnel-v1)",
+    verdict: "SOLO PARA WALK-FORWARD VERDADERO OPTATIVO",
     vClass: "bad",
-    body: "En el código real (<code>walkforward/models.py</code>), el módulo se marca explícitamente como <code>evidence_kind = 'temporal_stability'</code> y <code>satisfies_true_walk_forward = False</code>. Corre los <strong>mismos parámetros fijos</strong> de <code>shortlist[0]</code> en 5 sub-ventanas contiguas del In-Sample para verificar que las ganancias no dependan de un solo tramo afortunado (<code>&gt;= 60%</code> folds positivos y ninguno <code>&gt; 65%</code> de la ganancia). La variante con re-optimización existe solo en código legacy inaccesible bajo <code>funnel-v1</code>."
+    body: "En el código real (<code>walkforward/models.py</code>), el módulo se marca explícitamente como <code>evidence_kind = 'temporal_stability'</code> y <code>satisfies_true_walk_forward = False</code>. El clásico usa los <strong>mismos parámetros fijos</strong> de <code>shortlist[0]</code> en folds contiguos del In-Sample, con cantidad y criterios según el pin. La variante verdadera puede activarse en <code>funnel-v1</code>: selecciona sobre la shortlist congelada en Model4 después de la revalidación y antes de OOS."
   },
   {
     q: "Supuesto 4: «Si un candidato falla Sensibilidad, Walk-Forward, Monte Carlo o Revalidación Model 4, se pierde el OOS de la campaña»",
