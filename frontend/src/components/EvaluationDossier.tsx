@@ -51,16 +51,25 @@ export function MetricTable({ metrics }: { metrics: MetricProjection[] }) {
   );
 }
 
+const funnelLabels: Record<string, string> = {
+  screening_model1_m1_ohlc: "M1 screening (grid points)",
+  winner_revalidation_model4: "Model 4 winner revalidation",
+  wfo_selection_model4: "Model 4 true walk-forward training",
+  wfo_training_model4: "Model 4 true walk-forward training",
+  wfo_validation_model4: "Model 4 true walk-forward validation",
+  final_oos_model4: "Model 4 final OOS",
+};
+
 function FunnelSearchCost({ cost, report = false }: { cost: FunnelSearchCostProjection | ReportFunnelSearchCostProjection; report?: boolean }) {
   const significance = cost as ReportFunnelSearchCostProjection;
   return <section>
     <h4>Funnel grid</h4>
     {cost.status === "unavailable" ? <p>Unavailable — {cost.reason ?? "Reason unavailable"}</p> : <>
-      <p>Trial count: {cost.trial_count ?? "Unavailable"}</p>
+      {report && <dl><div><dt>Trial count</dt><dd>{cost.trial_count ?? "Unavailable"}</dd></div></dl>}
       <h5>Selection counts</h5>
-      <ul>{Object.entries(cost.selection_counts).map(([key, count]) => <li key={key}>{displayEnum(key)}: {count}</li>)}</ul>
+      <ul>{Object.entries(cost.selection_counts).map(([key, count]) => <li key={key}>{funnelLabels[key] ?? displayEnum(key)}: {count}</li>)}</ul>
       <h5>Validation counts</h5>
-      <ul>{Object.entries(cost.validation_counts).map(([key, count]) => <li key={key}>{displayEnum(key)}: {count}</li>)}</ul>
+      <ul>{Object.entries(cost.validation_counts).map(([key, count]) => <li key={key}>{funnelLabels[key] ?? displayEnum(key)}: {count}</li>)}</ul>
       {report && <p>Undeflated confidence: {significance.undeflated_confidence ?? "Unavailable"} · Deflated confidence: {significance.deflated_confidence ?? "Unavailable"}</p>}
     </>}
     <p>Approximate search-cost evidence — not a gate</p>
@@ -102,9 +111,38 @@ export function ReportCatalogue({ slugs }: { slugs: string[] }) {
 }
 
 function explainReason(reason: string): string {
-  if (reason.startsWith("true_walk_forward:rejected:")) return `True walk-forward rejected — ${reason}`;
   if (reason.includes("true-walk-forward-budget-unavailable")) return `True walk-forward Model4 dispatch budget unavailable; operator decision required — ${reason}`;
   return reason;
+}
+
+function parsedRejection(reason: string): string[] | null {
+  const prefix = "true_walk_forward:rejected:";
+  if (!reason.startsWith(prefix)) return null;
+  const descriptions: Record<string, [string, string, boolean]> = {
+    total_forward_net_profit: ["Forward net profit", "required: greater than", false],
+    profitable_forward_fraction: ["Profitable windows", "required: at least", true],
+    max_forward_profit_share: ["Largest window profit share", "maximum", true],
+  };
+  const result: string[] = [];
+  for (const part of reason.slice(prefix.length).split(";")) {
+    const match = /^quantity=([^:;]+):value=(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?):threshold=(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/.exec(part);
+    if (!match || !descriptions[match[1]]) return null;
+    const [label, requirement, percent] = descriptions[match[1]];
+    const value = Number(match[2]);
+    const threshold = Number(match[3]);
+    if (!Number.isFinite(value) || !Number.isFinite(threshold)) return null;
+    const format = (number: number) => percent ? `${Number((number * 100).toPrecision(12))} %` : String(number);
+    result.push(`${label}: ${format(value)} (${requirement} ${format(threshold)})`);
+  }
+  return result;
+}
+
+function Reason({ reason, label = false }: { reason: string; label?: boolean }) {
+  const parsed = parsedRejection(reason);
+  return <>
+    <p>{label && <strong>Reason: </strong>}{parsed ? parsed.join("; ") : explainReason(reason)}</p>
+    {parsed && <details><summary>Technical details</summary><code>{reason}</code></details>}
+  </>;
 }
 
 function TrueWalkForwardResult({ dossier }: { dossier: CandidateDossierResponse }) {
@@ -122,12 +160,12 @@ function TrueWalkForwardResult({ dossier }: { dossier: CandidateDossierResponse 
   });
   return <section aria-label="True walk-forward result">
     <h3>True walk-forward result</h3>
-    <p>Verdict: {reference.status} · record {reference.record_id} · <code>{reference.sha256}</code></p>
+    <p>Evidence integrity: {reference.status} · record {reference.record_id}</p>
+    <details><summary>Technical details</summary><code>{reference.sha256}</code></details>
     {windows.length > 0 && <>
-      <p>Persisted validation checkpoint metrics; reference status indicates evidence integrity.</p>
-      <table><caption>Forward validation windows (checkpoint index)</caption>
-        <thead><tr><th scope="col">Window index</th><th scope="col">Net profit</th><th scope="col">Trades</th></tr></thead>
-        <tbody>{windows.map((window) => <tr key={window.index}><th scope="row">{window.index}</th><td>{window.profit}</td><td>{window.trades}</td></tr>)}</tbody>
+      <table className="wfo-windows-table"><caption>Forward validation windows</caption>
+        <thead><tr><th scope="col">Window</th><th scope="col">Net profit</th><th scope="col">Trades</th></tr></thead>
+        <tbody>{windows.map((window) => <tr key={window.index}><th scope="row">Window {window.index + 1}</th><td>{window.profit >= 0 ? "+" : ""}{window.profit.toFixed(2)}</td><td>{window.trades}</td></tr>)}</tbody>
       </table>
     </>}
   </section>;
@@ -145,6 +183,7 @@ function EvidenceOverview({ dossier }: { dossier: CandidateDossierResponse }) {
         <div><dt>Next action</dt><dd>{evidence.next_action}</dd></div>
         <div><dt>OOS</dt><dd>{evidence.oos_status}</dd></div>
         <div><dt>Total search cost</dt><dd>{evidence.total_search_cost}</dd></div>
+        {evidence.funnel_search_cost?.status === "complete" && <div><dt>Trial count</dt><dd>{evidence.funnel_search_cost.trial_count ?? "Unavailable"}</dd></div>}
       </dl>
       {evidence.funnel_search_cost && <FunnelSearchCost cost={evidence.funnel_search_cost} />}
     </section>
@@ -212,7 +251,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
       <header className="dossier-outcome">
         <h2>{dossier.candidate.candidate_id}</h2>
         <p><strong>Outcome:</strong> {outcomeLabel(dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" ? dossier.candidate.state : dossier.outcome, dossier.oos_outcome ?? dossier.candidate.oos_outcome)}</p>
-        <p><strong>Reason:</strong> {explainReason(dossier.outcome_reason)}</p>
+        <Reason reason={dossier.outcome_reason} label />
         <OosEvidence positive={dossier.candidate.state === "CANDIDATE_POSITIVE_INCONCLUSIVE" || dossier.outcome === "CANDIDATE_POSITIVE_INCONCLUSIVE"} outcome={dossier.oos_outcome ?? dossier.candidate.oos_outcome} advisory={dossier.oos_sample_advisory ?? dossier.candidate.oos_sample_advisory} />
         {dossier.design ? (
           <>
@@ -251,7 +290,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
           {dossier.timeline.map((stage) => (
             <li key={stage.key}>
               <h4>{stage.label}: {displayEnum(stage.status)}</h4>
-              <p>{stage.reason ? explainReason(stage.reason) : "No reason was persisted."}</p>
+              {stage.reason ? <Reason reason={stage.reason} /> : <p>No reason was persisted.</p>}
               <p><small>Source: {stage.source}{stage.occurred_at_utc ? ` · ${stage.occurred_at_utc}` : ""}</small></p>
               {stage.key === "monte_carlo" && <MonteCarloDrawdownChart stage={stage} />}
               {stage.key === "monte_carlo" && <MonteCarloVisualizationState state={visualization} />}

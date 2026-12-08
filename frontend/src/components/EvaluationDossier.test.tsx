@@ -79,9 +79,27 @@ describe("professional decision summary", () => {
       optimization_attempts: [], optimization_trials: [], design: null, report_slugs: [], limitations: [],
       screening: null, funnel_calibration: null, professional_summary: null, professional_evidence: null,
     }} /></MemoryRouter>);
-    expect(screen.getByText(/True walk-forward rejected/)).toHaveTextContent("quantity=total_forward_net_profit:value=-5:threshold=0.0");
+    expect(screen.getByText(/Forward net profit: -5 \(required: greater than 0\)/)).toBeInTheDocument();
+    const details = screen.getByText("Technical details").closest("details");
+    expect(details).not.toHaveAttribute("open");
+    expect(details).toHaveTextContent("quantity=total_forward_net_profit:value=-5:threshold=0.0");
     expect(screen.getByText(/Model4 dispatch budget unavailable/)).toHaveTextContent("true-walk-forward-budget-unavailable");
     expect(screen.queryByRole("region", { name: "True walk-forward result" })).not.toBeInTheDocument();
+  });
+  it("formats multiple rejection quantities and leaves unknown reasons raw", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]))));
+    const dossier = {
+      candidate: candidateResponse(), outcome: "CANDIDATE_REJECTED",
+      outcome_reason: "true_walk_forward:rejected:quantity=profitable_forward_fraction:value=0.5:threshold=0.75;quantity=max_forward_profit_share:value=0.62:threshold=0.5",
+      timeline: [], optimization_attempts: [], optimization_trials: [], design: null, report_slugs: [], limitations: [],
+      screening: null, funnel_calibration: null, professional_summary: null, professional_evidence: null,
+    } as CandidateDossierResponse;
+    const { rerender } = render(<MemoryRouter><EvaluationDossier dossier={dossier} /></MemoryRouter>);
+    expect(screen.getByText(/Profitable windows: 50 % \(required: at least 75 %\)/)).toHaveTextContent("Largest window profit share: 62 % (maximum 50 %)");
+    const raw = "true_walk_forward:rejected:quantity=unknown:value=1:threshold=0";
+    rerender(<MemoryRouter><EvaluationDossier dossier={{...dossier, outcome_reason: raw}} /></MemoryRouter>);
+    expect(screen.getByText(raw)).toBeInTheDocument();
+    expect(screen.queryByText("Technical details")).not.toBeInTheDocument();
   });
   it("renders independently verified lineage and the next operator action without controls", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), {
@@ -118,18 +136,22 @@ describe("professional decision summary", () => {
         walk_forward_checkpoints: [
           { kind: "TRIAL", fold_index: 0, ordinal: 1, payload: { metrics: { net_profit: 999, total_trades: 99 } }, payload_sha256: "f".repeat(64) },
           { kind: "VALIDATION", fold_index: 0, ordinal: 0, payload: { metrics: { net_profit: 42, total_trades: 12 } }, payload_sha256: "a".repeat(64) },
-          { kind: "VALIDATION", fold_index: 1, ordinal: 0, payload: { metrics: { net_profit: 0, total_trades: 0 } }, payload_sha256: "b".repeat(64) },
+          { kind: "VALIDATION", fold_index: 1, ordinal: 0, payload: { metrics: { net_profit: -5, total_trades: 0 } }, payload_sha256: "b".repeat(64) },
         ],
       }, optimization_trials: [],
     }} /></MemoryRouter>);
     expect(screen.getByRole("heading", { name: "Evidence overview" })).toBeInTheDocument();
     expect(screen.getByText("Review approved package and reproducibility lineage.")).toBeInTheDocument();
     const wfo = screen.getByRole("region", { name: "True walk-forward result" });
-    expect(wfo).toHaveTextContent("Verdict: PASS");
+    expect(wfo).toHaveTextContent("Evidence integrity: PASS");
+    expect(wfo).not.toHaveTextContent("Gate verdict:");
+    expect(within(wfo).getByText("Technical details").closest("details")).not.toHaveAttribute("open");
     expect(wfo).toHaveTextContent("record 9");
-    expect(within(wfo).getByRole("table")).toHaveTextContent("42");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("Window 1");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("Window 2");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("+42.00");
+    expect(within(wfo).getByRole("table")).toHaveTextContent("-5.00");
     expect(within(wfo).getByRole("table")).toHaveTextContent("12");
-    expect(within(wfo).getByRole("table")).toHaveTextContent("0");
     expect(within(wfo).getByRole("table")).not.toHaveTextContent("999");
     await userEvent.setup().click(screen.getByText("Technical evidence and lineage"));
     expect(screen.getByText("research-1")).toBeInTheDocument();
@@ -277,18 +299,23 @@ describe("funnel search-cost evidence", () => {
         integrity: "PASS", next_action: "Review", oos_status: "PASS", total_search_cost: 4,
         staged_search: { integrity: "PASS", selection_total: 4, categories: {}, validation_counts: {}, roots: {}, policy: {}, shortlist: null, attempts: [] },
         profile: null, causality: null, true_walk_forward: null, attempts: [], walk_forward_checkpoints: [], summary_lineage_sha256: null,
-        funnel_search_cost: { source: "funnel-grid", status: "complete", reason: null, trial_count: 4, selection_counts: { screening_model1_m1_ohlc: 3, winner_revalidation_model4: 1 }, validation_counts: { final_oos_model4: 1 } },
+        funnel_search_cost: { source: "funnel-grid", status: "complete", reason: null, trial_count: 4, selection_counts: { screening_model1_m1_ohlc: 3, winner_revalidation_model4: 1, wfo_selection_model4: 2, wfo_training_model4: 1, unknown_category: 7 }, validation_counts: { final_oos_model4: 1, wfo_validation_model4: 2 } },
       },
     } as CandidateDossierResponse;
     const { rerender } = render(<MemoryRouter><EvaluationDossier dossier={dossier} /></MemoryRouter>);
     expect(screen.getByText("Funnel grid")).toBeInTheDocument();
-    expect(screen.getByText("Trial count: 4")).toBeInTheDocument();
-    expect(screen.getByText("screening model1 m1 ohlc: 3")).toBeInTheDocument();
-    expect(screen.getByText("final oos model4: 1")).toBeInTheDocument();
+    expect(screen.getByText("Trial count").nextElementSibling).toHaveTextContent("4");
+    expect(screen.getByText("M1 screening (grid points): 3")).toBeInTheDocument();
+    expect(screen.getByText("Model 4 final OOS: 1")).toBeInTheDocument();
+    expect(screen.getByText("Model 4 winner revalidation: 1")).toBeInTheDocument();
+    expect(screen.getByText("Model 4 true walk-forward training: 2")).toBeInTheDocument();
+    expect(screen.getByText("Model 4 true walk-forward training: 1")).toBeInTheDocument();
+    expect(screen.getByText("Model 4 true walk-forward validation: 2")).toBeInTheDocument();
+    expect(screen.getByText("unknown category: 7")).toBeInTheDocument();
     expect(screen.getByText("Approximate search-cost evidence — not a gate")).toBeInTheDocument();
     rerender(<MemoryRouter><EvaluationDossier dossier={{ ...dossier, professional_evidence: { ...dossier.professional_evidence!, funnel_search_cost: { source: "funnel-grid", status: "unavailable", reason: "Missing receipts", trial_count: null, selection_counts: {}, validation_counts: {} } } }} /></MemoryRouter>);
     expect(screen.getByText("Unavailable — Missing receipts")).toBeInTheDocument();
-    expect(screen.queryByText("Trial count: 4")).not.toBeInTheDocument();
+    expect(screen.queryByText("Trial count")).not.toBeInTheDocument();
     rerender(<MemoryRouter><EvaluationDossier dossier={{ ...dossier, professional_evidence: { ...dossier.professional_evidence!, funnel_search_cost: null } }} /></MemoryRouter>);
     expect(screen.queryByText("Funnel grid")).not.toBeInTheDocument();
   });
@@ -298,7 +325,7 @@ describe("funnel search-cost evidence", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([report]), { status: 200, headers: { "Content-Type": "application/json" } })));
     render(<MemoryRouter><ReportCatalogue slugs={["candidate-1"]} /></MemoryRouter>);
     expect(await screen.findByText("Undeflated confidence: 0.8 · Deflated confidence: 0.3")).toBeInTheDocument();
-    expect(screen.getByText("Trial count: 4")).toBeInTheDocument();
+    expect(screen.getByText("Trial count").nextElementSibling).toHaveTextContent("4");
     expect(screen.getByText("Approximate search-cost evidence — not a gate")).toBeInTheDocument();
   });
 });

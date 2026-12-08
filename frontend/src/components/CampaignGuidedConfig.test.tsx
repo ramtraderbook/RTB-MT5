@@ -55,6 +55,9 @@ describe("CampaignGuidedConfig", () => {
       timeframe="H1" trainStart="2020-01-01" oosStart="2025-01-01" />);
     const apply = await screen.findByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" });
     expect(screen.getByText(/4 windows × \(shortlist \+ 1\) Model4 runs/)).toBeInTheDocument();
+    expect(screen.getByText("Mode").nextElementSibling).toHaveTextContent("Anchored");
+    expect(screen.getByText("Profitable windows required").nextElementSibling).toHaveTextContent("75 %");
+    expect(screen.getByText("Funnel stage").nextElementSibling).toHaveTextContent("Enabled");
     expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).not.toBeChecked();
     await user.click(apply);
     expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).toBeChecked();
@@ -96,7 +99,9 @@ describe("CampaignGuidedConfig", () => {
     const apply = await screen.findByRole("button", { name: "Apply recommended walk-forward policy (classic-wf-policy-v1)" });
     expect(String(vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("walk-forward-policy"))?.[0]))
       .toContain("train_end=2025-01-01");
-    expect(screen.getByText(/min_fold_days: 230/)).toBeInTheDocument();
+    expect(screen.getByText("Minimum days per fold").nextElementSibling).toHaveTextContent("230");
+    expect(screen.getByText("Profitable folds required").nextElementSibling).toHaveTextContent("66 %");
+    expect(screen.getByText("Maximum profit share in one fold").nextElementSibling).toHaveTextContent("40 %");
     await user.click(apply);
     expect(folds).toHaveValue(6);
     expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).walk_forward).toEqual(policy.walk_forward);
@@ -132,17 +137,17 @@ describe("CampaignGuidedConfig", () => {
       trainStart="2019-01-01" oosStart="2024-01-01" />);
     expect(pending).toHaveLength(2);
     pending[1](policy(5));
-    expect(await screen.findByText(/n_folds: 5/)).toBeInTheDocument();
+    expect((await screen.findByText("Folds")).nextElementSibling).toHaveTextContent("5");
     pending[0](policy(6));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.queryByText(/n_folds: 6/)).not.toBeInTheDocument();
+    expect(screen.getByText("Folds").nextElementSibling).toHaveTextContent("5");
   });
 
   it("publishes the mandatory distribution policy for step-based sensitivity", async () => {
     mockFetch(200, schema);
     const onRobustness = vi.fn();
     render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
-    await screen.findByText("Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 > 0; el peor vecino se informa pero no veta.");
+    await screen.findByText("Neighbor distribution: ≥80% profitable, median ≥50% of the selected point, 25th percentile > 0; the worst neighbor is reported but does not veto.");
     const sensitivity = JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).sensitivity;
     expect(sensitivity.criterion).toEqual({ version: "distribution-v1" });
     expect(sensitivity.mode).toBe("distribution-oat-v1");

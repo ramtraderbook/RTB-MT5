@@ -270,14 +270,30 @@ export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", t
     <h3>Guided immutable configuration</h3>
     {resolved?.kind === "ok" && <div>
       <p>Folds depend on timeframe; minimum 230 days per fold, ≥66% profitable folds, and maximum profit share scales with fold count.</p>
-      <p>{Object.entries(resolved.data.walk_forward).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>
+      <dl className="policy-recommendation">
+        <div><dt>Folds</dt><dd>{resolved.data.walk_forward.n_folds}</dd></div>
+        <div><dt>Minimum days per fold</dt><dd>{resolved.data.walk_forward.min_fold_days}</dd></div>
+        <div><dt>Minimum trades per fold</dt><dd>{resolved.data.walk_forward.min_trades_per_fold}</dd></div>
+        <div><dt>Profitable folds required</dt><dd>{Number((resolved.data.walk_forward.min_profitable_fold_fraction * 100).toPrecision(12))} %</dd></div>
+        <div><dt>Maximum profit share in one fold</dt><dd>{Number((resolved.data.walk_forward.max_fold_profit_share * 100).toPrecision(12))} %</dd></div>
+      </dl>
       <button type="button" onClick={applyRecommendation}>Apply recommended walk-forward policy ({resolved.data.policy_version})</button>
     </div>}
     {resolved?.kind === "ok" && resolved.data.true_walk_forward && <div>
       <h4>True walk-forward recommendation</h4>
       <p>Adds Model4 forward validation before final OOS; about 4 windows × (shortlist + 1) Model4 runs.</p>
       {resolved.data.true_walk_forward.config ? <>
-        <p>{Object.entries(resolved.data.true_walk_forward.config).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>
+        <dl className="policy-recommendation">
+          <div><dt>Mode</dt><dd>{resolved.data.true_walk_forward.config.mode === "ANCHORED" ? "Anchored" : resolved.data.true_walk_forward.config.mode}</dd></div>
+          <div><dt>Windows</dt><dd>{resolved.data.true_walk_forward.config.n_windows}</dd></div>
+          <div><dt>Training days</dt><dd>{resolved.data.true_walk_forward.config.train_days}</dd></div>
+          <div><dt>Validation days</dt><dd>{resolved.data.true_walk_forward.config.validation_days}</dd></div>
+          <div><dt>Step days</dt><dd>{resolved.data.true_walk_forward.config.step_days}</dd></div>
+          <div><dt>Minimum trades per window</dt><dd>{resolved.data.true_walk_forward.config.min_trades_per_forward_window}</dd></div>
+          <div><dt>Profitable windows required</dt><dd>{Number((resolved.data.true_walk_forward.config.min_profitable_fold_fraction * 100).toPrecision(12))} %</dd></div>
+          <div><dt>Maximum profit share in one window</dt><dd>{Number((resolved.data.true_walk_forward.config.max_fold_profit_share * 100).toPrecision(12))} %</dd></div>
+          <div><dt>Funnel stage</dt><dd>{resolved.data.true_walk_forward.config.funnel_stage ? "Enabled" : "Disabled"}</dd></div>
+        </dl>
         <button type="button" onClick={applyTrueRecommendation}>Apply recommended true walk-forward (funnel stage)</button>
       </> : <p>Not available for {timeframe}: {resolved.data.true_walk_forward.reason ?? "reason unavailable"}</p>}
     </div>}
@@ -287,7 +303,7 @@ export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", t
     {resolved && resolved.kind !== "ok" && resolved.kind !== "validationError" && <p>
       {resolved.kind === "notFound" ? resolved.detail : resolved.message}
     </p>}
-    <p>Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 &gt; 0; el peor vecino se informa pero no veta.</p>
+    <p>Neighbor distribution: ≥80% profitable, median ≥50% of the selected point, 25th percentile &gt; 0; the worst neighbor is reported but does not veto.</p>
     {policyFields.length > 0 && <fieldset>
       <legend>Monte Carlo risk policy (required)</legend>
       <p>No value is pre-selected: declare every limit for this campaign. Drawdown, P10 and
