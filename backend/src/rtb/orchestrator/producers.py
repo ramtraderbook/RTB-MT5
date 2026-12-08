@@ -1636,12 +1636,8 @@ def _execute_attempt(
         )
     if attempt.execution_claim_token is not None:
         raise ValueError("claimed-uncommitted professional execution requires recovery")
-    if reserve_execution_fn is not None:
-        reserve_execution_fn(
-            "TRUE_WALK_FORWARD_MODEL4",
-            f"true-walk-forward;candidate={reservation.candidate_id};"
-            f"stage={stage};attempt={attempt.attempt_id}",
-        )
+    subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
+               f"stage={stage};attempt={attempt.attempt_id}")
     claim = secrets.token_hex(32)
     job_id, owner_name = claim_attribution_from_environment()
     attempts.claim_execution_durable(
@@ -1661,6 +1657,12 @@ def _execute_attempt(
         before_prepare=(
             (lambda: validate_budget_before_prepare("TRUE_WALK_FORWARD_MODEL4", attempt.attempt_id))
             if validate_budget_before_prepare is not None else before_prepare
+        ),
+        before_dispatch=(
+            None if getattr(reserve_execution_fn, "revalidate_true_wfo", None) is None
+            else lambda: reserve_execution_fn.revalidate_true_wfo(
+                "TRUE_WALK_FORWARD_MODEL4", subject
+            )
         ),
     )
     if execution.receipt is None:
@@ -2051,9 +2053,6 @@ def build_true_walk_forward_producer(
                     reason="unattended true walk-forward Model4 budget is not authorized",
                     retry_hint="true-walk-forward-budget-unavailable",
                 )
-            budget_preflight = getattr(reserve_execution_fn, "require_true_wfo_budget", None)
-            if budget_preflight is not None:
-                budget_preflight()
             require_funnel_selection_authority(conn, candidate.id)
             revalidation = FunnelCalibrationRepository(conn).outcome(candidate.id)
             expected = json.dumps(
@@ -2087,6 +2086,9 @@ def build_true_walk_forward_producer(
         shortlist = tuple(json.loads(point["parameters_json"]) for point in promotion["shortlist"])
         if not shortlist:
             raise ValueError("walk-forward frozen shortlist is empty")
+        budget_preflight = getattr(reserve_execution_fn, "require_true_wfo_budget", None)
+        if config.funnel_stage and budget_preflight is not None:
+            budget_preflight(config.n_windows * (len(shortlist) + 1))
         plan_binding = {
             "promotion_sha256": promotion_row[2],
             "shortlist": list(shortlist),
@@ -2317,6 +2319,26 @@ def build_true_walk_forward_producer(
             )
             return ForwardValidationOutcome(metrics, receipt.canonical_sha256(), attempt_id)
 
+        def reserve_before_claim(kind, window, ordinal, point):
+            from rtb.storage.evidence import _attempt_material
+
+            training = kind == "TRIAL"
+            stage = f"wfo-{'train' if training else 'validate'}-{window.index}"
+            reservation = _reservation(
+                conn, campaign, candidate, artifacts, point, stage=stage, ordinal=ordinal,
+                from_date=date.fromisoformat(
+                    window.train_from if training else window.validation_from),
+                to_date=date.fromisoformat(window.train_to if training else window.validation_to),
+            )
+            attempt_id, _ = _attempt_material(
+                candidate_id=candidate.id, stage=stage, ordinal=ordinal, identity=reservation,
+            )
+            subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
+                       f"stage={stage};attempt={attempt_id}")
+            getattr(reserve_execution_fn, "reserve_true_wfo_before_claim", reserve_execution_fn)(
+                "TRUE_WALK_FORWARD_MODEL4", subject
+            )
+
         return run_resumable_true_walk_forward(
             conn,
             campaign_id=campaign.id,
@@ -2330,6 +2352,8 @@ def build_true_walk_forward_producer(
             now_fn=now_fn,
             attempt_repository=attempts,
             plan_binding=plan_binding,
+            before_claim_fn=(reserve_before_claim
+                             if config.funnel_stage and reserve_execution_fn is not None else None),
         )
 
     return produce

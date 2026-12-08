@@ -755,6 +755,7 @@ def test_authorization_accepts_all_declared_policy_and_budget_fields() -> None:
         "execution_budget": {
             "model1_dispatches": 0,
             "model4_revalidation_dispatches": 0,
+            "true_walk_forward_model4_dispatches": 12,
             "final_oos_dispatches": 0,
             "drive_admissions": 0,
             "global_transient_retries": 0,

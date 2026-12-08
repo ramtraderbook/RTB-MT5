@@ -365,6 +365,7 @@ def run_resumable_true_walk_forward(
     recovery_fn: Callable[[str], str] | None = None,
     attempt_repository: ProfessionalAttemptRepository | None = None,
     plan_binding: Mapping[str, object] | None = None,
+    before_claim_fn: Callable[[str, ForwardWindow, int, Mapping[str, object]], None] | None = None,
 ) -> TrueWalkForwardResult:
     """Persist train/select/freeze/next-window work and resume without redispatch."""
     _validate_forward_plan(windows)
@@ -452,6 +453,8 @@ def run_resumable_true_walk_forward(
                     fold_index=window.index, work_ordinal=ordinal,
                 )
                 if claim is None:
+                    if before_claim_fn is not None:
+                        before_claim_fn("TRIAL", window, ordinal, parameters)
                     claim = _claim_external_dispatch(
                         checkpoint_repo,
                         candidate_id=candidate_id,
@@ -565,6 +568,12 @@ def run_resumable_true_walk_forward(
 
         validation = checkpoint_repo.get(candidate_id, "VALIDATION", window.index, 0)
         if validation is None:
+            existing_claim = _existing_external_claim(
+                checkpoint_repo, candidate_id=candidate_id, stage="VALIDATION",
+                fold_index=window.index, work_ordinal=0,
+            )
+            if before_claim_fn is not None and existing_claim is None:
+                before_claim_fn("VALIDATION", window, 1, selection.parameters)
             claim = _claim_external_dispatch(
                 checkpoint_repo,
                 candidate_id=candidate_id,
@@ -794,7 +803,6 @@ def _rehash_completed_result(
 
 
 def _require_funnel_plan_authority(conn, *, campaign_id, candidate_id, config, result) -> None:
-    from rtb.storage.evidence import StagedOptimizationRepository
     from rtb.walkforward.windows import build_forward_windows
 
     campaign = conn.execute(
@@ -817,11 +825,6 @@ def _require_funnel_plan_authority(conn, *, campaign_id, candidate_id, config, r
                 or tuple(fold.window for fold in result.folds) != build_forward_windows(
                     campaign[0][:10], campaign[1][:10], config)):
             raise ValueError("funnel true walk-forward geometry or shortlist differs")
-        cost = StagedOptimizationRepository(conn).funnel_search_cost(
-            candidate_id, include_final_oos=False,
-        )
-        if cost["status"] != "complete":
-            raise ValueError("funnel true walk-forward dispatch charges are incomplete")
         selected = conn.execute(
             "SELECT d.professional_attempt_id FROM funnel_calibration_results f "
             "JOIN decisive_revalidation_attempts d ON d.candidate_id=f.candidate_id "
@@ -840,8 +843,19 @@ def _require_funnel_plan_authority(conn, *, campaign_id, candidate_id, config, r
             "candidate_id", "campaign_id", "code_sha256", "design_sha256",
             "campaign_profile_sha256", "requested_profile_sha256", "causal_authority_sha256",
             "terminal_id", "terminal_build", "dataset_sha256", "model", "requested_period",
+            "generation_attempt_id", "generation_seed_sha256", "attestation_plan_sha256",
         )
         checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(candidate_id)
+        for kind, prefix in (("TRIAL", "wfo-train-%"), ("VALIDATION", "wfo-validate-%")):
+            checkpoint_ids = [checkpoint.payload["attempt_id"] for checkpoint in checkpoints
+                              if checkpoint.kind == kind]
+            executions = conn.execute(
+                "SELECT attempt_id FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage LIKE ?", (candidate_id, prefix),
+            ).fetchall()
+            if (len(executions) != len(checkpoint_ids)
+                    or {row[0] for row in executions} != set(checkpoint_ids)):
+                raise ValueError("funnel true walk-forward executions differ")
         for checkpoint in checkpoints:
             if checkpoint.kind not in {"TRIAL", "VALIDATION"}:
                 continue

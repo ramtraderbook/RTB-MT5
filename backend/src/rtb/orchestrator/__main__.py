@@ -1242,7 +1242,7 @@ class _MissionExecutionAuthority:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
-    def require_true_wfo_budget(self) -> None:
+    def require_true_wfo_budget(self, required_dispatches: int = 1) -> None:
         """Require an explicit frozen WFO budget before creating checkpoint work."""
         from rtb.mission import MissionExecutionBudgetLimits
         from rtb.orchestrator.models import OperatorDecisionRequiredError
@@ -1254,7 +1254,9 @@ class _MissionExecutionAuthority:
         limits = MissionExecutionBudgetLimits.model_validate(raw) if raw is not None else None
         expired = self._utc_timestamp(mission.expires_at_utc) <= self._utc_timestamp(_now_utc_iso())
         if (mission.state.value != "ACTIVE" or expired
-                or limits is None or not limits.true_walk_forward_model4_dispatches):
+                or limits is None
+                or limits.true_walk_forward_model4_dispatches is None
+                or limits.true_walk_forward_model4_dispatches < required_dispatches):
             raise OperatorDecisionRequiredError(
                 reason="unattended true walk-forward Model4 budget is not authorized",
                 retry_hint="true-walk-forward-budget-unavailable",
@@ -1391,6 +1393,49 @@ class _MissionExecutionAuthority:
             (self.mission_id,),
         ).fetchone() is not None:
             raise ValueError("mission technical recovery has exhausted final OOS capacity")
+
+    def reserve_true_wfo_before_claim(self, kind_text: str, subject: str) -> None:
+        digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+        reservation_id = f"mission-{self.job_id}-{kind_text}-{digest[:32]}"
+        if self.conn.execute(
+            "SELECT 1 FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=? AND reservation_id=?", (self.mission_id, reservation_id),
+        ).fetchone() is not None:
+            self.revalidate_true_wfo(kind_text, subject)
+        else:
+            self(kind_text, subject)
+
+    def revalidate_true_wfo(self, kind_text: str, subject: str) -> None:
+        """Recheck a previously reserved dispatch without charging or replaying it."""
+        from rtb.mission import MissionExecutionBudgetLimits
+        from rtb.storage.missions import MissionRepository
+
+        if kind_text != "TRUE_WALK_FORWARD_MODEL4":
+            raise ValueError("unsupported mission revalidation category")
+        self.validate_before_prepare(kind_text, subject.split(";attempt=")[-1].split(";")[0])
+        digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+        reservation_id = f"mission-{self.job_id}-{kind_text}-{digest[:32]}"
+        if self.conn.execute(
+            "SELECT 1 FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=? AND reservation_id=? AND kind=? AND logical_subject=? "
+            "AND intent_sha256=?", (self.mission_id, reservation_id, kind_text, subject, digest),
+        ).fetchone() is None:
+            raise ValueError("mission true walk-forward reservation is absent")
+        mission = MissionRepository(self.conn).get(self.mission_id)
+        raw = json.loads(mission.authorization_json).get("execution_budget")
+        if raw is None:
+            raise ValueError("mission execution budget is absent")
+        limits = MissionExecutionBudgetLimits.model_validate(raw)
+        first = self.conn.execute(
+            "SELECT min(reserved_at_utc) FROM ("
+            "SELECT reserved_at_utc FROM unattended_mission_budget_reservations "
+            "WHERE mission_id=? AND kind IN ('MODEL1','MODEL4_REVALIDATION','FINAL_OOS') "
+            "UNION ALL SELECT reserved_at_utc FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=?)", (self.mission_id, self.mission_id),
+        ).fetchone()[0]
+        if first is None or (self._utc_timestamp(_now_utc_iso()) - self._utc_timestamp(first)
+                             ).total_seconds() >= limits.wall_clock_seconds:
+            raise ValueError("mission execution wall-clock budget has expired")
 
     def __call__(self, kind_text: str, subject: str) -> None:
         from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind

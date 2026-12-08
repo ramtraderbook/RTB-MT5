@@ -1428,11 +1428,7 @@ def _risk_policy_conflict(
 
 
 def _robustness_payload(document: dict[str, object]) -> dict[str, object]:
-    """Omit ONLY absent Monte Carlo `risk_policy`/`cost_stress` from the payload.
-
-    The field was added after missions were frozen, so a bundle without a
-    policy must hash exactly as before; every other null field is kept.
-    """
+    """Preserve historical mission digests for subsequently added optional fields."""
     monte_carlo = document.get("monte_carlo")
     if isinstance(monte_carlo, dict):
         absent = {key for key in ("risk_policy", "cost_stress")
@@ -1443,6 +1439,13 @@ def _robustness_payload(document: dict[str, object]) -> dict[str, object]:
                 "monte_carlo": {key: value for key, value in monte_carlo.items()
                                 if key not in absent},
             }
+    true_walk_forward = document.get("true_walk_forward")
+    if isinstance(true_walk_forward, dict) and true_walk_forward.get("funnel_stage") is False:
+        document = {
+            **document,
+            "true_walk_forward": {key: value for key, value in true_walk_forward.items()
+                                  if key != "funnel_stage"},
+        }
     return document
 
 

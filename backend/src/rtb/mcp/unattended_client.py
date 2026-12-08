@@ -46,6 +46,7 @@ _EXECUTION_BUDGET_FIELDS = frozenset(
     {
         "model1_dispatches",
         "model4_revalidation_dispatches",
+        "true_walk_forward_model4_dispatches",
         "final_oos_dispatches",
         "drive_admissions",
         "global_transient_retries",

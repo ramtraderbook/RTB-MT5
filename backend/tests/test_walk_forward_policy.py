@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,39 +43,55 @@ def test_refuses_short_range_and_unknown_timeframe():
         resolve_classic_walk_forward("H5", "2022-01-01", "2025-10-31")
 
 
-@pytest.mark.parametrize("timeframe", ["M1", "M5", "M15", "M30", "H1"])
+@pytest.mark.parametrize("timeframe", ["M15", "M30", "H1"])
 def test_true_policy_four_windows_confined(timeframe):
     config = policy.resolve_true_walk_forward_policy(timeframe, "2022-01-01", "2025-10-31")
     assert config is not None
     assert (config.mode, config.train_days, config.validation_days, config.step_days) == (
-        "ANCHORED", 671, 182, 182
+        "ANCHORED", 545, 182, 182
     )
     assert (config.n_windows, config.min_profitable_fold_fraction,
             config.max_fold_profit_share, config.min_trades_per_forward_window,
             config.funnel_stage) == (4, 0.75, 0.50, 10, True)
     windows = build_forward_windows("2022-01-01", "2025-10-31", config)
     assert len(windows) == 4
-    assert windows[-1].validation_to == "2025-10-30"
+    assert windows[-1].validation_to == "2025-06-26"
 
 
-@pytest.mark.parametrize("days,windows,fraction,share", [
-    (729, 2, 1.0, 0.65), (910, 2, 1.0, 0.65),
-    (911, 3, 0.66, 0.60), (1093, 4, 0.75, 0.50),
-])
-def test_true_policy_geometry(days, windows, fraction, share):
+@pytest.mark.parametrize("days,enabled", [(729, False), (1272, False), (1273, True)])
+def test_true_policy_geometry(days, enabled):
     end = (date(2020, 1, 1) + timedelta(days=days)).isoformat()
     config = policy.resolve_true_walk_forward_policy("M15", "2020-01-01", end)
-    assert config is not None
-    assert (config.n_windows, config.train_days, config.min_profitable_fold_fraction,
-            config.max_fold_profit_share) == (windows, days - windows * 182, fraction, share)
+    assert (config is not None) is enabled
+    if config is not None:
+        assert (config.n_windows, config.train_days, config.min_profitable_fold_fraction,
+                config.max_fold_profit_share) == (4, 545, 0.75, 0.50)
 
 
 def test_true_policy_disabled():
     assert policy.resolve_true_walk_forward_policy("M15", "2020-01-01", "2021-12-28") is None
-    for timeframe in ("H2", "H4", "D1"):
+    for timeframe in ("M1", "M5", "H2", "H4", "D1"):
         assert (
             policy.resolve_true_walk_forward_policy(timeframe, "2022-01-01", "2025-10-31") is None
         )
+
+
+@pytest.mark.parametrize("timeframe,end", [("M5", "2025-10-31"), ("M15", "2025-01-01")])
+def test_campaign_creation_rejects_unsupported_funnel_pin(timeframe, end, monkeypatch):
+    from rtb.campaign_creation import CampaignCreationError, create_profile_bound_campaign
+
+    monkeypatch.setattr("rtb.campaign_creation.require_declared_risk_policy", lambda *a, **k: None)
+    monkeypatch.setattr("rtb.campaign_creation.require_declared_sensitivity_criterion",
+                        lambda *a, **k: None)
+    config = policy.resolve_true_walk_forward_policy("M15", "2022-01-01", "2025-10-31")
+    config_adapter = SimpleNamespace(to_config=lambda: config)
+    robustness = SimpleNamespace(monte_carlo=config_adapter, sensitivity=config_adapter,
+                                 true_walk_forward=config_adapter)
+    request = SimpleNamespace(spec={}, symbol="EURUSD", timeframe=timeframe,
+                              robustness_config=robustness, train_start_utc="2022-01-01",
+                              oos_start_utc=end)
+    with pytest.raises(CampaignCreationError, match="requires M15|exceeds in-sample"):
+        create_profile_bound_campaign(None, request)
 
 
 def test_refuses_invalid_dates():

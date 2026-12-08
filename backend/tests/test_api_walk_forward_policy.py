@@ -22,7 +22,7 @@ def test_recommendation_is_read_only_and_returns_config(tmp_path):
         },
         "true_walk_forward": {
             "config": {
-                "mode": "ANCHORED", "n_windows": 4, "train_days": 671,
+                "mode": "ANCHORED", "n_windows": 4, "train_days": 545,
                 "validation_days": 182, "step_days": 182,
                 "min_trades_per_forward_window": 10,
                 "min_profitable_fold_fraction": 0.75, "max_fold_profit_share": 0.50,

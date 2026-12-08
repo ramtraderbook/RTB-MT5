@@ -163,8 +163,22 @@ def test_true_wfo_mission_authority_reserves_and_refuses_missing_budget(
                     "SELECT count(*) FROM unattended_mission_true_wfo_budget_reservations"
                 ).fetchone() == (0,)
             else:
-                authority.require_true_wfo_budget()
-                authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-train-0;attempt=a")
+                authority.require_true_wfo_budget(required_dispatches=2)
+                with pytest.raises(OperatorDecisionRequiredError, match="budget"):
+                    authority.require_true_wfo_budget(required_dispatches=3)
+                assert conn.execute(
+                    "SELECT count(*) FROM unattended_mission_true_wfo_budget_reservations"
+                ).fetchone() == (0,)
+                subject = "candidate=c;stage=wfo-train-0;attempt=a"
+                authority.reserve_true_wfo_before_claim("TRUE_WALK_FORWARD_MODEL4", subject)
+                authority.reserve_true_wfo_before_claim("TRUE_WALK_FORWARD_MODEL4", subject)
+                authority.revalidate_true_wfo("TRUE_WALK_FORWARD_MODEL4", subject)
+                monkeypatch.setattr("rtb.orchestrator.__main__._now_utc_iso",
+                                    lambda: "2026-01-01T00:01:00Z")
+                with pytest.raises(ValueError, match="wall-clock"):
+                    authority.revalidate_true_wfo("TRUE_WALK_FORWARD_MODEL4", subject)
+                monkeypatch.setattr("rtb.orchestrator.__main__._now_utc_iso",
+                                    lambda: "2026-01-01T00:00:00Z")
                 authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-validate-0;attempt=b")
                 with pytest.raises(OperatorDecisionRequiredError, match="budget"):
                     authority("TRUE_WALK_FORWARD_MODEL4", "candidate=c;stage=wfo-train-1;attempt=c")

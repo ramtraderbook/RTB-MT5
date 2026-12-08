@@ -4922,6 +4922,8 @@ def _persist_professional_approval_evidence(
         (campaign.id,),
     ).fetchone()
     funnel = fidelity_row is not None
+    wfo_pin = CampaignTrueWalkForwardConfigRepository(conn).get(campaign.id)
+    funnel_wfo = bool(funnel and wfo_pin and json.loads(wfo_pin.config_json).get("funnel_stage"))
     robustness = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     oos = OOSResultRepository(conn).get(campaign.id)
     walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
@@ -4953,7 +4955,7 @@ def _persist_professional_approval_evidence(
     ):
         raise ValueError("professional approval evidence is incomplete")
 
-    if not funnel:
+    if not funnel or funnel_wfo:
         require_authenticated_true_walk_forward_result(
             conn,
             campaign_id=campaign.id,
@@ -4984,6 +4986,14 @@ def _persist_professional_approval_evidence(
         calibrated = FunnelCalibrationRepository(conn).outcome(candidate.id)
         if calibrated is None or len(attempt_rows) != calibrated.selected_shortlist_position:
             raise ValueError("professional funnel selected attempt is absent or ambiguous")
+        if funnel_wfo:
+            if true_wfo is None or wfo_pin is None or true_wfo.config_json != wfo_pin.config_json:
+                raise ValueError("professional funnel true walk-forward pin differs")
+            attempt_rows.extend(conn.execute(
+                "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage LIKE 'wfo-%' ORDER BY stage,ordinal,attempt_id",
+                (candidate.id,),
+            ).fetchall())
     else:
         staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
         if staged_search is None or staged_search["integrity"] != "PASS":
@@ -5030,7 +5040,7 @@ def _persist_professional_approval_evidence(
     if funnel:
         assert fidelity_row is not None
         policy_document["execution_fidelity"] = json.loads(fidelity_row[0])
-    else:
+    if not funnel or funnel_wfo:
         assert true_wfo is not None
         policy_document["true_walk_forward"] = json.loads(true_wfo.config_json)
     policy_json = json.dumps(
@@ -5062,8 +5072,16 @@ def _persist_professional_approval_evidence(
             "staged_search": staged_search,
             **(
                 {"funnel_calibration": "PASS"}
-                if funnel
-                else {"true_walk_forward_result_sha256": true_wfo.result_sha256}
+                if funnel else {}
+            ),
+            **(
+                {"true_walk_forward_result_sha256": true_wfo.result_sha256}
+                if not funnel or funnel_wfo else {}
+            ),
+            **(
+                {"true_walk_forward_pin_sha256": hashlib.sha256(
+                    wfo_pin.config_json.encode()).hexdigest()}
+                if funnel_wfo else {}
             ),
         },
         sort_keys=True,

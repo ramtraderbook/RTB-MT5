@@ -27,7 +27,7 @@ def walk_forward_policy(timeframe: str, train_start: str, train_end: str) -> dic
         "true_walk_forward": {
             "config": asdict(true_config) if true_config is not None else None,
             "reason": None if true_config is not None else (
-                "timeframe not supported" if timeframe not in {"M1", "M5", "M15", "M30", "H1"}
+                "timeframe not supported" if timeframe not in {"M15", "M30", "H1"}
                 else "insufficient in-sample history"
             ),
         },

@@ -30,19 +30,14 @@ def resolve_true_walk_forward_policy(
         days = (parse_utc_date(train_end_exclusive) - parse_utc_date(train_start)).days
     except FoldWindowError as exc:
         raise ValueError(str(exc)) from exc
-    if timeframe not in {"M1", "M5", "M15", "M30", "H1"}:
+    if timeframe not in {"M15", "M30", "H1"} or days < 545 + 4 * 182:
         return None
-    for n_windows in (4, 3, 2):
-        train_days = days - n_windows * 182
-        if train_days >= 365:
-            return ProfessionalWalkForwardConfig(
-                mode=WalkForwardMode.ANCHORED, n_windows=n_windows, train_days=train_days,
-                validation_days=182, step_days=182, min_trades_per_forward_window=10,
-                min_profitable_fold_fraction={4: 0.75, 3: 0.66, 2: 1.0}[n_windows],
-                max_fold_profit_share={4: 0.50, 3: 0.60, 2: 0.65}[n_windows],
-                funnel_stage=True,
-            )
-    return None
+    return ProfessionalWalkForwardConfig(
+        mode=WalkForwardMode.ANCHORED, n_windows=4, train_days=545,
+        validation_days=182, step_days=182, min_trades_per_forward_window=10,
+        min_profitable_fold_fraction=0.75, max_fold_profit_share=0.50,
+        funnel_stage=True,
+    )
 
 
 def resolve_classic_walk_forward(
