@@ -22,6 +22,14 @@ function mount(scores = [1, 2, 3, 1.5, 2, null]) {
 const key = (cell, name, extra = {}) => cell.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...extra }));
 
 describe("optimization heatmap accessibility and magnitude", () => {
+  it("formats noisy parameter values on axes and accessible cells without changing evidence", () => {
+    const sample=pass([1,2,3,1,2,3]), points=sample.grid_points_json.value;
+    points.forEach(p=>{ if(p.params.InpSLAtrMult===1) p.params.InpSLAtrMult=2.5999999999999996; });
+    const host=document.createElement('div'); host.innerHTML=journeyPresentation([{key:'optimization',kind:'optimization',available:true,passes:[sample]}]);
+    expect(host.querySelector('.optimization-heatmap').textContent).toContain('2,6');
+    expect(host.querySelector('[data-grid-cell="0"]').getAttribute('aria-label')).toContain('2,6');
+    expect(host.querySelector('.raw-evidence pre').textContent).toContain('2.5999999999999996');
+  });
   it("reveals evidence on hover as well as focus", () => {
     expect(css).toMatch(/\.heatmap-cell:hover \.cell-evidence/);
     expect(css).toMatch(/\.heatmap-cell:focus \.cell-evidence/);
@@ -114,6 +122,21 @@ describe("optimization heatmap under the final-results CSP", () => {
 });
 
 describe("optimization heatmap roving tab stop edge cases", () => {
+  it("moves into the nearest occupied half-plane when its column has no next cell", () => {
+    const host = document.createElement("div");
+    const input = pass([1, 2, 3, 1.5, 2, null]);
+    input.grid_points_json.value = input.grid_points_json.value.filter(p => [0, 4].includes(p.index));
+    host.innerHTML = journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [input] }]);
+    document.body.append(host);
+    bindHeatmapNavigation(host);
+    const first = host.querySelector('[data-grid-cell="0"]');
+    const second = host.querySelector('[data-grid-cell="1"]');
+    first.focus(); key(first, "ArrowDown");
+    expect(document.activeElement).toBe(second);
+    expect(second.getAttribute("tabindex")).toBe("0");
+    key(second, "ArrowUp");
+    expect(document.activeElement).toBe(first);
+  });
   it("moves the tab stop to a cell focused by pointer", () => {
     const host = mount();
     bindHeatmapNavigation(host);
@@ -173,14 +196,14 @@ describe("optimization heatmap legend, values, axes and marker (T4)", () => {
     expect(host.querySelector('[data-grid-cell="2"]').getAttribute("aria-label")).toMatch(/Neto 10.*Puntuación 3/);
     expect(cellText(host, 2)).toContain("3");
   });
-  it("keeps the exact values on both axes", () => {
+  it("formats representation noise on both axes", () => {
     const host = document.createElement("div");
     const input = pass([1, 2, 3, 1.5, 2, null]);
     input.grid_points_json.value[0].params.InpSLAtrMult = 2.5999999999999996;
     input.grid_points_json.value[0].params.InpMaPeriod = 24.999999999999996;
     host.innerHTML = journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [input] }]);
-    expect([...host.querySelectorAll(".optimization-heatmap tbody th")].map(x => x.textContent)).toContain("2.5999999999999996");
-    expect([...host.querySelectorAll(".optimization-heatmap thead th")].map(x => x.textContent)).toContain("24.999999999999996");
+    expect([...host.querySelectorAll(".optimization-heatmap tbody th")].map(x => x.textContent)).toContain("2,6");
+    expect([...host.querySelectorAll(".optimization-heatmap thead th")].map(x => x.textContent)).toContain("25");
   });
   it("titles both axes with the escaped parameter names", () => {
     const host = document.createElement("div");

@@ -1,6 +1,6 @@
 import { translatedRules } from "./narrative.mjs";
 import { renderOptimizationGrid } from "./optimization-grid.mjs";
-import { formatSpanishDate, formatDisplayNumber, parseUtcTime } from "./format.mjs";
+import { formatSpanishDate, formatDisplayNumber, formatParameterNumber, parseUtcTime } from "./format.mjs";
 import { maxOf, minOf } from "./helpers.mjs";
 
 export const escapeHtml = (value) => String(value == null ? "No disponible" : value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -67,7 +67,7 @@ export function fieldValue(field) {
   try { return JSON.parse(value); } catch { return value; }
 }
 export function rawDisclosure(label, value) {
-  return `<details class="raw-evidence"><summary>${e(label)}</summary><pre>${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre></details>`;
+  return `<details class="raw-evidence"><summary>${e(label)}</summary><pre tabindex="0" role="region" aria-label="${e(label)}">${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre></details>`;
 }
 export function humanize(value) {
   return String(value || "No disponible").replace(/^Inp/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
@@ -152,7 +152,11 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
   return `<div class="evidence-chart">${head}<div class="evidence-bars" role="img" aria-label="${e(aria)}">${rows}</div></div>`;
 }
 function optimization(row, currency) {
-  const screening = Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening) : "";
+  const cost = row.funnel_search_cost;
+  const searchCost = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0 && Number.isFinite(cost.undeflated_confidence) && Number.isFinite(cost.deflated_confidence)
+    ? `<p>Coste de búsqueda del funnel: ${e(n(cost.trial_count))} intentos · confianza Sharpe sin deflactar ${e(n(cost.undeflated_confidence))} · deflactada ${e(n(cost.deflated_confidence))}. La confianza deflactada de Sharpe es evidencia aproximada del coste de búsqueda; nunca es un filtro.</p>`
+    : '<p>Coste de búsqueda no disponible para esta etapa</p>';
+  const screening = searchCost + (Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening, currency) : "");
   if (screening && !(row.passes || []).length) return screening;
   return screening + ((row.passes || []).map((pass) => {
     const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
@@ -187,11 +191,11 @@ function optimization(row, currency) {
     const figures = (item) => Number.isFinite(net(item.metric)) && !objectiveOnly ? `Neto ${money(net(item.metric), currency)}` : "";
     const hasSelected = indexed.some((item) => item.selected);
     let tabStopTaken = hasSelected;
-    const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell${item.selected ? " is-selected" : ""}" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}${Number.isFinite(item.score) ? `; ${e(`Puntuación ${fmtScore(item.score)}`)}` : ""}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small>${figures(item) ? `<span class="cell-figures"><span>${e(figures(item))}</span></span>` : ""}<span class="cell-evidence">${e(metricText(item))}</span></div>`; };
+    const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell${item.selected ? " is-selected" : ""}" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${typeof v === "number" && Number.isFinite(v) ? formatParameterNumber(v) : v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}${Number.isFinite(item.score) ? `; ${e(`Puntuación ${fmtScore(item.score)}`)}` : ""}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small>${figures(item) ? `<span class="cell-figures"><span>${e(figures(item))}</span></span>` : ""}<span class="cell-evidence">${e(metricText(item))}</span></div>`; };
     let visual;
     if (dimensions.length === 2) {
       const [x, y] = dimensions;
-      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><p class="heatmap-axis" data-axis="x">Eje horizontal: <strong>${e(parameterLabel(x.key))}</strong></p><p class="heatmap-axis" data-axis="y">Eje vertical: <strong>${e(parameterLabel(y.key))}</strong></p><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><td></td>${x.values.map((value) => `<th scope="col"><span class="heatmap-axis-value">${e(value)}</span></th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row"><span class="heatmap-axis-value">${e(yv)}</span></th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div><div class="heatmap-footer">${scale}${stateKey}<details><summary>Cómo leer y navegar el mapa</summary><p class="heatmap-legend">★ Seleccionada: configuración elegida por el objetivo · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas. Teclado: use las flechas para moverse entre configuraciones, Inicio y Fin para ir a los extremos de la fila.</p></details></div>`;
+      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><p class="heatmap-axis" data-axis="x">Eje horizontal: <strong>${e(parameterLabel(x.key))}</strong></p><p class="heatmap-axis" data-axis="y">Eje vertical: <strong>${e(parameterLabel(y.key))}</strong></p><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><td></td>${x.values.map((value) => `<th scope="col"><span class="heatmap-axis-value">${e(typeof value === "number" && Number.isFinite(value) ? formatParameterNumber(value) : value)}</span></th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row"><span class="heatmap-axis-value">${e(typeof yv === "number" && Number.isFinite(yv) ? formatParameterNumber(yv) : yv)}</span></th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div><div class="heatmap-footer">${scale}${stateKey}<details><summary>Cómo leer y navegar el mapa</summary><p class="heatmap-legend">★ Seleccionada: configuración elegida por el objetivo · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas. Teclado: use las flechas para moverse entre configuraciones, Inicio y Fin para ir a los extremos de la fila.</p></details></div>`;
     } else {
       visual = `<div class="optimization-list"><div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected is-selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"${magnitudeStyle(item)}><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>${indexed.length ? `${scale}${stateKey}` : ""}</div>`;
     }
@@ -648,7 +652,7 @@ export function journeyPresentation(rows, context = {}) {
       coverage.push(`<section data-journey-key="${e(row.key)}"><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
       return;
     }
-    const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row, (() => { const currency = fieldValue(row.provenance_json)?.robustness_backtest_kwargs?.currency; return typeof currency === 'string' && currency.trim() ? currency : undefined; })()) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined, context.monteCarloRunLabel) : facts([["Resultado", result(row.passed)]]);
+    const content = row.kind === "optimization" ? optimization(row, context.optimizationCurrency) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row, (() => { const currency = fieldValue(row.provenance_json)?.robustness_backtest_kwargs?.currency; return typeof currency === 'string' && currency.trim() ? currency : undefined; })()) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined, context.monteCarloRunLabel) : facts([["Resultado", result(row.passed)]]);
     analytical.push(`<section class="journey-entry" data-journey-key="${e(row.key)}"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
   });
   return `<section id="recorrido" class="section"><header class="section-heading"><span>03</span><h2>Del hallazgo a la prueba final</h2><p>Evidencia de evaluación</p></header><div class="journey">${analytical.join("")}</div>${coverage.length ? `<details class="stage-coverage panel"><summary>Cobertura y verificación de ejecución · ${coverage.length} registros</summary>${coverage.join("")}</details>` : ""}</section>`;
@@ -703,6 +707,17 @@ export function bindHeatmapNavigation(root) {
         const pool = event.ctrlKey ? rows.flat(2) : line;
         target = event.key === "Home" ? pool[0] : pool[pool.length - 1];
       } else return;
+      if (!target && event.key.startsWith("Arrow")) {
+        const vertical = event.key === "ArrowUp" || event.key === "ArrowDown";
+        const direction = event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1;
+        const candidates = rows.flatMap((row, ri) => row.flatMap((cells, ci) => cells.map((cell) => ({ cell, dr: ri - r, dc: ci - c }))));
+        const eligible = candidates.filter(({ dr, dc }) => (vertical ? dr : dc) * direction > 0);
+        eligible.sort((a, b) => {
+          const distance = ({ dr, dc }) => dr * dr + dc * dc;
+          return distance(a) - distance(b) || Math.abs(vertical ? a.dc : a.dr) - Math.abs(vertical ? b.dc : b.dr);
+        });
+        target = eligible[0]?.cell ?? null;
+      }
       event.preventDefault();
       if (!target || target === current) return;
       makeStop(target);

@@ -8,6 +8,46 @@ const raw = {"points":[{"ordinal":0,"MacdFast":12,"MacdSlow":26,"SLAtrMult":2,"T
 const keys = ["MacdFast", "MacdSlow", "SLAtrMult", "TPAtrMult", "TrendPeriod"];
 const screening = () => ({ plan: { baseline_ordinal: 0, possible_combinations: 3125, planned_points: 25, selection: "sampled", minimum_trades_per_point: 30, axes: keys.map(name => ({ name: `Inp${name}`, values: [...new Set(raw.points.map(p => p[name]))] })) }, points: raw.points.map(p => ({ ordinal: p.ordinal, isBaseline: p.ordinal===0, parameters: Object.fromEntries([...keys.map(k => [`Inp${k}`, p[k]]), ["fixed", 10]]), status: "PASS", selectable: p.selectable, objective: p.objective, net_profit: p.net_profit, max_drawdown: p.max_drawdown, total_trades: p.trades, metrics: {} })), finalists: [{ shortlist_position: 1, ordinal: 20 }, { shortlist_position: 2, ordinal: 4 }], revalidation: [{ shortlist_position: 1, model1_objective: 5.556603, model4_objective: 5.176018, verdict: "PASS" }] });
 describe("optimization screening", () => {
+  it("labels optimization money with evidenced currency or explicit absence", () => {
+    const row={key:'optimization',kind:'optimization',screening:screening(),passes:[]};
+    const host=document.createElement('div');
+    for (const currency of ['USD', null]) {
+      host.innerHTML=journeyPresentation([row],{optimizationCurrency:currency}); bindOptimizationGrid(host);
+      const unit=currency || 'divisa no documentada';
+      expect(host.querySelector('.og-scatter-wide').textContent).toContain(`Beneficio neto (${unit})`);
+      expect(host.querySelector('.og-scatter-wide').textContent).toContain(`DD máx. (${unit})`);
+      expect(host.querySelector('.og-table').textContent).toContain(unit);
+      const point=host.querySelector('.og-scatter-wide [data-grid-point][tabindex]');
+      expect(point.getAttribute('aria-label')).toContain(unit);
+      point.dispatchEvent(new Event('focusin',{bubbles:true}));
+      expect(host.querySelector('.og-point-info').textContent).toContain(unit);
+    }
+  });
+  it("cleans float noise in parameter displays while retaining raw evidence", () => {
+    const s=screening(), noise=2.5999999999999996;
+    s.plan.axes=[{name:'InpSlCoef',values:[noise,3]}]; s.points=s.points.slice(0,2);
+    s.points.forEach((p,i)=>{p.parameters={InpSlCoef:i?3:noise,fixed:noise};});
+    const host=document.createElement('div'); host.innerHTML=journeyPresentation([{key:'optimization',kind:'optimization',screening:s,passes:[]}]);
+    const grid=host.querySelector('.optimization-grid');
+    expect(grid.querySelector('.og-multiples').textContent).toContain('2,6');
+    expect(grid.querySelector('tbody').textContent).toContain('2,6');
+    expect(grid.querySelectorAll('details')[1].textContent).toContain('2,6');
+    expect(grid.querySelector('[data-grid-point][tabindex]').getAttribute('aria-label')).toContain('2,6');
+    expect(grid.textContent).not.toContain('2,5999999999999996');
+    expect(host.querySelector('.raw-evidence pre').textContent).toContain('2.5999999999999996');
+  });
+  it("reports only funnel search cost associated with optimization", () => {
+    const row={key:'optimization',kind:'optimization',screening:screening(),passes:[]};
+    const host=document.createElement('div');
+    host.innerHTML=journeyPresentation([row]);
+    expect(host.textContent).toContain('Coste de búsqueda no disponible para esta etapa');
+    row.funnel_search_cost={trial_count:25,undeflated_confidence:0.91,deflated_confidence:0.74};
+    host.innerHTML=journeyPresentation([row]);
+    expect(host.textContent).toContain('25');
+    expect(host.textContent).toContain('0,91');
+    expect(host.textContent).toContain('0,74');
+    expect(host.textContent).toContain('nunca es un filtro');
+  });
   it("visibly highlights ordinary linked points", () => {
     const root=document.createElement('div'); root.innerHTML=renderOptimizationGrid(screening()); bindOptimizationGrid(root);
     const dot=root.querySelector('.og-scatter-wide .og-ordinary[data-grid-point]'); dot.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));

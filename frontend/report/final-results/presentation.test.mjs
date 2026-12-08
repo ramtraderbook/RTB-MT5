@@ -20,6 +20,12 @@ function expectLabelLanesFit(plot) {
 }
 
 describe("typed final report presentation", () => {
+  it("makes raw evidence scrollable by keyboard with an accessible label", () => {
+    const pre = host(rawDisclosure("Original", { value: 1 })).querySelector("pre");
+    expect(pre.getAttribute("tabindex")).toBe("0");
+    expect(pre.getAttribute("role")).toBe("region");
+    expect(pre.getAttribute("aria-label")).toContain("Original");
+  });
   it("preserves all authenticated requested and effective values in separate tables", () => {
     const node = host(parameterDisclosure({ receipt_context: { available: true, requested_parameters: parameters, effective_parameters: { ...parameters, InpStopAtrMultiple: 2.25 } } }));
     expect(node.querySelector("details").open).toBe(false);

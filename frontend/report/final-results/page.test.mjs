@@ -10,6 +10,14 @@ import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./
 
 const finalResultsDirectory = fileURLToPath(pathToFileURL(`${process.cwd()}/report/final-results/`));
 
+it("excludes the decorative brand mark from the link name", () => {
+  const html = readFileSync(`${finalResultsDirectory}/index.html`, "utf8");
+  const document = new JSDOM(html).window.document;
+  const link = document.querySelector(".brand-home");
+  expect(link.querySelector(".brand-mark").getAttribute("aria-hidden")).toBe("true");
+  expect(link.getAttribute("aria-label")).toMatch(/^RTB/);
+});
+
 const samples = [
   { time_utc: "2024-01-01T00:00:00Z", balance: 100, drawdown: 0 },
   { time_utc: "2024-01-03T00:00:00Z", balance: 120, drawdown: 0 },

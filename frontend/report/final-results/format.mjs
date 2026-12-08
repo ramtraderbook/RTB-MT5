@@ -35,6 +35,11 @@ export function formatEvidenceNumber(value) {
   return fraction === undefined ? grouped : `${integer.startsWith("-") && grouped === "0" ? "-" : ""}${grouped},${fraction}`;
 }
 
+// Display-only parameter labels; the stored value remains unchanged.
+export function formatParameterNumber(value) {
+  return formatEvidenceNumber(Number(value.toPrecision(12)));
+}
+
 export function formatDisplayNumber(value, kind = "number") {
   const fixed = ["money", "percent", "probability", "ratio", "multiple", "R", "days", "bars"].includes(kind);
   return new Intl.NumberFormat("es-ES", { minimumFractionDigits: fixed ? 2 : 0, maximumFractionDigits: 2, useGrouping: "always" }).format(value);
