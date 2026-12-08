@@ -5,7 +5,7 @@ When fewer than three 230-day folds fit, two are recommended if they fit;
 shorter ranges are refused rather than silently weakening the minimum.
 """
 
-from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardConfig, WalkForwardMode
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
 
@@ -18,6 +18,31 @@ _TARGETS = {
     "H12": 3, "D1": 3, "W1": 3, "MN1": 3,
 }
 _MAX_SHARES = {2: 0.65, 3: 0.60, 4: 0.50, 5: 0.45, 6: 0.40}
+
+
+def resolve_true_walk_forward_policy(
+    timeframe: str, train_start: str, train_end_exclusive: str
+) -> ProfessionalWalkForwardConfig | None:
+    """Recommend a confined anchored plan, or disable it when history is insufficient."""
+    if timeframe not in _TARGETS:
+        raise ValueError(f"unknown timeframe: {timeframe!r}")
+    try:
+        days = (parse_utc_date(train_end_exclusive) - parse_utc_date(train_start)).days
+    except FoldWindowError as exc:
+        raise ValueError(str(exc)) from exc
+    if timeframe not in {"M1", "M5", "M15", "M30", "H1"}:
+        return None
+    for n_windows in (4, 3, 2):
+        train_days = days - n_windows * 182
+        if train_days >= 365:
+            return ProfessionalWalkForwardConfig(
+                mode=WalkForwardMode.ANCHORED, n_windows=n_windows, train_days=train_days,
+                validation_days=182, step_days=182, min_trades_per_forward_window=10,
+                min_profitable_fold_fraction={4: 0.75, 3: 0.66, 2: 1.0}[n_windows],
+                max_fold_profit_share={4: 0.50, 3: 0.60, 2: 0.65}[n_windows],
+                funnel_stage=True,
+            )
+    return None
 
 
 def resolve_classic_walk_forward(

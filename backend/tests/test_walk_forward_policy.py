@@ -2,8 +2,10 @@ from datetime import date, timedelta
 
 import pytest
 
+from rtb.walkforward import policy
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.policy import CLASSIC_WF_POLICY_VERSION, resolve_classic_walk_forward
+from rtb.walkforward.windows import build_forward_windows
 
 
 @pytest.mark.parametrize("timeframe,expected", [
@@ -38,6 +40,41 @@ def test_refuses_short_range_and_unknown_timeframe():
         resolve_classic_walk_forward("M15", "2020-01-01", "2021-04-04")
     with pytest.raises(ValueError, match="timeframe"):
         resolve_classic_walk_forward("H5", "2022-01-01", "2025-10-31")
+
+
+@pytest.mark.parametrize("timeframe", ["M1", "M5", "M15", "M30", "H1"])
+def test_true_policy_four_windows_confined(timeframe):
+    config = policy.resolve_true_walk_forward_policy(timeframe, "2022-01-01", "2025-10-31")
+    assert config is not None
+    assert (config.mode, config.train_days, config.validation_days, config.step_days) == (
+        "ANCHORED", 671, 182, 182
+    )
+    assert (config.n_windows, config.min_profitable_fold_fraction,
+            config.max_fold_profit_share, config.min_trades_per_forward_window,
+            config.funnel_stage) == (4, 0.75, 0.50, 10, True)
+    windows = build_forward_windows("2022-01-01", "2025-10-31", config)
+    assert len(windows) == 4
+    assert windows[-1].validation_to == "2025-10-30"
+
+
+@pytest.mark.parametrize("days,windows,fraction,share", [
+    (729, 2, 1.0, 0.65), (910, 2, 1.0, 0.65),
+    (911, 3, 0.66, 0.60), (1093, 4, 0.75, 0.50),
+])
+def test_true_policy_geometry(days, windows, fraction, share):
+    end = (date(2020, 1, 1) + timedelta(days=days)).isoformat()
+    config = policy.resolve_true_walk_forward_policy("M15", "2020-01-01", end)
+    assert config is not None
+    assert (config.n_windows, config.train_days, config.min_profitable_fold_fraction,
+            config.max_fold_profit_share) == (windows, days - windows * 182, fraction, share)
+
+
+def test_true_policy_disabled():
+    assert policy.resolve_true_walk_forward_policy("M15", "2020-01-01", "2021-12-28") is None
+    for timeframe in ("H2", "H4", "D1"):
+        assert (
+            policy.resolve_true_walk_forward_policy(timeframe, "2022-01-01", "2025-10-31") is None
+        )
 
 
 def test_refuses_invalid_dates():

@@ -65,8 +65,11 @@ class ProfessionalWalkForwardConfig:
     min_trades_per_forward_window: int = DEFAULT_MIN_TRADES_PER_FOLD
     min_profitable_fold_fraction: float = DEFAULT_MIN_PROFITABLE_FOLD_FRACTION
     max_fold_profit_share: float = DEFAULT_MAX_FOLD_PROFIT_SHARE
+    funnel_stage: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.funnel_stage, bool):
+            raise FoldWindowError("funnel_stage must be a boolean")
         if not isinstance(self.mode, WalkForwardMode):
             raise FoldWindowError("mode must be a WalkForwardMode")
         for name in ("n_windows", "train_days", "validation_days", "step_days"):
@@ -89,9 +92,10 @@ class ProfessionalWalkForwardConfig:
                 raise FoldWindowError(f"{name} must be a non-bool number within (0, 1]")
 
     def canonical_json(self) -> str:
-        return json.dumps(
-            dataclasses.asdict(self), sort_keys=True, separators=(",", ":"), allow_nan=False
-        )
+        values = dataclasses.asdict(self)
+        if not self.funnel_stage:
+            del values["funnel_stage"]
+        return json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
     def from_persisted_json(
@@ -129,7 +133,9 @@ class ProfessionalWalkForwardConfig:
         except FoldWindowError:
             return False
         current_fields = {field.name for field in fields(type(self))}
-        if set(raw) == current_fields:
+        if set(raw) == current_fields or (
+            not self.funnel_stage and set(raw) == current_fields - {"funnel_stage"}
+        ):
             return (
                 canonical_json_matches(value, self.canonical_json())
                 if isinstance(value, str)

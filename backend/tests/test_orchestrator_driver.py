@@ -1041,6 +1041,7 @@ def _setup_persisted_m1_robustness_for_screening(
     legacy_execution_fidelity: bool = False,
     profile_bound: bool = True,
     oos_promotion_policy: OOSPromotionPolicy | None = None,
+    funnel_stage: bool = False,
 ) -> tuple[Candidate, Campaign, Strategy, PipelineConfigs]:
     """Park a profile-bound candidate after its persisted Model1 evidence."""
 
@@ -1051,7 +1052,8 @@ def _setup_persisted_m1_robustness_for_screening(
         _configs(mc_seed=12345),
         execution_fidelity=None if legacy_execution_fidelity else ExecutionFidelityPolicy(),
         true_walk_forward=ProfessionalWalkForwardConfig(
-            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0,
+            funnel_stage=funnel_stage,
         ),
     )
     campaign = _make_campaign(
@@ -2429,6 +2431,26 @@ def test_legacy_driver_oos_binds_the_single_supervised_job_evidence(
     assert conn.execute(
         "SELECT operator_job_id,campaign_id,candidate_id,oos_result_id FROM operator_job_oos_bindings"
     ).fetchall() == [(job_id, campaign.id, candidate.id, oos.id)]
+
+
+def test_opt_in_true_wfo_never_silently_spends_oos_when_unavailable(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="true_wfo_unavailable", screening_opt_in=False, funnel_stage=True,
+    )
+    calls: list[str] = []
+    deps = dataclasses.replace(
+        FakeTester([]).deps(),
+        revalidation_producer_fn=lambda **_: calls.append("revalidation"),
+        final_oos_fn=lambda **_: calls.append("final-oos"),
+    )
+    with pytest.raises(InputBindingError, match="true walk-forward.*not available"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+             configs=configs, deps=deps)
+    assert calls == []
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
 
 
 def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(

@@ -3960,6 +3960,15 @@ def _step_optimized(
         ).fetchone()
         is not None
     )
+    if (
+        profile_bound
+        and configs.execution_fidelity is not None
+        and configs.true_walk_forward is not None
+        and configs.true_walk_forward.funnel_stage
+    ):
+        raise InputBindingError(
+            "funnel true walk-forward is not available; refusing final OOS dispatch"
+        )
     promotion_preflight: _OOSPromotionPreflight | None = None
     promotion_search_cost: int | None = None
     if configs.oos_promotion_policy is not None:

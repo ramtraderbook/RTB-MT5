@@ -20,8 +20,24 @@ def test_recommendation_is_read_only_and_returns_config(tmp_path):
             "n_folds": 6, "min_fold_days": 230, "min_trades_per_fold": 10,
             "min_profitable_fold_fraction": 0.66, "max_fold_profit_share": 0.40,
         },
+        "true_walk_forward": {
+            "config": {
+                "mode": "ANCHORED", "n_windows": 4, "train_days": 671,
+                "validation_days": 182, "step_days": 182,
+                "min_trades_per_forward_window": 10,
+                "min_profitable_fold_fraction": 0.75, "max_fold_profit_share": 0.50,
+                "funnel_stage": True,
+            },
+            "reason": None,
+        },
     }
     assert not db.exists()
+    disabled = client.get("/walk-forward-policy", params={
+        "timeframe": "H4", "train_start": "2022-01-01", "train_end": "2025-10-31",
+    })
+    assert disabled.status_code == 200
+    assert disabled.json()["true_walk_forward"]["config"] is None
+    assert disabled.json()["true_walk_forward"]["reason"]
 
 
 def test_recommendation_refuses_invalid_input(tmp_path):

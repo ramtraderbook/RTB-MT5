@@ -1825,6 +1825,7 @@ class ProfessionalWalkForwardConfigRequest(BaseModel):
     min_trades_per_forward_window: StrictInt | None = None
     min_profitable_fold_fraction: _JsonNumber | None = None
     max_fold_profit_share: _JsonNumber | None = None
+    funnel_stage: StrictBool = False
 
     def to_config(self) -> ProfessionalWalkForwardConfig:
         values = self.model_dump(exclude_none=True)
