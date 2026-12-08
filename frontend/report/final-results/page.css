@@ -72,14 +72,14 @@
 .breakdowns__pill + .breakdowns__pill { margin-left: 3px; }
 .breakdowns__pill--oos { color: var(--heading); background: color-mix(in srgb, var(--comparison) 24%, var(--paper)); }
 .breakdowns__plot-area { display: flex; gap: 6px; }
-.breakdowns__axis { flex: 0 0 66px; width: 66px; height: 140px; overflow: visible; fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.breakdowns__axis { flex: 0 0 66px; width: 66px; height: 140px; overflow: visible; fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .breakdowns__plot-content { flex: 1 1 0; min-width: 0; }
 .breakdowns__plot { display: block; width: 100%; height: 140px; overflow: visible; }
-.breakdowns__labels { display: flex; padding: 0 1.67%; color: var(--muted); font-size: 10px; line-height: 16px; }
+.breakdowns__labels { display: flex; padding: 0 1.67%; color: var(--muted); font-size: 11px; line-height: 16px; }
 .breakdowns__labels > span { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; }
 .breakdowns__labels > span > span { display: block; min-height: 16px; }
-.breakdowns__labels small { display: block; color: var(--muted); font-size: 10px; }
-.breakdowns__value { fill: var(--text); font-size: 9px; paint-order: stroke; stroke: var(--paper); stroke-width: 2px; stroke-linejoin: round; }
+.breakdowns__labels small { display: block; color: var(--muted); font-size: 11px; }
+.breakdowns__value { fill: var(--text); font-size: 11px; paint-order: stroke; stroke: var(--paper); stroke-width: 2px; stroke-linejoin: round; }
 .breakdowns__value--hover { visibility: hidden; }
 .breakdowns__bar:hover .breakdowns__value--hover, .breakdowns__bar:focus .breakdowns__value--hover { visibility: visible; }
 .breakdowns__bar:focus { outline: none; }
@@ -269,7 +269,7 @@
   --ground: #0c1520; --paper: #142131; --surface: #1a2b3e; --navy: #e2edf8;
   --heading: #f1f4f8; --text: #e3ebf3; --muted: #bcc7d2; --line: #46505b;
   --balance: #00a8a8; --comparison: #9c72de; --drawdown: #da6f54;
-  --green: #a8ceae; --red: #f0a999; --warning: #e5ae62;
+  --green: #36c276; --red: #f47769; --warning: #e5ae62;
   --positive-ground: #18372d; --negative-ground: #392d27;
   --scored-hue: #79b7ff; --scored-ground: color-mix(in srgb, #79b7ff 13%, var(--paper)); --score: #d3cbbf;
   --section-index: #bcc7d2; --link: #9ce5d3; --focus: #f1f4f8; --selected: #f1f4f8;

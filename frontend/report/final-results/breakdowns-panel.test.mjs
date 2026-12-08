@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
 import { mountBreakdowns } from './breakdowns-panel.mjs';
 const ledger = net => ({ status: 'available', initial_balance: 100, trades: [{ net, direction: 'long', open_time: '2024-01-01T00:00:00Z', close_time: '2024-01-01T01:00:00Z', duration_seconds: 3600 }] });
 it('switches samples and exposes bar values, then disposes', () => {
@@ -63,7 +64,7 @@ it('uses one-sided scales when values have only one sign and labels PF', () => {
   mountBreakdowns(host, { selected_model4_is: { trade_ledger: ledger(100) }, final_oos: { trade_ledger: ledger(50) } });
   const chart = host.querySelector('.breakdowns__chart');
   expect([...chart.querySelectorAll('.breakdowns__axis text')].map(t => t.textContent)).toEqual(['150', '100', '50', '0']);
-  expect(Number(chart.querySelector('.breakdowns__zero').getAttribute('y1'))).toBe(132);
+  expect(Number(chart.querySelector('.breakdowns__zero').getAttribute('y1'))).toBe(119);
   const pf = [...host.querySelectorAll('th')].find(th => th.textContent === 'PF neto');
   expect(pf.title).toBe('Factor de beneficio (neto)');
   expect(host.querySelector('.breakdowns__caption').textContent).toContain('PF neto');
@@ -78,6 +79,31 @@ it('aligns accessible bucket values and counts with focusable bars', () => {
   expect(chart.querySelectorAll('.breakdowns__axis text').length).toBe(chart.querySelectorAll('.breakdowns__gridline, .breakdowns__plot > .breakdowns__zero').length);
   expect(host.querySelector('.breakdowns__net .breakdowns__mini-track')).not.toBeNull();
   expect(host.textContent).toContain('Dirección y rachas');
+});
+it('sizes plots to their container and disconnects the resize observer', () => {
+  const dom = new JSDOM('<div></div>'); const host = dom.window.document.querySelector('div');
+  let observer;
+  dom.window.ResizeObserver = class { constructor(callback) { this.callback = callback; this.targets = []; observer = this; } observe(target) { this.targets.push(target); } disconnect() { this.disconnected = true; } };
+  const panel = mountBreakdowns(host, { selected_model4_is: { trade_ledger: ledger(100) }, final_oos: { trade_ledger: ledger(50) } });
+  expect(observer.targets).toHaveLength(4);
+  const target = observer.targets[0];
+  observer.callback([{ target, contentRect: { width: 320 } }]);
+  expect(target.querySelector('svg').getAttribute('viewBox')).toBe('0 0 320 140');
+  observer.callback([{ target, contentRect: { width: 500 } }]);
+  expect(target.querySelector('svg').getAttribute('viewBox')).toBe('0 0 500 140');
+  panel.dispose(); expect(observer.disconnected).toBe(true);
+});
+it('reserves room for negative values above the x-label region', () => {
+  const host = new JSDOM('<div></div>').window.document.querySelector('div');
+  mountBreakdowns(host, { selected_model4_is: { trade_ledger: ledger(-10000) }, final_oos: { trade_ledger: ledger(-10000) } });
+  const plot = host.querySelector('.breakdowns__plot');
+  const value = plot.querySelector('.breakdowns__negative').parentNode.querySelector('.breakdowns__value');
+  expect(Number(value.getAttribute('y')) + 11).toBeLessThanOrEqual(140);
+});
+it('maps breakdown bar classes to the signed profit and loss tokens', () => {
+  const css = readFileSync('report/final-results/page.css', 'utf8');
+  expect(css).toMatch(/\.breakdowns__positive\s*\{\s*fill:\s*var\(--green\)/);
+  expect(css).toMatch(/\.breakdowns__negative\s*\{\s*fill:\s*var\(--red\)/);
 });
 it('shows missing evidence rather than charts', () => {
   const doc = new JSDOM('<div></div>').window.document; const host = doc.querySelector('div');

@@ -21,6 +21,9 @@ export function mountBreakdowns(container, payload) {
   const caption = node('p', 'Desglose descriptivo, no es una validación. PF neto: Factor de beneficio (neto) tras comisión y swap. Hora del tester/bróker; años por cierre y períodos por apertura.', 'breakdowns__caption');
   const content = node('div'); root.append(header, caption, content); container.append(root);
   let selected = 'complete'; const listeners = [];
+  const resizeObserver = doc.defaultView?.ResizeObserver && new doc.defaultView.ResizeObserver(entries => {
+    for (const entry of entries) entry.target._resizeBreakdown(entry.contentRect.width);
+  });
   const fmt = value => value === Infinity ? 'Sin pérdidas' : value == null ? 'No disponible' : formatSpanishNumber(value, 2, true);
   const currencyFor = phase => {
     const run = payload?.[phase === 'is' ? 'selected_model4_is' : 'final_oos'];
@@ -67,7 +70,7 @@ export function mountBreakdowns(container, payload) {
   }
   function chart(title, rows, fullWidth = false) {
     const section = node('section', null, `breakdowns__chart${fullWidth ? ' breakdowns__chart--wide' : ''}`); section.append(node('h3', title));
-    const width = 600, left = 10, right = 10, top = 12, bottom = 132, step = (width - left - right) / rows.length;
+    const width = 600, left = 10, right = 10, top = 12, bottom = 119, step = (width - left - right) / rows.length;
     const low = Math.min(0, ...rows.map(row => row.net)), high = Math.max(0, ...rows.map(row => row.net));
     const ticks = niceTicks(low, high), min = ticks[0], max = ticks.at(-1);
     const y = value => top + ((max || (min === 0 ? 1 : 0)) - value) / (max - min || 1) * (bottom - top), zero = y(0);
@@ -79,7 +82,7 @@ export function mountBreakdowns(container, payload) {
       const bar = svgNode('g', { class: 'breakdowns__bar', role: 'group', tabindex: '0', 'aria-label': `${row.label}: ${money(row.net)}, ${row.count} operaciones` });
       const tip = svgNode('title'); tip.textContent = `${row.label}: ${money(row.net)} · ${row.count} operaciones`; bar.append(tip);
       bar.append(svgNode('rect', { x, y: Math.min(zero, valueY), width: step * 0.64, height: Math.max(1, Math.abs(zero - valueY)), class: row.net < 0 ? 'breakdowns__negative' : 'breakdowns__positive' }));
-      const value = svgNode('text', { x: x + step * 0.32, y: row.net < 0 ? Math.min(139, valueY + 10) : Math.max(9, valueY - 3), 'text-anchor': 'middle', class: `breakdowns__value${rows.length === 24 ? ' breakdowns__value--hover' : ''}` });
+      const value = svgNode('text', { x: x + step * 0.32, y: row.net < 0 ? Math.min(129, valueY + 10) : Math.max(9, valueY - 3), 'text-anchor': 'middle', class: `breakdowns__value${rows.length === 24 ? ' breakdowns__value--hover' : ''}` });
       value.textContent = `${row.net > 0 ? '+' : ''}${formatSpanishNumber(Math.round(row.net), 0, true)}`; bar.append(value); svg.append(bar);
       const label = node('span'); label.append(node('span', rows.length === 24 ? (i % 2 === 0 ? row.label.slice(0, 2) : '') : row.label), node('small', row.count)); labels.append(label);
     });
@@ -93,10 +96,23 @@ export function mountBreakdowns(container, payload) {
       label.textContent = formatSpanishNumber(tick, Number.isInteger(tick) ? 0 : 2, true); axis.append(label);
     }
     const plot = node('div', null, 'breakdowns__plot-content'); plot.append(svg, labels); plotArea.append(axis, plot);
+    plot._resizeBreakdown = measured => {
+      if (!measured) return;
+      const step = (measured - left - right) / rows.length;
+      svg.setAttribute('viewBox', `0 0 ${measured} 140`);
+      svg.querySelectorAll(':scope > line').forEach(line => line.setAttribute('x2', measured - right));
+      svg.querySelectorAll('.breakdowns__bar').forEach((bar, i) => {
+        const x = left + i * step + step * 0.18;
+        const rect = bar.querySelector('rect'); rect.setAttribute('x', x); rect.setAttribute('width', step * 0.64);
+        bar.querySelector('text').setAttribute('x', x + step * 0.32);
+      });
+    };
+    resizeObserver?.observe(plot);
     section.append(plotArea, accessible); return section;
   }
   function render() {
     controls.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.sample === selected)));
+    resizeObserver?.disconnect();
     content.replaceChildren();
     const isCurrency = currencyFor('is'), oosCurrency = currencyFor('oos');
     if (selected === 'complete' && isCurrency && oosCurrency && isCurrency !== oosCurrency) { content.append(node('p', 'IS y OOS tienen monedas diferentes; seleccione una muestra para ver su desglose.', 'unavailable')); return; }
@@ -114,5 +130,5 @@ export function mountBreakdowns(container, payload) {
     content.append(grid);
   }
   render();
-  return { dispose() { listeners.forEach(remove => remove()); root.remove(); } };
+  return { dispose() { resizeObserver?.disconnect(); listeners.forEach(remove => remove()); root.remove(); } };
 }
