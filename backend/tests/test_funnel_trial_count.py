@@ -441,9 +441,7 @@ def test_funnel_report_evidence_does_not_change_oos_promotion():
     assert after == before
 
 
-def test_completed_search_reemits_initial_in_sample_report_without_remeasurement(
-    tmp_path, monkeypatch,
-):
+def test_completed_search_is_visible_in_subsequent_report(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from rtb.orchestrator import driver
@@ -451,19 +449,13 @@ def test_completed_search_reemits_initial_in_sample_report_without_remeasurement
 
     conn = _complete_funnel()
     monkeypatch.setattr(driver, "_report_identity", lambda **kw: RunIdentity(
-        symbol="EURUSD", period="D1", candidate_id="cand-001", stage="in-sample"
+        symbol="EURUSD", period="D1", candidate_id="cand-001", stage="out-of-sample"
     ))
     monkeypatch.setattr(driver, "_search_trial_count", lambda *_: 1)
-    monkeypatch.setattr(driver, "CandidateBacktestRepository", lambda _: SimpleNamespace(
-        get_evidence=lambda *args: SimpleNamespace(inputs_json='{"p":0}')
-    ))
-    monkeypatch.setattr(driver, "_retained_initial_is_report", lambda *a, **k: (_report(), None))
-    monkeypatch.setattr(driver, "_committed_initial_is_role_snapshot", lambda *a, **k: None)
-    monkeypatch.setattr(driver, "_in_sample_upper_bound", lambda _: CLOCK.date())
-    driver._emit_funnel_initial_is_report(
+    driver._emit_backtest_report(
         SimpleNamespace(report_sink=ReportWriter(root=tmp_path, clock=lambda: CLOCK)),
-        conn=conn, campaign=SimpleNamespace(id=1, train_start_utc="2020-01-01T00:00:00Z"),
-        candidate=SimpleNamespace(id=1), artifacts=SimpleNamespace(), binding=object(),
+        _report(), conn=conn, campaign=SimpleNamespace(id=1), candidate=SimpleNamespace(id=1),
+        artifacts=SimpleNamespace(), stage="out-of-sample",
     )
     paths = list(tmp_path.glob("**/*.metrics.json"))
     assert len(paths) == 1

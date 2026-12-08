@@ -2066,42 +2066,6 @@ def _professional_oos_result(
         )
 
 
-def _emit_funnel_initial_is_report(
-    deps: TesterDeps,
-    *,
-    conn: sqlite3.Connection,
-    campaign: Campaign,
-    candidate: Candidate,
-    artifacts: CandidateArtifacts,
-    binding: StrategyBinding,
-) -> None:
-    """Publish a new report from the authenticated initial IS snapshot, without dispatch."""
-    if deps.report_sink is None:
-        return
-    try:
-        evidence = CandidateBacktestRepository(conn).get_evidence(candidate.id, "in-sample")
-        if evidence is None:
-            return
-        params = json.loads(evidence.inputs_json)
-        retained = _retained_initial_is_report(
-            conn, campaign=campaign, candidate=candidate, binding=binding, params=params,
-        )
-        if retained is None:
-            return
-        report, ingested = retained
-        _emit_backtest_report(
-            deps, report, conn=conn, campaign=campaign, candidate=candidate,
-            artifacts=artifacts, stage="in-sample",
-            window_from=_parse_date(campaign.train_start_utc),
-            window_to=_in_sample_upper_bound(campaign),
-            role_snapshot=_committed_initial_is_role_snapshot(
-                conn, candidate=candidate, ingested=ingested
-            ),
-        )
-    except Exception:
-        _LOG.exception("funnel initial in-sample report could not be re-emitted")
-
-
 def _emit_backtest_report(
     deps: TesterDeps,
     report: object,
@@ -4238,10 +4202,6 @@ def _step_optimized(
                     raise CausalityPreconditionError(
                         "funnel revalidation producer returned unsupported evidence"
                     )
-                _emit_funnel_initial_is_report(
-                    deps, conn=conn, campaign=campaign, candidate=candidate,
-                    artifacts=artifacts, binding=binding,
-                )
                 if revalidation.verdict == "FAIL":
                     record_revalidation_rejection(
                         conn, campaign=campaign, candidate=candidate,
