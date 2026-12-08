@@ -58,7 +58,30 @@ The distinction is enforced by type, not by convention: the exploratory receipt
 refuses to become decisive, and a decisive profile requires `model == 4`
 (`fidelity.py`). The closed `funnel-v1` policy fixes exploration and robustness at
 Model1, the decisive revalidation and the final out-of-sample run at Model4, and a
-two-point ordered shortlist. For profile-bound campaigns, ordinary Model1 runs
+two-point ordered shortlist (one finalist is valid when the frozen minimum is one).
+
+Promotion v1 uses the frozen radius, epsilon and minimum-neighbour plateau filter;
+its first finalist ranks by worst, median, objective and canonical parameters, and
+its second is the farthest eligible point. Existing pins retain that rule. An
+explicit automatic-profile configuration may pin `promotion_rule: "zone-median-v2"`
+and `promotion_plateau_radius: "0.5"`: every selectable point is eligible, and its
+zone score is the median quantized objective within normalized Euclidean radius 0.5,
+including itself. If any selectable point has a selectable neighbour within that radius,
+the first finalist is chosen only among such supported points; otherwise all selectable
+points compete. It maximizes zone score, then its own objective, then canonical
+parameters. The second is farthest among points at least 50% of
+its positive objective, with ties by zone score, objective and parameters; for a
+non-positive first objective the floor is disabled. A floor that excludes all
+other points leaves one finalist. Persisted `plateau_worst` is the minimum in the
+zone and `plateau_median` is its score. To use v2, a new campaign must declare
+`promotion_rule: "zone-median-v2"` and `promotion_plateau_radius: "0.5"` in
+**both** its creation request and its pipeline profile. V2 fixes the radius and
+floor at 0.5, and requires the unused v1 epsilon and minimum-neighbour controls
+to remain at zero. An absent rule means v1; there is no automatic new-campaign
+default.
+V2 was unreleased before commit 1769f472; no database contains earlier v2 promotions, which do not reconstruct under the supported-first rule.
+
+For profile-bound campaigns, ordinary Model1 runs
 from every driver entry point and the owned exploration grid use the frozen
 execution profile's deposit, currency and leverage. New classic walk-forward provenance records these
 account values; historical evidence is not rewritten. Campaigns without a
@@ -265,7 +288,7 @@ existing limits, and Model4 keeps its existing supervision.
 | Smoke | M1 OHLC | No | No |
 | Semantic verification | M1 OHLC | No | No |
 | Initial in-sample | M1 OHLC | No | Yes — `initial_is` |
-| Optimization grid exploration | M1 OHLC | No | No (per-point enrichment is deferred) |
+| Optimization grid exploration | M1 OHLC | No | No |
 | Robustness (sensitivity, classic walk-forward) | M1 OHLC | No | No |
 | Monte Carlo | None — resamples persisted deals | No | No |
 | Decisive revalidation (ordered shortlist) | Model4 real ticks | **Yes** | Yes — `selected_is` |
@@ -273,6 +296,11 @@ existing limits, and Model4 keeps its existing supervision.
 | Opt-in funnel true walk-forward (after revalidation, before OOS) | Model4 | Yes | No |
 | Final out-of-sample | Model4 real ticks | **Yes** | Yes — `final_oos` |
 | Legacy true walk-forward, legacy causality | Model4 | Yes | No |
+
+New Model1 screening outcomes retain available profit factor, maximum drawdown
+percent, expected payoff and balance stagnation days from the same parsed report.
+Unavailable metrics are omitted; historical outcomes are not changed. These
+additional descriptions do not alter the objective or shortlist.
 
 For new pins, `GET /walk-forward-policy` recommends `classic-wf-policy-v1` from timeframe and in-sample geometry only, never candidate metrics. Targets are 6 folds for M1/M5/M15, 5 for M30/H1 and 3 for H2 and above, reduced to fit 230 days per fold (at least two); shorter ranges are refused. The recommendation uses 10 trades per fold, 0.66 profitable fraction and maximum profit share 0.65/0.60/0.50/0.45/0.40 for 2/3/4/5/6 folds. Explicit valid configurations remain accepted.
 

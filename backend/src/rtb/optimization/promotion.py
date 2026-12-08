@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from fractions import Fraction
 
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.optimization.models import PromotedPointV1, PromotionResultV1, ScreeningPointV1
@@ -22,6 +23,15 @@ class _Eligible:
     point: ScreeningPointV1
     objective: Decimal
     coordinates: tuple[Decimal, ...]
+    worst: Decimal
+    median: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class _ZoneEligible:
+    point: ScreeningPointV1
+    objective: Decimal
+    coordinates: tuple[Fraction, ...]
     worst: Decimal
     median: Decimal
 
@@ -46,9 +56,77 @@ def _distance_squared(left: tuple[Decimal, ...], right: tuple[Decimal, ...]) -> 
     return sum(((a - b) ** 2 for a, b in zip(left, right, strict=True)), Decimal(0))
 
 
+def _zone_distance_squared(left: tuple[Fraction, ...], right: tuple[Fraction, ...]) -> Fraction:
+    return sum(((a - b) ** 2 for a, b in zip(left, right, strict=True)), Fraction(0))
+
+
+def _promote_zone(
+    points: tuple[ScreeningPointV1, ...], policy: PromotionPolicyV1
+) -> PromotionResultV1:
+    # Reuse the legacy decoder and canonical screening root with a permissive policy.
+    from dataclasses import replace
+
+    legacy = replace(
+        policy, plateau_version="plateau-v1", diversity_version="normalized-farthest-v1",
+        second_floor_fraction=None, minimum_neighbours=0,
+        tie_order=("worst", "median", "objective", "parameters"),
+    )
+    validated = promote_stable_diverse(points, legacy)
+    quantum = Decimal(policy.quantum)
+    bounds = sorted(policy.normalization_bounds.items())
+    values = []
+    for point in points:
+        if not point.selectable:
+            continue
+        parameters = json.loads(point.parameters_json)
+        coordinates = tuple(
+            (Fraction(str(parameters[name])) - Fraction(low)) / (Fraction(high) - Fraction(low))
+            for name, (low, high) in bounds
+        )
+        objective = Decimal(point.objective).quantize(quantum, rounding=ROUND_HALF_EVEN)
+        values.append((point, objective, coordinates))
+    radius_squared = Fraction(policy.plateau_radius) ** 2
+    eligible = []
+    supported_ordinals = set()
+    for point, objective, coordinates in values:
+        zone = sorted(value for _, value, other in values
+                      if _zone_distance_squared(coordinates, other) <= radius_squared)
+        if len(zone) > 1:
+            supported_ordinals.add(point.ordinal)
+        middle = len(zone) // 2
+        median = (zone[middle] if len(zone) % 2 else
+                  (zone[middle - 1] + zone[middle]) / Decimal(2)).quantize(
+                      quantum, rounding=ROUND_HALF_EVEN)
+        eligible.append(_ZoneEligible(point, objective, coordinates, zone[0], median))
+    def key(item):
+        return (-item.median, -item.objective, item.point.parameters_json)
+    remaining = sorted(eligible, key=key)
+    first = next((item for item in remaining if item.point.ordinal in supported_ordinals),
+                 remaining[0])
+    remaining.remove(first)
+    selected = [first]
+    if selected[0].objective > 0:
+        floor = selected[0].objective * Decimal(policy.second_floor_fraction)
+        remaining = [item for item in remaining if item.objective >= floor]
+    while remaining and len(selected) < policy.shortlist_k:
+        remaining.sort(key=lambda item: (-min(_zone_distance_squared(item.coordinates,
+                                                                     prior.coordinates)
+                                              for prior in selected), *key(item)))
+        selected.append(remaining.pop(0))
+    if len(selected) < policy.minimum_k:
+        raise PromotionError("promotion shortlist is below minimum_k")
+    promoted = tuple(PromotedPointV1(item.point.ordinal, item.point.parameters_json,
+        _decimal_text(item.objective, quantum), _decimal_text(item.worst, quantum),
+        _decimal_text(item.median, quantum)) for item in selected)
+    return PromotionResultV1(policy.canonical_sha256(), validated.screening_root_sha256,
+                             validated.eligible_ordinals, promoted)
+
+
 def promote_stable_diverse(
     points: tuple[ScreeningPointV1, ...], policy: PromotionPolicyV1
 ) -> PromotionResultV1:
+    if policy.plateau_version == "zone-median-v2":
+        return _promote_zone(points, policy)
     if not points:
         raise PromotionError("promotion requires screening points")
     if tuple(point.ordinal for point in points) != tuple(range(len(points))):

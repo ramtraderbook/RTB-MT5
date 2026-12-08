@@ -1,0 +1,34 @@
+{
+  "title": "Optimización · grilla completa",
+  "brief": "Tres direcciones para explorar los 25 puntos medidos de una muestra de optimización sin sobrecargar el informe.",
+  "artboards": [
+    {
+      "file": "01-analytic-panel.html",
+      "title": "Panel analítico (estilo SQX)",
+      "tradeoff": "Más información y exploración, con mayor densidad visual.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "02-progressive.html",
+      "title": "Resumen primero",
+      "tradeoff": "Lectura más tranquila; menos exploración inmediata.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "03-parameter-map.html",
+      "title": "Mapa de parámetros",
+      "tradeoff": "Facilita interpretar la distribución por parámetro, pero requiere más interpretación.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "04-two-charts.html",
+      "title": "Dos gráficas · puntos y mesetas",
+      "tradeoff": "Responde riesgo y estabilidad a la vez sin tabla a la vista; las mesetas son orientativas con entre 2 y 7 observaciones por nivel",
+      "width": 1440,
+      "height": 1150
+    }
+  ]
+}

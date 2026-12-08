@@ -1,4 +1,5 @@
 import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, recordedStages, bindHeatmapNavigation, bindSortableTables, sortHead, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
+import { bindOptimizationGrid } from "./optimization-grid.mjs";
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
@@ -1638,6 +1639,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     bindHeatmapNavigation(detail);
     bindSortableTables(detail);
+    bindOptimizationGrid(detail);
     const rail = detail.querySelector('.stage-rail');
     const layout = document.createElement('div'); layout.className = 'stage-layout';
     const main = document.createElement('div'); main.className = 'stage-main';
@@ -1653,8 +1655,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       railContainer.dataset.railStart = String(!previous.disabled);
       railContainer.dataset.railEnd = String(!next.disabled);
     };
-    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: 'smooth' });
-    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: 'smooth' });
+    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? 'auto' : 'smooth' });
+    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? 'auto' : 'smooth' });
     rail.addEventListener('scroll', updateRail, { passive: true });
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(() => { if (!rail.isConnected) { observer.disconnect(); return; } updateRail(); });
@@ -1710,7 +1712,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       if (['exploratory_is_m1', 'selected_model4_is', 'final_oos_m4'].includes(row.key)) continue;
       const panel = makePanel(row.key, null); journeyBody.append(panel);
       const node = entries.get(row.key);
-      const absent = row.available !== true && !row.attempts?.length;
+      const absent = row.available !== true && !row.attempts?.length && !(row.kind === 'optimization' && Object.hasOwn(row, 'screening'));
       if (!node) { const label = [...rail.querySelectorAll('[data-stage-key]')].find((tab) => tab.dataset.stageKey === row.key)?.querySelector('strong')?.textContent || row.label; panel.innerHTML = `<section class="panel stage-empty"><h2>${escape(label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`; }
       else { if (!node.querySelector('h2, h3')) { const heading = document.createElement('h2'); heading.textContent = row.label; panel.append(heading); const oldHeading = node.querySelector('h4'); if (oldHeading) { const subheading = document.createElement('h3'); subheading.textContent = oldHeading.textContent; oldHeading.replaceWith(subheading); } } if (absent) { node.classList.add('panel', 'stage-empty'); const status = document.createElement('p'); status.textContent = row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'; node.prepend(status); } panel.append(node); }
     }

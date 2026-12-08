@@ -59,6 +59,18 @@ Eligibility is explicit, not inferred from profit, a name or an AI recommendatio
 | `percent-v1` axis | `percent=20`, `requested_levels=5`; levels must be odd and at least 3; optional `zero_anchor_span` and declared bounds | Separate new-mode range construction, not a rewrite of legacy axes |
 | `percentage-oat-v1` | Integer `max_grid_points` in 2-50, default 50; baseline once; no joint sampling | Existing sensitivity criterion and robustness controls remain native authority |
 
+### Optimization budget advisory
+
+Doctor previews the grid using declared eligible baselines, which still require validation
+against the candidate. The suggested budget is `min(N, maximum levels per axis × target)`;
+the default target of 30 observations per level is a reading heuristic, not an industry
+standard or a gate. Marginal averages do not guarantee sampled hits. The three-level
+alternative applies the same calculation to every axis at three levels, subject to valid
+candidate domains. These suggestions do not change the explicit budget or execution.
+Supply `--seconds-per-pass` only with an observed duration to estimate runtime; without it
+no duration is assumed. The profile budget remains limited to 1–1000 even if a suggestion
+is higher.
+
 `min_trades_per_point` defaults to 10 in the opt-in configs; promotion and sensitivity
 controls reuse existing rules. A planning cap neither increases runtime/launch budgets
 nor certifies statistical sufficiency. An OAT request beyond its cap is refused, not

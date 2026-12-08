@@ -1807,6 +1807,7 @@ class AutomaticProfileConfigRequest(OptimizationConfigRequest):
     strategy_revision: StrictStr
     eligible_parameters: list[EligibleParameterRequest]
     seed_label: StrictStr = "0"
+    promotion_rule: Literal["zone-median-v2"] | None = None
 
     def to_config(self) -> AutomaticProfileConfig:
         return parse_optimization_config(self.model_dump(exclude_unset=True))

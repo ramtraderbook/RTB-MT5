@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from rtb.storage.final_results_evidence import (
     provenance,
     receipt_authentication,
 )
+from rtb.storage.final_results_screening import ScreeningUnverifiableError, screening_projection
 from rtb.storage.schema import latest_version
 from rtb.storage.trade_metrics import read_trade_metrics
 from rtb.trade_ledger import trade_ledger
@@ -540,6 +542,7 @@ def _journey(
     *,
     selected: dict[str, Any] | None = None,
     final: dict[str, Any] | None = None,
+    include_screening: bool = True,
 ) -> list[dict[str, Any]]:
     optimization = conn.execute(
         "SELECT pass_number,base_params_json,grid_points_json,grid_metrics_json,scores_json,"
@@ -604,11 +607,18 @@ def _journey(
         })
     true_row = conn.execute("SELECT mode,result_json,verdict,recorded_at_utc FROM true_walk_forward_results WHERE candidate_id=?", (candidate_id,)).fetchone()
     true_wfo = true_row is not None
+    try:
+        screening = screening_projection(conn, candidate_id) if include_screening else None
+    except ScreeningUnverifiableError:
+        screening = {"available": False, "unavailable_reason": "staged screening evidence is unverifiable"}
+    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        screening = {"available": False, "unavailable_reason": "staged screening evidence is corrupt"}
     return [
         {"key": "exploratory_is_m1", "label": "IS exploratorio M1", "kind": "run",
          "evidence": _stage_run(conn, candidate_id, "in-sample", "IS exploratorio M1", "M1")},
         {"key": "optimization", "label": "Optimización", "kind": "optimization",
-         "available": bool(optimization), "passes": passes},
+         "available": bool(optimization) or (screening is not None and screening.get("available", True)), "passes": passes,
+         **({"screening": screening} if screening is not None else {})},
         {"key": "sensitivity", "label": "Sensibilidad", "kind": "robustness",
          "available": sensitivity is not None,
          "base_params_json": _json_field(sensitivity[0], label="sensitivity base parameters") if sensitivity else _json_field(None, label="sensitivity base parameters"),
@@ -1002,6 +1012,9 @@ def _final_oos_authentication(
     return final, context
 
 
+_include_screening = ContextVar("final_results_include_screening", default=True)
+
+
 def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path | None = None) -> dict[str, Any]:
     candidate = conn.execute(
         "SELECT id FROM candidates WHERE candidate_id=?", (item.candidate_id,)
@@ -1023,7 +1036,7 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         "candidate_stage_only",
         "no explicit attempt binding was verified for this selected curve",
     ))
-    journey = _journey(conn, candidate_db_id, selected=selected, final=final)
+    journey = _journey(conn, candidate_db_id, selected=selected, final=final, include_screening=_include_screening.get())
     stopped = conn.execute(
         "SELECT reason,occurred_at_utc FROM transition_log WHERE candidate_id=? "
         "AND campaign_id=(SELECT campaign_id FROM candidates WHERE id=?) "
@@ -1153,11 +1166,19 @@ def _catalogue_currency(detail: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _catalogue_detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path | None = None) -> dict[str, Any]:
+    token = _include_screening.set(False)
+    try:
+        return _detail(conn, item, artifact_root)
+    finally:
+        _include_screening.reset(token)
+
+
 def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str, Any]:
     items, total, counters, groups = list_final_evaluations(conn, **filters)
     cards = []
     for item in items:
-        detail = _detail(conn, item)
+        detail = _catalogue_detail(conn, item)
         final = detail["final_oos"]
         cards.append(
             {
@@ -1623,7 +1644,7 @@ def _readonly_source(source: FinalResultsSource) -> sqlite3.Connection:
 def _source_card(
     source: FinalResultsSource, item: FinalEvaluation, conn: sqlite3.Connection
 ) -> dict[str, Any]:
-    detail = _detail(conn, item, source.artifact_root)
+    detail = _catalogue_detail(conn, item, source.artifact_root)
     identity = detail["identity"]
     card = {
         "candidate_id": item.candidate_id,

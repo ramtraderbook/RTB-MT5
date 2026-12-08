@@ -571,6 +571,10 @@ def build_optimization_producer(
             config.promotion_shortlist_k,
             config.promotion_minimum_k,
             DEFAULT_OBJECTIVE_NAME,
+            **({"plateau_version": "zone-median-v2",
+                "diversity_version": "normalized-farthest-floor-v2",
+                "second_floor_fraction": "0.5"}
+               if getattr(config, "promotion_rule", None) == "zone-median-v2" else {}),
         )
         selected_generation = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
         explore = getattr(boundary, "execute_exploratory", None)
@@ -605,6 +609,8 @@ def build_optimization_producer(
                     ),
                 )
                 execution.receipt.require_non_decisive()
+                from rtb.orchestrator.staged_screening_metrics import screening_report_metrics
+
                 metrics = execution.report.metrics
                 score = objective(OptimizationPointResult(
                     point.index, point.offsets, metrics.total_net_profit,
@@ -616,6 +622,7 @@ def build_optimization_producer(
                      "objective": score if score is not None else "0",
                      "selectable": score is not None,
                      "total_trades": metrics.total_trades,
+                     **screening_report_metrics(execution.report),
                      **({"report_metric_causes": _report_causes(metrics.max_drawdown, score)}
                         if isinstance(config, AutomaticProfileConfig) else {})},
                     json.loads(execution.receipt.canonical_json()),

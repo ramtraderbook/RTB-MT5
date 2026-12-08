@@ -1,4 +1,5 @@
 import { translatedRules } from "./narrative.mjs";
+import { renderOptimizationGrid } from "./optimization-grid.mjs";
 import { formatSpanishDate, formatDisplayNumber, parseUtcTime } from "./format.mjs";
 import { maxOf, minOf } from "./helpers.mjs";
 
@@ -120,7 +121,7 @@ function pointEvidence(points, metrics) {
     return { id, ambiguous, point: !ambiguous ? p.get(id)?.[0] : null, metric: !ambiguous ? m.get(id)?.[0] : null };
   });
 }
-const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
+export const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
 function windowText(window) {
   const from = window?.from_utc || window?.from_date;
   const to = window?.to_utc || window?.to_date;
@@ -151,7 +152,9 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
   return `<div class="evidence-chart">${head}<div class="evidence-bars" role="img" aria-label="${e(aria)}">${rows}</div></div>`;
 }
 function optimization(row, currency) {
-  return (row.passes || []).map((pass) => {
+  const screening = Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening) : "";
+  if (screening && !(row.passes || []).length) return screening;
+  return screening + ((row.passes || []).map((pass) => {
     const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
     const evidence = pointEvidence(points, metrics);
     const objectiveOnly = !metrics.some((m) => m && ["net_profit", "total_net_profit", "net", "max_drawdown", "total_trades"].some((key) => Object.hasOwn(m, key))) && (scores.some(Number.isFinite) || metrics.some((m) => Number.isFinite(m?.objective)));
@@ -193,7 +196,7 @@ function optimization(row, currency) {
       visual = `<div class="optimization-list"><div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected is-selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"${magnitudeStyle(item)}><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>${indexed.length ? `${scale}${stateKey}` : ""}</div>`;
     }
     return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones ${objectiveOnly ? "registradas" : "comparadas"}`}</h4><p>${objectiveOnly && points.length === 1 ? "No hay una grilla multidimensional que comparar. " : ""}${objectiveOnly ? "Solo se conservan puntuaciones y parámetros en este registro. La lista puede ser una selección: no describe la grilla completa ni permite reconstruir beneficio, drawdown u operaciones. La puntuación no sustituye ese desglose financiero." : points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto registrado." : `${measured} registros con beneficio o puntuación · ${scored} puntuados · ${excluded} excluidos de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
-  }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
+  }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>');
 }
 // Display-only comparisons preserve JSON types; absence never equals zero.
 function sameSensitivityValue(a, b) {
@@ -637,7 +640,7 @@ function stageLink(row, target, text, state = "") {
 export function journeyPresentation(rows, context = {}) {
   const analytical = [], coverage = [];
   rows.filter((row) => row.kind !== "run" && row.key !== "final_oos_m4").forEach((row) => {
-    const available = row.available ?? Boolean(row.attempts?.length);
+    const available = row.kind === "optimization" && Object.hasOwn(row, "screening") ? true : row.available ?? Boolean(row.attempts?.length);
     if (!available || row.key === "professional_attempts" || row.attempts) {
       const attempts = row.attempts || [];
       const text = row.absence_context === "stopped_after_oos_rejection" ? "La evaluación se detuvo tras el rechazo del OOS. No hay un resultado registrado para esta prueba posterior; no se interpreta como una prueba ejecutada y fallida." : attempts.length ? `${attempts.length} ejecuciones registradas; ${attempts.filter((attempt) => attempt.receipt_authentication?.status === "authenticated").length} con recibo autenticado. Estos registros verifican las pruebas IS/OOS; no son una fase analítica adicional.` : row.key === "true_walk_forward" ? "No hay un registro vinculado de reoptimización por ventana. El walk-forward clásico, cuando existe, divide resultados en ventanas y no demuestra esa reoptimización." : row.key === "professional_attempts" ? "No hay un registro de recibos de ejecución en esta fuente. La evidencia histórica disponible se identifica por separado; no se presenta como ejecución autenticada." : "No hay un registro disponible de esta evaluación en la fuente consultada. Esto no permite afirmar si no se configuró, no se ejecutó o no se conservó.";

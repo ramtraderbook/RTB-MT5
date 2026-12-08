@@ -287,6 +287,23 @@ class OptimizationConfig:
             raise OptimizationError("promotion K/minimum/neighbour configuration is invalid")
 
 
+def validate_zone_controls(epsilon: str, minimum_neighbours: int) -> None:
+    """Reject non-default controls that the v2 selection rule does not use."""
+    if epsilon != "0" or minimum_neighbours != 0:
+        raise OptimizationError("v2 requires zero epsilon and minimum neighbours")
+
+
+@dataclass(frozen=True, slots=True)
+class ZoneOptimizationConfig(OptimizationConfig):
+    promotion_rule: str = "zone-median-v2"
+
+    def __post_init__(self) -> None:
+        super(ZoneOptimizationConfig, self).__post_init__()
+        validate_zone_controls(self.promotion_plateau_epsilon, self.promotion_minimum_neighbours)
+        if self.promotion_rule != "zone-median-v2" or self.promotion_plateau_radius != "0.5":
+            raise ValueError("unsupported promotion rule or radius")
+
+
 def _policy_decimal(raw: str, label: str, *, positive: bool | None) -> Decimal:
     try:
         value = Decimal(raw)
@@ -356,7 +373,8 @@ class PromotionPolicyV1:
     objective_name: str
     plateau_version: str = "plateau-v1"
     diversity_version: str = "normalized-farthest-v1"
-    tie_order: tuple[str, ...] = ("worst", "median", "objective", "parameters")
+    tie_order: tuple[str, ...] | None = None
+    second_floor_fraction: str | None = None
 
     def __post_init__(self) -> None:
         _policy_decimal(self.quantum, "quantum", positive=True)
@@ -381,13 +399,30 @@ class PromotionPolicyV1:
             or not 1 <= self.minimum_k <= self.shortlist_k
         ):
             raise ValueError("promotion neighbour/K/minimum_k values are invalid")
+        versions = (self.plateau_version, self.diversity_version)
+        if versions == ("plateau-v1", "normalized-farthest-v1"):
+            if self.second_floor_fraction is not None:
+                raise ValueError("v1 does not support a second floor")
+        elif versions == ("zone-median-v2", "normalized-farthest-floor-v2"):
+            if self.second_floor_fraction != "0.5" or self.plateau_radius != "0.5":
+                raise ValueError("v2 requires radius and floor of 0.5")
+            if self.plateau_epsilon != "0" or self.minimum_neighbours != 0:
+                raise ValueError("v2 requires zero epsilon and minimum neighbours")
+        else:
+            raise ValueError("unsupported promotion version")
+        expected_order = (("median", "objective", "parameters")
+                          if self.plateau_version == "zone-median-v2"
+                          else ("worst", "median", "objective", "parameters"))
+        if self.tie_order is None or (
+            self.plateau_version == "zone-median-v2"
+            and self.tie_order == ("worst", "median", "objective", "parameters")
+        ):
+            object.__setattr__(self, "tie_order", expected_order)
         if (
             not self.objective_name
             or not self.plateau_version
             or not self.diversity_version
-            or self.tie_order != (
-            "worst", "median", "objective", "parameters"
-            )
+            or self.tie_order != expected_order
         ):
             raise ValueError("promotion objective/tie order is unsupported")
 
@@ -408,6 +443,8 @@ class PromotionPolicyV1:
             "shortlist_k": self.shortlist_k,
             "tie_order": list(self.tie_order),
         }
+        if self.second_floor_fraction is not None:
+            payload["second_floor_fraction"] = self.second_floor_fraction
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     def canonical_sha256(self) -> str:

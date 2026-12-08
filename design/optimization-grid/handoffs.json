@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "chosen": "04-two-charts.html",
+  "handoffs": {
+    "04-two-charts.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-08T00:46:43.929Z",
+      "startedAt": "2026-12-08T00:46:53.347Z",
+      "implementedAt": null
+    }
+  }
+}
