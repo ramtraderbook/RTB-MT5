@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-superficie-meseta.html",
+  "handoffs": {
+    "01-superficie-meseta.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-09T02:22:51.814Z",
+      "startedAt": "2026-12-09T02:22:55.223Z",
+      "implementedAt": "2026-12-09T02:47:35.436Z",
+      "note": "Surface + dossier live; 55 focused tests pass; CSP-safe (no inline styles).",
+      "previewUrl": "http://localhost:5183/api/reports/final-results.html?source=discovered-41f6b0a53e3c5eb610ba71754c54f0b51879d13d444e99f80aab2a8625495c62&candidate=20261108-usdjpy-h1-sqx-1103-mom-stoch-002#etapa-optimization"
+    }
+  }
+}
