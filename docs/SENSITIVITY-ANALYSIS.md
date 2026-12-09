@@ -238,10 +238,15 @@ proof or new promotion thresholds. See [profile_neighbours.py](../backend/src/rt
 
 ## Final-results phase detail
 
-The final-results report copies retained sensitivity point metrics into an accessible,
-locally scrollable table beside the net-profit bars: index, parameters, declared offset,
-net, profit factor, expected payoff, monetary drawdown, its associated percentage and
-MT5 trade count. Missing/nonfinite values stay unavailable; zero remains zero. Point
+The final-results sensitivity stage presents the recorded verdict and KPI header,
+a locally scrollable stability matrix and a grouped Original/Median reference table.
+Matrix cells compare each retained point with the base, with raw values, direction-aware
+text and intensity; the reading guide explains that this is descriptive and does not
+replace the robustness criterion. The reference groups profitability, risk and
+consistency and identifies its provenance. Expandable point details retain index,
+parameters, declared offset, net, profit factor, expected payoff, monetary drawdown,
+its associated percentage and MT5 trade count. Missing/nonfinite values stay
+unavailable; zero remains zero. Point
 and metric identities must be unique numeric indices (or explicit ordinals), never
 matched by array position. Unmatched metric identities retain their own scalars without
 borrowing parameters; duplicate identities cannot establish a link. Id-less legacy

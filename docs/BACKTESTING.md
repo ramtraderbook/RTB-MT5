@@ -1034,7 +1034,7 @@ This comparison does not pool runs or decide which strategy wins.
 — is the strategy-level surface. It works without Vite and reads the same configured
 database (plus any explicitly declared, confined read-only sources).
 
-**Step 1 — the catalogue.** Filters for free text, verdict (approved / rejected),
+**Step 1 — the catalogue.** Filters for free text, verdict (including approved, rejected and positive-inconclusive),
 symbol and timeframe, with counters for total evaluations, approved and rejected, and
 a per-source coverage line that states which declared sources were available and which
 were not, with the cause. Cards are grouped by instrument. A card shows the final
@@ -1064,23 +1064,43 @@ populations do not change: a positive opening count does not establish approval 
 explain a rejection by itself.
 
 **Step 2 — the candidate report.** The detail view has a breadcrumb back to the
-catalogue, a section navigation bar, a notice carrying the recorded verdict and reason
-(and the contamination warning when the campaign declares one), and then:
+catalogue, a stage rail and a notice carrying the recorded verdict and reason
+(and the contamination warning when the campaign declares one). The rail selects
+one stage at a time; missing evidence is shown as unavailable or not reached, not
+as a failed gate. Its Resumen stage offers IS, OOS, Comparativo, Sensibilidad and
+Monte Carlo tabs with ARIA tab semantics and keyboard navigation. Per-run summaries
+show recorded metrics, monthly results, methods and provenance; reference panels
+identify their source and remain descriptive. The rail also provides a realized
+balance terminal, results breakdowns and a trade list. The terminal includes
+balance, drawdown and per-trade P/L panes when supported, sample/direction/axis
+controls, ruler, PNG export, fullscreen, scale and keyboard controls, and ranked
+stagnation periods. Its visible-range figures are derived for visualization, not
+new pipeline evidence. See [report presentation assets](../frontend/report/README.md)
+for controls, responsive layout and browser probes.
+
+The selected phase and journey panels contain:
 
 | View element | What it is |
 | --- | --- |
 | Phase selector | Three buttons in the `.selector` control **above** `#runview`, one per view: the final OOS run, the selected/main IS run, and a combined "IS + OOS" period view. Selecting one **replaces the contents of** the `#runview` container below it; the selected button is the one whose `aria-pressed` is true. The selected IS/OOS view places its retained summary and category headings beneath that run's curve; individual metric groups and technical context use keyboard-accessible collapsible disclosures. The `#ejecuciones` cards further down are a separate reference block, not part of this control |
-| `#ejecuciones` — "Ejecuciones documentadas" | **Three grouped phase cards** in a fixed order: the initial exploratory M1 IS, the selected/revalidated IS, and the final OOS. Cards remain visible when a phase is unavailable and state that absence. They keep compact headline metrics and links to the full selected IS/OOS view; they do not duplicate the retained metric blocks. The initial M1 metrics remain available in its documented card only |
+| `#ejecuciones` — "Ejecuciones documentadas" | Three phase cards in a fixed order: initial exploratory M1 IS, selected/revalidated IS, and final OOS. The exploratory stage shows an absence message when that evidence is unavailable; otherwise its own card can expand retained metrics. Selected IS/OOS have links to their full views |
 | `#como-opera` — "Cómo opera" | The strategy's entry, exit and risk rules from the persisted design, plus the selected configuration and its origin |
-| `#recorrido` — "Del hallazgo a la prueba final" | The evaluation journey: optimization, sensitivity, classic walk-forward, Monte Carlo, plus a collapsed execution-coverage block listing recorded professional attempts with their verdicts and receipt authentication |
+| `#recorrido` — "Del hallazgo a la prueba final" | Stage panels for the recorded evaluation journey, including optimization, sensitivity, classic walk-forward and Monte Carlo |
 | `#evidencia` — "Evidencia y límites de lectura" | Identity and traceability, the recorded summary, the raw technical evidence, and the read limitations |
 
 Note the deliberate asymmetry: the **phase selector** above `#runview` chooses between
 the two decisive runs and their combined view, and it changes only what `#runview`
 contains, while the **three cards** in `#ejecuciones` are a separate block that presents
-all three roles in a fixed order. The initial exploratory run has its own card
-there; it never occupies a selected-IS column and it is not part of the combined
-IS + OOS view.
+all three roles in a fixed order. The initial exploratory run has its own card when available; it never occupies a
+selected-IS column and it is not part of the combined IS + OOS view.
+
+Optimization presents retained measured points as a plateau surface, per-axis
+profiles and a decision dossier, distinguishing measured from unmeasured
+combinations. Sensitivity presents a KPI header, stability matrix and grouped
+Original/Median reference table. Classic walk-forward adds fold rows,
+consistency and cumulative evidence; Monte Carlo reference views show retained
+percentile bands. These displays do not introduce a gate or reconstruct missing
+measurements. The separately generated Monte Carlo report remains aggregate-only.
 
 **Step 3 — finding initial versus selected IS without substituting one for the other.**
 Use the documented cards for the initial M1 headline and run reference, then use the

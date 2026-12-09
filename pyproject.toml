@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rtb"
-version = "1.1.0"
+version = "1.2.0"
 description = "RTB-MT5 — automated research factory (System A) and user-controlled demo/real trading (System B) on top of MetaTrader 5."
 readme = "README.md"
 requires-python = ">=3.14,<3.15"

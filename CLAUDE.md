@@ -327,7 +327,8 @@ For new `walk_forward` and `true_walk_forward` pins, consult `GET /walk-forward-
 The pipeline profile file and the stored professional `execution_profile_id`
 are different identities; neither is inferred from the other. The stored
 execution profile's captured deposit is the capital authority: a conflicting
-request capital is refused.
+request capital is refused. Profile-bound Model1 dispatches use the captured
+deposit, currency and leverage; conflicting account requests are refused.
 
 ## Evaluation pipeline
 
@@ -481,6 +482,14 @@ Use `ReportWriter` for generated reports, rather than assembling them by hand.
 Relay both the local file link and the API HTTP link; report pages and index
 serve persisted evidence, not authority to recompute or dispatch.
 
+The standalone final-results catalogue and detail page use the separately served
+assets in `frontend/report/final-results/`, not the React shell or generated
+inline report assets. The API serves allowlisted assets and applies CSP
+`style-src 'self'` to the page: keep styles compatible with that policy rather
+than adding inline style attributes. Its equity terminal, optimization surface
+and sensitivity matrix present retained evidence, not new gates. See
+[frontend/report/README.md](frontend/report/README.md) for asset and test details.
+
 ## Storage rules
 
 `MIGRATIONS` is append-only. Consult `rtb.storage.schema.latest_version()`
@@ -510,6 +519,10 @@ marked `mt5live` or `real_terminal` by default. Run via the pinned venv:
 ./.venv/Scripts/python.exe -m ruff check .
 cd frontend && npm test
 ```
+
+Report page tests under `frontend/report/` also run with the frontend Vitest
+configuration in `frontend/vite.config.ts`; from `frontend/`, use
+`npx vitest run report` for that focused set.
 
 Professional evidence is signed with a local HMAC authority created on first
 use, protected with Windows DPAPI for the current user under
