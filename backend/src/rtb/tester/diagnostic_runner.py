@@ -107,6 +107,8 @@ def authenticate_diagnostic_report(raw: bytes, *, terminal_build: int) -> None:
     if (len(qualities) != 1
             or not re.fullmatch(r"(?:100|[0-9]{1,2})% real ticks", qualities[0])):
         raise ValueError("diagnostic report build cannot prove real-tick modelling")
+    if not report.orders_evidence_complete:
+        raise ValueError("diagnostic report cannot prove absence of order activity")
     if report.metrics.total_trades != 0 or report.deals or report.orders:
         raise ValueError("diagnostic report contains trade activity")
 

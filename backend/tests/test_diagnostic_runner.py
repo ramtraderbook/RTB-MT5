@@ -28,7 +28,10 @@ def test_owned_native_report_model_and_zero_trades(quality, trades):
     raw = ("<html><body><table><tr><td>Broker (Build 6182)</td></tr>"
            "<tr><td>Settings</td></tr>" + model_row
            + "<tr><td>Results</td></tr>" + metrics + "</table><table>"
-           + "<tr><td>Deals</td></tr><tr>" + header + "</tr></table></body></html>").encode()
+           + "<tr><td>Orders</td></tr><tr>"
+           + "".join(f"<td>{name}</td>" for name in (
+               "Open Time", "Order", "Symbol", "Type", "Price", "S / L", "T / P", "State"))
+           + "</tr><tr><td>Deals</td></tr><tr>" + header + "</tr></table></body></html>").encode()
     if quality == "100% real ticks" and trades == 0:
         authenticate_diagnostic_report(raw, terminal_build=6182)
     else:

@@ -14,7 +14,9 @@ def test_native_real_tick_history_quality_is_not_a_model_setting():
     report = ("<table><tr><td>Broker (Build 6182)</td></tr><tr><td>Settings</td></tr>"
               "<tr><td>History Quality:</td><td>100% real ticks</td></tr>"
               "<tr><td>Results</td></tr>" + metrics + "</table><table>"
-              "<tr><td>Deals</td></tr><tr>" + header + "</tr></table>").encode("utf-16")
+              "<tr><td>Orders</td></tr><tr>" + "".join(f"<td>{name}</td>" for name in (
+                  "Open Time", "Order", "Symbol", "Type", "Price", "S / L", "T / P", "State"))
+              + "</tr><tr><td>Deals</td></tr><tr>" + header + "</tr></table>").encode("utf-16")
     authenticate_diagnostic_report(report, terminal_build=6182)
     with pytest.raises(ValueError, match="build"):
         authenticate_diagnostic_report(report, terminal_build=6180)
