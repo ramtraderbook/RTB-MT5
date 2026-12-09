@@ -54,8 +54,18 @@ def parse_request(encoded: str) -> dict[str, object]:
         "schema", "terminal_path", "symbol", "start_utc", "end_utc", "selection_flags",
         "timeframe", "timeout_seconds",
     }
-    if not isinstance(request, dict) or set(request) != expected:
+    if not isinstance(request, dict) or set(request) not in (
+        expected, expected | {"owned_sha256", "owned_bytes"}
+    ):
         raise ValueError("request shape is malformed")
+    if "owned_sha256" in request and (
+        not isinstance(request["owned_sha256"], str)
+        or len(request["owned_sha256"]) != 64
+        or any(c not in "0123456789abcdef" for c in request["owned_sha256"])
+        or type(request["owned_bytes"]) is not int
+        or not 1 <= request["owned_bytes"] <= MAX_RESULT_BYTES
+    ):
+        raise ValueError("request evidence identity is malformed")
     if request["schema"] != "rtb.independent-tick-probe/v1":
         raise ValueError("request schema is malformed")
     if (
@@ -142,7 +152,17 @@ def main(argv: list[str] | None = None) -> int:
         print(_error("request", "request_invalid"), flush=True)
         return 2
     try:
+        from rtb.tester.attestation import TickSegmentDivergence
         from rtb.tester.process import _read_owned_tick_stream_in_process
+        from rtb.tester.tick_divergence import parse_tick_segment_evidence_json
+
+        owned_segments = None
+        if "owned_sha256" in request:
+            raw = sys.stdin.buffer.read(request["owned_bytes"] + 1)
+            if (len(raw) != request["owned_bytes"]
+                    or hashlib.sha256(raw).hexdigest() != request["owned_sha256"]):
+                raise ValueError("request evidence differs")
+            owned_segments = parse_tick_segment_evidence_json(raw.decode("utf-8"))
 
         def progress(count: int) -> None:
             if type(count) is not int or count < 0:
@@ -154,7 +174,13 @@ def main(argv: list[str] | None = None) -> int:
             _utc(request["end_utc"]), request["selection_flags"],
             timeout=float(request["timeout_seconds"]), timeframe=request["timeframe"],
             on_progress=progress,
+            **({"owned_segments": owned_segments} if owned_segments is not None else {}),
         )
+    except TickSegmentDivergence as exc:
+        print(_canonical({"kind": "error", "phase": "reader", "reason_code": "segment_diverged",
+                          "index": exc.index, "classification": exc.classification,
+                          "fields": list(exc.fields)}), flush=True)
+        return 2
     except Exception:
         # Provider text, paths, and raw ticks are deliberately never IPC diagnostics.
         print(_error("reader", "reader_failed"), flush=True)

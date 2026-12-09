@@ -416,6 +416,16 @@ class TickAttestationError(ValueError):
     """The observed stream or its in-band identity is not decisive."""
 
 
+class TickSegmentDivergence(TickAttestationError):
+    def __init__(self, index: int, classification: str, fields: tuple[str, ...]) -> None:
+        self.index, self.classification, self.fields = index, classification, fields
+        super().__init__(
+            "owned MQL stream differs from CopyTicksRange "
+            f"(classification={classification}, differing_fields={list(fields)}, "
+            f"first_divergent_segment={index})"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class MarketDivergenceEvidence:
     """Validated mismatch with conservative reachability and bounded localization."""
@@ -703,13 +713,18 @@ class IndependentTickEvidenceReader:
     """
 
     reader: Any
+    supports_segment_comparison: bool = False
 
     def __call__(
         self, symbol: str, start: datetime, end: datetime, flags: int,
-        timeframe: str | None = None,
+        timeframe: str | None = None, *, owned_segments: object | None = None,
     ) -> TickStreamEvidence:
-        evidence = (self.reader(symbol, start, end, flags, timeframe)
-                    if timeframe is not None else self.reader(symbol, start, end, flags))
+        if owned_segments is not None:
+            evidence = self.reader(
+                symbol, start, end, flags, timeframe, owned_segments=owned_segments)
+        else:
+            evidence = (self.reader(symbol, start, end, flags, timeframe)
+                        if timeframe is not None else self.reader(symbol, start, end, flags))
         if not isinstance(evidence, TickStreamEvidence):
             raise TickAttestationError("independent tick reader returned no canonical evidence")
         if (
@@ -933,6 +948,21 @@ class IndependentRunObserver:
             or any(char not in _DIGEST for char in owned_digest)
         ):
             raise TickAttestationError("owned MQL stream identity is malformed")
+        timeframe = getattr(self.expected_inputs, "period", None)
+        owned_segments = None
+        if (timeframe is not None
+                and isinstance(self.copy_ticks_range, IndependentTickEvidenceReader)
+                and self.copy_ticks_range.supports_segment_comparison):
+            from rtb.tester.tick_divergence import compare_tick_segment_evidence
+
+            owned_segments = _parse_owned_tick_segments(
+                self.append_bytes(), attempt_id=self.attempt_id,
+                reservation_sha256=self.reservation_sha256, symbol=self.symbol,
+                timeframe=timeframe, start=start_utc, end=end_utc)
+            compare_tick_segment_evidence(owned_segments, owned_segments)
+            if sum(segment.count for segment in owned_segments.segments) != owned_count:
+                raise TickAttestationError("owned tick segment count differs from aggregate")
+
         def read(timeframe: str | None) -> TickStreamEvidence:
             if self.progress is not None:
                 if not self.progress_activity_id:
@@ -945,14 +975,14 @@ class IndependentRunObserver:
             captured = copy_ticks_range_evidence(
                 self.copy_ticks_range, symbol=self.symbol, start_utc=start_utc,
                 end_utc=end_utc, selection_flags=self.selection_flags, timeframe=timeframe,
+                owned_segments=owned_segments,
             )
             if self.progress is not None:
                 self.progress.advance(captured.count, total_units=captured.count)
             return captured
 
-        timeframe = getattr(self.expected_inputs, "period", None)
         # The final aggregate is always fresh and is never replaced by a recapture.
-        stream = read(timeframe if previous is None else None)
+        stream = read(timeframe if previous is None or owned_segments is not None else None)
         unavailable_reason = "segment_evidence_unavailable"
         if previous is not None:
             rich = previous[1]
@@ -1226,6 +1256,7 @@ def copy_ticks_range_evidence(
     selection_flags: int,
     timeframe: str | None = None,
     carry_forward: MqlTickCarryForward | None = None,
+    owned_segments: object | None = None,
 ) -> TickStreamEvidence:
     """Build evidence for one end-exclusive window using inclusive CopyTicksRange."""
     provider_start, provider_end = provider_inclusive_tick_bounds(start_utc, end_utc)
@@ -1233,7 +1264,8 @@ def copy_ticks_range_evidence(
         raise TickAttestationError("selection_flags is not an official COPY_TICKS value")
     flags = selection_flags
     rows = (
-        copy_ticks_range(symbol, provider_start, provider_end, flags, timeframe)
+        copy_ticks_range(symbol, provider_start, provider_end, flags, timeframe,
+                         owned_segments=owned_segments)
         if isinstance(copy_ticks_range, IndependentTickEvidenceReader)
         else copy_ticks_range(symbol, provider_start, provider_end, flags)  # type: ignore[operator]
     )

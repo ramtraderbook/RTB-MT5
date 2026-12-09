@@ -760,8 +760,8 @@ class OwnedMt5ProfessionalBoundary:
             from rtb.tester.attestation import IndependentTickEvidenceReader
 
             terminal_path = self.terminal_data_dir / "terminal64.exe"
-            self.copy_ticks_range = IndependentTickEvidenceReader(
-                lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
+            def read_ticks(symbol, start, end, flags, timeframe=None, *, owned_segments=None):
+                return read_owned_tick_stream(
                     terminal_path,
                     symbol,
                     start,
@@ -769,8 +769,12 @@ class OwnedMt5ProfessionalBoundary:
                     flags,
                     timeout=self._independent_tick_timeout_seconds(),
                     **({"timeframe": timeframe} if timeframe is not None else {}),
+                    **({"owned_segments": owned_segments} if owned_segments is not None else {}),
                     **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )
+
+            self.copy_ticks_range = IndependentTickEvidenceReader(
+                read_ticks, supports_segment_comparison=True,
             )
         else:
             self.copy_ticks_range = copy_ticks_range
