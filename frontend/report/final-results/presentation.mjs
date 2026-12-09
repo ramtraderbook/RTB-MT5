@@ -153,16 +153,22 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
 }
 function optimization(row, currency) {
   const cost = row.funnel_search_cost;
-  const breakdown = [cost?.selection_counts, cost?.validation_counts].flatMap((counts) =>
-    counts && typeof counts === "object" && !Array.isArray(counts)
-      ? Object.entries(counts).filter(([, value]) => Number.isSafeInteger(value) && value >= 0)
-      : []);
+  const count = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0 ? cost.trial_count : null;
+  const entries = (counts) => counts && typeof counts === "object" && !Array.isArray(counts)
+    ? Object.entries(counts).filter(([, value]) => Number.isSafeInteger(value) && value >= 0) : [];
+  const selection = entries(cost?.selection_counts), validation = entries(cost?.validation_counts);
+  const selectionLabels = { screening_model1_m1_ohlc: value => `${n(value)} en Model1`, winner_revalidation_model4: value => `${n(value)} revalidación${value === 1 ? "" : "es"} en Model4` };
+  const validationLabels = { wfo_validation_model4: "walk-forward", final_oos_model4: "OOS final" };
+  const selectionText = selection.map(([key, value]) => selectionLabels[key]?.(value) || `${n(value)} ${humanize(key)}`);
+  const validationText = validation.map(([key, value]) => `${validationLabels[key] || humanize(key)} ${n(value)}`);
+  const incomplete = count !== null && (!selection.length || selection.reduce((sum, [, value]) => sum + value, 0) !== count || selection.length !== Object.keys(cost?.selection_counts || {}).length);
+  const status = cost?.status && cost.status !== "complete" ? ` · estado: ${{incomplete: "incompleto", unavailable: "no disponible"}[cost.status] || humanize(cost.status)}` : "";
+  const validationIncomplete = cost?.validation_counts && typeof cost.validation_counts === "object" && !Array.isArray(cost.validation_counts) && validation.length !== Object.keys(cost.validation_counts).length;
+  const trialText = count === null ? "Coste de búsqueda no disponible para esta etapa" : `${n(count)} ensayos de selección${selectionText.length ? " · " + selectionText.join(" · ") : ""}${incomplete ? " · desglose de selección incompleto" : ""}`;
   const sharpe = Number.isFinite(cost?.undeflated_confidence) && Number.isFinite(cost?.deflated_confidence)
-    ? `confianza Sharpe sin deflactar ${e(n(cost.undeflated_confidence))} · deflactada ${e(n(cost.deflated_confidence))}`
-    : 'Sharpe deflactado no disponible en esta evidencia';
-  const searchCost = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0
-    ? `<p>Pruebas medidas en el funnel: ${e(n(cost.trial_count))}</p>${breakdown.length ? `<ul>${breakdown.map(([stage, count]) => `<li>${e(stage)}: ${e(n(count))}</li>`).join("")}</ul>` : ""}<p>${sharpe}. La confianza deflactada de Sharpe es evidencia aproximada del coste de búsqueda; nunca es un filtro.</p>`
-    : '<p>Coste de búsqueda no disponible para esta etapa</p>';
+    ? `sin ajustar ${n(cost.undeflated_confidence)} · ajustada ${n(cost.deflated_confidence)} · ${count === null ? "recuento de ensayos no disponible" : n(count) + " ensayos de selección"}`
+    : "no disponible";
+  const searchCost = `<section class="optimization-search-cost"><h4>Coste de búsqueda</h4><p>${e(trialText + status)}</p><p>Validación fuera del recuento: ${e(validationText.length ? validationText.join(" · ") + (validationIncomplete ? " · desglose de validación incompleto" : "") : "no disponible")}</p><p>Confianza de Sharpe ajustada por búsqueda: ${e(sharpe)} · es una estimación del coste de búsqueda, no un criterio de aprobación.</p></section>`;
   const screening = searchCost + (Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening, currency) : "");
   if (screening && !(row.passes || []).length) return screening;
   return screening + ((row.passes || []).map((pass) => {
@@ -178,6 +184,11 @@ function optimization(row, currency) {
       const state = Number.isFinite(score) ? "scored" : measured && net(metric) <= 0 && pass.objective_name === "net_profit_over_max_drawdown" ? "excluded" : measured ? "unscored" : "unmeasured";
       return { point, position, metric, score, state, selected: position === pass.best_index };
     });
+    const surfaceAxes = Array.isArray(row.screening?.plan?.axes) ? row.screening.plan.axes.filter(axis => axis && typeof axis.name === "string") : [];
+    const surfaceAvailable = row.screening && row.screening.available !== false && surfaceAxes.length === 2 && surfaceAxes.every(axis => Array.isArray(axis.values) && axis.values.length > 0);
+    if (surfaceAvailable) {
+      return `<details class="optimization-selection-record"><summary>Registro de selección · ${points.length} ${points.length === 1 ? "configuración" : "configuraciones"}</summary><p>Este registro puede ser una selección y no describe la grilla completa.</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}<div class="optimization-points">${indexed.map(item => `<section><h4>Configuración ${e(item.position + 1)}${item.selected ? " · seleccionada" : ""}</h4><p>Puntuación: ${e(n(item.score))} · ${e(item.state === "scored" ? "Puntuada" : item.state === "excluded" ? "Excluida de la selección" : item.state === "unscored" ? "Medida sin puntuación" : "Medición no disponible")}</p><p>${e(objectiveOnly ? "Desglose financiero no conservado para este punto." : `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`)}</p>${parameterTable(item.point.params)}</section>`).join("")}</div></details>`;
+    }
     const keys = [...new Set(points.flatMap((point) => Object.keys(point.params || {})))];
     const dimensions = keys.map((key) => ({ key, values: [...new Set(points.map((point) => point.params?.[key]))].sort((a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) })).filter((axis) => axis.values.length > 1);
     const measured = indexed.filter((item) => item.state !== "unmeasured").length;

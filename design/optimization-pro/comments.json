@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "gcbtnq94",
+      "file": "01-superficie-meseta.html",
+      "selector": "#contenido > section:nth-of-type(1)",
+      "excerpt": "01 / EXPLORACIÓN MODEL1 Superficie de meseta Puntuación = beneficio neto / DD máximo · 15 combinaciones medidas Puntuación Diferencia vecinos Perfil Exit Bars · mediana y observaciones 0 5 10 InpSlCoef 2,6 7,04 9,02 ▲ F1 6,23 6,35 6,85 3,4 7,34 6,45 6,29 6,64 6,73 4,2 4,97 6,55 4,74 6,19 6,49 ◆ F2 2",
+      "comment": "esta opcion quiero + 02 / Evidencia comparada\n\nDossier de decisión\nOrden inicial: puntuación descendente · barras desde cero · importes en USD\n\nimplementas abajo el dosser!!!",
+      "createdAt": "2026-12-09T02:19:30.220Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T02:22:45.536Z",
+      "resolvedAt": "2026-12-09T02:47:35.436Z",
+      "resolution": "Surface + Dossier de decisión implemented below it; detail card now grouped Parámetros/Resultado/Comparación; each zone-health KPI has a plain-language interpretation."
+    },
+    {
+      "id": "ln5rebad",
+      "file": "01-superficie-meseta.html",
+      "selector": "#detail",
+      "excerpt": "#2 · puesto 14 de 15 · Exit Bars 20 · Sl Coef 4,2 · puntuación 4,97 · beneficio 1.112,37 USD · DD 223,83 USD · 205 operaciones · Δ mejor -44,88 % · Δ vecinos -1,98",
+      "comment": "no se entiendo. todo un desorden",
+      "createdAt": "2026-12-09T02:20:02.387Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T02:22:45.536Z",
+      "resolvedAt": "2026-12-09T02:47:35.436Z",
+      "resolution": "Surface + Dossier de decisión implemented below it; detail card now grouped Parámetros/Resultado/Comparación; each zone-health KPI has a plain-language interpretation."
+    },
+    {
+      "id": "mxbsvj4j",
+      "file": "01-superficie-meseta.html",
+      "selector": "#contenido > section:nth-of-type(1) > div:nth-of-type(2) > aside > div:nth-of-type(3)",
+      "excerpt": "Salud de la zona 15/15 con beneficio 6,49 mediana 142 operaciones mín. / 30 exigidas",
+      "comment": "como lo interpto?",
+      "createdAt": "2026-12-09T02:20:26.115Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T02:22:45.536Z",
+      "resolvedAt": "2026-12-09T02:47:35.436Z",
+      "resolution": "Surface + Dossier de decisión implemented below it; detail card now grouped Parámetros/Resultado/Comparación; each zone-health KPI has a plain-language interpretation."
+    },
+    {
+      "id": "nf2p1e4o",
+      "file": "03-dossier-decision.html",
+      "selector": "#contenido > section:nth-of-type(2)",
+      "excerpt": "02 / EVIDENCIA COMPARADA Dossier de decisión Orden inicial: puntuación descendente · barras desde cero · importes en USD 15 / 15 PASS Puesto ↕ Exit Bars ↕ Sl Coef ↕ Puntuación ↕ Δ mejor % ↕ Beneficio ↕ DD máx. ↕ Operac. ↕ Δ vecinos ↕ 1 ▲ F1 25 2,6 9,02 0,00 2.381,10 264,07 199 +2,44 2 20 3,4 7,34 -1",
+      "comment": "el dossier, es dcir la tabla implementa con la opcion 1 (claro que no el mapaa de configuraciones ya que la opcion seleccionada tiene su propio mapa)",
+      "createdAt": "2026-12-09T02:22:35.367Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T02:22:45.536Z",
+      "resolvedAt": "2026-12-09T02:48:06.001Z",
+      "resolution": "Already in production: the dossier table sits below the option 1 surface, without the minimap; its rows link to the option 1 heatmap."
+    }
+  ]
+}
