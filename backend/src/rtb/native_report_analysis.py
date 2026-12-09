@@ -42,6 +42,7 @@ class PairedTrade:
     net: float
     balance_after: float | None
     is_orphan: bool = False
+    attribution_basis: str = "unavailable"
 
 
 @dataclass(frozen=True, slots=True)

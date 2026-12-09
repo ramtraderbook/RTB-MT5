@@ -26,31 +26,13 @@ ingest` already maps one onto the other 1:1 for persistence -- so
 `_as_analytics_deal()` below performs the same mapping in memory,
 without touching the database.
 
-## position_id is genuinely absent -- so the limitation is DETECTED
+## Native position identity is unavailable
 
-A tester report carries no MT5 position identifier, so every adapted
-`Deal` gets `position_id = None` and pairing degrades to FIFO per
-`(symbol, side)`. `pairing.py`'s own docstring records what that costs:
-under a HEDGING account holding two or more same-side legs at once, a
-close targeting the NEWER leg is attributed to the OLDER one, producing
-a trade with the wrong entry price, time and duration while `pairing_ok`
-stays `True`.
-
-RESOLVING that still needs a position id the report does not carry.
-DETECTING it does not: two legs open on one side at one instant is
-plainly visible in the deal stream, and `count_concurrent_same_side()`
-below counts exactly those moments. A run with none is one where FIFO and
-position-targeted attribution cannot disagree -- the ordering is forced --
-so the trade list is exact. A run with some is one where the trade list
-may be right and cannot be shown to be, which is a different statement
-and the report makes it.
-
-WHAT THIS DELIBERATELY DOES NOT DO is widen `pairing_ok`.
-`rtb.robustness.input` REFUSES to build a Monte Carlo input when that
-flag is False, so flipping it in more cases would make the Monte Carlo
-gate reject runs it accepts today -- changing verdicts on
-already-recorded data to report a presentation caveat. The detection
-lives here, in the reporting package, which no gate consumes.
+The native tester reports represented here do not supply a position ID.
+Order tickets are order identifiers and must not be used as position IDs.
+The adapter therefore leaves position identity unavailable. Pairing fails
+closed on overlapping same-side entries rather than silently guessing;
+otherwise emitted slices identify their FIFO-assumed attribution basis.
 """
 
 from __future__ import annotations
@@ -202,6 +184,7 @@ def build_paired_trades(
                 swap=trade.swap,
                 net=_net_of(trade),
                 balance_after=balance_by_ticket.get(trade.exit_deal_ticket),
+                attribution_basis=trade.attribution_basis,
             )
         )
     return tuple(paired)

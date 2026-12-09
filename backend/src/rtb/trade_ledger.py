@@ -17,7 +17,8 @@ def trade_ledger(conn: Any, backtest_id: int | None) -> dict[str, Any]:
         opening = row[0] if row is not None else None
     result: dict[str, Any] = {
         "status": "unavailable", "reason": "persisted deals are unavailable",
-        "pairing": "fifo", "initial_balance": opening, "trades": [],
+        "pairing": "fifo", "attribution_basis": "unavailable",
+        "trade_attribution_bases": [], "initial_balance": opening, "trades": [],
     }
     if backtest_id is None:
         result["reason"] = "bound backtest is unavailable"
@@ -40,6 +41,7 @@ def trade_ledger(conn: Any, backtest_id: int | None) -> dict[str, Any]:
         return result
     by_ticket = {deal.deal_ticket: deal for deal in deals}
     trades = []
+    trade_attribution_bases = []
     for ticket, slices_iter in groupby(pairing.trades, key=lambda trade: trade.exit_deal_ticket):
         slices = list(slices_iter)
         close = by_ticket[ticket]
@@ -47,6 +49,8 @@ def trade_ledger(conn: Any, backtest_id: int | None) -> dict[str, Any]:
         commission = sum(item.commission for item in slices)
         swap = sum(item.swap for item in slices)
         profit = sum(item.profit for item in slices)
+        bases = {item.attribution_basis for item in slices}
+        trade_attribution_bases.append(next(iter(bases)) if len(bases) == 1 else "mixed")
         trades.append({
             "sequence": len(trades) + 1, "ticket": ticket, "symbol": close.symbol,
             "direction": slices[0].side, "open_time": slices[0].entry_time,
@@ -60,5 +64,9 @@ def trade_ledger(conn: Any, backtest_id: int | None) -> dict[str, Any]:
             ),
             "fifo_assumed": ticket in assumed,
         })
-    result.update(status="available", reason=None, trades=trades)
+    basis = pairing.attribution_basis
+    result.update(status="available", reason=None,
+                  pairing="fifo" if basis == "fifo-assumed" else basis,
+                  attribution_basis=basis, trade_attribution_bases=trade_attribution_bases,
+                  trades=trades)
     return result

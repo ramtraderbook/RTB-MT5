@@ -664,12 +664,11 @@ These points about the orphan family each have a way of being misread:
   maximum hold, or derived as a robust multiple (five) of the sample's **median**
   hold. The median rather than the mean, because the marked slices themselves would
   drag a mean upward and hide behind it.
-- **`concurrent_same_side_closes` is a detection, not a correction.** A tester report
-  carries no position identity, so pairing attributes each close to the oldest leg on
-  its side. With two same-side legs open, a close targeting the newer leg lands on the
-  older one. Resolving that needs data the report does not have; *detecting* it does
-  not. Zero is a real guarantee: with one leg per side, FIFO and a position-targeted
-  close cannot disagree.
+- **Native reports do not supply position identity.** Their Order column identifies an
+  order, not a position. Pairing fails closed when unidentified same-side entries
+  overlap; an explicitly requested FIFO fallback is flagged. Every emitted slice
+  exposes its attribution basis, including FIFO matches with only one available entry.
+  When a source supplies position IDs, closes match their own position instead.
 - **The exposure denominator is the declared measured window** when a positive one was
   supplied. Falling back to the observed first-entry-to-last-exit span understates the
   window whenever the strategy waited before entering, and the fallback is reported as
@@ -814,7 +813,8 @@ and canonicalized inputs; it is not authentication of the underlying evidence. A
 existing row is never overwritten. Missing or ambiguous inputs remain unavailable,
 not zero. The final-results API and summary presentation expose these metrics.
 
-The calculation pairs persisted deals FIFO and uses profit plus commission and swap as
+The calculation pairs persisted deals using available position identity or flagged FIFO
+when identity is unavailable, and uses profit plus commission and swap as
 net. It stores trade count, monthly realized net changes and annualized monthly Sharpe
 (risk-free rate zero; monthly change divided by initial capital), expectancy R (mean net
 per trade divided by evidenced `InpRiskPerTrade`), SQN (`sqrt(min(N,100))` times mean
