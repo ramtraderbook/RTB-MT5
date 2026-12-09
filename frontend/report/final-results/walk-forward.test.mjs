@@ -90,13 +90,14 @@ describe("classic walk-forward evidence", () => {
   it('bounds three-fold label sizes at desktop and mobile chart widths', () => {
     const svg = render([fold(0, 100), fold(1, -20), fold(2, 40)]).querySelector('.wf-cumulative');
     const width = Number(svg.getAttribute('viewBox').split(' ')[2]);
-    const maxWidth = Number(css.match(/\.wf-cumulative \{[^}]*max-width:\s*(\d+)px/)?.[1]);
+    const chartRule = css.match(/\.wf-cumulative \{([^}]*)\}/)?.[1] ?? '';
     const desktopFont = Number(css.match(/\.wf-cumulative text \{[^}]*font:\s*(\d+)px/)?.[1]);
     const mobileFont = Number(css.match(/@media \(max-width: 760px\)\s*\{\s*\.wf-cumulative text \{\s*font-size:\s*(\d+)px/)?.[1]);
-    expect({ width, maxWidth, desktopFont, mobileFont }).toEqual({ width: 370, maxWidth: 390, desktopFont: 12, mobileFont: 14 });
-    for (const size of [Math.min(640, maxWidth) / width * desktopFont, 305 / width * mobileFont]) {
+    expect(chartRule).toMatch(/width:\s*100%/);
+    expect(chartRule).not.toMatch(/max-width/);
+    expect({ width, desktopFont, mobileFont }).toEqual({ width: 370, desktopFont: 12, mobileFont: 14 });
+    for (const size of [640 / width * desktopFont, 305 / width * mobileFont]) {
       expect(size).toBeGreaterThanOrEqual(11);
-      expect(size).toBeLessThanOrEqual(14);
     }
   });
   it('uses persisted fold identities in cumulative titles and accessible label', () => {

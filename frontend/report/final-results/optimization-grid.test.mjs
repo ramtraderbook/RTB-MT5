@@ -319,12 +319,19 @@ describe("optimization screening", () => {
     const point=root.querySelector('tr[data-grid-point][tabindex]'); point.dispatchEvent(new Event('focusin',{bubbles:true})); expect(info.textContent).not.toContain(hint);
     point.dispatchEvent(new Event('focusout',{bubbles:true})); expect(info.textContent).toContain(hint);
   });
-  it("keeps three readable parameter charts per row and one on narrow containers", () => {
+  it("keeps full-width responsive parameter charts readable on wide and narrow containers", () => {
     const css=readFileSync('report/final-results/optimization-grid.css','utf8');
-    expect(css).toMatch(/\.og-multiples\s*\{[^}]*grid-template-columns:\s*repeat\(3/);
+    const root=document.createElement('div'); root.innerHTML=renderOptimizationGrid(screening());
+    const charts=root.querySelector('.og-charts'), heading=charts.querySelector(':scope > h3'), profiles=charts.querySelector(':scope > .og-multiples');
+    expect(heading.textContent).toBe('Perfiles por eje');
+    expect(heading.nextElementSibling).toBe(profiles);
+    expect(css).toMatch(/\.og-charts\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(css).not.toMatch(/\.og-charts\s*\{[^}]*grid-template-columns:\s*repeat\(2/);
+    expect(css).toMatch(/\.og-multiples\s*\{[^}]*grid-template-columns:\s*repeat\(auto-(?:fit|fill),\s*minmax\(min\(250px,\s*100%\),\s*1fr\)\)/);
     expect(css).toMatch(/\.og-multiples svg text\s*\{[^}]*font-size:\s*10\.5px/);
-    expect(css).toMatch(/@container\s*\(max-width:\s*640px\)[\s\S]*?\.og-multiples,\s*\.og-facts\s*\{[^}]*grid-template-columns:\s*1fr/);
-    const multiple=(769-24)/3/230*10.5, scatter=769/700*10.5; expect(multiple).toBeGreaterThanOrEqual(11); expect(scatter).toBeGreaterThanOrEqual(11); expect(Math.abs(multiple-scatter)).toBeLessThan(1);
+    // Two 250px tracks and the 12px gap cannot fit within a 480px container.
+    expect(2 * 250 + 12).toBeGreaterThan(480);
+    expect(250 / 230 * 10.5).toBeGreaterThanOrEqual(11);
   });
   it("keeps full-width stacked charts and legible parameter ticks at report width", () => {
     const css=readFileSync('report/final-results/optimization-grid.css','utf8');

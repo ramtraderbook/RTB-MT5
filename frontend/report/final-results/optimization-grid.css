@@ -19,10 +19,11 @@
 .og-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 16px 0; padding: 0; list-style: none; color: var(--text); font-size: 12px; }
 .og-legend li { display: flex; align-items: center; gap: 4px; }
 .og-legend svg { width: 20px; height: 20px; }
-.og-charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.og-charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.og-charts > p { margin: 0; color: var(--muted); font-size: 12px; }
 .og-charts .og-scatter-narrow { display: none; }
 .og-charts > section, .og-finalist { min-width: 0; border: 1px solid var(--line); background: var(--surface); padding: 14px; }
-.og-multiples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.og-multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; }
 .og-multiples section { min-width: 0; }
 .og-multiples h4 { color: var(--heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 6px 0; }
 .og-charts svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -63,9 +64,9 @@
 .og-table-wrap table th { text-align: right; white-space: normal; overflow-wrap: normal; hyphens: none; word-break: keep-all; }
 .og-table-wrap table th:first-child { min-width: 60px; }
 .og-table-wrap table th:nth-child(2) { min-width: 110px; }
-.og-table-wrap table th[data-parameter-heading] { max-width: 90px; }
+.og-table-wrap table th[data-parameter-heading] { min-width: 120px; }
 .og-table-wrap table .sort-button { padding: 3px 1px; min-height: 40px; font-size: 12px; line-height: 1.15; white-space: normal; text-align: inherit; }
-.og-table-wrap abbr { text-decoration: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.og-table-wrap abbr { text-decoration: none; display: block; white-space: normal; overflow-wrap: normal; word-break: normal; }
 .og-table-wrap .og-number { text-align: right; white-space: nowrap; }
 .og-table-wrap table tr[data-mark] > td { background: color-mix(in srgb, var(--comparison) 8%, var(--paper)); }
 .og-table-wrap table th:first-child, .og-table-wrap table td:first-child { position: sticky; left: 0; z-index: 2; background: var(--paper); }
@@ -77,10 +78,9 @@
 .og-mark-label { font-size: 12px; }
 .optimization-grid details > summary { min-height: 44px; padding: 12px; cursor: pointer; color: var(--heading); border: 1px solid var(--line); background: var(--paper); font-weight: 600; }
 .optimization-grid :is(summary, button, [tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-@supports not (container-type: inline-size) { @media (min-width: 1100px) { .og-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } } @media (max-width: 640px) { .og-charts .og-scatter-wide { display: none; } .og-charts .og-scatter-narrow { display: block; } .og-multiples { grid-template-columns: 1fr; } } }
+@supports not (container-type: inline-size) { @media (max-width: 640px) { .og-charts .og-scatter-wide { display: none; } .og-charts .og-scatter-narrow { display: block; } } }
 /* Side-by-side charts are reserved for wide containers to preserve readable ticks. */
-@container (min-width: 1100px) { .og-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .og-multiples { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (max-width: 640px) { .og-charts .og-scatter-wide { display: none; } .og-charts .og-scatter-narrow { display: block; } .og-charts svg.og-scatter-narrow text { font-size: 13px; } .og-arrow { display: none; } .og-multiples, .og-facts { grid-template-columns: 1fr; } .og-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } .og-finalists { display: grid; grid-template-columns: 1fr; } }
+@container (max-width: 640px) { .og-charts .og-scatter-wide { display: none; } .og-charts .og-scatter-narrow { display: block; } .og-charts svg.og-scatter-narrow text { font-size: 13px; } .og-arrow { display: none; } .og-facts { grid-template-columns: 1fr; } .og-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } .og-finalists { display: grid; grid-template-columns: 1fr; } }
 @container (max-width: 360px) { .og-funnel-steps { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .optimization-grid *, .optimization-grid *::before, .optimization-grid *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 
