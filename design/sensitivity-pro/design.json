@@ -1,0 +1,27 @@
+{
+  "title": "Sensibilidad · rediseño profesional",
+  "brief": "Tres exploraciones de la sensibilidad con datos persistidos, comparación de vecinos y referencia conservada.",
+  "artboards": [
+    {
+      "file": "01-mesetas-por-parametro.html",
+      "title": "Mesetas por parámetro",
+      "tradeoff": "Perfil por parámetro: facilita localizar variaciones, pero solo cubre puntos medidos.",
+      "width": 1440,
+      "height": 1800
+    },
+    {
+      "file": "02-matriz-estabilidad.html",
+      "title": "Matriz de estabilidad",
+      "tradeoff": "Matriz compacta: compara simultáneamente métricas y puntos, con mayor densidad.",
+      "width": 1440,
+      "height": 1800
+    },
+    {
+      "file": "03-dossier-decision.html",
+      "title": "Dossier de decisión",
+      "tradeoff": "Dossier de lectura: prioriza contexto y tabla, con menos detalle por variante al inicio.",
+      "width": 1440,
+      "height": 1800
+    }
+  ]
+}
