@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "02-matriz-estabilidad.html",
+  "handoffs": {
+    "02-matriz-estabilidad.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-09T02:59:39.738Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-09T04:06:08.295Z",
+      "note": "Implementado en rama feat/final-results-sensitivity-panel (worktree). S1-S6 verificados; auditoría 90/100.",
+      "previewUrl": "http://127.0.0.1:8019/reports/final-results.html?source=discovered-41f6b0a53e3c5eb610ba71754c54f0b51879d13d444e99f80aab2a8625495c62&candidate=20261108-usdjpy-h1-sqx-1103-mom-stoch-002#etapa-sensitivity"
+    }
+  }
+}
