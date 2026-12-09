@@ -177,12 +177,13 @@ from rtb.operator_jobs.progress import claim_attribution_from_environment
 from rtb.tester import process
 from rtb.tester.attestation import (
     MarketDivergenceEvidence,
+    TickAttestationError,
     TickStreamEvidence,
     ValidMarketDivergence,
     canonical_attestation_frame,
     decode_owned_journal,
     extract_attestation_frames,
-        reconstruct_owned_attestation,
+    reconstruct_owned_attestation,
 )
 from rtb.tester.config_gen import (
     BacktestConfig,
@@ -516,6 +517,44 @@ def _prepare_attested_request(
     return pre_run_sha256, parameters_json
 
 
+def _bind_attestation_refusal(
+    exc: TickAttestationError, report: Path | None, reservation_identity: ReservationIdentity,
+    owned_evidence_probe: Callable[[], tuple[object, object, str]] | None,
+) -> None:
+    if report is None or not report.is_file():
+        return
+    with suppress(OSError):
+        binding = {
+            "report_path": str(report.resolve()),
+            "report_sha256": hash_report(str(report)),
+            "reservation_sha256": reservation_identity.canonical_sha256(),
+        }
+        if owned_evidence_probe is not None:
+            from rtb.owned_process import (
+                PostRunArtifactEvidence,
+                SpawnOriginIdentity,
+                owned_artifact_composite_sha256,
+            )
+
+            try:
+                origin, artifacts, composite = owned_evidence_probe()
+                if (
+                    isinstance(origin, SpawnOriginIdentity)
+                    and isinstance(artifacts, PostRunArtifactEvidence)
+                    and origin.lease_sha256 == binding["reservation_sha256"]
+                    and artifacts.report_sha256 == binding["report_sha256"]
+                    and owned_artifact_composite_sha256(origin, artifacts) == composite
+                ):
+                    binding.update({
+                        "spawn_origin_json": origin.canonical_json(),
+                        "artifact_evidence_json": artifacts.canonical_json(),
+                        "owned_composite_sha256": composite,
+                    })
+            except (OSError, TypeError, ValueError):
+                pass  # Unsealed evidence cannot authorize recovery.
+        exc.report_binding = binding
+
+
 def execute_attested_backtest(
     approved: ApprovedTarget,
     ex5_path: str | Path,
@@ -564,6 +603,7 @@ def execute_attested_backtest(
     requested_window_to_utc = f"{to_date.isoformat()}T00:00:00Z"
     run: Callable[..., Path] = tester_runner or run_backtest
     execution_ex5 = Path(ex5_path).with_name(f".rtb-{reservation_identity.attempt_nonce}.ex5")
+    report: Path | None = None
     try:
         if isinstance(approved, ApprovedTarget):
             assert_write_destination_approved(execution_ex5, approved)
@@ -705,6 +745,9 @@ def execute_attested_backtest(
                 f"({type(exc).__name__}); private artifact remains: {execution_ex5.name}"
             ) from exc
         return AttestedBacktestResult(report, receipt)
+    except TickAttestationError as exc:
+        _bind_attestation_refusal(exc, report, reservation_identity, owned_evidence_probe)
+        raise
     finally:
         with suppress(OSError):
             execution_ex5.unlink(missing_ok=True)
@@ -850,13 +893,25 @@ def execute_attested_diagnostic_backtest(
         lines = decode_owned_journal(diagnostic_log).splitlines()
     except ValueError as exc:
         raise BacktestError("diagnostic log encoding is invalid") from exc
-    frames = extract_attestation_frames(lines)
+    try:
+        frames = extract_attestation_frames(lines)
+    except TickAttestationError as exc:
+        _bind_attestation_refusal(
+            exc, result.report_path, reservation_identity, kwargs.get("owned_evidence_probe"),
+        )
+        raise
     if attestation_attempt_id is None:
         raise BacktestError("diagnostic attestation identity is unavailable")
-    logical_frames = reconstruct_owned_attestation(
-        diagnostic_log, attempt_id=attestation_attempt_id,
-        reservation_sha256=reservation_identity.canonical_sha256(),
-    )
+    try:
+        logical_frames = reconstruct_owned_attestation(
+            diagnostic_log, attempt_id=attestation_attempt_id,
+            reservation_sha256=reservation_identity.canonical_sha256(),
+        )
+    except TickAttestationError as exc:
+        _bind_attestation_refusal(
+            exc, result.report_path, reservation_identity, kwargs.get("owned_evidence_probe"),
+        )
+        raise
     raw_owned = tuple(
         frame for frame in frames
         if (canonical_attestation_frame(frame).payload.get("attempt_id"),
@@ -875,7 +930,13 @@ def execute_attested_diagnostic_backtest(
         raise BacktestError("evaluation mode is invalid")
     market_divergence = None
     if independent_observer is not None:
-        observed_frames = independent_observer.frames()
+        try:
+            observed_frames = independent_observer.frames()
+        except TickAttestationError as exc:
+            _bind_attestation_refusal(
+                exc, result.report_path, reservation_identity, kwargs.get("owned_evidence_probe"),
+            )
+            raise
         if any(frames.count(frame) != 1 for frame in observed_frames):
             raise BacktestError("observer frames differ from attributed same-spawn append")
         frames = observed_frames
@@ -888,15 +949,25 @@ def execute_attested_diagnostic_backtest(
         else:
             try:
                 evidence, observations = independent_observer.verify()
-            except ValidMarketDivergence as exc:
-                if evaluation_mode != "closed_bar":
+            except TickAttestationError as exc:
+                if not isinstance(exc, ValidMarketDivergence) or evaluation_mode != "closed_bar":
+                    _bind_attestation_refusal(
+                        exc, result.report_path, reservation_identity,
+                        kwargs.get("owned_evidence_probe"),
+                    )
                     raise
                 market_divergence = exc.evidence
                 evidence, observations = exc.evidence.independent, exc.observations
     else:
         if frame_verifier is None:
             raise BacktestError("diagnostic frame verifier is unavailable")
-        evidence = frame_verifier(logical_frames)
+        try:
+            evidence = frame_verifier(logical_frames)
+        except TickAttestationError as exc:
+            _bind_attestation_refusal(
+                exc, result.report_path, reservation_identity, kwargs.get("owned_evidence_probe"),
+            )
+            raise
         observations = ()
     frame_bytes = b"\n".join(
         canonical_attestation_frame(frame).line.encode("utf-8") for frame in logical_frames

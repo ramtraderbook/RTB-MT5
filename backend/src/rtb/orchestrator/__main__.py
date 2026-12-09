@@ -2107,11 +2107,17 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             "python -m rtb.orchestrator: unclassified failure driving candidate %r",
             candidate_id,
         )
+        from rtb.tester.attestation import TickAttestationError
+
         return build_result_document(
             LauncherOutcomeKind.FAILED,
             candidate_id=candidate_id,
             campaign_id=campaign_id,
             failure=repr(exc),
+            report_binding=(
+                getattr(exc, "report_binding", None)
+                if isinstance(exc, TickAttestationError) else None
+            ),
         )
 
 

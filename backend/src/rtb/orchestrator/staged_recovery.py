@@ -33,6 +33,7 @@ from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.evidence import (
     StagedOptimizationRepository,
+    has_oos_overlapping_professional_attempt,
     is_recoverable_attestation_failure,
 )
 from rtb.storage.operator_jobs import (
@@ -340,6 +341,14 @@ def recover_staged_dispatch(
     config_path: Path | None = None,
     boot_time_fn: Callable[[], str] = system_boot_time_utc,
 ) -> dict[str, object]:
+    """Recover only when no retained professional reservation can touch OOS.
+
+    Causality and winner-revalidation may reserve an inclusive window ending on
+    OOS start without creating an OOS owner; see
+    ``test_causality_dispatch_can_reach_oos_without_an_oos_owner``.  A retained
+    overlapping or unreadable reservation therefore refuses recovery even when
+    all OOS-owner tables are empty.
+    """
     if current_version(conn) != latest_version():
         raise StagedRecoveryRefusal(
             f"database schema is {current_version(conn)}, expected {latest_version()}"
@@ -347,6 +356,8 @@ def recover_staged_dispatch(
     verify_migration_attestation(conn)
     candidate = CandidateRepository(conn).get(candidate_public_id)
     campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    if has_oos_overlapping_professional_attempt(conn, campaign.id):
+        raise StagedRecoveryRefusal("campaign has an OOS-overlapping professional attempt")
     repository = StagedOptimizationRepository(conn)
     original = repository.get_dispatch(dispatch_id)
     if original is None or original.candidate_id != candidate.id:
@@ -463,16 +474,58 @@ def recover_staged_dispatch(
     assert loaded_profile is not None
     from rtb.orchestrator.__main__ import _verify_campaign_config
     _verify_campaign_config(conn, campaign, loaded_profile.profile.to_pipeline_configs())
+    binding = None
+    if job is not None and failure_authority["kind"] == "failed_drive_attestation_job":
+        try:
+            binding = json.loads(job.stdout)["report_binding"]
+        except (KeyError, TypeError, json.JSONDecodeError):
+            pass
     blocker, untrusted_report_sha256 = _report_evidence(
-        professional[0] if professional else None,
-        terminal_dir,
-        jobs_root,
-        allow_untrusted_report=(
-            job is not None and failure_authority["kind"] == "failed_drive_attestation_job"
-        ),
+        professional[0] if professional else None, terminal_dir, jobs_root,
+        allow_untrusted_report=isinstance(binding, dict),
     )
     if blocker:
         raise StagedRecoveryRefusal(blocker)
+    if untrusted_report_sha256 is not None:
+        try:
+            from rtb.owned_process import OwnedProcessLauncher, SpawnOriginIdentity
+
+            if professional is None or job is None or not isinstance(binding, dict):
+                raise ValueError("missing bound attempt")
+            report = jobs_root / "professional" / professional[0] / "report.htm"
+            if (
+                report.is_symlink() or not report.is_file()
+                or Path(binding["report_path"]).resolve() != report.resolve()
+                or hashlib.sha256(report.read_bytes()).hexdigest() != binding["report_sha256"]
+            ):
+                raise ValueError("report identity or hash differs")
+            origin = SpawnOriginIdentity(**json.loads(binding["spawn_origin_json"]))
+            ini = (report.parent / "tester.ini").read_text(encoding="utf-16-le")
+            names = [line.split("=", 1)[1] for line in ini.splitlines()
+                     if line.startswith("Report=")]
+            if (
+                Path(origin.terminal_data_dir).resolve() != terminal_dir.resolve()
+                or not same_executable(origin.executable_path, terminal_dir / "terminal64.exe")
+                or len(names) != 1
+                or Path(origin.report_path).resolve()
+                != (terminal_dir / f"{names[0]}.htm").resolve()
+            ):
+                raise ValueError("report origin is foreign")
+            proof = {"failure_authority": failure_authority,
+                     "untrusted_report_sha256": binding["report_sha256"]}
+            repository._require_bound_attestation_report(dispatch_id, proof)
+            if conn.execute(
+                "SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id=?", (job.id,),
+            ).fetchone():
+                raise ValueError("job owns OOS")
+            launcher = OwnedProcessLauncher()
+            if launcher.owner_exists(job.owner_name) or launcher.owner_exists(origin.owner_name):
+                raise ValueError("owned process tree remains active")
+            untrusted_report_sha256 = binding["report_sha256"]
+        except Exception as error:
+            raise StagedRecoveryRefusal(
+                "authenticated report or owner proof unavailable"
+            ) from error
     active = OperatorJobRepository(conn).active_drive(
         terminal_id=terminal_id or "", campaign_public_id=campaign.campaign_id,
         candidate_public_id=candidate.candidate_id,

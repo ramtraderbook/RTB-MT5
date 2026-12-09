@@ -94,7 +94,10 @@ def _failed_staged_job(conn, database: Path, dispatch_id: str, *, result_path=No
     return repository.get(job.id)
 
 
-def _failed_drive_job(conn, database: Path, *, attestation_failure: str | None = None):
+def _failed_drive_job(
+    conn, database: Path, *, attestation_failure: str | None = None,
+    report_binding: dict | None = None, symbol: str = "EURUSD", on_running=None,
+):
     config = database.parent / "config" / "pipeline.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps(_valid_config()), encoding="utf-8")
@@ -103,7 +106,7 @@ def _failed_drive_job(conn, database: Path, *, attestation_failure: str | None =
         "--db", str(database.resolve()), "--registry", "terminals.yaml",
         "--terminal-id", "research_01", "--config", str(config.resolve()),
         "--profile-sha256", hashlib.sha256(config.read_bytes()).hexdigest(),
-        "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir",
+        "--symbol", symbol, "--period", "H1", "--tick-pin-terminal-dir",
         str((database.parent / "Research-01").resolve()),
     )
     intent = hashlib.sha256(json.dumps(
@@ -124,11 +127,13 @@ def _failed_drive_job(conn, database: Path, *, attestation_failure: str | None =
         job.id, pid=identity.pid, process_started_at_utc=started,
         executable=sys.executable, fingerprint=process_fingerprint(identity),
     )
+    if on_running is not None:
+        on_running(repository.get(job.id))
     stdout = ""
     if attestation_failure is not None:
         stdout = json.dumps({
             "kind": "FAILED", "candidate_id": "cand-1", "campaign_id": "c-1",
-            "failure": attestation_failure,
+            "failure": attestation_failure, "report_binding": report_binding,
         })
     repository.finish(job.id, state="failed", exit_code=1, stdout=stdout, stderr="")
     return repository.get(job.id)
@@ -341,8 +346,8 @@ def test_unlinked_drive_recovery_action_refuses_staged_recovery(tmp_path: Path) 
 @pytest.mark.parametrize(
     ("failure", "recovers"),
     [
-        ("TickAttestationError('ordered digest mismatch')", True),
-        ("ValidMarketDivergence('validated market tick divergence')", True),
+        ("TickAttestationError('ordered digest mismatch')", False),
+        ("ValidMarketDivergence('validated market tick divergence')", False),
         ("ValidMarketDivergence('altered market tick divergence')", False),
         ("ValidMarketDivergenceError('validated market tick divergence')", False),
     ],
