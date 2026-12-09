@@ -655,6 +655,10 @@ class ProfessionalAttemptRepository:
                 "VALUES (?,?,?,?,?)",
                 (epoch_id, attempt_id, claim_sha256, claimed_at_utc, attribution_kind),
             )
+            self._conn.execute(
+                "INSERT INTO professional_claim_dispatch_state (epoch_id,entered) VALUES (?,0)",
+                (epoch_id,),
+            )
             if operator_job_id is not None:
                 binding_id = hashlib.sha256(
                     f"{attempt_id}\0{operator_job_id}\0{owner_name}\0{claim_token}\0{claimed_at_utc}".encode()
@@ -668,6 +672,41 @@ class ProfessionalAttemptRepository:
                      claim_sha256, claimed_at_utc),
                 )
         return self.get(attempt_id)  # type: ignore[return-value]
+    def claim_not_entered(self, attempt_id: str, claim_token: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM professional_stage_attempts a "
+            "JOIN professional_execution_claim_epochs e ON e.attempt_id=a.attempt_id "
+            "AND e.claim_sha256=rtb_sha256(a.execution_claim_token) "
+            "JOIN professional_claim_dispatch_state s ON s.epoch_id=e.epoch_id "
+            "WHERE a.attempt_id=? AND a.state='DISPATCHED' "
+            "AND a.execution_claim_token=? AND s.entered=0 AND (e.attribution_kind='direct_cli' "
+            "OR EXISTS (SELECT 1 FROM professional_execution_claim_bindings b "
+            "JOIN operator_jobs j ON j.id=b.operator_job_id "
+            "WHERE b.attempt_id=e.attempt_id AND b.claim_sha256=e.claim_sha256 "
+            "AND j.state='running' AND j.owner_name=b.owner_name))",
+            (attempt_id, claim_token),
+        ).fetchone() is not None
+
+    def mark_boundary_entered(self, attempt_id: str, claim_token: str) -> None:
+        if self._conn.in_transaction:
+            raise RuntimeError("durable boundary entry requires no active transaction")
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "UPDATE professional_claim_dispatch_state SET entered=1 WHERE entered=0 "
+                "AND epoch_id IN (SELECT e.epoch_id FROM professional_execution_claim_epochs e "
+                "JOIN professional_stage_attempts a ON a.attempt_id=e.attempt_id "
+                "WHERE a.attempt_id=? AND a.state='DISPATCHED' "
+                "AND a.execution_claim_token=? AND e.claim_sha256=rtb_sha256(?) "
+                "AND (e.attribution_kind='direct_cli' OR EXISTS "
+                "(SELECT 1 FROM professional_execution_claim_bindings b "
+                "JOIN operator_jobs j ON j.id=b.operator_job_id "
+                "WHERE b.attempt_id=e.attempt_id AND b.claim_sha256=e.claim_sha256 "
+                "AND j.state='running' AND j.owner_name=b.owner_name)))",
+                (attempt_id, claim_token, claim_token),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("professional boundary claim is not owned or already entered")
+
     def commit(
         self, attempt_id: str, *, outcome_json: str, verdict: str, receipt: ReceiptLike | None,
         committed_at_utc: str, execution_claim_token: str,
@@ -2012,9 +2051,13 @@ class StagedOptimizationRepository:
                 StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS, attempt.attempt_id,
             )
         if attempt.state == "DISPATCHED":
+            from rtb.operator_jobs.claim_context import owned_claim
+
+            token = owned_claim(self._conn, attempt.attempt_id)
+            resumable = token is not None and attempts.claim_not_entered(attempt.attempt_id, token)
             return StagedAttemptAdmission(
                 StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
-                if attempt.execution_claim_token is not None
+                if attempt.execution_claim_token is not None and not resumable
                 else StagedAttemptAdmissionKind.CURRENT_LIVE,
                 attempt.attempt_id,
             )

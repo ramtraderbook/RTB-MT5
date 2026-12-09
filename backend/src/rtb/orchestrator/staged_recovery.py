@@ -1,4 +1,8 @@
-"""Maintainer-only offline recovery for one claimed staged dispatch."""
+"""Maintainer-only offline recovery for one claimed staged dispatch.
+
+Each recovery is an explicit audited action. A persistent pre-boundary failure
+is a genuine failure; recovery does not impose a durable replacement-chain bound.
+"""
 
 from __future__ import annotations
 

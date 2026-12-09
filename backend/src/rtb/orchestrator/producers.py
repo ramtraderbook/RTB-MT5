@@ -1641,23 +1641,31 @@ def _execute_attempt(
             receipt,
             ForwardMetrics(outcome["net_profit"], outcome["total_trades"]),
         )
-    if attempt.execution_claim_token is not None:
-        raise ValueError("claimed-uncommitted professional execution requires recovery")
+    from rtb.operator_jobs.claim_context import consume_claim, remember_claim
+
     subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
                f"stage={stage};attempt={attempt.attempt_id}")
-    claim = secrets.token_hex(32)
-    job_id, owner_name = claim_attribution_from_environment()
-    attempts.claim_execution_durable(
-        attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
-        operator_job_id=job_id, owner_name=owner_name,
-    )
+    if attempt.execution_claim_token is not None:
+        claim = consume_claim(conn, attempt.attempt_id)
+        if claim is None or not attempts.claim_not_entered(attempt.attempt_id, claim):
+            raise ValueError("claimed-uncommitted professional execution requires recovery")
+    else:
+        claim = secrets.token_hex(32)
+        job_id, owner_name = claim_attribution_from_environment()
+        attempts.claim_execution_durable(
+            attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
+            operator_job_id=job_id, owner_name=owner_name,
+        )
+        remember_claim(conn, attempt.attempt_id, claim)
+    evaluation_mode = _persisted_evaluation_mode(conn, candidate)
+    attempts.mark_boundary_entered(attempt.attempt_id, claim)
     execution = boundary(
         approved=approved,
         artifacts=artifacts,
         reservation=reservation,
         stage=stage,
         ordinal=ordinal,
-        evaluation_mode=_persisted_evaluation_mode(conn, candidate),
+        evaluation_mode=evaluation_mode,
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,

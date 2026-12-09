@@ -649,6 +649,18 @@ def _run_with_retry(
     *,
     before_retry: Callable[[int], None] | None = None,
 ) -> object:
+    from rtb.operator_jobs.claim_context import retry_claim_scope
+
+    with retry_claim_scope():
+        return _run_with_retry_inner(step_fn, retry_policy, before_retry=before_retry)
+
+
+def _run_with_retry_inner(
+    step_fn: Callable[[], object],
+    retry_policy: RetryPolicy,
+    *,
+    before_retry: Callable[[int], None] | None = None,
+) -> object:
     """Execute `step_fn()`, applying the 3-way retry classification
     (design decision "Retry classification"). Retries the SAME whole
     `step_fn` call up to `retry_policy.max_attempts` times for a
