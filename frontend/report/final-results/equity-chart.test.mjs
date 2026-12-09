@@ -59,6 +59,16 @@ it('clamps stagnation labels to the pane and uses legible divider ink', () => {
   const label = calls.find(call => call.text.startsWith('Máx.')); expect(label.x + label.text.length * 7).toBeLessThanOrEqual(200);
   expect(calls.find(call => call.text === 'IS | OOS').ink).not.toBe('#9c72de');
 });
+it('drops offscreen and colliding lower-ranked stagnation labels', () => {
+  const data = { selected_model4_is: { trade_ledger: ledger([trade(1, 10), trade(3, 10), trade(7, 10), trade(9, -1)]) } };
+  const { host, chart } = setup(data); click(host, 'IS'); choose(host.querySelector('[aria-label="Estancamiento"]'), 'top3');
+  const coords = new Map([[1, -100], [3, 10], [7, 40], [9, 80]]);
+  chart.timeScale = () => ({ timeToCoordinate: time => coords.get(new Date(time * 1000).getUTCDate()) });
+  const labels = [], context = { fillRect() {}, measureText: () => ({ width: 70 }), fillText: text => labels.push(text) };
+  const draw = () => chart.series[0].primitives.at(-1).paneViews()[0].renderer().draw({ useMediaCoordinateSpace(fn) { fn({ context, mediaSize: { width: 100, height: 300 } }); } });
+  draw(); expect(labels).toEqual(['Máx. 4 d']);
+  labels.length = 0; coords.set(1, -200); coords.set(3, -100); coords.set(7, -50); coords.set(9, -10); draw(); expect(labels).toEqual([]);
+});
 it('refreshes per-point colors on theme change without resetting zoom', async () => {
   const { host, chart } = setup(payload, { resetRangeOnSetData: true });
   const html = host.ownerDocument.documentElement, scale = chart.timeScale();
@@ -83,12 +93,38 @@ it('resolves intraday closes, empty grid points and idle separately', () => {
   expect(host.querySelector('.equity-chart__panel-data').textContent).toBe('No disponible');
   chart.moveCrosshair(undefined); expect(row('P/L operación')).toBe('-2,00'); mounted.dispose();
 });
+it('shows daily plotted balance with the actual midnight close trade', () => {
+  const trades = [trade(1, 10), { ...trade(1, -50), close_time: '2024-01-01T12:00:00Z' }];
+  const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades, 1000) }, final_oos: { trade_ledger: ledger([]) } });
+  const row = label => [...host.querySelectorAll('.equity-chart__panel-data > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
+  chart.moveCrosshair(Date.UTC(2024, 0, 1) / 1000);
+  expect(row('Balance')).toBe('960,00'); expect(row('Drawdown')).toContain('-50,00'); expect(row('Dist. máx. histórico')).toBe('50,00');
+  expect(row('Operación #')).toBe('1'); expect(row('P/L operación')).toBe('+10,00');
+});
+it('does not compute elapsed days from the undated index opening anchor', () => {
+  const { host, mounted } = setup(); const frame = host.querySelector('.equity-chart__frame');
+  const key = value => frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+  try { choose(host.querySelector('select[data-key="axis"]'), 'index'); frame.focus(); for (const value of ['r', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter']) key(value);
+    const result = host.querySelector('.equity-chart__ruler-panel').textContent;
+    expect(result).toMatch(/días no disponibles|duración no disponible/i); expect(host.querySelector('[aria-live="polite"]').textContent).toBe(result);
+  } finally { mounted.dispose(); }
+});
+it('preserves a completed ruler measurement on theme changes', async () => {
+  const { host, mounted } = setup(); const frame = host.querySelector('.equity-chart__frame');
+  const key = value => frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+  try { frame.focus(); for (const value of ['r', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter']) key(value);
+    const before = host.querySelector('.equity-chart__ruler-panel').textContent; expect(before).toContain('operaciones');
+    host.ownerDocument.documentElement.setAttribute('data-theme', 'light'); await Promise.resolve();
+    expect(host.querySelector('.equity-chart__ruler-panel').textContent).toBe(before); expect(host.querySelector('[aria-live="polite"]').textContent).toBe(before);
+    expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
+  } finally { mounted.dispose(); }
+});
 it('counts visible intraday close events without daily balance anchors', () => {
   const trades = [trade(1, 1), { ...trade(3, -20), close_time: '2024-01-03T12:00:00Z' }, { ...trade(3, 30), close_time: '2024-01-03T15:00:00Z' }];
   const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });
   chart.timeScale().setVisibleLogicalRange({ from: 4, to: 5 });
   choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
-  expect([...host.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent).slice(1)).toEqual(['2', '1']);
+  expect([...host.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['+10,00', '2', '1']);
 });
 it('ignores hidden terminal shortcuts and announces keyboard ruler measurements', () => {
   const { host } = setup(); const doc = host.ownerDocument, frame = host.querySelector('.equity-chart__frame');
@@ -187,6 +223,14 @@ it('keeps marker padding out of index drawdown autoscale bounds for both units a
       expect(dd.scale.optionCalls.some(call => call.scaleMargins?.bottom > 0)).toBe(true);
     }
   }
+});
+it('renders a single opening baseline tag', () => {
+  const { chart } = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, 10)], 10000) }, final_oos: { trade_ledger: ledger([]) } });
+  expect(chart.series[0].priceLines.find(line => line.options.price === 10000).options.axisLabelVisible).toBe(false);
+  const labels = [], context = { fillRect() {}, measureText: text => ({ width: text.length * 7 }), fillText: text => labels.push(text) };
+  chart.series[0].priceToCoordinate = () => 50;
+  chart.series[0].primitives.find(p => p.isOpeningTag).paneViews()[0].renderer().draw({ useMediaCoordinateSpace(draw) { draw({ context, mediaSize: { width: 400, height: 300 } }); } });
+  expect(labels).toEqual(['10.000 · inicio']);
 });
 it('positions drawdown markers after the time grid is populated for both styles', () => {
   const { host, chart, markerState } = setup();
@@ -367,8 +411,8 @@ it('calculates visible-range balance and trade counts from the logical range', (
   chart.timeScale().setVisibleLogicalRange({ from: 1, to: 3 });
   choose(host.querySelector('[role="group"][aria-label="Tendencia"]'), 'on');
   const panel = host.querySelector('.equity-chart__panel');
-  expect(panel.textContent).toContain('-15,00');
-  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-15,00', '3', '2']);
+  expect(panel.textContent).toContain('-5,00');
+  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-5,00', '3', '2']);
 });
 it('provides a live data window and derived visible-range disclosure', () => {
   const { host, chart } = setup();
