@@ -4004,7 +4004,13 @@ def _step_optimized(
     _refuse_if_campaign_closed(
         conn, campaign=campaign, dispatch="the campaign's locked out-of-sample backtest"
     )
-    existing_oos = OOSResultRepository(conn).get(campaign.id)
+    oos_repository = OOSResultRepository(conn)
+    if not oos_spend_confirmed and oos_repository.locked(campaign.id):
+        raise OperatorDecisionRequiredError(
+            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+            retry_hint="confirm-oos-spend",
+        )
+    existing_oos = oos_repository.get(campaign.id) if oos_spend_confirmed else None
     if existing_oos is not None and existing_oos.candidate_id != candidate.id:
         raise OOSWriteOnceViolationError(
             f"campaign {campaign.campaign_id!r} already has a recorded oos_results "
@@ -4270,16 +4276,23 @@ def _step_optimized(
                             now_utc=now_fn(),
                         )
                         return 0
-            else:
-                if deps.causal_producer_fn is None:
-                    raise CausalityPreconditionError(
-                        "profile-bound campaign has no authenticated causal producer"
-                    )
-                deps.causal_producer_fn(
-                    conn=conn, approved=approved, campaign=campaign,
-                    candidate=candidate, artifacts=artifacts,
-                    parameters=params, now_fn=now_fn,
+        # The bounded job may persist decisive pre-OOS evidence, but must stop
+        # before causal ownership or any final-OOS access.
+        if not oos_spend_confirmed:
+            raise OperatorDecisionRequiredError(
+                reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+                retry_hint="confirm-oos-spend",
+            )
+        if profile_bound and configs.execution_fidelity is None:
+            if deps.causal_producer_fn is None:
+                raise CausalityPreconditionError(
+                    "profile-bound campaign has no authenticated causal producer"
                 )
+            deps.causal_producer_fn(
+                conn=conn, approved=approved, campaign=campaign,
+                candidate=candidate, artifacts=artifacts,
+                parameters=params, now_fn=now_fn,
+            )
         require_oos_causality_precondition(
             conn,
             campaign_id=campaign.id,
@@ -4298,15 +4311,6 @@ def _step_optimized(
         # Guard/invariant refusals retain their original type and message; only
         # the outer retry classifier decides retryable and inconclusive errors.
         raise
-
-    # Consent belongs to the holdout effect, not to the drive's entry state.
-    # All pre-OOS evidence is durable and replayable when the operator resumes.
-    # Pause before even reserving a legacy look or calling an owned OOS producer.
-    if not oos_spend_confirmed:
-        raise OperatorDecisionRequiredError(
-            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
-            retry_hint="confirm-oos-spend",
-        )
 
     if not profile_bound:
         _reserve_legacy_oos_dispatch(
@@ -5890,6 +5894,16 @@ def run_candidate_pipeline(
         while True:
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
+            if not oos_spend_confirmed and state in {
+                CandidateState.OUT_OF_SAMPLE_PASSED, CandidateState.WALK_FORWARD_PASSED,
+                CandidateState.SENSITIVITY_PASSED, CandidateState.MONTE_CARLO_PASSED,
+                CandidateState.APPROVED_FOR_DEMO, CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE,
+            }:
+                raise OperatorDecisionRequiredError(
+                    reason=("OOS spend confirmation required; resume with "
+                            "--oos-spend-confirmed true"),
+                    retry_hint="confirm-oos-spend",
+                )
             if target_magic is not None:
                 _verify_reused_target_source(
                     conn,
@@ -5906,8 +5920,14 @@ def run_candidate_pipeline(
             )
             if profile_bound and (
                 CandidateBacktestRepository(conn).get(current.id, "out-of-sample") is not None
-                or oos_repo.get(campaign.id) is not None
+                or oos_repo.locked(campaign.id)
             ):
+                if not oos_spend_confirmed:
+                    raise OperatorDecisionRequiredError(
+                        reason=("OOS spend confirmation required; resume with "
+                                "--oos-spend-confirmed true"),
+                        retry_hint="confirm-oos-spend",
+                    )
                 try:
                     _require_profiled_final_oos_binding(
                         conn,
@@ -5931,7 +5951,7 @@ def run_candidate_pipeline(
             # real persisted `backtest_id`, so the outcome this function
             # eventually returns is non-null on ANY path past OOS, never
             # only the fresh-run OPTIMIZED-dispatch path.
-            if oos_backtest_id is None:
+            if oos_spend_confirmed and oos_backtest_id is None:
                 persisted_oos = oos_repo.get(campaign.id)
                 if persisted_oos is not None and persisted_oos.candidate_id == current.id:
                     oos_backtest_id = persisted_oos.backtest_id

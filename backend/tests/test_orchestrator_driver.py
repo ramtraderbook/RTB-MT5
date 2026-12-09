@@ -515,11 +515,20 @@ def test_direct_cli_drive_refuses_bound_campaign_mission_before_pipeline_composi
     args = SimpleNamespace(
         dry_compose=False, db="fixture.db", registry="fixture.yaml", terminal_id="research_01",
         candidate_id="candidate-001", mission_id=mission_id, workspace_root=None,
+        config="fixture.json", profile_sha256=None,
     )
     candidate = SimpleNamespace(candidate_id="candidate-001", campaign_id=7)
-    campaign = SimpleNamespace(id=7, campaign_id="campaign-001")
+    campaign = SimpleNamespace(
+        id=7, campaign_id="campaign-001", train_start_utc="2020-01-01",
+        oos_start_utc="2021-01-01",
+    )
     monkeypatch.setattr(orchestrator_main, "_parse_args", lambda _argv: args)
     monkeypatch.setattr(orchestrator_main, "_preflight_db_path", lambda _path: None)
+    monkeypatch.setattr(orchestrator_main, "_read_campaign_window", lambda *_args: None)
+    monkeypatch.setattr(
+        orchestrator_main, "_load_configs",
+        lambda _path: SimpleNamespace(profile=SimpleNamespace(to_pipeline_configs=_configs)),
+    )
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _path: object())
     monkeypatch.setattr(orchestrator_main, "_approve", lambda _registry, _terminal: object())
     monkeypatch.setattr(
@@ -624,8 +633,8 @@ def _advance_candidate(
         strategy_id=strategy.strategy_id,
         version=strategy.version,
         magic_number=strategy.magic_number,
-        symbol="EURUSD",
-        timeframe="M15",
+        symbol=strategy.symbol,
+        timeframe=strategy.timeframe,
     )
     target_index = _ORDER.index(target)
 
