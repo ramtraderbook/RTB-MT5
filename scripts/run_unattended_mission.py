@@ -268,9 +268,9 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
     bundle, design = _validate_compact_bundle(_read_json_object(bundle_path, "bundle"))
     campaign = CampaignCreateRequest.model_validate(bundle["campaign"])
     try:
-        generate_fold_windows(
-            campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
-        )
+        walk_forward = getattr(configs, "walk_forward", None)
+        if walk_forward is not None:
+            generate_fold_windows(campaign.train_start_utc, campaign.oos_start_utc, walk_forward)
     except FoldWindowError as exc:
         raise ConfigError(f"invalid campaign/pipeline fold geometry: {exc}") from exc
     authorization = _read_json_object(authorization_path, "authorization")

@@ -1008,6 +1008,10 @@ def _load_configs(config_path: str) -> LoadedPipelineProfile:
     launcher could ever cause, so a broad `except Exception` here is
     deliberate and safe, not a shortcut: by this function's own contract,
     every exception it can raise belongs in the `REFUSED` bucket."""
+    return _read_config_profile(config_path)
+
+
+def _read_config_profile(config_path: str) -> LoadedPipelineProfile:
     try:
         resolve_pipeline_jobs_root(config_path)
         return load_profile_document(Path(config_path))
@@ -1939,15 +1943,17 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         registry = _load_registry(args.registry)
         approved = _approve(registry, args.terminal_id)
         window = _read_campaign_window(db_path, candidate_id)
-        loaded_profile = None
+        geometry_profile = None
         if window is not None:
-            loaded_profile = _load_configs(args.config)
-            if args.profile_sha256 is not None and loaded_profile.sha256 != args.profile_sha256:
+            geometry_profile = _read_config_profile(args.config)
+            if args.profile_sha256 is not None and geometry_profile.sha256 != args.profile_sha256:
                 raise _Refusal("pipeline profile changed after durable admission")
+            walk_forward = getattr(
+                geometry_profile.profile.to_pipeline_configs(), "walk_forward", None
+            )
             try:
-                generate_fold_windows(
-                    *window, loaded_profile.profile.to_pipeline_configs().walk_forward
-                )
+                if walk_forward is not None:
+                    generate_fold_windows(*window, walk_forward)
             except FoldWindowError as exc:
                 raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
         _prune_tester_journals(approved)
@@ -1957,20 +1963,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate = _resolve_candidate(conn, candidate_id)
             campaign = _resolve_campaign(conn, candidate)
             campaign_id = campaign.campaign_id
-            if loaded_profile is None:
-                loaded_profile = _load_configs(args.config)
-            if (
-                args.profile_sha256 is not None
-                and loaded_profile.sha256 != args.profile_sha256
-            ):
-                raise _Refusal("pipeline profile changed after durable admission")
-            configs = loaded_profile.profile.to_pipeline_configs()
-            try:
-                generate_fold_windows(
-                    campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+            fallback_profile = None
+            if geometry_profile is None:
+                fallback_profile = _load_configs(args.config)
+                if (
+                    args.profile_sha256 is not None
+                    and fallback_profile.sha256 != args.profile_sha256
+                ):
+                    raise _Refusal("pipeline profile changed after durable admission")
+                walk_forward = getattr(
+                    fallback_profile.profile.to_pipeline_configs(), "walk_forward", None
                 )
-            except FoldWindowError as exc:
-                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
+                try:
+                    if walk_forward is not None:
+                        generate_fold_windows(
+                            campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                        )
+                except FoldWindowError as exc:
+                    raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             _require_exact_mission_for_campaign_drive(
                 conn, campaign=campaign, mission_id=args.mission_id
             )
@@ -1979,6 +1989,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_campaign_is_active(campaign)
             design = _resolve_design(conn, candidate)
             _check_entry_state(candidate)
+            loaded_profile = fallback_profile or _load_configs(args.config)
+            if (
+                (args.profile_sha256 is not None and loaded_profile.sha256 != args.profile_sha256)
+                or (
+                    geometry_profile is not None
+                    and loaded_profile.sha256 != geometry_profile.sha256
+                )
+            ):
+                raise _Refusal("pipeline profile changed after durable admission")
+            configs = loaded_profile.profile.to_pipeline_configs()
+            walk_forward = getattr(configs, "walk_forward", None)
+            try:
+                if walk_forward is not None:
+                    generate_fold_windows(
+                        campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                    )
+            except FoldWindowError as exc:
+                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             try:
                 persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
             except ValueError as exc:
