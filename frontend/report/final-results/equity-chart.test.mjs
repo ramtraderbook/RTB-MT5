@@ -32,6 +32,79 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
   return { host, chart: fake.charts[0], mounted };
 }
 const click = (host, text) => [...host.querySelectorAll('button')].find(button => button.textContent === text).click();
+it('renders evidenced S2 phases, references, drawdown and trade P/L panes', () => {
+  const data = { ...payload, selected_model4_is: { ...payload.selected_model4_is, snapshot: { evidence: { snapshot_created_at_utc: '2024-01-08T00:00:00Z' } } } };
+  const { host, chart } = setup(data);
+  expect(host.querySelector('.equity-chart__snapshot').textContent).toContain('08 ene 2024');
+  const balance = chart.series[0];
+  expect(balance.data.at(-1).lineColor).toBeTruthy();
+  expect(balance.data.at(-1).lineColor).not.toBe(balance.data[1].lineColor);
+  expect(balance.options.lastValueVisible).toBe(true);
+  expect(balance.priceLines.some(line => line.options.price === 100 && line.options.title === 'inicio')).toBe(true);
+  expect(balance.primitives.some(primitive => primitive.isPhaseDivider)).toBe(true);
+  const dd = chart.series.find(series => series.type.kind === 'Baseline');
+  expect(dd.options.priceScaleId).toBe('right');
+  expect(dd.markers[0].text).toContain('Máx.');
+  const pnl = chart.series.find(series => series.type.kind === 'Histogram');
+  expect(pnl.paneIndex).toBe(2);
+  expect(pnl.data.map(point => point.value)).toEqual([10, -20, 5, 30]);
+  click(host, 'N.º operación');
+  expect(chart.series.find(series => series.type.kind === 'Histogram').data.map(point => point.time)).toEqual([1, 2, 3, 4]);
+  click(host, 'Cortos');
+  expect(chart.series.find(series => series.type.kind === 'Histogram').data.map(point => point.value)).toEqual([-20]);
+});
+it('hides per-trade bars for colliding times and unavailable ledger evidence', () => {
+  const same = [{ ...trade(1, 4), close_time: '2024-01-01T10:00:00Z' }, { ...trade(1, -2), close_time: '2024-01-01T10:00:00Z' }];
+  const instance = setup({ selected_model4_is: { trade_ledger: ledger(same) } });
+  expect(instance.chart.series.some(series => series.type.kind === 'Histogram')).toBe(false);
+  click(instance.host, 'IS');
+  expect(instance.chart.series.some(series => series.type.kind === 'Histogram')).toBe(false);
+  expect(instance.host.textContent).toContain('P/L por operación disponible en eje N.º operación');
+  click(instance.host, 'N.º operación');
+  expect(instance.chart.series.find(series => series.type.kind === 'Histogram').data.map(point => point.value)).toEqual([4, -2]);
+  click(instance.host, 'Completa');
+  expect(instance.chart.series.some(series => series.type.kind === 'Histogram')).toBe(false);
+});
+it('offers the S1 terminal controls, evidence header, sign colors and display-only high-water mark', () => {
+  const { host, chart } = setup({ ...payload, identity: { symbol: 'EURUSD', timeframe: 'H1' } });
+  expect(host.querySelector('.equity-chart__header').textContent).toContain('EURUSD · H1');
+  expect(host.querySelectorAll('.equity-chart__control-row')).toHaveLength(1);
+  const hwm = host.querySelector('[aria-label="Máx. histórico"]');
+  expect(hwm.title).toBe('High-water mark: máximo balance alcanzado hasta cada punto (balance − drawdown). Derivado para visualización.');
+  const rail = host.querySelector('[aria-label="Herramientas del gráfico"]');
+  expect(rail.querySelector('[aria-label="Mover"]').getAttribute('aria-pressed')).toBe('true');
+  for (const name of ['Regla', 'PNG', 'Pantalla completa']) expect(rail.querySelector(`[aria-label="${name}"]`).disabled).toBe(true);
+  const before = chart.fitCalls; rail.querySelector('[aria-label="Restablecer"]').click(); expect(chart.fitCalls).toBe(before + 1);
+  expect(host.querySelector('.equity-chart__net').classList.contains('sign-positive')).toBe(true);
+  expect(host.querySelector('.equity-chart__drawdown').classList.contains('sign-negative')).toBe(true);
+  const original = chart.series[0].data.map(point => point.value);
+  hwm.querySelector('[data-value="on"]').click();
+  const line = chart.series.find(series => series.options.title === 'Máx. histórico');
+  expect(line.data.map(point => point.value)).toEqual([100, 110, 110, 110, 125]);
+  expect(chart.series[0].data.map(point => point.value)).toEqual(original);
+  hwm.querySelector('[data-value="off"]').click();
+  expect(chart.series.some(series => series.options.title === 'Máx. histórico')).toBe(false);
+});
+it('calculates visible-range balance and trade counts from the logical range', () => {
+  const { host, chart } = setup(payload, { resetRangeOnSetData: true });
+  click(host, 'N.º operación');
+  chart.timeScale().setVisibleLogicalRange({ from: 1, to: 3 });
+  host.querySelector('[aria-label="Tendencia"] button[data-value="on"]').click();
+  const panel = host.querySelector('.equity-chart__panel');
+  expect(panel.textContent).toContain('-15,00');
+  expect(panel.textContent).toContain('Operaciones: 2');
+  expect(panel.textContent).toContain('Ganadoras: 1');
+});
+it('provides a live data window and derived visible-range disclosure', () => {
+  const { host, chart } = setup();
+  const panel = host.querySelector('.equity-chart__panel');
+  expect(panel.textContent).toContain('Ventana de datos');
+  expect(panel.textContent).toContain('Rango visible');
+  expect(panel.textContent).toContain('Derivado para visualización');
+  expect(panel.textContent).toContain('125,00');
+  chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
+  expect(panel.textContent).toContain('90,00');
+});
 it('uses daily spacing, final daily balance and worst intraday drawdown while retaining index trades', () => {
   const data = { selected_model4_is: { trade_ledger: ledger([
     { ...trade(1, 10), close_time: '2024-01-01T01:00:00Z' },
@@ -78,7 +151,7 @@ it('uses contrasting theme ink, page font and separate rows for band labels', ()
   const calls = [];
   chart.timeScale = () => ({ timeToCoordinate: time => time / 864, fitContent() {} });
   const context = { fillRect() {}, fillText(text, x, y) { calls.push({ text, y, font: this.font, ink: this.fillStyle }); } };
-  for (const primitive of chart.series[0].primitives) primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace(draw) { draw({ context, mediaSize: { height: 300 } }); } });
+  for (const primitive of chart.series[0].primitives.filter(item => !item.isPhaseDivider)) primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace(draw) { draw({ context, mediaSize: { height: 300 } }); } });
   expect(calls.map(call => call.text)).toEqual(['OOS', 'Estancamiento']);
   expect(calls[0].y).not.toBe(calls[1].y);
   expect(calls[0].ink).toBe(calls[1].ink);
@@ -138,7 +211,7 @@ it('uses left scales, a single drawdown color, trend and zoom reset', () => {
   expect(chart.options.leftPriceScale.visible).toBe(true);
   expect(chart.options.rightPriceScale.visible).toBe(false);
   expect(chart.series[0].options.priceScaleId).toBe('left');
-  expect(chart.series[1].options.priceScaleId).toBe('left');
+  expect(chart.series[1].options.priceScaleId).toBe('right');
   expect(chart.series[1].type.kind).toBe('Baseline');
   expect(chart.series[1].options.bottomLineColor).toBeTruthy();
   expect(chart.series[1].options.bottomFillColor2).toContain('0.35');
