@@ -41,9 +41,17 @@ describe("optimization screening", () => {
     const host=document.createElement('div');
     host.innerHTML=journeyPresentation([row]);
     expect(host.textContent).toContain('Coste de búsqueda no disponible para esta etapa');
+    row.funnel_search_cost={trial_count:25,selection_counts:{screening_model1_m1_ohlc:24,winner_revalidation_model4:1},validation_counts:{final_oos_model4:1}};
+    host.innerHTML=journeyPresentation([row]);
+    expect(host.textContent).toContain('Pruebas medidas en el funnel: 25');
+    expect(host.textContent).toContain('screening_model1_m1_ohlc: 24');
+    expect(host.textContent).toContain('winner_revalidation_model4: 1');
+    expect(host.textContent).toContain('final_oos_model4: 1');
+    expect(host.textContent).toContain('Sharpe deflactado no disponible en esta evidencia');
+    expect(host.textContent).toContain('nunca es un filtro');
     row.funnel_search_cost={trial_count:25,undeflated_confidence:0.91,deflated_confidence:0.74};
     host.innerHTML=journeyPresentation([row]);
-    expect(host.textContent).toContain('25');
+    expect(host.textContent).toContain('Pruebas medidas en el funnel: 25');
     expect(host.textContent).toContain('0,91');
     expect(host.textContent).toContain('0,74');
     expect(host.textContent).toContain('nunca es un filtro');

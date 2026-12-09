@@ -135,7 +135,16 @@ def test_detail_reads_plan_once_and_catalogue_skips_screening(request, monkeypat
     assert after == before
     assert after["items"]
     assert calls == []
-    assert len(plan_reads) == 1
+    # The canonical funnel-cost projection independently authenticates its lineage.
+    from rtb.storage.evidence import StagedOptimizationRepository
+
+    cost_statements = []
+    state.conn.set_trace_callback(cost_statements.append)
+    StagedOptimizationRepository(state.conn).funnel_search_cost(1)
+    state.conn.set_trace_callback(None)
+    cost_plan_reads = [sql for sql in cost_statements
+                       if "FROM staged_optimization_plans WHERE candidate_id=" in sql]
+    assert len(plan_reads) == 1 + len(cost_plan_reads)
 
 
 def test_extra_metrics_and_unselectable_points(request, monkeypatch) -> None:

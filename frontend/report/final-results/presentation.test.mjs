@@ -74,6 +74,20 @@ describe("typed final report presentation", () => {
     expect(node.textContent).toContain("Una configuración registrada");
     expect(node.textContent).toContain("No hay una grilla multidimensional");
   });
+  it("formats legacy optimization parameter values without changing retained evidence", () => {
+    const params = { small: 0.005, artifact: 2.5999999999999996, integer: 20, text: "<unchanged>" };
+    const row = { key: "optimization", kind: "optimization", available: true, passes: [{ best_index: 0,
+      grid_points_json: { value: [{ index: 0, params }] }, scores_json: { value: [0.835499] } }] };
+    const before = JSON.stringify(row);
+    const node = host(journeyPresentation([row]));
+    const value = (key) => node.querySelector(`.optimization-point [data-parameter="${key}"] dd`).textContent;
+    expect(value("small")).toBe("0,005");
+    expect(value("artifact")).toBe("2,6");
+    expect(value("integer")).toBe("20");
+    expect(value("text")).toBe("<unchanged>");
+    expect(node.querySelector(".optimization-point strong").textContent).toBe("0,84");
+    expect(JSON.stringify(row)).toBe(before);
+  });
   it("explains objective-only optimization without inventing a full financial grid", () => {
     const pass = { best_index: 0, best_score: 4.31, objective_name: "net_profit_over_max_drawdown", passed: true,
       grid_points_json: { value: [{ index: 1, params: { lookback: 6 } }, { index: 2, params: { lookback: 8 } }] },

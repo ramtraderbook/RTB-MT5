@@ -1347,6 +1347,9 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     assert value["trade_ledger"]["status"] == "unavailable"
                     assert value["trade_ledger"]["reason"]
                 additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory", "trade_metrics", "trade_ledger"}
+                if value.get("key") == "optimization":
+                    assert value["funnel_search_cost"] is None
+                    additive.add("funnel_search_cost")
                 if value.get("key") == "monte_carlo":
                     # T4.2 additive projection: these archives predate the stored
                     # distribution, so it reads as not recorded -- never recomputed.

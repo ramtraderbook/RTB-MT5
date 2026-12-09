@@ -90,7 +90,7 @@ const PARAMETER_LABELS = { InpMacdFast: "MACD · período rápido", InpMacdSlow:
 export const parameterLabel = (key) => PARAMETER_LABELS[key] || humanize(key);
 export function parameterTable(values) {
   if (!values || typeof values !== "object") return '<p class="unavailable">Parámetros no disponibles.</p>';
-  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : typeof value === "number" ? formatDisplayNumber(value) : value)}</dd></div>`).join("")}</dl>`;
+  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : typeof value === "number" ? formatParameterNumber(value) : value)}</dd></div>`).join("")}</dl>`;
 }
 export function parameterDisclosure(run) {
   const context = run?.receipt_context;
@@ -153,8 +153,15 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
 }
 function optimization(row, currency) {
   const cost = row.funnel_search_cost;
-  const searchCost = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0 && Number.isFinite(cost.undeflated_confidence) && Number.isFinite(cost.deflated_confidence)
-    ? `<p>Coste de búsqueda del funnel: ${e(n(cost.trial_count))} intentos · confianza Sharpe sin deflactar ${e(n(cost.undeflated_confidence))} · deflactada ${e(n(cost.deflated_confidence))}. La confianza deflactada de Sharpe es evidencia aproximada del coste de búsqueda; nunca es un filtro.</p>`
+  const breakdown = [cost?.selection_counts, cost?.validation_counts].flatMap((counts) =>
+    counts && typeof counts === "object" && !Array.isArray(counts)
+      ? Object.entries(counts).filter(([, value]) => Number.isSafeInteger(value) && value >= 0)
+      : []);
+  const sharpe = Number.isFinite(cost?.undeflated_confidence) && Number.isFinite(cost?.deflated_confidence)
+    ? `confianza Sharpe sin deflactar ${e(n(cost.undeflated_confidence))} · deflactada ${e(n(cost.deflated_confidence))}`
+    : 'Sharpe deflactado no disponible en esta evidencia';
+  const searchCost = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0
+    ? `<p>Pruebas medidas en el funnel: ${e(n(cost.trial_count))}</p>${breakdown.length ? `<ul>${breakdown.map(([stage, count]) => `<li>${e(stage)}: ${e(n(count))}</li>`).join("")}</ul>` : ""}<p>${sharpe}. La confianza deflactada de Sharpe es evidencia aproximada del coste de búsqueda; nunca es un filtro.</p>`
     : '<p>Coste de búsqueda no disponible para esta etapa</p>';
   const screening = searchCost + (Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening, currency) : "");
   if (screening && !(row.passes || []).length) return screening;

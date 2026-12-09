@@ -28,6 +28,7 @@ from rtb.storage.evaluation_read_model import (
     get_final_evaluation,
     list_final_evaluations,
 )
+from rtb.storage.evidence import StagedOptimizationRepository
 from rtb.storage.final_results_artifacts import (
     archived_run_detail,
     archived_selected_report,
@@ -613,11 +614,20 @@ def _journey(
         screening = {"available": False, "unavailable_reason": "staged screening evidence is unverifiable"}
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError):
         screening = {"available": False, "unavailable_reason": "staged screening evidence is corrupt"}
+    try:
+        search_cost = StagedOptimizationRepository(conn).funnel_search_cost(candidate_id)
+        if search_cost.get("trial_count") is None:
+            search_cost = None
+    except sqlite3.OperationalError as exc:
+        if "no such table:" not in str(exc):
+            raise
+        search_cost = None
     return [
         {"key": "exploratory_is_m1", "label": "IS exploratorio M1", "kind": "run",
          "evidence": _stage_run(conn, candidate_id, "in-sample", "IS exploratorio M1", "M1")},
         {"key": "optimization", "label": "Optimización", "kind": "optimization",
          "available": bool(optimization) or (screening is not None and screening.get("available", True)), "passes": passes,
+         "funnel_search_cost": search_cost,
          **({"screening": screening} if screening is not None else {})},
         {"key": "sensitivity", "label": "Sensibilidad", "kind": "robustness",
          "available": sensitivity is not None,

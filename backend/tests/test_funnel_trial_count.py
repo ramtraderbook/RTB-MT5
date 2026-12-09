@@ -137,6 +137,50 @@ def test_persisted_funnel_cost_counts_screening_and_shortlist_selection():
     assert evidence["validation_counts"]["final_oos_model4"] == 0
 
 
+def test_final_results_journey_projects_persisted_funnel_cost():
+    from rtb.storage.final_results_report import _journey
+
+    conn = _complete_funnel()
+    expected = StagedOptimizationRepository(conn).funnel_search_cost(1)
+    assert expected == {
+        "source": "funnel-grid", "status": "complete", "reason": None,
+        "trial_count": 4,
+        "selection_counts": {"screening_model1_m1_ohlc": 3, "winner_revalidation_model4": 1},
+        "validation_counts": {"wfo_validation_model4": 0, "final_oos_model4": 0},
+    }
+    row = next(row for row in _journey(conn, 1) if row["key"] == "optimization")
+    assert row["funnel_search_cost"] == expected
+
+
+def test_final_results_journey_reads_funnel_from_readonly_source(tmp_path):
+    import sqlite3
+
+    from rtb.storage.final_results_report import _journey
+
+    conn = _complete_funnel()
+    conn.commit()
+    path = tmp_path / "source.db"
+    with sqlite3.connect(path) as target:
+        conn.backup(target)
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as source:
+        expected = StagedOptimizationRepository(source).funnel_search_cost(1)
+        row = next(row for row in _journey(source, 1) if row["key"] == "optimization")
+        assert row["funnel_search_cost"] == expected
+        assert expected["trial_count"] == 4
+
+
+def test_final_results_journey_funnel_cost_absent_and_older_schema():
+    from rtb.storage.final_results_report import _journey
+    from tests.test_staged_optimization_resume import _db
+
+    conn = _db()
+    row = next(row for row in _journey(conn, 1) if row["key"] == "optimization")
+    assert row["funnel_search_cost"] is None
+    conn.execute("DROP TABLE staged_optimization_plans")
+    row = next(row for row in _journey(conn, 1) if row["key"] == "optimization")
+    assert row["funnel_search_cost"] is None
+
+
 def test_report_adds_funnel_significance_without_changing_family_figure(tmp_path):
     from rtb.reporting import ReportWriter, RunIdentity
 
