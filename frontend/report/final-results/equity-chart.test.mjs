@@ -35,6 +35,40 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
 }
 const choose = (group, value) => { const select = group.matches('select') ? group : group.querySelector('select'); select.value = value; select.dispatchEvent(new select.ownerDocument.defaultView.Event('change', { bubbles: true })); };
 const click = (host, text) => { const option = [...host.querySelectorAll('option')].find(item => item.textContent === text); if (option) choose(option.parentElement, option.value); else [...host.querySelectorAll('button')].find(button => button.textContent === text).click(); };
+it('keeps equity markup free of inline style markup and makes the last axis value distinct', () => {
+  const { host, chart } = setup();
+  expect(host.querySelector('[style]')).toBeNull();
+  const format = chart.series[0].options.priceFormat.formatter;
+  chart.series[0].scale.getVisibleRange = () => ({ from: 0, to: 1000 });
+  expect(format(125)).toBe('125,00');
+  expect(format(120.25)).toBe('120,25');
+  const ticks = chart.options.localization.tickmarksPriceFormatter;
+  expect(ticks([0, 120, 200])).toEqual(['0', '', '200']);
+  expect(format(200)).toBe('200,00');
+  choose(host.querySelector('[aria-label="Drawdown"]'), 'percent');
+  chart.series.find(item => item.type.kind === 'Baseline').scale.getVisibleRange = () => ({ from: -10, to: 0 });
+  expect(ticks([-10, -5, 0])).toEqual(['-10,0 %', '-5,0 %', '0,0 %']);
+});
+it('presents icon tools and hides the legacy tooltip visually', () => {
+  const { host } = setup(); const rail = host.querySelector('.equity-chart__rail');
+  expect(rail.querySelectorAll('button')).toHaveLength(5);
+  for (const button of rail.querySelectorAll('button')) { expect(button.getAttribute('aria-label')).toBeTruthy(); expect(button.title).toBeTruthy(); expect(button.textContent.length).toBeLessThan(3); }
+  expect(host.querySelector('.equity-chart__auto').hidden).toBe(true);
+  const css = readFileSync('report/final-results/page.css', 'utf8');
+  expect(css.match(/\.equity-chart__tooltip \{([^}]+)\}/)?.[1]).toContain('clip-path: inset(50%)');
+});
+it('shows signed colored values and structured visible range rows', () => {
+  const { host, chart } = setup(payload, { resetRangeOnSetData: true });
+  const panel = host.querySelector('.equity-chart__panel-data');
+  const row = label => [...panel.children].find(el => el.firstChild.textContent === label).lastChild;
+  expect(row('Δ vs inicio').textContent).toBe('+25,00'); expect(row('Δ vs inicio').classList.contains('sign-positive')).toBe(true);
+  expect(row('P/L operación').textContent).toBe('+30,00');
+  chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
+  expect(row('Δ vs inicio').textContent).toBe('-10,00'); expect(row('Δ vs inicio').classList.contains('sign-negative')).toBe(true);
+  expect(row('P/L operación').classList.contains('sign-negative')).toBe(true);
+  choose(host.querySelector('[aria-label="Eje X"]'), 'index'); chart.timeScale().setVisibleLogicalRange({ from: 1, to: 3 }); choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
+  expect([...host.querySelectorAll('.equity-chart__range dt')].map(el => el.textContent)).toEqual(['Δ balance', 'Operaciones', 'Ganadoras']);
+});
 it('retains the percentage beside monetary drawdown in the data window', () => {
   const { host } = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, -5)]) }, final_oos: { trade_ledger: ledger([]) } });
   expect(host.querySelector('.equity-chart__panel-data').textContent).toMatch(/-5,00\s*%/);
@@ -234,8 +268,7 @@ it('calculates visible-range balance and trade counts from the logical range', (
   choose(host.querySelector('[role="group"][aria-label="Tendencia"]'), 'on');
   const panel = host.querySelector('.equity-chart__panel');
   expect(panel.textContent).toContain('-15,00');
-  expect(panel.textContent).toContain('Operaciones: 2');
-  expect(panel.textContent).toContain('Ganadoras: 1');
+  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-15,00', '2', '1']);
 });
 it('provides a live data window and derived visible-range disclosure', () => {
   const { host, chart } = setup();
@@ -382,7 +415,7 @@ it('uses left scales, a single drawdown color, trend and zoom reset', () => {
   choose(trend, 'off');
   expect(chart.series.some(s => s.type.kind === 'Line' && s.options.visible !== false)).toBe(false);
   const before = chart.fitCalls;
-  click(host, '↺ Restablecer zoom');
+  host.querySelector('[aria-label="Restablecer"]').click();
   expect(chart.fitCalls).toBe(before + 1);
   expect(chart.priceScaleCalls.some(c => c.options.autoScale === true)).toBe(true);
 });
@@ -391,7 +424,8 @@ it('formats ticks by scale range and styles the legend, separator and KPIs', () 
   const { host, chart } = setup();
   const balance = chart.series[0], drawdown = chart.series[1];
   balance.scale.getVisibleRange = () => ({ from: 10000, to: 15000 });
-  expect(balance.options.priceFormat.formatter(15200)).toBe('15.200');
+  expect(balance.options.priceFormat.formatter(15200)).toBe('15.200,00');
+  expect(chart.options.localization.tickmarksPriceFormatter([10000, 15200])).toEqual(['10.000', '15.200']);
   balance.scale.getVisibleRange = () => ({ from: 10, to: 20 });
   expect(balance.options.priceFormat.formatter(15.2)).toBe('15,20');
   expect(drawdown.scale.optionCalls.some(call => call.scaleMargins?.bottom > 0)).toBe(true);
