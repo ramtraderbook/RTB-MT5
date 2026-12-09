@@ -23,6 +23,43 @@ from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizati
 from rtb.tester.errors import BacktestError
 
 
+def test_legacy_schema_same_owner_claim_cannot_resume(monkeypatch):
+    from backend.tests import test_staged_optimization_resume as fixtures
+
+    from rtb.operator_jobs.claim_context import remember_claim, retry_claim_scope
+    from rtb.storage.schema import apply_migrations
+
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    apply_migrations(conn, target_version=103)
+    monkeypatch.setattr(fixtures, "connect", lambda: conn)
+    fixtures._db()
+    attempts = ProfessionalAttemptRepository(conn)
+    reservation = _receipt().reservation_identity
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1, identity=reservation,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    claim = "a" * 64
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim, claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    calls = []
+    with retry_claim_scope():
+        remember_claim(conn, attempt.attempt_id, claim)
+        with pytest.raises(
+            ValueError, match="claimed-uncommitted professional execution requires recovery",
+        ):
+            _execute_attempt(
+                conn=conn, attempts=attempts, boundary=lambda **kw: calls.append(kw),
+                approved=None, artifacts=None, candidate=SimpleNamespace(id=1),
+                reservation=reservation, stage="optimization", ordinal=1,
+                professional_profile=None, now_fn=lambda: "2026-08-14T00:00:02Z",
+            )
+    assert calls == []
+    assert attempts.get(attempt.attempt_id).execution_claim_token == claim
+
+
 @pytest.mark.parametrize("mode", ["resume", "entered", "restart", "exhausted"])
 def test_owned_retry_of_recovered_professional_claim(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)

@@ -688,10 +688,17 @@ class ProfessionalAttemptRepository:
                 "VALUES (?,?,?,?,?)",
                 (epoch_id, attempt_id, claim_sha256, claimed_at_utc, attribution_kind),
             )
-            self._conn.execute(
-                "INSERT INTO professional_claim_dispatch_state (epoch_id,entered) VALUES (?,0)",
-                (epoch_id,),
-            )
+            # Historical schemas predate dispatch-state tracking. Do not infer
+            # an unentered boundary for those claims; the legacy replay path
+            # retains its original non-transferable claim semantics.
+            if self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='professional_claim_dispatch_state'"
+            ).fetchone() is not None:
+                self._conn.execute(
+                    "INSERT INTO professional_claim_dispatch_state (epoch_id,entered) VALUES (?,0)",
+                    (epoch_id,),
+                )
             if operator_job_id is not None:
                 binding_id = hashlib.sha256(
                     f"{attempt_id}\0{operator_job_id}\0{owner_name}\0{claim_token}\0{claimed_at_utc}".encode()
@@ -706,6 +713,11 @@ class ProfessionalAttemptRepository:
                 )
         return self.get(attempt_id)  # type: ignore[return-value]
     def claim_not_entered(self, attempt_id: str, claim_token: str) -> bool:
+        if self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='professional_claim_dispatch_state'"
+        ).fetchone() is None:
+            return False
         return self._conn.execute(
             "SELECT 1 FROM professional_stage_attempts a "
             "JOIN professional_execution_claim_epochs e ON e.attempt_id=a.attempt_id "
