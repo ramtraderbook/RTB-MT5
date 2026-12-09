@@ -11,6 +11,28 @@ const render = (metrics, overrides = {}) => {
 };
 
 describe("classic walk-forward evidence", () => {
+  it('presents the verdict and overview before side-by-side fold evidence and detail', () => {
+    const node = render([fold(0, 100), fold(1, -20), fold(2, 40)]);
+    const overview = node.querySelector('.wf-overview');
+    const charts = node.querySelector('.wf-comparison');
+    expect(overview.textContent).toContain('Criterio superado');
+    expect(overview.textContent).toContain('Fracción rentable');
+    expect(overview.textContent).toContain('Mayor aporte de una ventana');
+    expect(overview.textContent).toContain('Beneficio neto total');
+    expect(overview.textContent).toContain('Operaciones totales');
+    expect(overview.textContent).toContain('Dispersión (CV poblacional)');
+    expect([...charts.querySelectorAll('h4')].map(h => h.textContent)).toEqual(['Beneficio neto por ventana', 'Resultado acumulado']);
+    expect(charts.querySelector('.evidence-bar[data-sign="negative"]')).not.toBeNull();
+    expect(charts.querySelector('.wf-cumulative')).not.toBeNull();
+    expect(overview.compareDocumentPosition(charts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(charts.compareDocumentPosition(node.querySelector('.wf-table')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(node.textContent).toContain('no hay pares IS/OOS');
+    expect(node.textContent).toContain('Model1 es evidencia de selección, no aprobación');
+    expect(node.textContent).toContain('no curva de capital');
+    expect(node.textContent).toContain('divisa no documentada');
+    expect(css).toMatch(/\.wf-comparison\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+    expect(css).toMatch(/@media \(max-width: 760px\)\s*\{[^}]*\.wf-comparison\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  });
   it("renders persisted folds, inclusive days, consistency and charts without IS or parameter columns", () => {
     const node = render([fold(0, 100), fold(1, -20, { profit_factor: null }), fold(2, 40)]);
     const rows = [...node.querySelectorAll('.wf-table tbody tr')];

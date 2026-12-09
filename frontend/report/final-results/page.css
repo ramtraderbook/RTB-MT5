@@ -434,6 +434,12 @@ main.wrap { padding-bottom: 64px; }
 .wf-table-caption { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .wf-explanation { font-size: 13px; line-height: 1.55; }
 .wf-stats { margin-block: 20px; }
+.wf-overview .wf-stats { border-block: 1px solid var(--line); padding-block: 14px; }
+.wf-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-block: 20px; }
+.wf-comparison > section { min-width: 0; }
+.wf-extremes { margin-top: 16px; }
+@media (max-width: 1100px) { .wf-comparison { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .wf-comparison { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {
   .wf-cumulative text { font-size: 14px; }
   .wf-table { min-width: max-content; }
