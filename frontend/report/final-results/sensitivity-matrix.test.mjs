@@ -67,6 +67,15 @@ describe('sensitivity stability matrix', () => {
     expect(head.textContent).toContain('1.234 → 1.235');
     expect(head.querySelector('small').title).toContain('1234 → 1235');
   });
+  it('uses es-AR grouping in sensitivity point details', () => {
+    const row = sample(); row.grid_points_json.value[0].params.InpExitBars = 1234.5; row.grid_points_json.value[1].params.InpExitBars = 1235.5;
+    const node = render(row);
+    for (const [id, expected, raw] of [[0, '1.234,5', '1234.5'], [3, '1.235,5', '1235.5']]) {
+      const cell = node.querySelector(`[data-point-index="${id}"] [data-parameter="InpExitBars"]`);
+      expect(cell.querySelector('.sensitivity-parameter-value').textContent).toBe(expected);
+      expect(cell.dataset.sortValue).toBe(raw);
+    }
+  });
   it('does not turn absent, nonfinite, zero-base or ambiguous data into comparisons', () => {
     const row = sample(); row.grid_metrics_json.value[0].net_profit = 0;
     row.grid_metrics_json.value[1].profit_factor = Infinity;
