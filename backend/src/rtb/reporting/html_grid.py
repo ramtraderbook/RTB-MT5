@@ -88,21 +88,10 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
         "selected_label": summary.selected_label,
         "unselectable_reason": summary.unselectable_reason,
         "has_windows": any(point.window_from or point.window_to for point in summary.points),
-        # Whether ANY point kept detail. The columns are dropped entirely
-        # rather than drawn full of dashes when a structure does not
-        # supply them, because five empty columns would read as five
-        # measurements that came back blank.
-        #
-        # ALL-OR-NOTHING ACROSS THE FIVE, and that is why it cannot just
-        # be widened to cover walk-forward and sensitivity: their
-        # per-fold/per-point results do carry `expected_payoff`, but not
-        # the other four, so mapping what they have would light four
-        # columns of dashes -- the exact failure this flag prevents.
-        # Closing that needs a per-column gate; see `docs/DEFERRED_WORK.md`, U7.
-        "has_detail": any(
-            point.expected_payoff is not None or point.win_rate_percent is not None
-            for point in summary.points
-        ),
+        "detail_available": {
+            field: any(getattr(point, field) is not None for point in summary.points)
+            for field in ("expected_payoff", "win_rate_percent", "max_stagnation_days")
+        },
         "points": [
             {
                 "label": point.label,

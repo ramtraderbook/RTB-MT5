@@ -304,6 +304,23 @@ describe("the grid page", () => {
     document.body.innerHTML = "";
   });
 
+  it("renders each sparse detail independently, including zero and missing cells", () => {
+    const first = { ...point("a", "1", "1", 10, 1), expected_payoff: 0 };
+    const second = { ...point("b", "1", "2", 20, 2), win_rate_percent: 25 };
+    render(payload({
+      points: [first, second],
+      detail_available: { expected_payoff: true, win_rate_percent: true, max_stagnation_days: false },
+    }));
+    const headers = [...document.querySelectorAll("#tbl-points th")].map((x) => x.textContent);
+    const rows = [...document.querySelectorAll("#tbl-points tbody tr")].map((row) =>
+      [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect(rows[0][headers.indexOf("Expectativa")]).toContain("0");
+    expect(rows[1][headers.indexOf("Expectativa")]).toBe("—");
+    expect(rows[0][headers.indexOf("Aciertos")]).toBe("—");
+    expect(rows[1][headers.indexOf("Aciertos")]).toContain("25");
+    expect(rows[0][headers.indexOf("Estancamiento")]).toBe("—");
+  });
+
   it("renders without throwing and draws one row per measured point", () => {
     render(payload());
     expect(document.querySelectorAll("#tbl-points tbody tr")).toHaveLength(4);

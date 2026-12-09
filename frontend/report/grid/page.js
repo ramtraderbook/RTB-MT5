@@ -349,17 +349,12 @@
       { label: F.label("m_max_dd") },
       { label: F.label("m_return_dd") }
     );
-    /* The detail columns exist only when SOME point kept them. Drawing
-     * five columns of dashes for a structure that does not supply them
-     * would read as five measurements that came back blank. Today only
-     * the optimization grid supplies them. */
-    if (D.has_detail) {
-      columns.push(
-        { label: F.label("grid_col_expectancy") },
-        { label: F.label("grid_col_win_rate") },
-        { label: F.label("grid_col_stagnation") }
-      );
-    }
+    var details = [
+      ["expected_payoff", "grid_col_expectancy", F.sgn],
+      ["win_rate_percent", "grid_col_win_rate", function (v) { return F.pct(v, 1); }],
+      ["max_stagnation_days", "grid_col_stagnation", function (v) { return F.nf(v, 1); }]
+    ];
+    details.forEach(function (detail) { columns.push({ label: F.label(detail[1]) }); });
     columns.push({ label: F.label("grid_col_score") });
 
     F.table(
@@ -388,13 +383,10 @@
           { text: F.nf(point.max_drawdown) },
           { text: F.nf(point.return_to_max_drawdown) }
         );
-        if (D.has_detail) {
-          cells.push(
-            { text: F.sgn(point.expected_payoff) },
-            { text: F.pct(point.win_rate_percent, 1) },
-            { text: F.nf(point.max_stagnation_days, 1) }
-          );
-        }
+        details.forEach(function (detail) {
+          cells.push({ text: D.detail_available && D.detail_available[detail[0]]
+            ? detail[2](point[detail[0]]) : F.DASH });
+        });
         cells.push({ text: point.score === null && SURF.scoring
               ? F.label("grid_surface_legend_discarded")
               : F.nf(point.score, 4) });

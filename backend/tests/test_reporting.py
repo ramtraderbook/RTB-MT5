@@ -1703,9 +1703,8 @@ class TestGridPointDetail:
         )
         compact = page.replace(" ", "")
         assert '"expected_payoff":null' in compact
-        # ...and the columns are dropped entirely rather than drawn full of
-        # dashes, because this structure never had them to lose.
-        assert '"has_detail":false' in compact
+        assert ('"detail_available":{"expected_payoff":false,"max_stagnation_days":false,'
+                '"win_rate_percent":false}') in compact
 
     def test_detail_present_is_carried_to_the_page(self) -> None:
         point = GridPoint(
@@ -1718,7 +1717,8 @@ class TestGridPointDetail:
         compact = render_grid_page(
             self._summary((point,), selected_label="14"), generated_at=CLOCK
         ).replace(" ", "")
-        assert '"has_detail":true' in compact
+        assert ('"detail_available":{"expected_payoff":true,"max_stagnation_days":true,'
+                '"win_rate_percent":true}') in compact
         assert '"expected_payoff":3.0' in compact
         assert '"win_rate_percent":55.0' in compact
 
@@ -1754,7 +1754,8 @@ class TestGridPointDetail:
         assert by_label["#1"].profit_factor is None
 
         compact = render_grid_page(summary, generated_at=CLOCK).replace(" ", "")
-        assert '"has_detail":true' in compact
+        assert ('"detail_available":{"expected_payoff":true,"max_stagnation_days":true,'
+                '"win_rate_percent":true}') in compact
         assert '"expected_payoff":3.0' in compact
 
     def test_the_drawdown_percentage_travels_with_the_rest_of_the_detail(
@@ -1814,9 +1815,9 @@ class TestGridPointDetail:
 
         summary = grid_from_optimization(_optimization_result(), IDENTITY)
         assert all(point.expected_payoff is None for point in summary.points)
-        assert '"has_detail":false' in render_grid_page(
-            summary, generated_at=CLOCK
-        ).replace(" ", "")
+        compact = render_grid_page(summary, generated_at=CLOCK).replace(" ", "")
+        assert ('"detail_available":{"expected_payoff":false,"max_stagnation_days":false,'
+                '"win_rate_percent":false}') in compact
 
     def test_staged_evidence_marks_the_winner_and_keeps_selected_metrics(self) -> None:
         """A staged grid's sidecar must describe the selected measured point."""
