@@ -2987,7 +2987,7 @@ def read_owned_m1_bars(
             start_utc=start_utc, end_utc=end_utc,
             selection_name="timeframe", selection_value=mt5.TIMEFRAME_M1,
             boundary_step=timedelta(seconds=1), end_inclusive=False,
-            policy=MarketDataRetryPolicy(attempts=20),
+            policy=DEFAULT_MARKET_DATA_RETRY_POLICY,
             recover_session=recover_session,
         )
         mapped: list[dict[str, object]] = []
@@ -3022,7 +3022,8 @@ def _m1_mapping(row: object) -> dict[str, object]:
 
 def copy_m1_identity_chunked(
     copy_rates_range, last_error, symbol: str, timeframe: int,
-    start_utc: datetime, end_utc: datetime, *, attempts: int = 20,
+    start_utc: datetime, end_utc: datetime, *,
+    attempts: int = DEFAULT_MARKET_DATA_RETRY_POLICY.attempts,
     sleep=time.sleep, symbol_select=lambda _symbol, _selected: True,
     recover_session=None,
 ) -> M1OhlcDatasetIdentity:
