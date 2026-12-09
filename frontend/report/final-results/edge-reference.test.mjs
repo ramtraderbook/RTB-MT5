@@ -13,6 +13,18 @@ const monte = { available: true, methods: ['shuffle'], simulation_count: 1000, r
 ] };
 function dom(html) { const el = document.createElement('div'); el.innerHTML = html; return el; }
 describe('referencias descriptivas', () => {
+  it('shows full, partial and absent persisted provenance directly after each heading', () => {
+    const full = { stage: 'sensitivity:0', model: 1, from_utc: '2020-01-01', to_utc: '2021-01-01', trade_count: 1234 };
+    const el = dom(renderMonteCarloReference({ ...monte, provenance: full }, 3));
+    expect(el.querySelector('h3').nextElementSibling.textContent).toBe('Fuente: simulaciones sobre Sensibilidad · punto base · Modelo 1 · 01 ene 2020 → 01 ene 2021 · 1.234 operaciones');
+    const partial = dom(renderSensitivityReference({ ...sensitivity, provenance: { grid_points: 5, model: null } }, 3));
+    expect(partial.querySelector('h3').nextElementSibling.textContent).toBe('Fuente: 5 puntos de la cuadrícula');
+    for (const render of [renderSensitivityReference, renderMonteCarloReference]) {
+      for (const provenance of [undefined, { model: null, grid_points: null }]) {
+        expect(dom(render({ available: false, provenance }, 3)).querySelector('h3').nextElementSibling.textContent).toBe('Fuente no registrada en la evidencia');
+      }
+    }
+  });
   it('tracks horizontal overflow and keeps the scroll region keyboard accessible', async () => {
     const root = dom('<div id="stage-panel-monte_carlo"></div>');
     await mountEdgeReference(root, '/overflow', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ monte_carlo: monte }) }));
