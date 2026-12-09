@@ -42,9 +42,9 @@ acceptance criterion, not by reimplementing it. Never weaken a gate, never touch
 | T8 | S8 | worker, Risk item 1 | done | 6247bc2a |
 | T9 | S9 | worker, Risk item 1 | done | a768ca1f, d3d9d9cf |
 | T10 | S10 | worker | done | 9f532567, 775dbf24 |
-| T11 | S11 | worker | partial | 6b6a86f2 (groundwork; owned launch + CLI open) |
+| T11 | S11 | worker | deferred (user) | 6b6a86f2, cb904838, 4fec3dc8, 1697065b (groundwork) |
 | T12 | S12 | worker | done | ebee71a8 |
-| T13 | S13 | worker | partial | bb8f8b64 (journey blocked) |
+| T13 | S13 | worker | deferred (user) | bb8f8b64 |
 | T14 | S14 | explorer + parent check | done | PRs #276-#282 merged, a7d8cdfe in main |
 | T15 | S15 | worker | done | 609bdd5e |
 
@@ -57,4 +57,5 @@ acceptance criterion, not by reimplementing it. Never weaken a gate, never touch
 - L5: Decision (S8/#199): category `owner_lost_untrusted_report` asserts only owner loss plus an observed untrusted report, never cause or ordering.
 - L6: Decision (S9/#84): bound claims require canonical owned-tree proof; legacy unbound claims keep the audited path.
 - L8 (user, verbatim): "elijo A, 1" — JD-A-001 resolved as interpretation A: existence/lock guard reads are not OOS reads; code unchanged; Judgment Day APPROVED. For #184, start by searching existing native Model4 reports read-only before any MT5 run.
+- L9 (user, verbatim): "si, si no es algo que mejorar nuestro programa, pipeline, si no es algo que necesitemos para el desarrollo trabajo diario de nuestro programa pipeline, si no es algo que nos ayudara a mejorar nuestor programa pues pausemos.. pero no danes nada, el programa funciona bien asi como lo tenemos" — T11 and T13 deferred with reopen conditions in docs/DEFERRED_WORK.md.
 - L7: T11 blocked: the captured native report fixture has no Model setting, so authenticating effective Model4 needs live-terminal evidence (human decision). T13 blocked after two writer cycles: tester/guard.py:321 refuses temp terminals and the supervised staged path needs a pre-existing unclaimed dispatch.
