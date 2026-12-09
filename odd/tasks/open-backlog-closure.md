@@ -32,24 +32,28 @@ acceptance criterion, not by reimplementing it. Never weaken a gate, never touch
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| T1 | S1 | worker, Risk item 1/3 (report parse + storage format) | pending | |
-| T2 | S2 | worker after T1 (storage), Risk item 1 | pending | |
-| T3 | S3 | worker | pending | |
-| T4 | S4 | worker | pending | |
-| T5 | S5 | worker | pending | |
-| T6 | S6 | worker, recovery line, Risk item 1 | pending | |
-| T7 | S7 | worker after T6, Risk item 1 | pending | |
-| T8 | S8 | worker after T7, Risk item 1 | pending | |
-| T9 | S9 | worker after T8, Risk item 1 | pending | |
-| T10 | S10 | worker after T9 (staged_execution) | pending | |
-| T11 | S11 | worker, tick-divergence line | pending | |
-| T12 | S12 | worker after T11 | pending | |
-| T13 | S13 | worker after T6-T12 (defect ratchet) | pending | |
-| T14 | S14 | worker (verification only) | pending | |
-| T15 | S15 | worker last (docs) | pending | |
+| T1 | S1 | worker, Risk item 3 | done | 72688cd9 |
+| T2 | S2 | worker, Risk item 3 | done | c0bf61e7 |
+| T3 | S3 | worker | done | f18e8ff6 |
+| T4 | S4 | worker | done | 95102b7f |
+| T5 | S5 | worker | done | 110da182 |
+| T6 | S6 | worker, Risk items 1, 4 (migration 104) | done | 952c1495, 9d515f0d |
+| T7 | S7 | worker, Risk item 1 | done | 96c05b59 |
+| T8 | S8 | worker, Risk item 1 | done | 6247bc2a |
+| T9 | S9 | worker, Risk item 1 | done | a768ca1f, d3d9d9cf |
+| T10 | S10 | worker | done | 9f532567, 775dbf24 |
+| T11 | S11 | worker | partial | 6b6a86f2 (groundwork; owned launch + CLI open) |
+| T12 | S12 | worker | done | ebee71a8 |
+| T13 | S13 | worker | partial | bb8f8b64 (journey blocked) |
+| T14 | S14 | explorer + parent check | done | PRs #276-#282 merged, a7d8cdfe in main |
+| T15 | S15 | worker | done | 609bdd5e |
 
 ## Log
 
 - L1 (user, verbatim): "otro agente esta cerrando  realase 1.2.0.... tus trabajos los haces en worktree para no interferir... vas a solucionar el listado de lo que sigue abierto: 1, 2 4, y 5... ademas soluciona: Issues de GitHub: 15 abiertos que DEFERRED_WORK.md no registra [...] - Recuperación y bugs: #84 (unificar políticas de datos y recuperación), #182, #199, #209 (bucle de claims incompletos), #214 (validar la geometría de folds antes de abrir la DB). [...] - Diagnóstico de divergencia de ticks: #181, #184, #185, #201. [...] - Huecos de tests: #187 (recorrer el pipeline profesional completo en segundos) y #191 (supervisar la ejecución por etapas). - Cierre administrativo: #275 (entrega de H1 BB-ATR). - Parecen implementados pero siguen abiertos: #99 (staged_execution.py) y #166 (research_workflow.py:467). Conviene confirmarlos con un test y cerrarlos. .. cuando amerite auditas con dia del juicio...."
 - L2: Release 1.2.0 is being closed by another agent on `docs/release-1.2.0`; this feature must not touch that branch or the main checkout. `docs/DEFERRED_WORK.md` is also edited there: T15 rebases on whatever lands.
 - L3: Push, PR, merge and GitHub issue closure remain user decisions.
+- L4: Decision (S10/#166): 'OOS read' means OOS market data or measurement content, ownership creation or dispatch; existence/lock guard reads that only refuse stay. Judgment Day judge A flagged driver.py:5913 as a violation under the stricter reading (JD-A-001); escalated to the user.
+- L5: Decision (S8/#199): category `owner_lost_untrusted_report` asserts only owner loss plus an observed untrusted report, never cause or ordering.
+- L6: Decision (S9/#84): bound claims require canonical owned-tree proof; legacy unbound claims keep the audited path.
+- L7: T11 blocked: the captured native report fixture has no Model setting, so authenticating effective Model4 needs live-terminal evidence (human decision). T13 blocked after two writer cycles: tester/guard.py:321 refuses temp terminals and the supervised staged path needs a pre-existing unclaimed dispatch.
