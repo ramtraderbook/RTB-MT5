@@ -106,9 +106,15 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const first = at(from), last = at(to);
     if (!first || !last) { rangeData.textContent = 'No disponible'; return; }
     const trades = rangeTrades.filter(point => { const time = state.axis === 'index' ? point.index : Math.floor(parseLedgerTime(point.close_time) / 1000); return time >= from && time <= to; });
-    const delta = trades.length ? trades.at(-1).balance - (trades[0].balance - trades[0].net) : last.balance - first.balance;
+    const endpoint = (time, fallback) => {
+      const matches = rangeTrades.filter(point => (state.axis === 'index' ? point.index : Math.floor(parseLedgerTime(point.close_time) / 1000)) === time);
+      return matches.length === 1 && pnl ? matches[0].balance : fallback.balance;
+    };
+    const delta = endpoint(to, last) - endpoint(from, first);
+    const net = trades.reduce((sum, point) => sum + point.net, 0);
+    const signed = value => `${value > 0 ? '+' : ''}${money(value)}`;
     rangeData.replaceChildren();
-    for (const [label, value] of [['Δ balance', `${delta > 0 ? '+' : ''}${money(delta)}`], ['Operaciones', formatSpanishNumber(trades.length)], ['Ganadoras', formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
+    for (const [label, value] of [['Δ balance', signed(delta)], ['P/L operaciones visibles', signed(net)], ['Operaciones', formatSpanishNumber(trades.length)], ['Ganadoras', formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
       const row = doc.createElement('div'), term = doc.createElement('dt'), description = doc.createElement('dd'); term.textContent = label; description.textContent = value; row.append(term, description); rangeData.append(row);
     }
   };
@@ -391,10 +397,16 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const baseline = displayed[0].balance;
     panelData.replaceChildren();
     const signed = value => `${value > 0 ? '+' : ''}${money(value)}`;
-    const rows = [[point.index === 0 ? 'Punto' : 'Fecha', point.index === 0 ? 'Saldo inicial' : dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', signed(point.balance - baseline), point.balance - baseline], ['Drawdown', `${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent === 0 ? 0 : point.drawdownPercent, 2)} %)`}`], ['Dist. máx. histórico', money(-point.drawdown)]];
-    if (tradePoint?.index) rows.push(['Operación #', String(tradePoint.index)], ['P/L operación', signed(tradePoint.net), tradePoint.net]);
-    for (const [label, value, sign] of rows) {
-      const row = doc.createElement('div'), name = doc.createElement('span'), amount = doc.createElement('strong'); name.textContent = label; amount.textContent = value; if (sign > 0) amount.className = 'sign-positive'; else if (sign < 0) amount.className = 'sign-negative'; row.append(name, amount); panelData.append(row);
+    const pointRows = [[point.index === 0 ? 'Punto' : 'Fecha', point.index === 0 ? 'Saldo inicial' : dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', signed(point.balance - baseline), point.balance - baseline], ['Drawdown', `${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent === 0 ? 0 : point.drawdownPercent, 2)} %)`}`], ['Dist. máx. histórico', money(-point.drawdown)]];
+    const tradeRows = tradePoint?.index ? [['Cierre', dateTime(tradePoint.close_time)], ['Operación #', String(tradePoint.index)], ['P/L operación', signed(tradePoint.net), tradePoint.net], ['Balance tras la operación', money(tradePoint.balance)]] : [];
+    for (const [heading, rows] of [['Punto del gráfico', pointRows], ['Operación', tradeRows]]) {
+      const group = doc.createElement('section'); group.className = 'equity-chart__panel-group'; group.setAttribute('aria-label', heading);
+      const title = doc.createElement('h4'); title.textContent = heading; group.append(title);
+      if (!rows.length) { const unavailable = doc.createElement('p'); unavailable.textContent = 'No disponible'; group.append(unavailable); }
+      for (const [label, value, sign] of rows) {
+        const row = doc.createElement('div'), name = doc.createElement('span'), amount = doc.createElement('strong'); name.textContent = label; amount.textContent = value; if (sign > 0) amount.className = 'sign-positive'; else if (sign < 0) amount.className = 'sign-negative'; row.append(name, amount); group.append(row);
+      }
+      panelData.append(group);
     }
   }
   const crosshair = event => {

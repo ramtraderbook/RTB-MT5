@@ -134,9 +134,11 @@
 .equity-chart__rail button:disabled { opacity: .5; cursor: not-allowed; }
 .equity-chart__rail button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .equity-chart__panel { border-left: 1px solid var(--line); padding: 16px; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.equity-chart__panel-data > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
-.equity-chart__panel-data > div span { color: var(--muted); }
-.equity-chart__panel-data > div strong { text-align: right; }
+.equity-chart__panel-group + .equity-chart__panel-group { margin-top: 12px; }
+.equity-chart__panel-group h4 { margin: 0 0 4px; color: var(--heading); font-size: 11px; }
+.equity-chart__panel-group > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.equity-chart__panel-group > div span { color: var(--muted); }
+.equity-chart__panel-group > div strong { flex-shrink: 0; text-align: right; white-space: nowrap; }
 .equity-chart__panel-data .sign-positive { color: var(--green); }
 .equity-chart__panel-data .sign-negative { color: var(--red); }
 .equity-chart__range { margin: 0; }

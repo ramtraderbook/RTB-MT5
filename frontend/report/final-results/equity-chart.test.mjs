@@ -85,7 +85,7 @@ it('refreshes per-point colors on theme change without resetting zoom', async ()
 it('resolves intraday closes, empty grid points and idle separately', () => {
   const close = { ...trade(1, 7), close_time: '2024-01-01T15:00:00Z' };
   const { host, chart, mounted } = setup({ selected_model4_is: { trade_ledger: ledger([close, trade(3, -2)]) }, final_oos: { trade_ledger: ledger([]) } });
-  const row = label => [...host.querySelectorAll('.equity-chart__panel-data > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
+  const row = label => [...host.querySelectorAll('.equity-chart__panel-group > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
   expect(row('P/L operación')).toBe('-2,00');
   chart.moveCrosshair(Date.parse(close.close_time) / 1000);
   expect(row('P/L operación')).toBe('+7,00'); expect(row('Operación #')).toBe('1');
@@ -93,10 +93,28 @@ it('resolves intraday closes, empty grid points and idle separately', () => {
   expect(host.querySelector('.equity-chart__panel-data').textContent).toBe('No disponible');
   chart.moveCrosshair(undefined); expect(row('P/L operación')).toBe('-2,00'); mounted.dispose();
 });
+it('separates daily point timestamps from hovered close timestamps and balances', () => {
+  const trades = [trade(1, 10), { ...trade(1, -80), close_time: '2024-01-01T12:00:00Z' }, { ...trade(1, 30), close_time: '2024-01-01T15:00:00Z' }];
+  const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades, 1000) }, final_oos: { trade_ledger: ledger([]) } });
+  const group = name => host.querySelector(`[aria-label="${name}"]`);
+  for (const [hour, number, pnl, balance] of [[0, '1', '+10,00', '1.010,00'], [12, '2', '-80,00', '930,00']]) {
+    chart.moveCrosshair(Date.UTC(2024, 0, 1, hour) / 1000);
+    expect(group('Punto del gráfico').textContent).toContain('01 ene 2024 15:00'); expect(group('Punto del gráfico').textContent).toContain('960,00');
+    const operation = group('Operación').textContent; expect(operation).toContain(`01 ene 2024 ${String(hour).padStart(2, '0')}:00`); expect(operation).toContain(`Operación #${number}`); expect(operation).toContain(pnl); expect(operation).toContain(`Balance tras la operación${balance}`);
+  }
+  choose(host.querySelector('select[data-key="axis"]'), 'index'); chart.moveCrosshair(2);
+  expect(group('Punto del gráfico').textContent).toContain('01 ene 2024 12:00'); expect(group('Operación').textContent).toContain('930,00');
+});
+it('shows endpoint change and visible trade P/L independently', () => {
+  const trades = [trade(1, 10), { ...trade(1, -80), close_time: '2024-01-01T12:00:00Z' }, { ...trade(1, 30), close_time: '2024-01-01T15:00:00Z' }];
+  const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades, 1000) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });
+  chart.timeScale().setVisibleLogicalRange({ from: 2, to: 3 }); choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
+  expect([...host.querySelectorAll('.equity-chart__range dd')].map(n => n.textContent)).toEqual(['+30,00', '-50,00', '2', '1']);
+});
 it('shows daily plotted balance with the actual midnight close trade', () => {
   const trades = [trade(1, 10), { ...trade(1, -50), close_time: '2024-01-01T12:00:00Z' }];
   const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades, 1000) }, final_oos: { trade_ledger: ledger([]) } });
-  const row = label => [...host.querySelectorAll('.equity-chart__panel-data > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
+  const row = label => [...host.querySelectorAll('.equity-chart__panel-group > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
   chart.moveCrosshair(Date.UTC(2024, 0, 1) / 1000);
   expect(row('Balance')).toBe('960,00'); expect(row('Drawdown')).toContain('-50,00'); expect(row('Dist. máx. histórico')).toBe('50,00');
   expect(row('Operación #')).toBe('1'); expect(row('P/L operación')).toBe('+10,00');
@@ -124,7 +142,7 @@ it('counts visible intraday close events without daily balance anchors', () => {
   const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });
   chart.timeScale().setVisibleLogicalRange({ from: 4, to: 5 });
   choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
-  expect([...host.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['+10,00', '2', '1']);
+  expect([...host.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['+30,00', '+10,00', '2', '1']);
 });
 it('ignores hidden terminal shortcuts and announces keyboard ruler measurements', () => {
   const { host } = setup(); const doc = host.ownerDocument, frame = host.querySelector('.equity-chart__frame');
@@ -184,14 +202,14 @@ it('presents icon tools and hides the legacy tooltip visually', () => {
 it('shows signed colored values and structured visible range rows', () => {
   const { host, chart } = setup(payload, { resetRangeOnSetData: true });
   const panel = host.querySelector('.equity-chart__panel-data');
-  const row = label => [...panel.children].find(el => el.firstChild.textContent === label).lastChild;
+  const row = label => [...panel.querySelectorAll('.equity-chart__panel-group > div')].find(el => el.firstChild.textContent === label).lastChild;
   expect(row('Δ vs inicio').textContent).toBe('+25,00'); expect(row('Δ vs inicio').classList.contains('sign-positive')).toBe(true);
   expect(row('P/L operación').textContent).toBe('+30,00');
   chart.moveCrosshair(Date.UTC(2024, 0, 3) / 1000);
   expect(row('Δ vs inicio').textContent).toBe('-10,00'); expect(row('Δ vs inicio').classList.contains('sign-negative')).toBe(true);
   expect(row('P/L operación').classList.contains('sign-negative')).toBe(true);
   choose(host.querySelector('[aria-label="Eje X"]'), 'index'); chart.timeScale().setVisibleLogicalRange({ from: 1, to: 3 }); choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
-  expect([...host.querySelectorAll('.equity-chart__range dt')].map(el => el.textContent)).toEqual(['Δ balance', 'Operaciones', 'Ganadoras']);
+  expect([...host.querySelectorAll('.equity-chart__range dt')].map(el => el.textContent)).toEqual(['Δ balance', 'P/L operaciones visibles', 'Operaciones', 'Ganadoras']);
 });
 it('retains the percentage beside monetary drawdown in the data window', () => {
   const { host } = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, -5)]) }, final_oos: { trade_ledger: ledger([]) } });
@@ -411,8 +429,8 @@ it('calculates visible-range balance and trade counts from the logical range', (
   chart.timeScale().setVisibleLogicalRange({ from: 1, to: 3 });
   choose(host.querySelector('[role="group"][aria-label="Tendencia"]'), 'on');
   const panel = host.querySelector('.equity-chart__panel');
-  expect(panel.textContent).toContain('-5,00');
-  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-5,00', '3', '2']);
+  expect(panel.textContent).toContain('-15,00');
+  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-15,00', '-5,00', '3', '2']);
 });
 it('provides a live data window and derived visible-range disclosure', () => {
   const { host, chart } = setup();
