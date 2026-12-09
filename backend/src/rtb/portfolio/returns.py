@@ -292,7 +292,8 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
     if len(set(asset_ids)) != len(asset_ids):
         raise PortfolioError(f"duplicate asset_id in input series: {asset_ids!r}")
 
-    if len(series) > 1 and any(item.clock != 'utc' for item in series):
+    clocks = {item.clock for item in series}
+    if len(clocks - {None}) > 1:
         raise PortfolioError('return series clock is incompatible or unverified')
 
     window_start = max(pd.Period(one_series.months[0], freq="M") for one_series in series)
@@ -328,4 +329,4 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
             matrix[row, column] = lookup[month]
 
     return AlignedReturns(asset_ids=tuple(asset_ids), months=months, matrix=matrix,
-                          clock=series[0].clock)
+                          clock=series[0].clock if len(clocks) == 1 else None)

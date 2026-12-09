@@ -419,6 +419,7 @@ def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_pat
     assert payload["completion"] == "complete"
     assert payload["final_oos"]["balance"] == {
         "kind": "realized_balance",
+        "clock": "broker_server_naive_unknown_offset",
         "samples": [],
         "available": False,
         "unavailable_reason": "persisted balance samples are unavailable",
@@ -514,6 +515,7 @@ def test_missing_opening_keeps_first_retained_balance_derived_in_api(tmp_path: P
     assert run["capital"] == {
         "available": True, "initial": 120.0,
         "at_utc": "2024-01-02T00:00:00Z", "derived": True,
+        "clock": "broker_server_naive_unknown_offset",
     }
     assert database.read_bytes() == before
 
@@ -1357,6 +1359,12 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     assert value["trade_ledger"]["status"] == "unavailable"
                     assert value["trade_ledger"]["reason"]
                 additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory", "trade_metrics", "trade_ledger"}
+                if "clock" in value and (
+                    value.get("kind") == "realized_balance"
+                    or {"initial", "at_utc"} <= value.keys()
+                ):
+                    assert value["clock"] == "broker_server_naive_unknown_offset"
+                    additive.add("clock")
                 if value.get("key") == "optimization":
                     assert value["funnel_search_cost"] is None
                     additive.add("funnel_search_cost")
