@@ -33,13 +33,39 @@ describe('sensitivity stability matrix', () => {
     expect(node.querySelector('.sensitivity-verdict').textContent).toContain('✓');
     expect(node.querySelector('.sensitivity-matrix-section').textContent).toContain('01 / Comparación por punto');
     expect(node.querySelector('.sensitivity-matrix-section').textContent).toContain('Cada celda = valor del punto / valor base × 100');
-    expect(node.querySelector('.sensitivity-matrix-legend').textContent).toContain('Adverso ← 100 % → Favorable');
+    expect(node.querySelector('.sensitivity-matrix-legend').textContent).not.toContain('Adverso ← 100 % → Favorable');
+    expect(node.querySelector('.sensitivity-matrix-legend').textContent).toContain('distancia absoluta');
     expect(node.querySelector('.journey-visual')).toBeNull();
     expect(node.querySelector('.sensitivity-point-details').textContent).toContain('2,08');
     expect(node.querySelector('.sensitivity-matrix-reading').textContent).toContain('3.005,84');
     expect(node.querySelector('.sensitivity-matrix-reading').textContent).toContain('no reemplaza');
     expect(node.querySelector('.sensitivity-matrix-legend').textContent).toContain('5–<15');
     expect(node.querySelector('.sensitivity-point-details')).not.toBeNull();
+  });
+  it('uses inclusive 5- and 15-point intensity boundaries (S3)', () => {
+    const row = sample();
+    row.grid_metrics_json.value = [{ index: 0, net_profit: 100, max_drawdown: 100 }, { index: 3, net_profit: 105, max_drawdown: 115 }, { index: 4, net_profit: 115, max_drawdown: 95 }];
+    const node = render(row), cell = (field, id) => node.querySelector(`[data-matrix-field="${field}"] [data-matrix-point="${id}"]`);
+    expect(cell('net_profit', 3).classList.contains('level-2')).toBe(true);
+    expect(cell('net_profit', 4).classList.contains('level-3')).toBe(true);
+    expect(cell('max_drawdown', 3).classList.contains('level-3')).toBe(true);
+    expect(cell('max_drawdown', 4).classList.contains('level-2')).toBe(true);
+  });
+  it('keeps unavailable parameter values out of exact-value tooltips (S6)', () => {
+    const row = sample(); delete row.grid_points_json.value[1].params.InpSlCoef;
+    const head = render(row).querySelectorAll('.sensitivity-matrix thead th')[2];
+    expect(head.textContent).toContain('Cambio no disponible');
+    expect(head.querySelector('small').getAttribute('title') || '').not.toMatch(/undefined|Valores exactos/);
+    row.grid_points_json.value[1].params.InpSlCoef = Infinity;
+    const invalid = render(row).querySelectorAll('.sensitivity-matrix thead th')[2];
+    expect(invalid.textContent).toContain('Cambio no disponible');
+    expect(invalid.querySelector('small').getAttribute('title') || '').not.toMatch(/Infinity|Valores exactos/);
+  });
+  it('groups four-digit parameter labels in es-AR (S6)', () => {
+    const row = sample(); row.grid_points_json.value[0].params.InpSlCoef = 1234; row.grid_points_json.value[1].params.InpSlCoef = 1235;
+    const head = render(row).querySelectorAll('.sensitivity-matrix thead th')[2];
+    expect(head.textContent).toContain('1.234 → 1.235');
+    expect(head.querySelector('small').title).toContain('1234 → 1235');
   });
   it('does not turn absent, nonfinite, zero-base or ambiguous data into comparisons', () => {
     const row = sample(); row.grid_metrics_json.value[0].net_profit = 0;

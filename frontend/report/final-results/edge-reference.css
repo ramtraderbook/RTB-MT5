@@ -4,6 +4,11 @@
 .edge-notes { color: var(--muted); font-size: 12px; margin: var(--space-2) 0 var(--space-3); }
 .edge-notes p { margin: var(--space-1) 0; }
 .edge-sensitivity-scroll { overflow-x: auto; }
+@media (max-width: 700px) {
+  .edge-sensitivity-scroll::before { content: 'Deslice horizontalmente para ver mediana y lectura →'; display: block; position: sticky; left: 0; width: max-content; max-width: 100%; color: var(--muted); font-size: 12px; white-space: normal; margin-bottom: 8px; }
+  .edge-reference .data-table.edge-sensitivity-table tbody th[scope="row"] { position: sticky; left: 0; z-index: 2; background: var(--paper); }
+  .edge-reference .data-table.edge-sensitivity-table thead th:first-child { position: sticky; left: 0; z-index: 3; background: var(--surface); }
+}
 .edge-sensitivity-table { width: 100%; min-width: 650px; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .edge-sensitivity-table col:first-child { width: 34%; }
 .edge-sensitivity-table col:nth-child(2), .edge-sensitivity-table col:nth-child(3) { width: 16%; }
