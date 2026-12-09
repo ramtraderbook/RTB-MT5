@@ -18,9 +18,21 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 - T1: S1,S2; route gentle-ai-worker; commit: 1ffbb175; visual verification pending.
 - T2: S3,S4; route gentle-ai-worker; commit: b653cf9a; implementation and focused tests complete, visual verification pending.
 - T3: S5,S6; route gentle-ai-worker; commit: 462407d9; implementation and focused tests complete, visual verification pending.
-- T4: S7; route gentle-ai-worker; commit: pending; implementation and focused tests complete, browser verification blocked.
+- T4: S7; route gentle-ai-worker; commit: 1a0f06b5; implementation and focused tests complete, browser verification blocked. The ~400-line review slice boundary was passed at this commit.
 
 ## Log
+
+- DD marker correction: marker registration now follows P/L and daily-grid data, avoiding stale time-index resolution. RED: 1 failed / 884 passed; subsequent focused directory run: equity-chart 39 passed, full directory 2 failed / 886 passed (concurrently modified `optimization-grid.test.mjs`: missing heat cells and `no todas`). Browser at 1440×900: 0 console errors, toolbar 1010/1010, ruler Δ 1.047,06 USD; inspected `after-fix-default.png` and `after-fix-top3-barras.png`, both show the complete Máx. -265 marker below the actual trough.
+
+- Browser check at 1440×900 after hard reload: served module HTTP 200 contains native-select code; 0 console/page errors; toolbar 1010/1010 px, all eight groups on one row; DD ticks visible in inspected screenshots; index ruler #56→#163 Δ 1.047,06 USD. Screenshots: `.rtb-oos-visual-check/equity-terminal/after-fix-{default,top3-barras,ruler}.png`. Added spacing to data-window rows. Visual inspection still finds the maximum-DD marker clipped at the top of the DD pane in time-axis line and bar views; index-axis bar marker is visible. This remains unresolved.
+
+- Toolbar/band follow-up in progress: `cd frontend && npx vitest run report/final-results` RED 2 failed / 882 passed. Band label rendering changed after RED; GREEN and browser verification remain pending. Toolbar has not yet been converted.
+
+- Visual correction follow-up partial: data-window rows, left DD scale and P/L heading, fullscreen toggle, R/Z/F shortcuts and ruler disclosure implemented. `cd frontend && npx vitest run report/final-results`: RED 3 failed / 879 passed, GREEN 882 passed. Toolbar and stagnation-band corrections remain; browser verification intentionally skipped.
+
+- Visual correction partial: S6 same-day zoom, S7 ruler left-axis offset, and empty percentage drawdown fixed. `cd frontend && npx vitest run report/final-results`: RED 3 failed / 876 passed; GREEN 879 passed. Remaining visual corrections and real-browser verification are pending.
+
+- Browser verification retry: Playwright again refused launch because its profile was already in use; no browser session was acquired and no services were restarted.
 
 - T4 S7: `cd frontend && npx vitest run report/final-results` RED 3 failed / 873 passed; GREEN 876 passed. Playwright browser launch refused: profile already in use; no services restarted and visual verification remains pending.
 

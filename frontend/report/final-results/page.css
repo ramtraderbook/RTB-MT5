@@ -119,10 +119,11 @@
 .equity-chart__summary strong.sign-positive { color: var(--green); }
 .equity-chart__summary strong.sign-negative { color: var(--red); }
 .equity-chart__controls { display: grid; gap: 6px; margin-bottom: 12px; }
-.equity-chart__control-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px 16px; overflow-x: auto; padding-bottom: 4px; }
+.equity-chart__control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding-bottom: 4px; }
 .equity-chart__control-row .equity-chart__group { flex: 0 0 auto; }
 .equity-chart__group { display: flex; align-items: center; gap: 5px; }
 .equity-chart__group > span { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.equity-chart__group select { min-height: 28px; max-width: 108px; padding: 3px 4px; font-size: 11px; }
 .equity-chart__controls .seg .seg__btn { padding-inline: 6px; color: var(--text); font-size: 12px; }
 .equity-chart__controls .seg .seg__btn[aria-pressed="true"] { color: var(--heading); }
 .equity-chart__reset { min-height: 28px; margin-left: auto; padding: 3px 5px; border: 1px solid var(--control-line); background: transparent; color: var(--heading); font-size: 12px; }
@@ -135,6 +136,9 @@
 .equity-chart__rail button:disabled { opacity: .5; cursor: not-allowed; }
 .equity-chart__rail button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .equity-chart__panel { border-left: 1px solid var(--line); padding: 16px; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.equity-chart__panel-data > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.equity-chart__panel-data > div span { color: var(--muted); }
+.equity-chart__panel-data > div strong { text-align: right; }
 .equity-chart__panel h3 { margin: 0 0 8px; color: var(--heading); font-size: 13px; }
 .equity-chart__panel h3:not(:first-child) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .equity-chart__panel p { color: var(--muted); }
