@@ -7,11 +7,11 @@ const mount=rows=>{const e=document.createElement('div');e.innerHTML=journeyPres
 const sens=values=>({key:'sensitivity',available:true,baseline_net_profit:10,grid_points_json:{value:values.map((_,index)=>({index,offset:index,params:{p:index}}))},grid_metrics_json:{value:values.map((net_profit,index)=>({index,net_profit}))}});
 describe('independent slice 2 probes',()=>{
  it('S20: exact-value stable sorting, null last in both directions, original restoration',()=>{
- const row=sens([0.30000000000000004,null,0.3,-0,0.3]);const before=JSON.stringify(row);const e=mount([row]);bindSortableTables(e);const b=[...e.querySelectorAll('thead button')].find(x=>x.textContent==='Beneficio neto');const ids=()=>[...e.querySelectorAll('tbody tr')].map(x=>Number(x.dataset.pointIndex));
+ const row=sens([0.30000000000000004,null,0.3,-0,0.3]);const before=JSON.stringify(row);const e=mount([row]);bindSortableTables(e);const b=[...e.querySelectorAll('thead button')].find(x=>x.textContent==='Beneficio neto');const ids=()=>[...e.querySelectorAll('.sensitivity-point-table tbody tr')].map(x=>Number(x.dataset.pointIndex));
  b.click();expect(ids()).toEqual([3,2,4,0,1]);b.click();expect(ids()).toEqual([0,2,4,3,1]);b.click();expect(ids()).toEqual([0,1,2,3,4]);expect(JSON.stringify(row)).toBe(before);
  });
- it('S25: all-null slots still show the evidenced baseline and explicit zero reference',()=>{
- const e=mount([sens([null,null])]);expect(e.querySelectorAll('[data-state="no-data"]')).toHaveLength(2);expect(e.querySelectorAll('.bar-fill')).toHaveLength(0);expect(e.querySelectorAll('.bar-zero-line')).toHaveLength(2);expect(e.querySelectorAll('.bar-baseline')).toHaveLength(2);
+ it('S25: all-null sensitivity slots remain unavailable while the evidenced baseline remains visible',()=>{
+ const e=mount([sens([null,null])]);const cells=e.querySelectorAll('[data-matrix-field="net_profit"] [data-matrix-point]');expect(cells).toHaveLength(2);for(const cell of cells)expect(cell.textContent).toContain('No disponible');expect(e.querySelectorAll('.sensitivity-kpis > div')[1].textContent).toContain('10,00');
  });
  it('S21: undeclared directions stay neutral, including a positive risk delta',()=>{
  expect(deltaReading('max_drawdown',5)).toEqual({sign:'positive',judgment:null});expect(deltaReading('max_drawdown',5,{max_drawdown:'lower_is_better'})).toEqual({sign:'positive',judgment:'worse'});expect(deltaReading('profit_factor',0)).toEqual({sign:'zero',judgment:null});
