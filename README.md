@@ -94,7 +94,7 @@ and [`backend/mql5/`](backend/mql5/); the ledger links each result to its source
 - Walk-forward, sensitivity with the required `distribution-v1` criterion for new campaigns, and Monte Carlo with versioned risk policy and cost stress.
 - Cross-source prior-attempt checks and versioned strategy reuse through `source_mode: library`.
 - Accompanied (`acompañado`) or unattended (`desatendido`) operation; `screening_opt_in` is fixed at creation, with unattended work bound to declared authorization and budgets.
-- React operator UI, candidate dossiers, final-results catalogue and self-contained reports.
+- React operator UI, candidate dossiers, a read-only final-results catalogue and detail, and self-contained reports. The detail's stage rail includes a realized-balance terminal, trade analysis, optimization surface and robustness views; missing evidence is never a zero or a new verdict.
 - Read-only System B audits against a frozen approved envelope.
 - MCP server so an LLM client can author and verify strategies under the same gates.
 
@@ -123,7 +123,9 @@ Pop-Location
 Open the operator UI at <http://localhost:5183/>. The API listens on IPv4 loopback port
 8010 and the UI on port 5183. The report index at
 <http://127.0.0.1:8010/reports/index.html> exists once the first report has been generated
-(it returns 404 on a fresh installation).
+(it returns 404 on a fresh installation). The separate final-results catalogue is at
+<http://127.0.0.1:8010/reports/final-results.html>; its report controls and evidence
+limits are described in [report presentation assets](frontend/report/README.md).
 
 Before preparing or driving research, read the operator guide.
 

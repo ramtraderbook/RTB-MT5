@@ -1115,8 +1115,8 @@ http://127.0.0.1:8010/reports/final-results.html
 ```
 
 La página funciona sin Vite y consulta la misma base configurada para el API.
-Incluye únicamente evaluaciones completas con veredicto económico final, ya sea
-**Aprobada para demo** o **Rechazada para demo**. Permite filtrar el catálogo,
+Incluye únicamente evaluaciones completas con veredicto económico final: **Aprobada
+para demo**, **Rechazada para demo** o **Positiva no concluyente**. Permite filtrar el catálogo,
 abrir enlaces directos y revisar el recorrido persistido de cada estrategia.
 
 Además de las fuentes declaradas manualmente, el registro puede descubrir bases
@@ -1135,6 +1135,33 @@ calcula un rendimiento global ficticio. Cuando un histórico no permite probar
 la relación exacta entre un intento Model4 y su backtest, la página declara esa
 limitación y no inventa una curva o etiqueta de modelo. La ausencia de un
 gráfico opcional tampoco invalida un veredicto final registrado.
+
+El riel de etapas permite abrir **Resumen**, curva de capital, análisis de
+resultados, operaciones, IS exploratorio y las etapas registradas. Resumen ofrece
+pestañas IS, OOS, Comparativo, Sensibilidad y Monte Carlo; las flechas, Inicio y
+Fin navegan entre ellas. Las referencias muestran su procedencia y son
+lecturas descriptivas, no criterios de aprobación. IS y OOS conservan sus propios
+capitales y períodos; una diferencia no constituye un resultado global.
+
+La curva de capital muestra balance realizado y, cuando hay evidencia, paneles
+de drawdown y resultado por operación. Puede elegir muestra, dirección, eje de
+tiempo u operación, drawdown en dinero o porcentaje y línea o barras, tendencia
+y máximo histórico. El ranking de estancamientos permite acercar un período.
+La regla mide variación, días y operaciones cuando están disponibles; también
+hay exportación PNG y pantalla completa. Con foco en el gráfico, las flechas
+recorren puntos, +/− ajusta el zoom, R activa la regla, Enter marca sus puntos,
+Escape la limpia, Z acerca y F alterna pantalla completa. Arrastre el eje vertical
+para ajustar la escala y use Auto para restaurarla. El rango visible es una
+lectura derivada para visualización, no otra prueba.
+
+Optimización presenta la superficie de puntos medidos, perfiles por parámetro y
+el dossier de decisión; sensibilidad reúne indicadores, matriz de estabilidad y
+tabla de referencia Original/Mediana. Walk-forward clásico muestra tablas por
+ventana, consistencia y curva acumulada; Monte Carlo muestra bandas percentiles
+cuando están disponibles. El análisis desglosa resultados y la lista permite
+revisar operaciones. En pantallas estrechas los paneles se apilan y las tablas
+anchas se desplazan dentro de su región. La ausencia de evidencia no equivale a
+cero ni a un rechazo.
 
 Cada ejecución conserva su propio detalle ampliado de evidencia —métricas
 agrupadas, unidades, bases, poblaciones y motivo de no disponibilidad—, y la

@@ -4,6 +4,30 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+
+- Final-results Resumen with in-sample, OOS and comparison evidence, per-run trade metrics, and read-only sensitivity and Monte Carlo reference tables.
+- Equity terminal with balance and drawdown panes, trade exploration, stagnation rankings, ruler, export, fullscreen and keyboard controls; results breakdowns and trade ledger.
+- Optimization plateau surface and decision dossier, sensitivity stability matrix, and richer classic walk-forward fold tables and charts.
+- Timeframe-aware walk-forward recommendations and opt-in funnel true walk-forward before OOS, with explicit Model4 budget admission.
+- Funnel trial counts and deflated significance as visible search-cost evidence, not an OOS promotion gate.
+- Portable EA31337 Stochastic research EA, with preparation tests and recorded mission closures.
+
+### Changed
+
+- New terminal mission preparation defaults to zone-median-v2; measured optimization grids and supported finalists are reported while existing campaign pins remain unchanged.
+- Derived trade metrics are persisted after ingest, exposed read-only and backfilled through verified upgrade paths.
+- Refreshed the pipeline atlas, interactive module explorer, report documentation and design references.
+
+### Fixed
+
+- Corrected trade metric session, position and month calculations; hardened write-once storage, upgrade handling and operational backups.
+- Profile-bound Model1 dispatches use the captured account and reject conflicting account requests; funnel re-drives no longer re-emit the initial in-sample report.
+- Retried the specific transient PowerShell thread-start failure during process inventory while retaining fail-closed behavior.
+- Corrected final-results equity readings, drawdown and stagnation labels, fold identity and missing-value handling, and improved precision, responsive layouts and CSP-compatible rendering.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

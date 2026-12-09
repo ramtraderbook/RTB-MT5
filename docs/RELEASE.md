@@ -4,6 +4,7 @@
 
 | Version | Date | Tag | Notes |
 |---|---|---|---|
+| 1.2.0 | 2026-12-09 | `v1.2.0` | See [CHANGELOG](../CHANGELOG.md#120---2026-12-09). |
 | 1.1.0 | 2026-12-06 | `v1.1.0` | See [CHANGELOG](../CHANGELOG.md#110---2026-12-06). |
 | 1.0.0 | 2026-11-30 | `v1.0.0` | First public release; see [CHANGELOG](../CHANGELOG.md). |
 
