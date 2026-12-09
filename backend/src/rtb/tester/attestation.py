@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import CAUSAL_TIMEFRAME_SECONDS, require_valid_causal_manifest
 from rtb.dependency_timeframes import has_relative_declarations, parse_dependency_declarations
+from rtb.mql_lifecycle import LIFECYCLE_PATTERNS, has_complete_lifecycle
 from rtb.tester.journal import JournalAppendReader
 
 if TYPE_CHECKING:
@@ -625,16 +626,12 @@ def instrument_mql_lifecycle(
             raise TickAttestationError("relative instrumentation probes differ from the RUN plan")
     if "RTBAttestation" in source or "InpAttestation" in source:
         raise TickAttestationError("generated source attempted to inject attestation")
-    patterns = {
-        "init": re.compile(r"\bint\s+OnInit\s*\(\s*\)"),
-        "tick": re.compile(r"\bvoid\s+OnTick\s*\(\s*\)"),
-        "deinit": re.compile(r"\bvoid\s+OnDeinit\s*\(\s*const\s+int\s+\w+\s*\)"),
-    }
-    if any(len(pattern.findall(source)) != 1 for pattern in patterns.values()):
+    if not has_complete_lifecycle(source):
         raise TickAttestationError("generated source requires one complete lifecycle")
-    renamed = patterns["init"].sub("int RTBUserOnInit()", source)
-    renamed = patterns["tick"].sub("void RTBUserOnTick()", renamed)
-    renamed = patterns["deinit"].sub("void RTBUserOnDeinit(const int reason)", renamed)
+    init_pattern, tick_pattern, deinit_pattern = LIFECYCLE_PATTERNS
+    renamed = init_pattern.sub("int RTBUserOnInit()", source)
+    renamed = tick_pattern.sub("void RTBUserOnTick()", renamed)
+    renamed = deinit_pattern.sub("void RTBUserOnDeinit(const int reason)", renamed)
     observer = mql_tick_attestation_source(inputs, dependencies=dependencies)
     wrappers = """
 bool g_rtb_attestation_enabled=false;

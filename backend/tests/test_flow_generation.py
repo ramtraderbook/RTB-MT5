@@ -58,6 +58,7 @@ from rtb.flow.models import (
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage.generation_attempts import GenerationAttemptRepository
+from rtb.tester.attestation import TickAttestationError, instrument_mql_lifecycle
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import approve
 from tests.conftest import read_kernel_version
@@ -867,6 +868,101 @@ class TestSafeRmtreeContainmentGuard:
         _safe_rmtree(inside_dir, owned_root=owned_root)
 
         assert not inside_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        re.sub(r"void OnDeinit\(const int reason\).*?\n  }", "", _GOOD_SOURCE, flags=re.S),
+        _GOOD_SOURCE.replace("int OnInit()", "int NotOnInit()"),
+        _GOOD_SOURCE.replace("void OnTick()", "void NotOnTick()"),
+        _GOOD_SOURCE.replace("void OnDeinit(const int reason)", "void OnDeinit(int reason)"),
+        re.sub(
+            r"void OnDeinit\(const int reason\).*?\n  }",
+            "// void OnDeinit(const int reason)", _GOOD_SOURCE, flags=re.S,
+        ),
+        re.sub(
+            r"void OnDeinit\(const int reason\).*?\n  }",
+            "void OnDeinit(const int reason);", _GOOD_SOURCE, flags=re.S,
+        ),
+        _GOOD_SOURCE + "\nvoid OnDeinit(const int reason) {}\n",
+        _GOOD_SOURCE + "\nint OnInit() { return INIT_SUCCEEDED; }\n",
+        _GOOD_SOURCE + "\nvoid OnTick() {}\n",
+    ],
+    ids=[
+        "missing-deinit", "missing-init", "missing-tick", "noncanonical-deinit",
+        "comment-only-deinit", "deinit-prototype", "duplicate-deinit", "duplicate-init",
+        "duplicate-tick",
+    ],
+)
+def test_incomplete_or_duplicate_lifecycle_stops_before_compile(
+    tmp_path: Path, source: str
+) -> None:
+    compiler = _FakeCompiler([True])
+    smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+    deps = GenerationDeps(
+        generate_mq5_fn=_FakeGenerator([source]),
+        compile_fn=compiler,
+        smoke_fn=smoke,
+        diagnostic_backtest_fn=_default_diagnostic_fn,
+    )
+    result = run_generation_loop(
+        _design(),
+        "cand-lifecycle-shape",
+        deps,
+        GenerationLimits(
+            max_code_attempts=1,
+            max_compile_repairs=0,
+            max_static_repairs=0,
+            max_smoke_repairs=0,
+            max_semantic_repairs=0,
+        ),
+        workspace_root=tmp_path / "generation",
+        kernel_root=_KERNEL_ROOT,
+    )
+    assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+    assert result.failed_stage is GenerationStage.STRUCTURAL
+    assert compiler.calls == []
+    assert smoke.calls == []
+    if "// void OnDeinit(const int reason)" not in source and (
+        "void OnDeinit(const int reason);" not in source
+    ):
+        with pytest.raises(
+            TickAttestationError, match="generated source requires one complete lifecycle"
+        ):
+            instrument_mql_lifecycle(source, generation_input_sha256="a" * 64)
+
+
+def test_neutral_deinit_generated_source_is_wrapped_for_attestation(tmp_path: Path) -> None:
+    source = re.sub(
+        r"void OnDeinit\(const int reason\).*?\n  }",
+        "void OnDeinit(const int reason) {}",
+        _GOOD_SOURCE,
+        flags=re.S,
+    )
+    # Keep the fixture's handle-release static requirement without changing the handler.
+    source = source.replace(
+        "return INIT_SUCCEEDED;", "IndicatorRelease(g_ma_handle);\n   return INIT_SUCCEEDED;"
+    )
+    compiler = _FakeCompiler([True])
+    deps = GenerationDeps(
+        generate_mq5_fn=_FakeGenerator([source]),
+        compile_fn=compiler,
+        smoke_fn=_FakeSmoke([SmokeReport(passed=True, trades=5)]),
+        diagnostic_backtest_fn=_FakeDiagnostic(
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345})]
+        ),
+    )
+    result = run_generation_loop(
+        _structured_design(), "cand-neutral-deinit", deps, _GENEROUS_LIMITS,
+        workspace_root=tmp_path / "generation", kernel_root=_KERNEL_ROOT,
+    )
+    assert result.kind is GenerationOutcomeKind.GENERATED
+    wrapped = instrument_mql_lifecycle(source, generation_input_sha256="a" * 64)
+    assert "void RTBUserOnDeinit(const int reason) {}" in wrapped
+    assert "RTBUserOnDeinit(reason);" in wrapped
+    assert "return RTBUserOnInit();" in wrapped
+    assert "RTBUserOnTick();" in wrapped
 
 
 class TestFailedStageTracksActualLastFailure:
@@ -2799,7 +2895,7 @@ _AUTHORITY_NOW = "2026-08-11T00:00:00Z"
 _CERTIFIED_EX5 = b"certified-executable-bytes"
 _CERTIFIED_TRACEABILITY = b"certified traceability evidence"
 _CERTIFIED_DIAGNOSTIC_LOG = b"certified diagnostic log evidence"
-_INSTRUMENTED_SOURCE = "// instrumented source retained by its generation seed\n"
+_INSTRUMENTED_SOURCE = "// instrumented source retained by its generation seed\n" + _GOOD_SOURCE
 _SEEDED_SOURCE = "// RTB_DEPENDENCY SMA PERIOD_M15 g_ma_handle 0 1 10\n" + _GOOD_SOURCE
 _ORPHAN_SOURCE = b"orphan source belonging to no certified attempt"
 _EVIDENCE_PATTERNS = (
@@ -2948,6 +3044,26 @@ def _run_authority_loop(
 
 class TestGenerationAuthorityResume:
     """JD-001 round 1: certified authority is reused, never purged first."""
+
+    def test_incomplete_certified_source_refuses_resume_without_mutation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(globals(), "_INSTRUMENTED_SOURCE", "// incomplete certified source\n")
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
+        _persist_attempt(conn, design, ex5_path=ex5_path, state="SUCCEEDED")
+        deps, generator, compiler = _authority_deps(conn)
+        evidence = _evidence_bytes(project_dir)
+        rows = _attempt_rows(conn)
+
+        with pytest.raises(GenerationConfigError, match="one complete lifecycle"):
+            _run_authority_loop(design, deps, workspace_root)
+
+        assert _evidence_bytes(project_dir) == evidence
+        assert _attempt_rows(conn) == rows
+        assert generator.received_feedback == []
+        assert compiler.calls == []
 
     @pytest.mark.parametrize("state", ["SEEDED", "SUCCEEDED"])
     def test_certified_attempt_resumes_without_recompiling(
