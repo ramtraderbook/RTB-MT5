@@ -177,7 +177,7 @@
 .summary-selector button { border-radius: 0; }
 .summary-selector button:first-child { border-radius: 5px 0 0 5px; }
 .summary-selector button:last-child { border-radius: 0 5px 5px 0; }
-.summary-selector button[aria-pressed="true"] { font-weight: 650; }
+.summary-selector button[aria-selected="true"] { font-weight: 650; }
 
 .summary-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .summary-kpis > div { border: 1px solid var(--line); padding: 10px; min-width: 0; }
@@ -204,7 +204,7 @@
 .summary-content .data-table-wrap:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .summary-content :is(th, td, strong, p) { overflow-wrap: anywhere; }
 .summary-selector { margin: 12px 0 16px; }
-.summary-selector button[aria-pressed="true"], .summary-selector button[aria-pressed="true"]:hover { background: var(--heading); color: var(--ground); border-color: var(--heading); }
+.summary-selector button[aria-selected="true"], .summary-selector button[aria-selected="true"]:hover { background: var(--heading); color: var(--ground); border-color: var(--heading); }
 .summary-run-context, .summary-content details.summary-provenance { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .summary-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .summary-statistics, .summary-hero { grid-template-columns: minmax(0, 1fr); } .summary-hero-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 

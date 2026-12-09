@@ -1,5 +1,5 @@
 .edge-reference { margin-top: var(--space-5); min-width: 0; border-top: 1px solid var(--line); padding-top: var(--space-4); }
-.edge-reference h4 { margin-bottom: var(--space-2); }
+.edge-reference .edge-reference-heading { margin-bottom: var(--space-2); }
 .edge-reference th small { display: block; font-weight: normal; color: var(--muted); }
 .edge-notes { color: var(--muted); font-size: 12px; margin: var(--space-2) 0 var(--space-3); }
 .edge-notes p { margin: var(--space-1) 0; }
@@ -43,7 +43,7 @@
 .edge-legend .legend-inner::before { background: var(--link); opacity: .4; }
 .edge-legend .legend-outer::before { opacity: .5; }
 
-.edge-reference h4, .edge-chart figcaption { font-size: 16px; font-weight: 700; }
+.edge-reference .edge-reference-heading, .edge-chart figcaption { font-family: inherit; line-height: normal; color: inherit; font-size: 16px; font-weight: 700; }
 .edge-subtitle { color: var(--heading); font-size: 12px; font-weight: 600; margin: 4px 0; }
 .edge-note, .edge-read, .edge-readout, .edge-slider { color: var(--muted); font-size: 10px; margin: 5px 0; }
 .edge-read summary { color: var(--link); cursor: pointer; }
@@ -80,5 +80,5 @@
 .edge-legend .edge-final-values::before { display: none; }
 .edge-reference p.edge-note { color: var(--muted); font-size: 10px !important; }
 .edge-slider, .edge-readout { display: block; margin-left: var(--edge-plot-left, 45px); margin-right: var(--edge-plot-right, 120px); }
-.edge-slider input { display: block; width: calc(100% + 16px); margin: 4px -8px; padding: 0; border: 0; }
+.edge-slider input { display: block; box-sizing: border-box; width: 100%; margin: 4px 0; padding: 0; border: 0; }
 .edge-chart svg .edge-axis-unit { font-size: 10px; fill: var(--muted); }

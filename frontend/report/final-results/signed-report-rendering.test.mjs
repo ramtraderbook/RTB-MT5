@@ -23,6 +23,21 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); if (server) await new Promise(resolve => server.close(resolve)); });
 
 describe('signed report rendering', () => {
+  for (const width of [1920, 1366]) it.skipIf(!available)(`${width}px: Monte Carlo slider stays within its label`, async () => {
+    const page = await browser.newPage({ viewport: { width, height: 1000 } });
+    try {
+      await page.goto(`${origin}/page.css`);
+      await page.setContent(`<head><link rel="stylesheet" href="${origin}/page.css"><link rel="stylesheet" href="${origin}/edge-reference.css"></head><body><main style="width: 900px" id="host"></main></body>`);
+      const dimensions = await page.evaluate(async origin => {
+        const { renderMonteCarloReference } = await new Function('url', 'return import(url)')(`${origin}/edge-reference.mjs`);
+        const point = { trade_index: 0, original: 100, p5: 100, p25: 100, p50: 100, p75: 100, p95: 100 };
+        document.querySelector('#host').innerHTML = renderMonteCarloReference({ available: true, rows: [], bands: [point] });
+        const label = document.querySelector('.edge-slider');
+        return { scroll: label.scrollWidth, client: label.clientWidth };
+      }, origin);
+      expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.client);
+    } finally { await page.close(); }
+  }, 60000);
   for (const width of [320, 390]) it.skipIf(!available)(`${width}px: breakdown values do not overlap`, async () => {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     try {

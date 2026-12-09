@@ -166,16 +166,41 @@ describe("final-results routes and chart inspection", () => {
       expect(tabs[0].dataset.stageKey).toBe("summary");
       expect(document.querySelector('.stage-position').textContent).toContain(`Etapa 1 de ${tabs.length}`);
       expect([...document.querySelectorAll('[data-summary-view]')].map(button => button.dataset.summaryView)).toEqual(['is', 'oos', 'comparativo', 'sensitivity', 'monte_carlo']);
-      expect(document.querySelector('.summary-selector').getAttribute('role')).toBe('group');
+      const selector = document.querySelector('.summary-selector');
+      expect(selector.getAttribute('role')).toBe('tablist');
+      expect(selector.getAttribute('aria-label')).toBeTruthy();
+      const summaryTabs = [...selector.querySelectorAll('[role="tab"]')];
+      expect(summaryTabs).toHaveLength(5);
+      const checkTab = (tab) => {
+        expect(tab.getAttribute('aria-selected')).toBe('true');
+        expect(tab.tabIndex).toBe(0);
+        expect(tab.hasAttribute('aria-pressed')).toBe(false);
+        const panel = document.getElementById(tab.getAttribute('aria-controls'));
+        expect(panel.getAttribute('role')).toBe('tabpanel');
+        expect(panel.getAttribute('aria-labelledby')).toBe(tab.id);
+        expect(panel.hidden).toBe(false);
+        for (const other of summaryTabs.filter(item => item !== tab)) {
+          expect(other.getAttribute('aria-selected')).toBe('false');
+          expect(other.tabIndex).toBe(-1);
+          expect(document.getElementById(other.getAttribute('aria-controls')).hidden).toBe(true);
+        }
+      };
+      checkTab(summaryTabs[1]);
+      summaryTabs[1].focus();
+      for (const [key, index] of [['ArrowLeft', 0], ['ArrowLeft', 4], ['ArrowRight', 0], ['End', 4], ['Home', 0]]) {
+        document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+        expect(document.activeElement).toBe(summaryTabs[index]);
+        checkTab(summaryTabs[index]);
+      }
       document.querySelector('[data-summary-view="sensitivity"]').click();
-      expect(document.querySelector('[data-summary-view="sensitivity"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('[data-summary-view="sensitivity"]').getAttribute('aria-selected')).toBe('true');
       expect(document.querySelector('[data-edge-summary="sensitivity"]').hidden).toBe(false);
       document.querySelector('[data-summary-view="monte_carlo"]').click();
       expect(document.querySelector('[data-edge-summary="monte_carlo"]').hidden).toBe(false);
       document.querySelector('[data-summary-view="oos"]').click();
-      expect(document.querySelector('[data-summary-view="oos"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('[data-summary-view="oos"]').getAttribute('aria-selected')).toBe('true');
       document.querySelector('[data-summary-view="comparativo"]').click();
-      expect(document.querySelector('[data-summary-view="comparativo"]').getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('[data-summary-view="comparativo"]').getAttribute('aria-selected')).toBe('true');
       expect(document.querySelector('.summary-content').textContent).toContain('Diferencia (OOS − IS)');
       document.querySelector('[data-stage-key="final_oos_m4"]').click();
       expect(document.querySelector('#stage-result').hidden).toBe(false);
@@ -474,7 +499,7 @@ describe("final-results routes and chart inspection", () => {
       const tabs = [...rail.querySelectorAll('[role="tab"]')];
       expect(tabs).toHaveLength(payload.journey.length + 6);
       expect(tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent).toContain("OOS final");
-      expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+      expect(document.querySelectorAll(':is([id^="stage-panel-"], #stage-result)[role="tabpanel"]:not([hidden])')).toHaveLength(1);
       expect(document.querySelector(".section-nav")).toBeNull();
     });
   });
@@ -503,12 +528,12 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector(".detail-head .badge")).not.toBeNull());
-      const tabs = [...document.querySelectorAll('[role="tab"]')];
+      const tabs = [...document.querySelectorAll('.stage-rail [role="tab"]')];
       const selected = () => tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
       expect(tabs.length).toBe(payload.journey.length + 6);
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       expect(document.activeElement).toBe(selected());
-      expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+      expect(document.querySelectorAll(':is([id^="stage-panel-"], #stage-result)[role="tabpanel"]:not([hidden])')).toHaveLength(1);
       expect(shellFake.charts.every((chart) => chart.removed || chart.container.closest('#stage-panel-equity') || !chart.container.closest('[hidden]'))).toBe(true);
       selected().dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
       expect(selected().dataset.stageKey).toBe("evidencia");
@@ -525,7 +550,7 @@ describe("final-results routes and chart inspection", () => {
       for (const [hash, key] of [["#recorrido", "optimization"], ["#como-opera", "como-opera"], ["#evidencia", "evidencia"], ["#etapa-monte_carlo", "monte_carlo"]]) {
         window.location.hash = hash; window.dispatchEvent(new window.HashChangeEvent("hashchange"));
         expect(selected().dataset.stageKey).toBe(key);
-        expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
+        expect(document.querySelectorAll(':is([id^="stage-panel-"], #stage-result)[role="tabpanel"]:not([hidden])')).toHaveLength(1);
       }
       window.location.hash = "#ejecuciones";
       window.dispatchEvent(new window.HashChangeEvent("hashchange"));

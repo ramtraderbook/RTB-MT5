@@ -16,6 +16,24 @@ const documentFor = (html) => new JSDOM(html).window.document;
 const summaryItem = (field, value, currency = "USD") => ({ field, status: "available", value, currency });
 
 describe("summary rendering", () => {
+  it('warns about stagnation while preserving its comparison delta', () => {
+    const a = { ...is, summaryData: { values: [summaryItem('max_stagnation_days', 173.6)] } };
+    const b = { ...oos, summaryData: { values: [summaryItem('max_stagnation_days', 117.3)] } };
+    const doc = documentFor(renderSummary(a, b, 'comparativo'));
+    expect(doc.body.textContent).toContain('no comparar beneficios, recuentos ni días de estancamiento como tasas');
+    const row = [...doc.querySelectorAll('tr')].find(item => item.cells[0]?.textContent === 'Estancamiento');
+    expect(row.cells[3].textContent).toBe('-56,30 días');
+  });
+  it.each(['is', 'oos', 'comparativo'])('explains runs-test statistics without changing values in %s', (view) => {
+    const sample = { ...oos, trade_metrics: { ...oos.trade_metrics, runs_z: metric(0), runs_probability_two_sided: metric(1) } };
+    const doc = documentFor(renderSummary(sample, sample, view));
+    const row = (label) => [...doc.querySelectorAll('tr')].find(item => item.cells[0]?.textContent === label);
+    expect(row('Z-score (prueba de rachas)').cells[1].textContent).toBe('0,00');
+    const probability = row('p-valor (prueba de rachas)');
+    expect(probability.cells[1].textContent).toBe('100,00 %');
+    expect(probability.cells[0].title).toContain('valor p bilateral de la prueba de rachas');
+    expect(probability.cells[0].title).toContain('no es una probabilidad de éxito');
+  });
   it('uses consistent precision in comparative human values without changing counts or absence', () => {
     const values = (pf, win, dd, days, streak) => ({ summaryData: { values: [summaryItem('profit_factor', pf), summaryItem('win_rate_percent', win), summaryItem('max_drawdown_percent', dd), summaryItem('max_stagnation_days', days), summaryItem('extremes.max_loss_streak', streak)] }, trade_metrics: { mean_bars_per_trade: { ...metric({ mean: pf === 3 ? 13.8 : 16.82 }), approximate: true } }, metrics: { total_trades: 11 } });
     const doc = documentFor(renderSummary(values(3, 50, 9.5, 3.67, 2), values(1.46, 36.22, 33.3, 4, 3), 'comparativo'));

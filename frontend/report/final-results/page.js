@@ -1683,7 +1683,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const tradesPanel = makePanel('trades', null);
     tradesPanel.innerHTML = '<h2>Operaciones</h2><div class="trades-table-host"></div>';
     const summaryPanel = makePanel('summary', null);
-    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button><button type="button" data-summary-view="sensitivity" aria-pressed="false">Sensibilidad</button><button type="button" data-summary-view="monte_carlo" aria-pressed="false">Monte Carlo</button></div><div class="summary-content"></div><div data-edge-summary="sensitivity" hidden>No disponible: falta la identidad de la referencia.</div><div data-edge-summary="monte_carlo" hidden>No disponible: falta la identidad de la referencia.</div>`;
+    const summaryViews = [['is', 'IS revalidado'], ['oos', 'OOS final'], ['comparativo', 'Comparativo'], ['sensitivity', 'Sensibilidad'], ['monte_carlo', 'Monte Carlo']];
+    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="tablist" aria-label="Vista del resumen">${summaryViews.map(([key, label]) => `<button type="button" role="tab" id="summary-tab-${key}" data-summary-view="${key}" aria-controls="summary-view-${key}" aria-selected="${key === 'oos'}" tabindex="${key === 'oos' ? '0' : '-1'}">${label}</button>`).join('')}</div><div class="summary-content">${summaryViews.slice(0, 3).map(([key]) => `<div id="summary-view-${key}" role="tabpanel" aria-labelledby="summary-tab-${key}" hidden></div>`).join('')}</div>${summaryViews.slice(3).map(([key]) => `<div id="summary-view-${key}" role="tabpanel" aria-labelledby="summary-tab-${key}" data-edge-summary="${key}" hidden>No disponible: falta la identidad de la referencia.</div>`).join('')}`;
     const summaryRun = (run, phase) => {
       const window = run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window;
       return { ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase),
@@ -1694,14 +1695,35 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(oosRun, 'final-oos');
     summaryPanel.querySelector('[data-summary-view="is"]').textContent = summaryIs.summaryLabel || 'IS';
     summaryPanel.querySelector('[data-summary-view="oos"]').textContent = summaryOos.summaryLabel || 'OOS';
+    const summaryTabs = [...summaryPanel.querySelectorAll('[data-summary-view]')];
     const showSummary = (view) => {
-      summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));
       const edgeView = ['sensitivity', 'monte_carlo'].includes(view);
       summaryPanel.querySelector('.summary-content').hidden = edgeView;
-      summaryPanel.querySelectorAll('[data-edge-summary]').forEach((slot) => { slot.hidden = slot.dataset.edgeSummary !== view; });
-      if (!edgeView) summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);
+      for (const button of summaryTabs) {
+        const selected = button.dataset.summaryView === view;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        const panel = summaryPanel.querySelector(`#${button.getAttribute('aria-controls')}`);
+        panel.hidden = !selected;
+        if (!['sensitivity', 'monte_carlo'].includes(button.dataset.summaryView)) {
+          panel.innerHTML = selected ? renderSummary(summaryIs, summaryOos, view) : '';
+        }
+      }
     };
-    summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => { button.onclick = () => showSummary(button.dataset.summaryView); });
+    summaryTabs.forEach((button, index) => {
+      button.onclick = () => showSummary(button.dataset.summaryView);
+      button.onkeydown = (event) => {
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % summaryTabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + summaryTabs.length - 1) % summaryTabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = summaryTabs.length - 1;
+        else return;
+        event.preventDefault();
+        summaryTabs[next].focus();
+        showSummary(summaryTabs[next].dataset.summaryView);
+      };
+    });
     showSummary('oos');
     makePanel('exploratory_is_m1', executions);
     main.append(journey);

@@ -130,8 +130,12 @@ describe('referencias descriptivas', () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity, monte_carlo: monte }) });
     await mountEdgeReference(root, '/shared', fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(root.querySelector('[data-edge-summary="sensitivity"]').innerHTML).toBe(root.querySelector('#stage-panel-sensitivity > div').innerHTML);
-    expect(root.querySelector('[data-edge-summary="monte_carlo"]').innerHTML).toBe(root.querySelector('#stage-panel-monte_carlo > div').innerHTML);
+    for (const key of ['sensitivity', 'monte_carlo']) {
+      const summary = root.querySelector(`[data-edge-summary="${key}"]`);
+      const stage = root.querySelector(`#stage-panel-${key} > div`);
+      expect(summary.querySelector('.edge-reference > h3.edge-reference-heading').textContent).toBe(stage.querySelector('.edge-reference > h4.edge-reference-heading').textContent);
+      expect(summary.querySelector('table').textContent).toBe(stage.querySelector('table').textContent);
+    }
     root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').click();
     expect(root.querySelector('[data-edge-summary="monte_carlo"] [data-edge-levels]').getAttribute('aria-expanded')).toBe('true');
   });
@@ -154,6 +158,7 @@ describe('referencias descriptivas', () => {
     await mountEdgeReference(root, '/missing', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sensitivity: { available: false, reason: 'sin vecinos' }, monte_carlo: { available: false, reason: 'sin simulaciones' } }) }));
     expect(root.querySelector('[data-edge-summary="sensitivity"]').textContent).toContain('sin vecinos');
     expect(root.querySelector('[data-edge-summary="monte_carlo"]').textContent).toContain('sin simulaciones');
+    for (const key of ['sensitivity', 'monte_carlo']) expect(root.querySelector(`[data-edge-summary="${key}"] .edge-reference > h3.edge-reference-heading`)).not.toBeNull();
   });
   it('reflows both charts to container width and aligns the slider with the plot', async () => {
     const callbacks = [];
