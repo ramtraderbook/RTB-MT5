@@ -22,6 +22,8 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 
 ## Log
 
+- Audit-fix slice (A01/B01, B02, A03/B03): resolve intraday close events without substituting the final trade, count visible closes, scope shortcuts to the visible terminal, and announce keyboard ruler measurements. Audit IDs A02, A04–A05 and B04–B05 were not described in this slice and are not claimed fixed here. Focused tests: RED 4 failed / 57 passed; GREEN 61 passed. No ledger data or formulas changed.
+
 - S2 tick-scale correction: Lightweight Charts 5.2.1 exposes custom series `tickmarksFormatter`; balance alone suppresses ticks near its last value, while DD/P&L retain their own formatting and crosshair labels retain cents. Focused tests RED 2 failed / 55 passed, GREEN 58 passed, including overlapping balance/DD/P&L ranges. Browser at 1440×900: zero console/page errors; inspected `tick-scale.png`, with separated last-value tag, visible DD ticks and full-precision crosshair label.
 
 - Crosshair correction: Lightweight Charts 5.2.1 typings define `tickmarksPriceFormatter` as a chart-localized array formatter, separate from price labels. Moved near-last tick blanking there and kept balance price labels at two decimals. Focused tests RED 1 failed / 56 passed, GREEN 57 passed. At 1440×900, browser canvas instrumentation observed crosshair label `12.669,46` near last `12.705,30` in both themes, with zero console/page errors; inspected `crosshair-light.png` and `crosshair-dark.png`. The tick formatter is chart-wide and does not receive pane identity, so overlapping numeric ranges between panes can make the scale heuristic ambiguous.

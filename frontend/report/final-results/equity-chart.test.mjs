@@ -35,6 +35,35 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
 }
 const choose = (group, value) => { const select = group.matches('select') ? group : group.querySelector('select'); select.value = value; select.dispatchEvent(new select.ownerDocument.defaultView.Event('change', { bubbles: true })); };
 const click = (host, text) => { const option = [...host.querySelectorAll('option')].find(item => item.textContent === text); if (option) choose(option.parentElement, option.value); else [...host.querySelectorAll('button')].find(button => button.textContent === text).click(); };
+it('resolves intraday closes, empty grid points and idle separately', () => {
+  const close = { ...trade(1, 7), close_time: '2024-01-01T15:00:00Z' };
+  const { host, chart, mounted } = setup({ selected_model4_is: { trade_ledger: ledger([close, trade(3, -2)]) }, final_oos: { trade_ledger: ledger([]) } });
+  const row = label => [...host.querySelectorAll('.equity-chart__panel-data > div')].find(el => el.firstChild.textContent === label)?.lastChild.textContent;
+  expect(row('P/L operación')).toBe('-2,00');
+  chart.moveCrosshair(Date.parse(close.close_time) / 1000);
+  expect(row('P/L operación')).toBe('+7,00'); expect(row('Operación #')).toBe('1');
+  chart.moveCrosshair(Date.UTC(2024, 0, 2) / 1000);
+  expect(host.querySelector('.equity-chart__panel-data').textContent).toBe('No disponible');
+  chart.moveCrosshair(undefined); expect(row('P/L operación')).toBe('-2,00'); mounted.dispose();
+});
+it('counts visible intraday close events without daily balance anchors', () => {
+  const trades = [trade(1, 1), { ...trade(3, -20), close_time: '2024-01-03T12:00:00Z' }, { ...trade(3, 30), close_time: '2024-01-03T15:00:00Z' }];
+  const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });
+  chart.timeScale().setVisibleLogicalRange({ from: 4, to: 5 });
+  choose(host.querySelector('[aria-label="Tendencia"]'), 'on');
+  expect([...host.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent).slice(1)).toEqual(['2', '1']);
+});
+it('ignores hidden terminal shortcuts and announces keyboard ruler measurements', () => {
+  const { host } = setup(); const doc = host.ownerDocument, frame = host.querySelector('.equity-chart__frame');
+  const key = value => new doc.defaultView.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true });
+  const outside = doc.createElement('button'); host.after(outside); host.hidden = true; outside.focus();
+  const hidden = key('r'); outside.dispatchEvent(hidden); expect(hidden.defaultPrevented).toBe(false);
+  expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('false');
+  host.hidden = false; frame.focus(); frame.dispatchEvent(key('r')); frame.dispatchEvent(key('ArrowRight')); frame.dispatchEvent(key('Enter'));
+  frame.dispatchEvent(key('ArrowRight')); frame.dispatchEvent(key('Enter'));
+  expect(host.querySelector('[aria-live]').textContent).toContain('operaciones');
+  expect(host.querySelector('.equity-chart__ruler-panel').textContent).toContain('10,00');
+});
 it('keeps equity markup free of inline style markup and makes the last axis value distinct', () => {
   const { host, chart } = setup();
   expect(host.querySelector('[style]')).toBeNull();
@@ -149,7 +178,7 @@ it('toggles fullscreen and supports keyboard shortcuts without intercepting inpu
   workspace.requestFullscreen = async () => { doc.fullscreenElement = workspace; doc.dispatchEvent(new doc.defaultView.Event('fullscreenchange')); };
   doc.exitFullscreen = async () => { doc.fullscreenElement = null; doc.dispatchEvent(new doc.defaultView.Event('fullscreenchange')); };
   const full = host.querySelector('[aria-label="Pantalla completa"]'); full.click(); await Promise.resolve(); expect(full.getAttribute('aria-pressed')).toBe('true'); full.click(); await Promise.resolve(); expect(full.getAttribute('aria-pressed')).toBe('false');
-  doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'r', bubbles: true })); expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
+  host.querySelector('.equity-chart__frame').dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'r', bubbles: true })); expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
   const before = chart.fitCalls; doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'z', bubbles: true })); expect(chart.fitCalls).toBe(before);
   const input = doc.createElement('input'); host.append(input); input.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'r', bubbles: true })); expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
 });
@@ -290,7 +319,7 @@ it('calculates visible-range balance and trade counts from the logical range', (
   choose(host.querySelector('[role="group"][aria-label="Tendencia"]'), 'on');
   const panel = host.querySelector('.equity-chart__panel');
   expect(panel.textContent).toContain('-15,00');
-  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-15,00', '2', '1']);
+  expect([...panel.querySelectorAll('.equity-chart__range dd')].map(node => node.textContent)).toEqual(['-15,00', '3', '2']);
 });
 it('provides a live data window and derived visible-range disclosure', () => {
   const { host, chart } = setup();

@@ -100,10 +100,11 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (!range || !displayed.length || !logicalTimes.length) { rangeData.textContent = 'No disponible'; return; }
     const from = logicalTimes[Math.max(0, Math.ceil(range.from))];
     const to = logicalTimes[Math.min(logicalTimes.length - 1, Math.floor(range.to))];
-    const points = displayed.filter(point => timeFor(point) >= from && timeFor(point) <= to);
-    if (!points.length) { rangeData.textContent = 'No disponible'; return; }
-    const first = points[0], last = points.at(-1);
-    const trades = rangeTrades.filter(point => point.index > first.index && point.index <= last.index);
+    if (from == null || to == null || from > to) { rangeData.textContent = 'No disponible'; return; }
+    const at = time => displayed.filter(point => timeFor(point) <= time).at(-1);
+    const first = at(from), last = at(to);
+    if (!first || !last) { rangeData.textContent = 'No disponible'; return; }
+    const trades = rangeTrades.filter(point => { const time = state.axis === 'index' ? point.index : Math.floor(parseLedgerTime(point.close_time) / 1000); return time >= from && time <= to; });
     const delta = last.balance - first.balance;
     rangeData.replaceChildren();
     for (const [label, value] of [['Δ balance', `${delta > 0 ? '+' : ''}${money(delta)}`], ['Operaciones', formatSpanishNumber(trades.length)], ['Ganadoras', formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
@@ -197,7 +198,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const days = Math.abs(parseLedgerTime(point.close_time) - parseLedgerTime(rulerStart.close_time)) / 86400000;
     const count = Math.abs(point.index - rulerStart.index);
     const label = `Δ ${money(delta)} · Δ ${percent} · ${formatSpanishNumber(Math.round(days))} días · ${formatSpanishNumber(count)} operaciones`;
-    rulerPanel.textContent = `Regla · derivado para visualización · ${label}`; rulerOverlay.textContent = label; rulerOverlay.hidden = false;
+    rulerPanel.textContent = `Regla · derivado para visualización · ${label}`; rulerOverlay.textContent = label; rulerOverlay.hidden = false; announcement.textContent = rulerPanel.textContent;
     const rect = chartWrap.getBoundingClientRect();
     rulerOverlay.style.left = `${Math.max(0, Math.min(event.clientX - rect.left, rect.width - 220))}px`;
     rulerOverlay.style.top = `${Math.max(0, event.clientY - rect.top - 35)}px`;
@@ -211,8 +212,13 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const openFullscreen = async () => { try { if (doc.fullscreenElement === workspace) await doc.exitFullscreen(); else { if (!workspace.requestFullscreen) throw new Error('unavailable'); await workspace.requestFullscreen(); } } catch { announcement.textContent = 'Pantalla completa no disponible.'; } };
   const fullscreenChange = () => fullscreen.setAttribute('aria-pressed', String(doc.fullscreenElement === workspace));
   doc.addEventListener('fullscreenchange', fullscreenChange); listeners.push(() => doc.removeEventListener('fullscreenchange', fullscreenChange)); fullscreenChange();
+  const visible = () => {
+    if (!root.isConnected || root.closest('[hidden]')) return false;
+    for (let node = root; node; node = node.parentElement) { const style = doc.defaultView.getComputedStyle(node); if (style.display === 'none' || style.visibility === 'hidden') return false; }
+    return true;
+  };
   const shortcuts = event => {
-    if (event.target?.closest?.('input, select, textarea, [contenteditable="true"]') || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!visible() || !root.contains(event.target) || event.target?.closest?.('input, select, textarea, [contenteditable="true"]') || event.ctrlKey || event.altKey || event.metaKey) return;
     const action = { r: toggleRuler, z: () => zoom(0.4), f: openFullscreen }[event.key.toLowerCase()];
     if (action) { event.preventDefault(); action(); }
   };
@@ -371,9 +377,24 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       const row = doc.createElement('div'), name = doc.createElement('span'), amount = doc.createElement('strong'); name.textContent = label; amount.textContent = value; if (sign > 0) amount.className = 'sign-positive'; else if (sign < 0) amount.className = 'sign-negative'; row.append(name, amount); panelData.append(row);
     }
   }
-  const crosshair = event => { const point = displayed.find(item => timeFor(item) === event.time) || displayed.at(-1); tooltip.textContent = point ? describe(point) : ''; updatePanel(point); };
+  const crosshair = event => {
+    let point;
+    if (event.time == null) point = displayed.at(-1);
+    else {
+      const matches = rangeTrades.filter(item => (state.axis === 'index' ? item.index : Math.floor(parseLedgerTime(item.close_time) / 1000)) === event.time);
+      point = matches.length === 1 ? matches[0] : displayed.find(item => timeFor(item) === event.time);
+    }
+    tooltip.textContent = point ? describe(point) : ''; updatePanel(point);
+  };
   const onKey = event => {
+    if (!visible() || frame.hidden || event.target?.closest?.('input, select, textarea, [contenteditable="true"]')) return;
     if (event.key === 'Escape') { clearRuler(); return; }
+    if (event.key === 'Enter' && rulerActive && keyboardIndex >= 0) {
+      const point = displayed[keyboardIndex];
+      if (!rulerStart) { rulerStart = point; announcement.textContent = `Inicio de regla · ${describe(point)}`; }
+      else { const rect = chartWrap.getBoundingClientRect(); updateRuler(point, { clientX: rect.left, clientY: rect.top }); rulerStart = null; }
+      event.preventDefault(); return;
+    }
     if (['+', '=', '-'].includes(event.key)) {
       zoom(event.key === '-' ? 0.6 : 0.4); event.preventDefault();
       return;
