@@ -51,6 +51,17 @@ summary. In particular, the release includes:
 
 Research and audit terminals expose no trade or order-mutation capability.
 
+## Capabilities added since 1.0.0
+
+Later work includes walk-forward policy recommendations and opt-in funnel true
+walk-forward, measured optimization grids and `zone-median-v2` selection for
+newly pinned campaigns. Final-results detail adds a stage rail, summary tabs,
+realized-balance terminal, trade breakdowns, optimization profiles and
+sensitivity and walk-forward views. These present retained evidence, not new
+approval gates; existing frozen campaign pins remain unchanged. See
+[report presentation assets](../frontend/report/README.md) for the UI and
+[backtesting](BACKTESTING.md) for interpretation.
+
 ## Current status and decisions
 
 - [Deferred work](DEFERRED_WORK.md) is the current register for open deferrals

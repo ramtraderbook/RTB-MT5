@@ -47,6 +47,41 @@ API and displays recorded evidence without inventing missing measurements. The s
 and Monte Carlo stage panels also load descriptive reference tables on opening a detail;
 Monte Carlo includes percentile balance bands. These references are not gates or verdicts.
 
+## Final-results detail
+
+The API-served detail is a read-only view of retained evidence, distinct from
+both the React dossier and generated inline reports. Its stage rail selects
+Resumen, equity, result analysis, operations, exploratory IS and recorded
+pipeline stages; missing stages are not failures. Resumen has IS, OOS,
+Comparativo, Sensibilidad and Monte Carlo ARIA tabs (arrow keys, Home and End).
+The first three show per-run metrics, monthly results, methods and provenance;
+comparison respects independent run capital and does not invent a combined return.
+The reference views identify their source and are descriptive, not gates.
+
+The equity terminal shows realized balance, drawdown and per-trade P/L panes
+when supported by the ledger, with a data window and derived visible-range
+reading. Controls select sample, direction, time/trade axis, monetary/percent
+or hidden drawdown, line/bars, stagnation ranking, trend and high-water mark.
+Drag the vertical scale and use Auto to restore it; ranked stagnations can zoom
+to a period. The ruler measures change, duration and trades when available;
+PNG export and fullscreen are available. With focus in the terminal, R toggles
+the ruler, Z zooms and F toggles fullscreen; the chart supports arrow navigation,
++/− zoom, Enter for ruler points and Escape to clear. These are visualization
+readings, not additional measurements or floating equity.
+
+Result analysis breaks down the retained ledger; the operations table lists
+trades. Exploratory IS has its own expandable results rather than replacing
+selected IS. The optimization stage shows a measured plateau surface, per-axis
+profiles and decision dossier, with coverage and selectable point detail;
+unmeasured combinations are not results. Sensitivity shows a KPI header,
+stability matrix and direction-aware Original/Median reference table. Classic
+walk-forward presents fold rows, consistency and a cumulative chart; Monte Carlo
+reference views include original balance and retained percentile bands. Missing
+or incompatible evidence remains unavailable. The report's maximum width is
+1760px; narrow layouts stack panels and scroll wide tables locally. Reference
+bar widths are applied via CSSOM, compatible with the page's CSP rather than
+inline style attributes.
+
 ## Tests
 
 From `frontend/`, run the report unit tests:
@@ -76,6 +111,11 @@ gate agreement. Historical design and delivery notes are preserved in the
   The spec expects every result on the first catalogue page, which loads 25 items,
   so the isolated registry must hold at most 25 results.
 
-The default `npm run test:e2e` excludes `final-results-report.spec.ts` unless
+The retained-report visual probe in `e2e/final-results-report.spec.ts` uses
+`RTB_FINAL_RESULTS_VISUAL_URL` for a specific retained detail and checks 1920,
+1366 and 768px layouts, optimization profiles, sensitivity matrix and CSP-safe
+bars, stage layout and exploratory metrics. It expects the particular retained
+evidence asserted in the spec and skips without the URL; an arbitrary report is
+not a substitute. The default `npm run test:e2e` excludes this spec unless
 `RTB_F3_BASE_URL` is set. Select the appropriate suite for its server; the
 controlled preview is not the isolated API used by FRC-05.
