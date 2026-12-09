@@ -15,7 +15,7 @@ every change merged since `v1.1.0`, then release `1.2.0` (SemVer minor: new back
 - [x] T1 · S1 · writer · report/user docs (frontend/report/README.md, README.md, docs/*) · commit: f307c5d0
 - [x] T2 · S2 · writer · CLAUDE.md alignment · commit: f307c5d0
 - [x] T3 · S3-S4 · writer · CHANGELOG 1.2.0, version bump, docs/RELEASE.md record · commit: af38e5ce
-- [ ] T4 · S3-S4 · parent · local gates, commits, merge to main, annotated tag v1.2.0, GitHub release · commit: this document
+- [x] T4 · S3-S4 · parent · local gates, commits, merge to main, annotated tag v1.2.0, GitHub release · commit: 12193e81 (PR #294), tag v1.2.0
 
 ## Log
 
@@ -24,3 +24,5 @@ every change merged since `v1.1.0`, then release `1.2.0` (SemVer minor: new back
 - L3: Read-only CLAUDE.md claim audit: no stale claims (examples intentionally non-exhaustive).
 - L4: Local gates on the branch: `ruff check .` all checks passed; `pytest -q -x` 15017 passed, 9 skipped, 33 deselected (2:51:43); `npm test` 93 files / 2118 tests passed; `test_public_privacy.py` 14 passed; `uv lock --check` ok.
 - L5: A concurrent session's `docs/DEFERRED_WORK.md` R10 edit is not part of this release and was left uncommitted.
+- L6: PR #294 merged as 12193e81; annotated tag `v1.2.0` pushed; GitHub release "RTB-MT5 1.2.0" published as Latest with CHANGELOG notes.
+- L7 (user, verbatim): "si, En main quedó sin commitear un cambio en docs/DEFERRED_WORK.md [...] resuelve: En odd/tasks/release-1-2-0.md, la tarea T4 [...] quedó sin tildar". R10 committed separately; T4 checked off.
