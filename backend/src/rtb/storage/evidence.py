@@ -20,7 +20,11 @@ from typing import Protocol
 from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
 from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.storage.db import transaction
-from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
+from rtb.storage.operator_jobs import (
+    _CANONICAL_OWNER_ABSENT_DIAGNOSTICS,
+    OperatorJobRepository,
+    is_canonical_drive_recovery_lineage_member,
+)
 
 __all__ = [
     "PROFESSIONAL_EVIDENCE_KEY_ENV",
@@ -2401,7 +2405,10 @@ class StagedOptimizationRepository:
         if (
             canonical != proof_json
             or not isinstance(proof, dict)
-            or set(proof) not in (base, base | {"failure_authority"}, report_base)
+            or set(proof) not in (
+                base, base | {"failure_authority"}, report_base,
+                report_base | {"report_identity", "untrusted_report_manifest"},
+            )
             or proof.get("dispatch_id") != dispatch_id
             or proof.get("process_tree_dead") is not True
             or (
@@ -2430,6 +2437,53 @@ class StagedOptimizationRepository:
                     and len(digest) == 64
                     and all(character in "0123456789abcdef" for character in digest)
                 )
+            elif authority.get("kind") == "owner_lost_untrusted_report":
+                # #199: this means only a lost owner and an observed, untrusted
+                # report. It asserts neither cause nor report/termination ordering.
+                try:
+                    job = OperatorJobRepository(self._conn).get(authority["job_id"])
+                    tree = self._conn.execute(
+                        "SELECT authority_id,owner_name,proof_kind,proof_json,proof_sha256,source "
+                        "FROM operator_job_tree_end_authorities WHERE operator_job_id=?",
+                        (job.id,),
+                    ).fetchone()
+                    subject = self._conn.execute(
+                        "SELECT c.candidate_id,k.campaign_id FROM candidates c JOIN campaigns k "
+                        "ON k.id=c.campaign_id WHERE c.id=?",
+                        (self.get_dispatch(dispatch_id).candidate_id,),
+                    ).fetchone()
+                    expected_id, expected_json, expected_sha = (
+                        OperatorJobRepository._tree_end_proof(job, job.error)
+                    )
+                    valid = (
+                        set(authority) == {"kind", "job_id", "intent_sha256", "request_public_id",
+                                           "tree_authority_id"}
+                        and authority["request_public_id"] == dispatch_id
+                        and job.kind == "drive" and job.action in {"drive", "drive_recovery"}
+                        and (job.action != "drive_recovery" or
+                             is_canonical_drive_recovery_lineage_member(self._conn, job.id))
+                        and job.state == "lost" and job.owner_kind == "windows-job"
+                        and job.error in _CANONICAL_OWNER_ABSENT_DIAGNOSTICS
+                        and job.owner_name and job.result_path is None
+                        and (job.candidate_public_id, job.campaign_public_id) == subject
+                        and job.intent_sha256 == authority["intent_sha256"]
+                        and tree is not None
+                        and tree[:5] == (expected_id, job.owner_name,
+                                         "windows_job_owner_absent_kill_on_close",
+                                         expected_json, expected_sha)
+                        and tree[5] in {"reconcile", "restart_reconcile"}
+                        and authority["tree_authority_id"] == expected_id
+                        and isinstance(proof.get("report_identity"), list)
+                        and bool(proof["report_identity"])
+                        and isinstance(proof.get("untrusted_report_manifest"), list)
+                        and hashlib.sha256(json.dumps(
+                            proof["untrusted_report_manifest"], sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode()).hexdigest() == report_digest
+                        and isinstance(report_digest, str)
+                    )
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    valid = False
             elif authority.get("kind") in {
                 "failed_drive_job", "failed_drive_attestation_job",
             }:
@@ -2627,6 +2681,107 @@ class StagedOptimizationRepository:
             }
         return material
 
+    def _require_lost_untrusted_report(
+        self, dispatch_id: str, proof: dict[str, object],
+    ) -> None:
+        """Represent #199 as owner loss with a report observed at recovery.
+
+        The report is untrusted and never an outcome. Neither its creation time
+        nor the cause or timing of owner loss is asserted by this category.
+        """
+        from rtb.orchestrator.bootstrap import resolve_pipeline_jobs_root
+        from rtb.orchestrator.staged_recovery import (
+            _argument,
+            _report_evidence,
+            _report_manifest,
+            _validate_failed_job,
+        )
+        from rtb.owned_process import OwnedProcessLauncher
+
+        try:
+            job = OperatorJobRepository(self._conn).get(proof["failure_authority"]["job_id"])
+            dispatch = self.get_dispatch(dispatch_id)
+            identity = json.loads(dispatch.identity_json)
+            attempt = self._conn.execute(
+                "SELECT attempt_id,execution_claim_token,execution_claimed_at_utc "
+                "FROM professional_stage_attempts WHERE candidate_id=? AND stage=? AND ordinal=?",
+                (dispatch.candidate_id, identity["professional_stage"],
+                 identity["professional_ordinal"]),
+            ).fetchone()
+            claim_sha = hashlib.sha256(attempt[1].encode()).hexdigest()
+            staged_claim = self._conn.execute(
+                "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+                (dispatch_id,),
+            ).fetchone()
+            database_row = self._conn.execute("PRAGMA database_list").fetchone()
+            database = (Path(database_row[2]) if database_row and database_row[2]
+                        else Path(_argument(job.arguments, "--db")))
+            kind, _ = _validate_failed_job(
+                job, candidate_id=job.candidate_public_id, campaign_id=job.campaign_public_id,
+                dispatch_id=dispatch_id, database=database,
+                staged_claimed_at=staged_claim[0], professional_claimed_at=attempt[2],
+                conn=self._conn,
+            )
+            if kind != "owner_lost_untrusted_report":
+                raise ValueError("job lacks lost-owner authority")
+            bound = self._conn.execute(
+                "SELECT 1 FROM professional_execution_claim_bindings b "
+                "JOIN professional_execution_claim_epochs e ON e.attempt_id=b.attempt_id "
+                "AND e.claim_sha256=b.claim_sha256 AND e.attribution_kind='operator_job' "
+                "JOIN professional_claim_dispatch_state s ON s.epoch_id=e.epoch_id AND s.entered=1 "
+                "WHERE b.attempt_id=? AND b.operator_job_id=? AND b.owner_name=? "
+                "AND b.claim_sha256=? AND b.claimed_at_utc=? AND e.claimed_at_utc=b.claimed_at_utc",
+                (attempt[0], job.id, job.owner_name, claim_sha, attempt[2]),
+            ).fetchone()
+            arguments = job.arguments
+            for flag in ("--config", "--profile-sha256", "--tick-pin-terminal-dir"):
+                if arguments.count(flag) != 1:
+                    raise ValueError("job arguments are ambiguous")
+            config = Path(arguments[arguments.index("--config") + 1])
+            if hashlib.sha256(config.read_bytes()).hexdigest() != arguments[
+                arguments.index("--profile-sha256") + 1
+            ]:
+                raise ValueError("profile changed")
+            terminal = Path(arguments[arguments.index("--tick-pin-terminal-dir") + 1]).resolve()
+            jobs_root = resolve_pipeline_jobs_root(config)
+            work = jobs_root / "professional" / attempt[0]
+            names = [line.split("=", 1)[1] for line in
+                     (work / "tester.ini").read_text(encoding="utf-16-le").splitlines()
+                     if line.startswith("Report=")]
+            if len(names) != 1 or not names[0] or Path(names[0]).name != names[0]:
+                raise ValueError("ambiguous report")
+            paths = (("work/report.htm", work / "report.htm"),
+                     (f"terminal/{names[0]}.htm", terminal / f"{names[0]}.htm"))
+            observed = [name for name, path in paths if path.is_file()]
+            if not observed or any(path.is_symlink() for _, path in paths if path.is_file()):
+                raise ValueError("report is absent or symlinked")
+            blocker, digest = _report_evidence(attempt[0], terminal, jobs_root,
+                                               allow_untrusted_report=True)
+            report_files = tuple(
+                path for path in work.rglob("*")
+                if path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml", ".png"}
+            )
+            terminal_report = terminal / f"{names[0]}.htm"
+            if terminal_report.is_file():
+                report_files += (terminal_report,)
+            manifest = _report_manifest(report_files, work)
+            launcher = OwnedProcessLauncher()
+            if (
+                bound is None or blocker is not None or digest != proof["untrusted_report_sha256"]
+                or observed != proof["report_identity"]
+                or manifest != proof["untrusted_report_manifest"]
+                or launcher.owner_exists(job.owner_name)
+                or launcher.owner_exists(f"Global\\rtb-professional-{attempt[0][:16]}")
+                or self._conn.execute(
+                    "SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id=?", (job.id,),
+                ).fetchone() is not None
+            ):
+                raise ValueError("report or owner proof differs")
+        except Exception as error:
+            raise ValueError(
+                "lost owner requires an observed untrusted report and dead tree"
+            ) from error
+
     def _require_bound_attestation_report(
         self, dispatch_id: str, proof: dict[str, object],
     ) -> None:
@@ -2733,7 +2888,10 @@ class StagedOptimizationRepository:
             original = self.get_dispatch(dispatch_id)
             assert original is not None
             if "untrusted_report_sha256" in proof:
-                self._require_bound_attestation_report(dispatch_id, proof)
+                if proof["failure_authority"]["kind"] == "owner_lost_untrusted_report":
+                    self._require_lost_untrusted_report(dispatch_id, proof)
+                else:
+                    self._require_bound_attestation_report(dispatch_id, proof)
                 candidate = self._conn.execute(
                     "SELECT campaign_id FROM candidates WHERE id=?", (original.candidate_id,),
                 ).fetchone()

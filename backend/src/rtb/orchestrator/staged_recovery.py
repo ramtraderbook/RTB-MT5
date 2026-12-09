@@ -155,7 +155,8 @@ def _validate_failed_job(
         and job.request_public_id is None
         and is_canonical_drive_recovery_lineage_member(conn, job.id)
     )
-    if job.state != "failed" or not (staged_job or drive_job):
+    lost_drive = job.state == "lost" and drive_job
+    if (job.state != "failed" and not lost_drive) or not (staged_job or drive_job):
         raise StagedRecoveryRefusal("recovery requires the exact failed execution job")
     if (
         job.candidate_public_id != candidate_id
@@ -195,7 +196,7 @@ def _validate_failed_job(
     if drive_job:
         if (
             job.process_started_at_utc is None or job.finished_at_utc is None
-            or job.exit_code in (None, 0)
+            or (not lost_drive and job.exit_code in (None, 0))
         ):
             raise StagedRecoveryRefusal("failed drive has incomplete terminal authority")
         try:
@@ -210,6 +211,8 @@ def _validate_failed_job(
             raise StagedRecoveryRefusal("failed drive timestamps are not canonical") from error
         if not claims or not all(started <= claim <= finished for claim in claims):
             raise StagedRecoveryRefusal("failed drive does not contain the staged claims")
+        if lost_drive:
+            return "owner_lost_untrusted_report", None
         failure_payload: object = None
         try:
             failure_payload = json.loads(job.stdout.strip())
@@ -279,21 +282,26 @@ def _report_evidence(
         if terminal_report.is_file() and len(report_files) == 1:
             return "linked professional attempt has a terminal report", None
         return "linked professional attempt has a report", None
-    manifest = [
+    if any(path.is_symlink() for path in report_files):
+        return "linked professional attempt has a symlinked report", None
+    manifest = _report_manifest(report_files, work_dir)
+    digest = hashlib.sha256(json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    return None, digest
+
+
+def _report_manifest(report_files: tuple[Path, ...], work_dir: Path) -> list[dict[str, str]]:
+    return [
         {
             "name": (
                 f"work/{path.relative_to(work_dir).as_posix()}"
-                if path.is_relative_to(work_dir)
-                else f"terminal/{path.name}"
+                if path.is_relative_to(work_dir) else f"terminal/{path.name}"
             ),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
         for path in sorted(report_files, key=lambda item: str(item).casefold())
     ]
-    digest = hashlib.sha256(json.dumps(
-        manifest, sort_keys=True, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
-    return None, digest
 
 
 def _legacy_failure_authority(
@@ -389,6 +397,11 @@ def recover_staged_dispatch(
         proof = json.loads(row[0])["proof"]
         failure_authority = proof.get("failure_authority")
         persisted_job = failure_authority.get("job_id") if failure_authority else None
+        if failure_authority and failure_authority.get("kind") == "owner_lost_untrusted_report":
+            try:
+                repository._require_lost_untrusted_report(dispatch_id, proof)
+            except ValueError as error:
+                raise StagedRecoveryRefusal("untrusted report or owner evidence changed") from error
         if failed_job_id is not None and failed_job_id != persisted_job:
             raise StagedRecoveryRefusal("failed job disagrees with persisted recovery authority")
         counts = _oos_counts(conn, campaign.id, candidate.id)
@@ -454,6 +467,14 @@ def recover_staged_dispatch(
         }
         if failure_sha256 is not None:
             failure_authority["failure_sha256"] = failure_sha256
+        if authority_kind == "owner_lost_untrusted_report":
+            tree = conn.execute(
+                "SELECT authority_id FROM operator_job_tree_end_authorities "
+                "WHERE operator_job_id=?", (job.id,),
+            ).fetchone()
+            if tree is None:
+                raise StagedRecoveryRefusal("lost job lacks durable tree-end authority")
+            failure_authority["tree_authority_id"] = tree[0]
         root_pid = job.pid
     else:
         if (
@@ -482,11 +503,16 @@ def recover_staged_dispatch(
             pass
     blocker, untrusted_report_sha256 = _report_evidence(
         professional[0] if professional else None, terminal_dir, jobs_root,
-        allow_untrusted_report=isinstance(binding, dict),
+        allow_untrusted_report=(
+            isinstance(binding, dict) or failure_authority["kind"] == "owner_lost_untrusted_report"
+        ),
     )
     if blocker:
         raise StagedRecoveryRefusal(blocker)
-    if untrusted_report_sha256 is not None:
+    if failure_authority["kind"] == "owner_lost_untrusted_report":
+        if professional is None or untrusted_report_sha256 is None:
+            raise StagedRecoveryRefusal("lost job requires an observed untrusted report")
+    elif untrusted_report_sha256 is not None:
         try:
             from rtb.owned_process import OwnedProcessLauncher, SpawnOriginIdentity
 
@@ -549,6 +575,29 @@ def recover_staged_dispatch(
         proof_payload["no_report"] = True
     else:
         proof_payload["untrusted_report_sha256"] = untrusted_report_sha256
+        if failure_authority["kind"] == "owner_lost_untrusted_report":
+            work = jobs_root / "professional" / professional[0]
+            names = [line.split("=", 1)[1] for line in
+                     (work / "tester.ini").read_text(encoding="utf-16-le").splitlines()
+                     if line.startswith("Report=")]
+            report_paths = []
+            if (work / "report.htm").is_file():
+                report_paths.append("work/report.htm")
+            if len(names) == 1 and (terminal_dir / f"{names[0]}.htm").is_file():
+                report_paths.append(f"terminal/{names[0]}.htm")
+            if not report_paths:
+                raise StagedRecoveryRefusal("lost job has no identifiable tester report")
+            proof_payload["report_identity"] = report_paths
+            report_files = tuple(
+                path for path in work.rglob("*")
+                if path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml", ".png"}
+            )
+            terminal_report = terminal_dir / f"{names[0]}.htm"
+            if terminal_report.is_file():
+                report_files += (terminal_report,)
+            if any(path.is_symlink() for path in report_files):
+                raise StagedRecoveryRefusal("untrusted report contains a symlink")
+            proof_payload["untrusted_report_manifest"] = _report_manifest(report_files, work)
     proof = json.dumps(proof_payload, sort_keys=True, separators=(",", ":"))
     replacement = repository.abandon_and_replace(dispatch_id, proof, now_fn())
     after = _oos_counts(conn, campaign.id, candidate.id)
