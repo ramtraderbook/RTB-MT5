@@ -1,6 +1,36 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { renderSensitivityReference } from "../report/final-results/edge-reference.mjs";
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+
+test('keeps the complete sensitivity reading exposed at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const styles = ['page.css', 'edge-reference.css'].map((name) => readFileSync(`report/final-results/${name}`, 'utf8')).join('\n');
+  const fixture = renderSensitivityReference({ available: true, neighbour_count: 4, rows: [{ metric: 'net_profit', original: 2381.1, median: 2108.935, median_as_percent_of_original: 88.57, available_neighbours: 4, unavailable_neighbours: 0 }] });
+  await page.setContent(`<html><head><style>${styles}</style></head><body><main style="width:320px">${fixture}</main></body></html>`);
+  for (const theme of ['light', 'dark']) {
+    await page.locator('html').evaluate((html, value) => { html.dataset.theme = value; }, theme);
+    const result = await page.locator('.edge-sensitivity-scroll').evaluate((scroll) => {
+      const head = scroll.querySelector('th[scope="row"]') as HTMLElement;
+      const delta = scroll.querySelector('.edge-delta') as HTMLElement;
+      const td = delta.closest('td')!;
+      scroll.scrollLeft = scroll.scrollWidth;
+      const container = scroll.getBoundingClientRect(), header = head.getBoundingClientRect();
+      const range = document.createRange(); range.selectNodeContents(delta);
+      const rectangles = [...range.getClientRects()];
+      const hits = rectangles.flatMap((rect) => Array.from({ length: Math.ceil(rect.width) }, (_, i) => {
+        const x = rect.left + Math.min(i + 0.5, rect.width - 0.5), y = rect.top + rect.height / 2;
+        return x >= container.left && x < container.right && Boolean(document.elementFromPoint(x, y)?.closest('td') === td);
+      }));
+      return { moved: scroll.scrollLeft, pinned: Math.abs(header.left - container.left) < 1, hits, rectangles: rectangles.length };
+    });
+    expect(result.moved).toBeGreaterThan(0);
+    expect(result.pinned).toBe(true);
+    expect(result.rectangles).toBeGreaterThan(0);
+    expect(result.hits.length).toBeGreaterThan(0);
+    expect(result.hits.every(Boolean)).toBe(true);
+  }
+});
 
 const reportPath = "/reports/final-results.html";
 const pilotSource = "pilot-20260920-xauusd-h1-turtle-donchian-006";

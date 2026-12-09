@@ -39,20 +39,44 @@ const provenanceLine = (provenance, monteCarlo) => {
   return `<p class="edge-provenance">${e(parts.length ? `Fuente: ${parts.join(' · ')}` : 'Fuente no registrada en la evidencia')}</p>`;
 };
 
+const sensitivityMetrics = {
+  net_profit: ['Rentabilidad', 'Beneficio neto', 'divisa del informe', 1],
+  return_to_drawdown: ['Rentabilidad', 'Ret/DD', 'ratio', 1],
+  average_trade: ['Rentabilidad', 'Resultado medio por operación', 'divisa del informe', 1],
+  payout_ratio: ['Rentabilidad', 'Ratio ganancia / pérdida', 'ratio', 1],
+  profit_factor: ['Rentabilidad', 'Factor de beneficio', 'ratio', 1],
+  expectancy: ['Rentabilidad', 'Esperanza matemática', 'divisa del informe', 1],
+  max_drawdown_percent: ['Riesgo', 'DD máximo', '%', -1],
+  stagnation_trades: ['Riesgo', 'Estancamiento (operaciones)', 'operaciones', -1],
+  stagnation_days: ['Riesgo', 'Estancamiento (días)', 'días', -1],
+  max_consecutive_losses: ['Riesgo', 'Pérdidas consecutivas máximas', 'operaciones', -1],
+  max_loss: ['Riesgo', 'Pérdida máxima', 'divisa del informe', 1],
+  sqn: ['Consistencia', 'SQN', 'ratio', 1],
+  stability_r_squared: ['Consistencia', 'Estabilidad (R²)', 'ratio', 1],
+  win_rate_percent: ['Consistencia', 'Aciertos', '%', 1],
+  trade_count: ['Consistencia', 'Número de operaciones', 'recuento', 0],
+};
+
 export function renderSensitivityReference(block, headingLevel = 4) {
   if (!block?.available) return `<section class="edge-reference"><h${headingLevel === 3 ? 3 : 4} class="edge-reference-heading">Referencia de sensibilidad</h${headingLevel === 3 ? 3 : 4}>${provenanceLine(block?.provenance, false)}${note}${unavailable(block)}</section>`;
   const data = block.rows || [];
   const shared = data.length && data.every((row) => row.available_neighbours === data[0].available_neighbours && row.unavailable_neighbours === data[0].unavailable_neighbours);
-  const lowerBetter = new Set(['max_drawdown_percent', 'stagnation_trades', 'stagnation_days']);
-  const neutral = new Set(['trade_count']);
-  const rows = data.map((row) => {
-    const value = row.median_as_percent_of_original;
-    const direction = value > 100 ? 1 : value < 100 ? -1 : 0;
-    const quality = neutral.has(row.metric) || !direction ? 'edge-neutral' : (direction * (lowerBetter.has(row.metric) ? -1 : 1) > 0 ? 'edge-good' : 'edge-bad');
-    const percent = Number.isFinite(value) ? `<td class="num">${e(number(value, 'percent'))}${direction ? ` <span class="edge-delta ${quality}" aria-label="${direction > 0 ? 'aumento' : 'disminución'}">${direction > 0 ? '▲' : '▼'}</span>` : ''}</td>` : cell(value, row.percent_reason, 'percent');
-    return `<tr><th scope="row">${e(labels[row.metric] || row.metric)}${shared ? '' : `<small>${counts(row)}</small>`}</th>${cell(row.original, row.original_reason, row.metric)}${cell(row.median, row.median_reason, row.metric, true)}${percent}</tr>`;
+  const groups = ['Rentabilidad', 'Riesgo', 'Consistencia'];
+  const rows = groups.map((group) => {
+    const members = data.filter((row) => (sensitivityMetrics[row.metric]?.[0] || 'Consistencia') === group);
+    if (!members.length) return '';
+    return `<tr class="edge-group"><th colspan="4" scope="rowgroup">${group}</th></tr>` + members.map((row) => {
+      const [, label, unit, metricDirection] = sensitivityMetrics[row.metric] || ['Consistencia', labels[row.metric] || row.metric, 'unidad no declarada', 0];
+      const value = row.median_as_percent_of_original;
+      const direction = (value > 100 ? 1 : value < 100 ? -1 : 0) * (row.original < 0 ? -1 : 1) * metricDirection;
+      const quality = direction > 0 ? 'edge-good' : direction < 0 ? 'edge-bad' : 'edge-neutral';
+      const reading = direction > 0 ? '✓ Favorable' : direction < 0 ? '! Adverso' : '— Neutral';
+      const glyph = Number.isFinite(value) && value >= 0 ? `<span class="edge-glyph" aria-hidden="true"><i style="width:${Math.min(value / 2, 100)}%"></i></span>` : '';
+      const percent = Number.isFinite(value) ? `<td class="num"><span class="edge-delta ${quality}">${e(number(value, 'percent'))} · ${reading}</span>${glyph}</td>` : cell(value, row.percent_reason, 'percent');
+      return `<tr><th scope="row">${e(label)}<small>${e(unit)}</small>${shared ? '' : `<small class="edge-counts">${counts(row)}</small>`}</th>${cell(row.original, row.original_reason, row.metric)}${cell(row.median, row.median_reason, row.metric, true)}${percent}</tr>`;
+    }).join('');
   }).join('');
-  return `<section class="edge-reference"><h${headingLevel === 3 ? 3 : 4} class="edge-reference-heading">Referencia de sensibilidad</h${headingLevel === 3 ? 3 : 4}>${provenanceLine(block.provenance, false)}<p class="edge-subtitle">Punto original y mediana de ${e(block.neighbour_count)} vecinos</p><p class="edge-note">Comparación descriptiva de parámetros vecinos.</p><details class="edge-read"><summary>ⓘ Cómo leer</summary><p>La mediana se expresa como porcentaje del original; el color indica si el cambio es favorable o desfavorable.${shared ? ` ${counts(data[0])}` : ''}</p></details><table class="data-table edge-sensitivity-table"><colgroup><col><col><col><col></colgroup><thead><tr><th>Métrica</th><th class="num">Original</th><th class="num">Mediana</th><th class="num" title="Mediana como % del original">% del original</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  return `<section class="edge-reference"><h${headingLevel === 3 ? 3 : 4} class="edge-reference-heading">Referencia de sensibilidad</h${headingLevel === 3 ? 3 : 4}>${provenanceLine(block.provenance, false)}<p class="edge-subtitle">Punto original y mediana de ${e(block.neighbour_count)} vecinos</p><p class="edge-note">Comparación descriptiva de parámetros vecinos.</p><details class="edge-read"><summary>ⓘ Cómo leer</summary><p>La mediana se expresa como porcentaje del original; 100 % equivale al original. ✓ Favorable y ! Adverso dependen de la dirección de cada métrica: menor DD y estancamiento son favorables; el número de operaciones es — Neutral. La barra tiene escala de 0 a 200 %, con marca en 100 %; se limita en los extremos y no se muestra para porcentajes negativos. Son comparaciones descriptivas, no un criterio ni un veredicto; no autorizan gasto OOS ni exportación.${shared ? ` ${counts(data[0])}` : ''}</p></details><div class="edge-sensitivity-scroll" role="region" tabindex="0" aria-label="Referencia de sensibilidad"><table class="data-table edge-sensitivity-table"><colgroup><col><col><col><col></colgroup><thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Original</th><th scope="col" class="num">Mediana</th><th scope="col" class="num" title="Mediana como % del original">% del original · lectura</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 function bandChart(bands, capital, width = 900) {

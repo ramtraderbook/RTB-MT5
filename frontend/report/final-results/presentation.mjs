@@ -220,7 +220,8 @@ function sameSensitivityValue(a, b) {
     && keys.every((key) => Object.hasOwn(b, key) && sameSensitivityValue(a[key], b[key]));
 }
 const sensitivityParams = (point) => point?.params && typeof point.params === "object" && !Array.isArray(point.params) ? point.params : null;
-const sensitivityValue = (value) => typeof value === "number" ? formatDisplayNumber(value) : JSON.stringify(value);
+const sensitivityNumber = (value) => Math.abs(value) >= 1000 ? new Intl.NumberFormat('es-AR', { useGrouping: 'always', maximumFractionDigits: 12 }).format(Number(value.toPrecision(12))) : formatParameterNumber(value);
+const sensitivityValue = (value) => typeof value === "number" ? (Number.isFinite(value) ? sensitivityNumber(value) : "No disponible") : value == null ? "No disponible" : JSON.stringify(value);
 function sensitivityColumns(evidence, points) {
   const keys = [...new Set(evidence.flatMap(({ point }) => Object.keys(sensitivityParams(point) || {})))];
   const complete = evidence.length === points.length && evidence.every(({ point }) => sensitivityParams(point));
@@ -240,16 +241,48 @@ function sensitivityParameterCell(point, key, base) {
   const raw = present ? (typeof params[key] === "number" || typeof params[key] === "string" ? params[key] : sensitivityValue(params[key])) : undefined;
   return `<td ${present ? "data-parameter" : "data-missing-parameter"}="${e(key)}" data-parameter-change="${changed}"${typeof params?.[key] === "number" ? ' class="num"' : !present ? ' class="cell-null"' : ""}${sortAttr(raw)}><span class="sensitivity-parameter-value">${present ? e(sensitivityValue(params[key])) : "No disponible"}</span>${changed ? `<small class="sensitivity-change">≠ Base: ${e(sensitivityValue(original[key]))}</small>` : ""}</td>`;
 }
+function sensitivityMatrix(row, evidence, columns, fields, currency) {
+  const base = columns.base;
+  const variants = evidence.filter((item) => item.id !== base?.id && item.point && item.metric && !item.ambiguous && Number.isFinite(net(item.metric)));
+  const ordered = [...variants].sort((a, b) => net(a.metric) - net(b.metric));
+  const ratio = (value, original) => {
+    if (!Number.isFinite(value) || !Number.isFinite(original) || original === 0) return null;
+    const result = value / original * 100;
+    return Number.isFinite(result) ? result : null;
+  };
+  const pct = (value) => n(value, " %");
+  const extreme = (item) => item ? `${money(net(item.metric), currency)}<small>${pct(ratio(net(item.metric), row.baseline_net_profit))} de la base</small>` : 'No disponible';
+  const kpis = `<div class="sensitivity-kpis"><div><span>Fracción robusta</span><strong>${e(percentage(row.robust_point_fraction))}</strong><small>Umbral: no declarado</small></div><div><span>Beneficio base</span><strong>${e(money(row.baseline_net_profit, currency))}</strong><small>${e(currency || 'Divisa no documentada')}</small></div><div><span>${ordered.length ? `Menor variante · punto ${ordered[0].id}` : 'Menor variante'}</span><strong>${extreme(ordered[0])}</strong></div><div><span>${ordered.length ? `Mayor variante · punto ${ordered.at(-1).id}` : 'Mayor variante'}</span><strong>${extreme(ordered.at(-1))}</strong></div></div>`;
+  const metricValue = (item, key) => key === 'net_profit' ? net(item?.metric) : item?.metric?.[key];
+  const rawValue = (value, key) => !Number.isFinite(value) ? 'No disponible' : key === 'total_trades' ? n(value) : `${formatDisplayNumber(value, 'money')}${key === 'max_drawdown_percent' ? ' %' : ''}`;
+  const headerValue = (value) => typeof value === 'number' && Number.isFinite(value) ? (Math.abs(value) >= 1000 ? sensitivityNumber(value) : Number.isInteger(Number(value.toPrecision(12))) ? sensitivityNumber(value) : formatDisplayNumber(value, 'number').includes(',') ? formatDisplayNumber(value, 'money') : formatParameterNumber(value)) : sensitivityValue(value);
+  const compare = (item, key) => {
+    const value = metricValue(item, key), original = metricValue(base, key), percent = ratio(value, original);
+    if (percent === null) return { value, percent: null, status: 'unavailable', label: 'No disponible' };
+    const delta = value - original;
+    const direction = key === 'total_trades' || delta === 0 || item.id === base.id ? 0 : (key === 'max_drawdown' || key === 'max_drawdown_percent' ? -1 : 1);
+    const status = direction === 0 ? 'neutral' : delta * direction > 0 ? 'good' : 'bad';
+    const distance = Number((Math.abs(delta) / Math.abs(original) * 100).toFixed(10));
+    const level = distance < 5 ? 1 : distance < 15 ? 2 : 3;
+    return { value, percent, status, level, label: status === 'good' ? '✓ Favorable' : status === 'bad' ? '! Adverso' : item.id === base.id ? '— Base' : '— Neutral' };
+  };
+  const parameter = (item) => {
+    if (item.id === base?.id) return { text: 'Configuración base' };
+    const name = item.point?.param_name, original = sensitivityParams(base?.point), params = sensitivityParams(item.point);
+    const valid = (value) => value != null && (typeof value !== 'number' || Number.isFinite(value));
+    if (!name || !original || !params || !Object.hasOwn(original, name) || !Object.hasOwn(params, name) || !valid(original[name]) || !valid(params[name])) return { text: 'Cambio no disponible' };
+    return { text: `${parameterLabel(name)} ${headerValue(original[name])} → ${headerValue(params[name])}`, title: `Valores exactos: ${String(original[name])} → ${String(params[name])}` };
+  };
+  const headers = evidence.map((item) => { const p = parameter(item); return `<th scope="col">P${item.id} · ${item.id === base?.id ? 'base' : 'variante'}<small${p.title ? ` title="${e(p.title)}"` : ''}>${e(p.text)}</small></th>`; }).join('');
+  const rows = fields.map(([key, label]) => `<tr data-matrix-field="${key}"><th scope="row">${e(label)}<small>${key === 'total_trades' ? 'recuento' : key === 'max_drawdown_percent' ? '%' : ['net_profit', 'expected_payoff', 'max_drawdown'].includes(key) ? e(currency || 'divisa no documentada') : 'ratio'}</small></th>${evidence.map((item) => { const c = compare(item, key); return `<td data-matrix-point="${item.id}" class="matrix-${c.status}${c.status === 'good' || c.status === 'bad' ? ` level-${c.level}` : ''}"><strong>${e(pct(c.percent))}</strong><small>${e(c.label)} · ${e(rawValue(c.value, key))}</small></td>`; }).join('')}</tr>`).join('');
+  const balance = evidence.map((item) => { const comparisons = fields.filter(([key]) => key !== 'total_trades').map(([key]) => compare(item, key)); const available = comparisons.filter((c) => c.percent !== null); const good = available.filter((c) => c.status === 'good').length, bad = available.filter((c) => c.status === 'bad').length; return `<td data-matrix-balance="${item.id}"${item.id !== base?.id && available.length ? ` aria-label="${good} favorables, ${bad} adversas; ${available.length} métricas comparables"` : ''}>${item.id === base?.id ? '— Base' : !available.length ? 'No disponible' : `✓ ${good} · ! ${bad}<small>${available.length} comparables</small>`}</td>`; }).join('');
+  const example = evidence.filter((item) => item.id !== base?.id).flatMap((item) => fields.map(([key, label]) => ({ item, key, label, c: compare(item, key) }))).find(({ c }) => c.percent !== null);
+  const worked = example ? `Ejemplo · P${example.item.id}: ${example.label} ${rawValue(example.c.value, example.key)} frente a ${rawValue(metricValue(base, example.key), example.key)} de la base = ${pct(example.c.percent)} · ${example.c.label}.` : 'Ejemplo no disponible: no hay una celda comparable con la base.';
+  return `<div class="sensitivity-overview"><span class="sensitivity-verdict">${row.passed === true ? '✓ ' : row.passed === false ? '! ' : '— '}${e(result(row.passed))}</span>${kpis}<p>La fracción robusta y el resultado son los persistidos. El beneficio por sí solo no reproduce el criterio.</p></div><section class="sensitivity-matrix-section"><p class="sensitivity-eyebrow">01 / Comparación por punto</p><h4>Matriz de estabilidad</h4><p class="sensitivity-subtitle">Cada celda = valor del punto / valor base × 100 · no es un criterio de robustez</p><div class="sensitivity-matrix-reading"><h5>Cómo leer la matriz</h5><p>Filas: métricas. Columnas: base y variantes. Cada celda es valor del punto ÷ valor base × 100; 100 % equivale a la base. ✓ favorable y ! adverso respetan la dirección de la métrica; operaciones es neutral.</p><p>${e(worked)}</p><p>La matriz es descriptiva y no reemplaza el criterio de robustez persistido.</p></div><p class="sensitivity-scroll-cue">Deslice para ver todos los puntos&nbsp;→</p><div class="data-table-wrap" role="region" tabindex="0" aria-label="Matriz de estabilidad"><table class="data-table sensitivity-matrix"><thead><tr><th scope="col">Métrica / unidad</th>${headers}</tr></thead><tbody>${rows}<tr class="matrix-balance"><th scope="row">Balance de métricas<small>Sin contar operaciones</small></th>${balance}</tr></tbody></table></div><div class="sensitivity-matrix-legend"><strong>Intensidad del cambio frente al 100 %</strong><p>La intensidad mide la distancia absoluta al 100 %; la valoración favorable o adversa depende de la dirección de cada métrica.</p><p>! Adverso / ✓ Favorable: &lt;5 · 5–&lt;15 · ≥15 puntos porcentuales. — Base / neutral. Operaciones no se gradúa.</p><div class="matrix-swatches">${['bad', 'good'].flatMap((state) => [1, 2, 3].map((level) => `<span class="matrix-${state} level-${level}">${state === 'bad' ? '!' : '✓'} ${['&lt;5', '5–&lt;15', '≥15'][level - 1]}</span>`)).join('')}</div></div></section>`;
+}
 function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
   const evidence = pointEvidence(points, metrics);
-  const entries = evidence.map(({ id, point, metric }) => {
-    const name = point?.param_name ?? metric?.param_name;
-    const baseline = point?.offset === 0;
-    const label = baseline ? "Configuración base" : name ? parameterLabel(name) : "Parámetros no disponibles";
-    const note = !baseline && name ? String(point?.params?.[name] ?? "valor no disponible") : undefined;
-    return { label: `Punto ${id} · ${label}`, note, value: net(metric), baseline };
-  });
   const fields = [["net_profit", "Beneficio neto"], ["profit_factor", "Factor de beneficio"], ["expected_payoff", "Esperanza matemática"], ["max_drawdown", "DD monetario máximo"], ["max_drawdown_percent", "DD asociado (%)"], ["total_trades", "Operaciones según MT5"]];
   const columns = sensitivityColumns(evidence, points);
   const common = Object.keys(columns.common).length
@@ -257,7 +290,7 @@ function sensitivity(row, currency) {
     : '<p class="sensitivity-common-note">No hay parámetros comunes demostrados para todos los puntos; los valores disponibles se conservan en sus columnas.</p>';
   const legend = '<p class="sensitivity-evidence-legend"><strong>Base</strong>: Configuración base con offset cero · <strong>Vinculado</strong>: Registro vinculado por índice · <strong>Sin parámetros</strong>: Parámetros no disponibles · <strong>Sin métricas</strong>: Métricas no disponibles · <strong>Duplicado</strong>: Identidad duplicada; vínculo no disponible.</p>';
   const table = `${common}<details class="sensitivity-point-details"><summary>Detalle de puntos de sensibilidad</summary><div class="sensitivity-table-region data-table-wrap${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table data-table" data-sortable><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr>${sortHead("Índice y vínculo")}</th>${columns.varying.map((key) => `${sortHead(e(parameterLabel(key)), ` data-parameter-column="${e(key)}"`)}<small>${e(key)}</small></th>`).join("")}${sortHead("Desplazamiento", ' class="num"')}</th>${fields.map(([, label]) => `${sortHead(label, ' class="num"')}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row"${sortAttr(id)}>${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset" ${numericCell(point?.offset ?? metric?.offset)}>${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}" ${numericCell(key === "net_profit" ? net(metric) : metric?.[key])}>${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details><details class="sensitivity-technical"><summary>Detalle técnico</summary><p>La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${legend}</details>`;
-  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency, { baseline: row.baseline_net_profit, headline: { key: "robust_point_fraction", label: "Fracción robusta", value: row.robust_point_fraction } })}</div><p class="muted sensitivity-interpretation-limit">Un dato ausente o no finito no equivale a cero.</p>${table}`;
+  return `${sensitivityMatrix(row, evidence, columns, fields, currency)}<p class="muted sensitivity-interpretation-limit">Un dato ausente o no finito no equivale a cero.</p>${table}`;
 }
 // Fold dates are inclusive at both ends, as in FoldWindow's persisted contract.
 function foldDays(window) {
