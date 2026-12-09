@@ -31,8 +31,18 @@ def test_owned_retry_of_recovered_professional_claim(tmp_path, monkeypatch, mode
     _reserve_ranking_attempt(conn, original, claim=True)
     database = tmp_path / "isolated.db"
     job = _failed_staged_job(conn, database, original.dispatch_id)
-    recovery = _recover(conn, database, original.dispatch_id, job.id)
+    # Recovery and the retried owner share one monotonic test clock.  The
+    # replacement reservation is now created at recovery, not at first retry.
+    recovery = _recover(
+        conn, database, original.dispatch_id, job.id, now="2090-01-01T00:00:00Z",
+    )
     repo = StagedOptimizationRepository(conn)
+    assert job.finished_at_utc < "2090-01-01T00:00:00Z"
+    assert conn.execute(
+        "SELECT dispatched_at_utc FROM professional_stage_attempts "
+        "WHERE candidate_id=1 AND stage='optimization' AND ordinal=?",
+        (recovery["replacement_professional_ordinal"],),
+    ).fetchone() == ("2090-01-01T00:00:00Z",)
     calls = []
     preparations = []
 
@@ -56,7 +66,7 @@ def test_owned_retry_of_recovered_professional_claim(tmp_path, monkeypatch, mode
         reservation = kwargs["reservation"]
         receipt = _receipt()
         receipt = dataclasses.replace(
-            receipt, reservation_identity=reservation, recorded_at_utc="2026-08-19T00:00:00Z",
+            receipt, reservation_identity=reservation, recorded_at_utc="2090-01-01T00:00:00Z",
             post_run_evidence=dataclasses.replace(
                 receipt.post_run_evidence,
                 reservation_sha256=reservation.canonical_sha256(),
@@ -83,7 +93,7 @@ def test_owned_retry_of_recovered_professional_claim(tmp_path, monkeypatch, mode
             conn=conn, attempts=attempts, boundary=boundary,
             approved=None, artifacts=None, candidate=SimpleNamespace(id=1),
             reservation=reservation, stage="optimization", ordinal=ordinal,
-            professional_profile=None, now_fn=lambda: "2026-08-19T00:00:00Z",
+            professional_profile=None, now_fn=lambda: "2090-01-01T00:00:00Z",
         )
         saved = attempts.require_passing_attempt(
             attempt_id=attempt_id, candidate_id=1, stage="optimization"
@@ -100,7 +110,7 @@ def test_owned_retry_of_recovered_professional_claim(tmp_path, monkeypatch, mode
     def step():
         return run_staged_optimization(
             repo, candidate_id=1, points=({"p": 0}, {"p": 1}, {"p": 2}),
-            policy=_policy(), execute=execute, now_fn=lambda: "2026-08-19T00:00:00.000000Z",
+            policy=_policy(), execute=execute, now_fn=lambda: "2090-01-01T00:00:00.000000Z",
             decisive_context={"profile_sha256": _receipt().requested_profile_sha256,
                               "window_from_utc": "2025-01-01T00:00:00Z",
                               "window_to_utc": "2025-02-01T00:00:00Z"},
