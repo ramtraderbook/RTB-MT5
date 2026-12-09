@@ -1,4 +1,5 @@
 """Offline checks for the EA31337 MA preparation."""
+import ast
 import json
 import re
 import subprocess
@@ -16,6 +17,19 @@ from rtb.sensitivity.grid import generate_perturbation_grid
 ROOT = Path(__file__).parents[1]
 SOURCE = ROOT / "mql5/strategies/ea31337_ma/ea31337_ma.mq5"
 DESIGN = SOURCE.with_name("design.example.json")
+MISSIONS = ROOT.parents[2] / "backend/var/missions"
+
+
+def test_approved_cost_ceilings():
+    missions = ROOT.parents[2] / "backend/var/missions"
+    for tf, ceiling in (("m15", (4, 8.4)), ("h1", (5, 8.8))):
+        path = missions / f"20261207-eurusd-{tf}-ea31337-ma-002/preparation/validate_costs.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assignments = [node for node in tree.body if isinstance(node, ast.Assign)]
+        values = {node.targets[0].id: ast.literal_eval(node.value) for node in assignments
+                  if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                  and node.targets[0].id == "CEILINGS"}
+        assert values["CEILINGS"]["EURUSD"] == ceiling
 
 
 def test_design_and_portable_static_checks():
@@ -39,7 +53,7 @@ def test_design_and_portable_static_checks():
 def test_weighted_price_and_ma_method_fixed_defaults():
     paths = [
         DESIGN,
-        ROOT / "var/missions/20261207-eurusd-m15-ea31337-ma-002/preparation/design.json",
+        MISSIONS / "20261207-eurusd-m15-ea31337-ma-002/preparation/design.json",
     ]
     for path in paths:
         design = StrategyDesign.model_validate_json(path.read_text(encoding="utf-8"))
@@ -49,8 +63,8 @@ def test_weighted_price_and_ma_method_fixed_defaults():
             assert (param.default, param.minimum, param.maximum, param.optimizable) == (
                 value, value, value, False
             )
-    h1_builder = ROOT / (
-        "var/missions/20261207-eurusd-h1-ea31337-ma-001/preparation/build_submission.py"
+    h1_builder = MISSIONS / (
+        "20261207-eurusd-h1-ea31337-ma-002/preparation/build_submission.py"
     )
     builder = h1_builder.read_text(encoding="utf-8")
     assert "20261207-eurusd-m15-ea31337-ma-002" in builder
@@ -96,8 +110,8 @@ def test_mission_profiles_and_grid():
     design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
     params = {p.name: p.default for p in design.parameters}
     for tf in ("m15", "h1"):
-        suffix = "002" if tf == "m15" else "001"
-        mission = ROOT / f"var/missions/20261207-eurusd-{tf}-ea31337-ma-{suffix}"
+        suffix = "002"
+        mission = MISSIONS / f"20261207-eurusd-{tf}-ea31337-ma-{suffix}"
         prep = json.loads((mission / "profile-preparation.json").read_text(encoding="utf-8"))
         auth = json.loads((mission / "authorization.json").read_text(encoding="utf-8"))
         pipe = load_pipeline_config_file(mission / "config/pipeline.json")
@@ -130,14 +144,15 @@ def test_mission_profiles_and_grid():
         for point in points:
             assert len(generate_perturbation_grid(point.params, pipe.sensitivity)) == 9
         costs = (mission / "preparation/validate_costs.py").read_text(encoding="utf-8")
-        assert 'CEILINGS = {"EURUSD": (4, 8.4)}' in costs
+        assert ('CEILINGS = {"EURUSD": (4, 8.4)}' if tf == "m15" else
+                'CEILINGS = {"EURUSD": (5, 8.8)}') in costs
         assert '(0, 4, 0, 8.4)' in costs
 
 
 def test_runner_templates_and_operator_flow():
-    missions = ROOT / "var/missions"
+    missions = MISSIONS
     for tf in ("m15", "h1"):
-        suffix = "002" if tf == "m15" else "001"
+        suffix = "002"
         mission = missions / f"20261207-eurusd-{tf}-ea31337-ma-{suffix}"
         runner = json.loads((mission / "runner-prepare.json").read_text(encoding="utf-8"))[
             "prepare"
@@ -159,16 +174,16 @@ def test_runner_templates_and_operator_flow():
             assert (mission / "preparation/register_exact_version.py").is_file()
         else:
             assert (mission / runner["source_path"]).read_bytes() == SOURCE.read_bytes()
-    for name in ("run_m15_002.sh", "register_m15.sh", "run_h1.sh", "cumulative_table.py",
+    for name in ("run_m15_002.sh", "register_m15.sh", "run_h1_002.sh", "cumulative_table.py",
                  "batch_preflight.py"):
         assert (missions / f"ea31337_ma_{name}").is_file()
-    h1 = (missions / "ea31337_ma_run_h1.sh").read_text(encoding="utf-8")
+    h1 = (missions / "ea31337_ma_run_h1_002.sh").read_text(encoding="utf-8")
     assert 'set_library.py" --check' in h1
     assert "validate_costs.py" in h1 and "rtb.doctor" in h1
 
 
 def test_cumulative_table_marks_selected_pending_mission(tmp_path):
-    script = ROOT / "var/missions/ea31337_ma_cumulative_table.py"
+    script = MISSIONS / "ea31337_ma_cumulative_table.py"
     copy = tmp_path / script.name
     copy.write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
     for mission in ("20261207-eurusd-m15-ea31337-ma-002", "20261207-eurusd-h1-ea31337-ma-001"):
