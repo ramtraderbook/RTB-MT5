@@ -13,7 +13,7 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
   fake.api.HistogramSeries = { kind: 'Histogram' };
   fake.api.BaselineSeries = { kind: 'Baseline' }; 
   const markerState = []; const createMarkers = fake.api.createSeriesMarkers;
-  fake.api.createSeriesMarkers = (series, initial) => { const marker = createMarkers(series, initial), set = marker.setMarkers; marker.setMarkers = values => { if (values.length) markerState.push(fake.charts[0].series.filter(item => item.options.visible === false).map(item => item.data.length)); set(values); }; return marker; };
+  fake.api.createSeriesMarkers = (series, initial, options) => { series.markerOptions = options; const marker = createMarkers(series, initial), set = marker.setMarkers; marker.setMarkers = values => { if (values.length) markerState.push(fake.charts[0].series.filter(item => item.options.visible === false).map(item => item.data.length)); set(values); }; return marker; };
   const create = fake.api.createChart;
   fake.api.createChart = (...args) => {
     const chart = create(...args);
@@ -35,6 +35,43 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
 }
 const choose = (group, value) => { const select = group.matches('select') ? group : group.querySelector('select'); select.value = value; select.dispatchEvent(new select.ownerDocument.defaultView.Event('change', { bubbles: true })); };
 const click = (host, text) => { const option = [...host.querySelectorAll('option')].find(item => item.textContent === text); if (option) choose(option.parentElement, option.value); else [...host.querySelectorAll('button')].find(button => button.textContent === text).click(); };
+it('shows the opening anchor without an invented date, trade number or negative zero', () => {
+  const { host, chart } = setup();
+  chart.moveCrosshair(Date.UTC(2023, 11, 31) / 1000);
+  const panel = host.querySelector('.equity-chart__panel-data').textContent;
+  expect(panel).toContain('Saldo inicial'); expect(panel).not.toContain('31 dic 2023');
+  expect(panel).not.toContain('Operación #'); expect(panel).not.toContain('-0,00');
+  choose(host.querySelector('[aria-label="Eje X"]'), 'index'); chart.moveCrosshair(0);
+  expect(host.querySelector('.equity-chart__panel-data').textContent).not.toContain('Operación #');
+});
+it('labels the index opening anchor without an invented trade number', () => {
+  const { host, chart } = setup(); choose(host.querySelector('[aria-label="Eje X"]'), 'index');
+  const options = chart.optionCalls.at(-1);
+  expect(options.localization.timeFormatter(0)).toBe('Saldo inicial');
+  expect(options.timeScale.tickMarkFormatter(0)).toBe('');
+  expect(options.localization.timeFormatter(1)).toBe('#1');
+});
+it('clamps stagnation labels to the pane and uses legible divider ink', () => {
+  const { host, chart } = setup(); choose(host.querySelector('[aria-label="Estancamiento"]'), 'max');
+  chart.timeScale = () => ({ timeToCoordinate: time => time < Date.UTC(2024, 0, 7) / 1000 ? 180 : 300 });
+  const calls = [], context = { fillRect() {}, save() {}, restore() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, measureText: text => ({ width: text.length * 7 }), fillText(text, x) { calls.push({ text, x, ink: this.fillStyle }); } };
+  for (const primitive of chart.series[0].primitives.slice(1)) primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace(draw) { draw({ context, mediaSize: { width: 200, height: 300 } }); } });
+  const label = calls.find(call => call.text.startsWith('Máx.')); expect(label.x + label.text.length * 7).toBeLessThanOrEqual(200);
+  expect(calls.find(call => call.text === 'IS | OOS').ink).not.toBe('#9c72de');
+});
+it('refreshes per-point colors on theme change without resetting zoom', async () => {
+  const { host, chart } = setup(payload, { resetRangeOnSetData: true });
+  const html = host.ownerDocument.documentElement, scale = chart.timeScale();
+  scale.setVisibleLogicalRange({ from: 1, to: 3 });
+  html.style.setProperty('--balance', '#00866e'); html.style.setProperty('--comparison', '#7a4aba'); html.style.setProperty('--green', '#326643');
+  html.setAttribute('data-theme', 'light'); await Promise.resolve();
+  html.style.setProperty('--balance', '#00a8a8'); html.style.setProperty('--comparison', '#9c72de'); html.style.setProperty('--green', '#36c276');
+  html.setAttribute('data-theme', 'dark'); await Promise.resolve();
+  expect(chart.series[0].data[1].lineColor).toBe('#00a8a8');
+  expect(chart.series[0].data.at(-1).lineColor).toBe('#9c72de');
+  expect(chart.series.find(s => s.type.kind === 'Histogram').data[0].color).toBe('#36c276');
+  expect(scale.getVisibleLogicalRange()).toEqual({ from: 1, to: 3 });
+});
 it('resolves intraday closes, empty grid points and idle separately', () => {
   const close = { ...trade(1, 7), close_time: '2024-01-01T15:00:00Z' };
   const { host, chart, mounted } = setup({ selected_model4_is: { trade_ledger: ledger([close, trade(3, -2)]) }, final_oos: { trade_ledger: ledger([]) } });
@@ -105,8 +142,8 @@ it('presents icon tools and hides the legacy tooltip visually', () => {
   expect(rail.querySelectorAll('button')).toHaveLength(5);
   for (const button of rail.querySelectorAll('button')) { expect(button.getAttribute('aria-label')).toBeTruthy(); expect(button.title).toBeTruthy(); expect(button.textContent.length).toBeLessThan(3); }
   expect(host.querySelector('.equity-chart__auto').hidden).toBe(true);
-  const css = readFileSync('report/final-results/page.css', 'utf8');
-  expect(css.match(/\.equity-chart__tooltip \{([^}]+)\}/)?.[1]).toContain('clip-path: inset(50%)');
+  expect(host.querySelector('.equity-chart__tooltip')).toBeNull();
+  expect(host.querySelector('[aria-live="polite"]')).not.toBeNull();
 });
 it('shows signed colored values and structured visible range rows', () => {
   const { host, chart } = setup(payload, { resetRangeOnSetData: true });
@@ -138,6 +175,18 @@ it('zooms in with Z without resetting to the full time range', () => {
   scale.setVisibleLogicalRange({ from: 0, to: 10 }); const fits = chart.fitCalls;
   frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'z', bubbles: true }));
   const { from, to } = scale.getVisibleLogicalRange(); expect(to - from).toBeLessThan(10); expect(chart.fitCalls).toBe(fits);
+});
+it('keeps marker padding out of index drawdown autoscale bounds for both units and styles', () => {
+  const { host, chart } = setup(); choose(host.querySelector('[aria-label="Eje X"]'), 'index');
+  for (const style of ['line', 'bars']) {
+    choose(host.querySelector('[aria-label="Tipo DD"]'), style);
+    for (const unit of ['money', 'percent']) {
+      choose(host.querySelector('[aria-label="Drawdown"]'), unit);
+      const dd = chart.series.find(s => s.paneIndex === 1 && (s.type.kind === 'Baseline' || s.type.kind === 'Histogram'));
+      expect(dd.markerOptions).toEqual({ autoScale: false });
+      expect(dd.scale.optionCalls.some(call => call.scaleMargins?.bottom > 0)).toBe(true);
+    }
+  }
 });
 it('positions drawdown markers after the time grid is populated for both styles', () => {
   const { host, chart, markerState } = setup();
@@ -447,7 +496,7 @@ it('preserves zoom when overlays change and moves the keyboard crosshair', () =>
   host.querySelector('.equity-chart__frame').dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   expect(chart.crosshairCalls.length).toBe(1);
   chart.moveCrosshair(1704067200);
-  expect(host.querySelector('.equity-chart__tooltip').hasAttribute('aria-live')).toBe(false);
+  expect(host.querySelector('[aria-live="polite"]')).not.toBeNull();
 });
 it('uses left scales, a single drawdown color, trend and zoom reset', () => {
   const { host, chart } = setup();
@@ -481,7 +530,7 @@ it('formats ticks by scale range and styles the legend, separator and KPIs', () 
   expect(balance.options.priceFormat.formatter(15.2)).toBe('15,20');
   expect(drawdown.scale.optionCalls.some(call => call.scaleMargins?.bottom > 0)).toBe(true);
   expect(chart.options.layout.panes.separatorColor).toBeTruthy();
-  expect(host.querySelector('.equity-chart__tooltip').textContent).toContain('07 ene 2024 00:00');
+  expect(host.querySelector('.equity-chart__panel-data').textContent).toContain('07 ene 2024 00:00');
   expect(host.querySelector('.equity-chart__net').textContent).toContain('+25,00');
   const grouped = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, 3925.53)]) } });
   click(grouped.host, 'IS');
@@ -506,8 +555,8 @@ it('provides attribution, localized tooltip, empty state and keyboard alternativ
   frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   expect(host.querySelector('[aria-live]').textContent).toContain('USD');
   chart.moveCrosshair(Date.UTC(2024, 0, 1) / 1000);
-  expect(host.querySelector('.equity-chart__tooltip').textContent).toContain('13.925,53 USD');
-  expect(host.querySelector('.equity-chart__tooltip').getAttribute('role')).not.toBe('status');
+  expect(host.querySelector('.equity-chart__panel-data').textContent).toContain('13.925,53 USD');
+  expect(host.querySelector('[aria-live="polite"]')).not.toBeNull();
   click(host, 'Cortos'); expect(host.textContent).toContain('Sin operaciones para esta dirección');
 });
 it('renders controls and recomputes sample, direction and axis', () => {
@@ -528,7 +577,7 @@ it('marks OOS only in complete, toggles drawdown and stagnation', () => {
   choose(host.querySelector('[role="group"][aria-label="Estancamiento"]'), 'max'); expect(host.textContent).toContain('Estancamiento más largo: 6 días (01 ene 2024 → 07 ene 2024)');
   click(host, 'IS'); expect(host.querySelector('.equity-chart__oos').hidden).toBe(true);
   click(host, 'Off'); expect(chart.series.filter(s => s.type.kind === 'Baseline')).toHaveLength(0);
-  chart.moveCrosshair(1704240000); expect(host.querySelector('.equity-chart__tooltip').textContent).toContain('Drawdown: -20,00');
+  chart.moveCrosshair(1704240000); expect(host.querySelector('.equity-chart__panel-data').textContent).toContain('Drawdown-20,00');
   mounted.dispose(); expect(chart.removed).toBe(true); expect(host.querySelector('.equity-chart')).toBeNull();
 });
 it('discloses missing evidence, FIFO and missing baseline', () => {

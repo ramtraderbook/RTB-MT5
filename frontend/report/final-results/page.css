@@ -119,13 +119,11 @@
 .equity-chart__summary strong.sign-positive { color: var(--green); }
 .equity-chart__summary strong.sign-negative { color: var(--red); }
 .equity-chart__controls { display: grid; gap: 6px; margin-bottom: 12px; }
-.equity-chart__control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding-bottom: 4px; }
+.equity-chart__control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 2px; min-width: 0; padding-bottom: 4px; }
 .equity-chart__control-row .equity-chart__group { flex: 0 0 auto; }
-.equity-chart__group { display: flex; align-items: center; gap: 5px; }
-.equity-chart__group > span { color: var(--muted); font-size: 11px; white-space: nowrap; }
-.equity-chart__group select { min-height: 28px; max-width: 108px; padding: 3px 4px; font-size: 11px; }
-.equity-chart__controls .seg .seg__btn { padding-inline: 6px; color: var(--text); font-size: 12px; }
-.equity-chart__controls .seg .seg__btn[aria-pressed="true"] { color: var(--heading); }
+.equity-chart__group { display: flex; align-items: center; gap: 2px; }
+.equity-chart__group > span { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.equity-chart__group select { min-height: 28px; max-width: 102px; padding: 3px 2px; font-size: 10px; }
 .equity-chart__reset { min-height: 28px; margin-left: auto; padding: 3px 5px; border: 1px solid var(--control-line); background: transparent; color: var(--heading); font-size: 12px; }
 .equity-chart__reset:hover { background: color-mix(in srgb, var(--balance) 12%, var(--surface)); }
 .equity-chart__workspace { display: grid; grid-template-columns: 36px minmax(0, 1fr) 248px; }
@@ -159,11 +157,9 @@
 .equity-chart__frame { width: 100%; min-width: 0; height: clamp(460px, 62vh, 760px); }
  .equity-chart__empty:not([hidden]) { min-height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; color: var(--muted); font-size: 13px; }
  .equity-chart__empty strong { color: var(--heading); }
-.equity-chart__tooltip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.equity-chart__tooltip:empty { display: none; }
  .equity-chart__announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .equity-chart__foot, .equity-chart__details { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 8px; }
-.equity-chart__legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.equity-chart__legend { position: absolute; z-index: 2; top: 4px; left: 80px; display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 3px 5px; background: var(--surface); color: var(--text); font-size: 10px; pointer-events: none; }
 .equity-chart__legend[hidden], .equity-chart__legend [hidden], .equity-chart__pane-title[hidden] { display: none; }
 .equity-chart__legend span::before { content: ''; display: inline-block; width: 12px; height: 3px; margin: 0 5px 3px 0; background: var(--comparison); }
 .equity-chart__legend .equity-chart__balance-key::before { background: var(--balance); }
@@ -276,6 +272,7 @@
 /* The reused card tile carries its own label; the column header (or data-label) already names it. */
 .catalogue-table td dt { display: none; }
 .catalogue-table a { color: var(--link); }
+.catalogue-table tbody th > a { display: inline-flex; align-items: center; min-height: 24px; }
 @media (max-width: 759px) {
   .catalogue-table { min-width: 0; }
   /* Sorting stays available on narrow screens: the header row becomes a wrapping row of sort buttons. */

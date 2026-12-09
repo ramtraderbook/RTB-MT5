@@ -1,6 +1,8 @@
-import { formatSpanishDate, formatSpanishNumber } from './format.mjs';
+import { formatSpanishDate, formatSpanishNumber as formatNumber } from './format.mjs';
 import * as vendor from './vendor-lightweight-charts.mjs';
 import { buildSample, longestStagnation, stagnationPeriods, parseLedgerTime, linearRegression } from './trade-ledger.mjs';
+
+const formatSpanishNumber = (...args) => formatNumber(...args).replace(/^-0(?=,0+$|$)/, '0');
 
 // A pane primitive keeps bands aligned with the chart while it is scrolled or resized.
 function band(chart, range, color, label, ink, font, bottom) {
@@ -37,7 +39,6 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const chartWrap = doc.createElement('div'); chartWrap.className = 'equity-chart__chart';
   const frame = doc.createElement('div'); frame.className = 'equity-chart__frame'; frame.tabIndex = 0; frame.setAttribute('role', 'region'); frame.setAttribute('aria-label', 'Curva de capital; use las flechas para explorar los puntos'); chartWrap.append(frame);
   const empty = doc.createElement('div'); empty.className = 'equity-chart__empty'; empty.hidden = true; chartWrap.append(empty);
-  const tooltip = doc.createElement('div'); tooltip.className = 'equity-chart__tooltip'; chartWrap.append(tooltip);
   const announcement = doc.createElement('div'); announcement.className = 'equity-chart__announcement'; announcement.setAttribute('aria-live', 'polite'); chartWrap.append(announcement);
   const legend = doc.createElement('div'); legend.className = 'equity-chart__legend'; chartWrap.append(legend);
   const paneTitle = doc.createElement('div'); paneTitle.className = 'equity-chart__pane-title'; chartWrap.append(paneTitle);
@@ -110,7 +111,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     for (const [label, value] of [['Δ balance', `${delta > 0 ? '+' : ''}${money(delta)}`], ['Operaciones', formatSpanishNumber(trades.length)], ['Ganadoras', formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
       const row = doc.createElement('div'), term = doc.createElement('dt'), description = doc.createElement('dd'); term.textContent = label; description.textContent = value; row.append(term, description); rangeData.append(row);
     }
-  }; 
+  };
   const axisFormat = (series, value) => { const range = series?.priceScale().getVisibleRange?.(); return formatSpanishNumber(value, range && range.to - range.from >= 100 ? 0 : 2, true); };
   balance = chart.addSeries(chartLib.AreaSeries, { priceScaleId: 'left', lineColor: token('--balance', '#00a8a8'), topColor: 'rgba(0,168,145,0.22)', bottomColor: 'rgba(0,168,145,0.01)', priceLineVisible: true, lastValueVisible: true, priceFormat: { type: 'custom', minMove: 0.01, formatter: value => formatSpanishNumber(value, 2, true), tickmarksFormatter: values => {
     const range = balance?.priceScale().getVisibleRange?.(), last = displayed.at(-1)?.balance;
@@ -129,7 +130,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     for (const fact of [run?.currency, run?.snapshot?.context?.currency, run?.receipt_context?.currency]) if (fact?.status === 'available' && typeof fact.value === 'string' && fact.value.trim()) return fact.value.trim();
     return '';
   };
-  const money = value => `${formatSpanishNumber(value, 2, true)}${currency ? ` ${currency}` : ''}`;
+  const money = value => `${formatSpanishNumber(Math.abs(value) < 0.005 ? 0 : value, 2, true)}${currency ? ` ${currency}` : ''}`;
   const dateTime = value => new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(new Date(parseLedgerTime(value))).replace('.', '').replace(',', '');
   const describe = point => `${point.index === 0 ? 'Saldo inicial' : state.axis === 'index' ? `Operación #${point.index}` : dateTime(point.close_time)} · Balance: ${money(point.balance)} · Drawdown: ${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent, 2)}%)`}${trendText}`;
   const bandInk = () => token('--heading', '#f1f4f8');
@@ -140,7 +141,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const x = chart.timeScale().timeToCoordinate(oosRange[0]);
     if (x == null) return;
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
-      context.save(); context.strokeStyle = token('--comparison', '#9c72de'); context.fillStyle = token('--comparison', '#9c72de');
+      context.save(); context.strokeStyle = token('--comparison', '#9c72de'); context.fillStyle = bandInk();
       context.setLineDash([3, 3]); context.beginPath(); context.moveTo(x, 0); context.lineTo(x, mediaSize.height); context.stroke();
       context.font = `11px ${bandFont()}`; context.fillText('IS | OOS', x + 5, 14); context.restore();
     });
@@ -155,7 +156,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
         context.fillStyle = 'rgba(229,174,98,0.12)'; context.fillRect(left, 0, width, mediaSize.height);
         const short = `${formatSpanishNumber(Math.round(days))} d`;
         const label = maximum ? (width > 100 ? `Máx. ${formatSpanishNumber(Math.round(days))} días` : `Máx. ${short}`) : short;
-        if (width >= 24) { context.fillStyle = bandInk(); context.font = `${maximum ? 'bold ' : ''}11px ${bandFont()}`; context.fillText(label, left + 2, mediaSize.height - 23); }
+        if (width >= 24) { context.fillStyle = bandInk(); context.font = `${maximum ? 'bold ' : ''}11px ${bandFont()}`; const labelWidth = context.measureText?.(label).width ?? 0; const x = Math.max(0, Math.min(left + 2, (mediaSize.width ?? Infinity) - labelWidth)); context.fillText(label, x, mediaSize.height - 23, mediaSize.width); }
       }
     });
   } }) }] });
@@ -234,7 +235,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (percentButton.disabled && state.drawdown === 'percent') state.drawdown = 'money';
     for (const select of controls.querySelectorAll('select[data-key]')) select.value = state[select.dataset.key];
     chart.clearCrosshairPosition(); announcement.textContent = '';
-    details.replaceChildren(); tooltip.textContent = ''; panelData.textContent = 'No disponible'; rangeData.textContent = 'No disponible'; logicalTimes = []; rangeTrades = []; summary.replaceChildren(); stagnations.replaceChildren(); keyboardIndex = -1; oosRange = null; stagnationRanges = []; oos.hidden = true; trendText = '';
+    details.replaceChildren(); panelData.textContent = 'No disponible'; rangeData.textContent = 'No disponible'; logicalTimes = []; rangeTrades = []; summary.replaceChildren(); stagnations.replaceChildren(); keyboardIndex = -1; oosRange = null; stagnationRanges = []; oos.hidden = true; trendText = '';
     const currencies = state.sample === 'complete' ? [currencyFor('is'), currencyFor('oos')] : [currencyFor(state.sample)];
     currency = currencies.every(item => item && item === currencies[0]) ? currencies[0] : '';
     if (trend) { chart.removeSeries(trend); trend = null; }
@@ -288,7 +289,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
           : chart.addSeries(chartLib.BaselineSeries, { priceScaleId: 'left', baseValue: { type: 'price', price: 0 }, topFillColor1: 'rgba(0,0,0,0)', topFillColor2: 'rgba(0,0,0,0)', topLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill, bottomLineColor: negative, lineWidth: 2, priceLineVisible: false, lastValueVisible: false }, 1);
         chart.priceScale('left', 1).applyOptions({ visible: true });
         histogram.priceScale().applyOptions({ scaleMargins: { top: 0.22, bottom: 0.3 } });
-        ddMarkers = chartLib.createSeriesMarkers?.(histogram, []);
+        ddMarkers = chartLib.createSeriesMarkers?.(histogram, [], { autoScale: false });
         histogram.createPriceLine({ price: 0, color: token('--line', '#46505b'), lineWidth: 1, lineStyle: chartLib.LineStyle.Solid, axisLabelVisible: false, title: '' });
       }
       histogram.applyOptions({ priceFormat: { type: 'custom', minMove: state.drawdown === 'percent' ? 0.1 : 0.01, formatter: value => state.drawdown === 'percent' ? `${formatSpanishNumber(value, 1)} %` : axisFormat(histogram, value) } });
@@ -355,6 +356,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
         legend.append(trendKey);
         const slope = fit.slope;
         trendText = ` · Tendencia: ${slope == null ? 'No disponible' : `${slope >= 0 ? '+' : ''}${money(slope)}/${state.axis === 'index' ? 'operación' : 'mes'}`} · R² ${formatSpanishNumber(fit.rSquared, 2)}`;
+        const trendDetail = doc.createElement('span'); trendDetail.textContent = trendText.slice(3); details.append(trendDetail);
       }
     }
     if (sample.cumulative) { const p = doc.createElement('span'); p.textContent = 'Saldo inicial no disponible: drawdown porcentual no disponible.'; details.append(p); }
@@ -362,8 +364,9 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (sample.fifoAssumed) { const p = doc.createElement('span'); p.textContent = 'La atribución de algunas operaciones supone FIFO.'; details.append(p); }
     if (state.axis === 'time') { const p = doc.createElement('span'); p.textContent = 'Eje Tiempo: un punto por día (balance al último cierre; drawdown = peor del día)'; details.append(p); }
     const month = new Intl.DateTimeFormat('es', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-    chart.applyOptions({ timeScale: { fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter: state.axis === 'index' ? time => `#${time}` : time => month.format(new Date(time * 1000)).replace('.', '') }, localization: { timeFormatter: state.axis === 'index' ? time => `#${time}` : time => new Date(time * 1000).toISOString().slice(0, 10) } });
-    tooltip.textContent = describe(displayed.at(-1)); updatePanel(displayed.at(-1));
+    const indexLabel = time => time === 0 ? 'Saldo inicial' : `#${time}`;
+    chart.applyOptions({ timeScale: { fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter: state.axis === 'index' ? time => time === 0 ? '' : indexLabel(time) : time => time === baselineTime ? '' : month.format(new Date(time * 1000)).replace('.', '') }, localization: { timeFormatter: state.axis === 'index' ? indexLabel : time => time === baselineTime ? 'Saldo inicial' : new Date(time * 1000).toISOString().slice(0, 10) } });
+    updatePanel(displayed.at(-1));
     if (shouldFit) chart.timeScale().fitContent(); else if (visibleRange) chart.timeScale().setVisibleLogicalRange(visibleRange);
     updateRange(chart.timeScale().getVisibleLogicalRange?.());
     if (histogram || pnl) placePaneTitle();
@@ -373,7 +376,9 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const baseline = displayed[0].balance;
     panelData.replaceChildren();
     const signed = value => `${value > 0 ? '+' : ''}${money(value)}`;
-    for (const [label, value, sign] of [['Fecha', dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', signed(point.balance - baseline), point.balance - baseline], ['Drawdown', `${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent, 2)} %)`}`], ['Dist. máx. histórico', money(-point.drawdown)], ['Operación #', String(point.index)], ['P/L operación', point.index ? signed(point.net) : '—', point.index ? point.net : 0]]) {
+    const rows = [[point.index === 0 ? 'Punto' : 'Fecha', point.index === 0 ? 'Saldo inicial' : dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', signed(point.balance - baseline), point.balance - baseline], ['Drawdown', `${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent === 0 ? 0 : point.drawdownPercent, 2)} %)`}`], ['Dist. máx. histórico', money(-point.drawdown)]];
+    if (point.index !== 0) rows.push(['Operación #', String(point.index)], ['P/L operación', signed(point.net), point.net]);
+    for (const [label, value, sign] of rows) {
       const row = doc.createElement('div'), name = doc.createElement('span'), amount = doc.createElement('strong'); name.textContent = label; amount.textContent = value; if (sign > 0) amount.className = 'sign-positive'; else if (sign < 0) amount.className = 'sign-negative'; row.append(name, amount); panelData.append(row);
     }
   }
@@ -384,7 +389,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       const matches = rangeTrades.filter(item => (state.axis === 'index' ? item.index : Math.floor(parseLedgerTime(item.close_time) / 1000)) === event.time);
       point = matches.length === 1 ? matches[0] : displayed.find(item => timeFor(item) === event.time);
     }
-    tooltip.textContent = point ? describe(point) : ''; updatePanel(point);
+    updatePanel(point);
   };
   const onKey = event => {
     if (!visible() || frame.hidden || event.target?.closest?.('input, select, textarea, [contenteditable="true"]')) return;
@@ -403,7 +408,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     event.preventDefault(); keyboardIndex = Math.max(0, Math.min(displayed.length - 1, keyboardIndex + (event.key === 'ArrowRight' ? 1 : -1)));
     const point = displayed[keyboardIndex];
     chart.setCrosshairPosition(point.balance, timeFor(point), balance);
-    tooltip.textContent = describe(point); updatePanel(point); announcement.textContent = tooltip.textContent;
+    updatePanel(point); announcement.textContent = describe(point);
   };
   frame.addEventListener('keydown', onKey); chart.subscribeCrosshairMove(crosshair);
   chart.timeScale().subscribeVisibleLogicalRangeChange?.(updateRange);
@@ -417,6 +422,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const { negative, fill } = negativeColors();
     if (histogramStyle === 'bars') histogram?.applyOptions({ color: negative });
     else histogram?.applyOptions({ topLineColor: negative, bottomLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill });
+    render(false);
   }) : null;
   themeObserver?.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   observer?.observe(frame); render();
