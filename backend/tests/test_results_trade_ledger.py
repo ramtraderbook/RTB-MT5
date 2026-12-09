@@ -10,6 +10,23 @@ from tests.test_api_final_results import _seed_catalog
 from tests.test_api_final_results_report import _client
 
 
+def test_tester_clock_provenance_in_public_report(tmp_path: Path) -> None:
+    database = tmp_path / "clock.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        run = conn.execute("SELECT backtest_id FROM oos_results WHERE candidate_id=(SELECT id FROM candidates WHERE candidate_id='cand_approved')").fetchone()[0]
+        conn.executemany("INSERT INTO deals (backtest_id,seq,time_utc,deal_ticket,symbol,type,direction,volume,price,commission,swap,profit,balance) VALUES (?,?,?,?,'EURUSD',?,?,1,1,0,0,0,100)", [(run, 1, '2024-01-01T23:00:00', 1, 'buy', 'in'), (run, 2, '2024-01-02T00:00:00', 2, 'sell', 'out')])
+    before = database.read_bytes()
+    response = _client(database, tmp_path).get("/final-results-report/cand_approved")
+    assert response.status_code == 200
+    run = response.json()["final_oos"]
+    assert run["balance"]["clock"] == "broker_server_naive_unknown_offset"
+    assert run["capital"]["clock"] == "broker_server_naive_unknown_offset"
+    assert run["trade_ledger"]["clock"] == "broker_server_naive_unknown_offset"
+    assert run["trade_ledger"]["trades"][0]["close_time"] == "2024-01-02T00:00:00"
+    assert database.read_bytes() == before
+
+
 def test_catalogues_do_not_construct_ledgers_but_detail_does(tmp_path: Path, monkeypatch) -> None:
     from rtb.storage import final_results_report as storage
 

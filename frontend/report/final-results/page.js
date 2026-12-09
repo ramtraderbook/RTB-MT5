@@ -938,7 +938,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const amountUnit = () => "Balance realizado";
   const currencyContext = (run) => runCurrency(run) ? `Divisa: ${runCurrency(run)}` : "Divisa no documentada";
   const chartOptions = (run, extra = {}) => {
-    const clock = runClock(run);
+    // A run's window or snapshot clock is not the clock of its balance samples.
+    const clock = run?.balance?.clock || runClock(run);
     const reportedCalendar = isHistorical(run) || clock !== "utc" && clock !== "UTC" && clock !== "declared_campaign_window_utc";
     return { ...extra, currencyLabel: runCurrency(run) || "divisa no documentada",
       clockLabel: isHistorical(run) && !clock || clock === "historical_report_timestamp_as_recorded" ? "reloj original conservado; huso horario desconocido" : clock === "broker_server_naive_unknown_offset" ? "reloj del servidor del bróker; desfase desconocido" : clock || "reloj no documentado",
@@ -956,7 +957,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const authenticatedM4 = (run) => run?.authentication?.status === "authenticated" && run?.receipt_context?.available === true && run.receipt_context.model === "M4";
   const selectedTitle = (run) => run?.kind === "historical_reported_is" ? "IS histórico documentado" : run?.curve_authentication?.status === "authenticated" ? "IS revalidado M4 autenticado" : "IS seleccionado · curva de etapa";
   const selectedRun = (payload) => payload.selected_is || payload.selected_model4_is;
-  const runWindow = (run) => run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window || (run?.balance?.samples?.length ? { from_utc: run.balance.samples[0].time_utc, to_utc: run.balance.samples.at(-1).time_utc } : null);
+  const runWindow = (run) => run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window || (run?.balance?.samples?.length ? { from_utc: run.balance.samples[0].time_utc, to_utc: run.balance.samples.at(-1).time_utc, timezone_status: run.balance.clock === 'utc' ? 'known' : 'unknown' } : null);
   const runProof = (run) => run?.kind === "historical_reported_is" ? "Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado." : run?.curve_authentication?.status === "authenticated" ? "Curva vinculada al intento y al informe del recibo autenticado." : run?.curve_authentication?.status === "candidate_stage_only" ? "Curva registrada de la etapa; no se verificó su vínculo con el recibo del intento." : run?.model === "M4" && run?.authentication?.status === "authenticated" ? "Ejecución M4 autenticada." : "La autenticación de esta ejecución no está disponible; sus métricas no se presentan como evidencia profesional.";
   const runAvailabilityReason = (run) => snapshotReasonText(run?.unavailable_reason || run?.authentication?.reason || run?.receipt_context?.reason);
   const runTitle = (base, run) => authenticatedM4(run) ? `${base} M4 autenticado` : base === "OOS final" ? `${base} · autenticación no disponible` : `${base} · modelo no autenticado`;
@@ -1494,8 +1495,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function comparableCurveUnits(left, right) {
     const currency = runCurrency(left);
-    const leftClock = runClock(left);
-    const rightClock = runClock(right);
+    const leftClock = left?.balance?.clock || runClock(left);
+    const rightClock = right?.balance?.clock || runClock(right);
     // An equal unknown clock token is still not a shared time basis. Only an
     // explicitly evidenced UTC clock is understood by this combined renderer.
     return Boolean(currency && currency === runCurrency(right) &&

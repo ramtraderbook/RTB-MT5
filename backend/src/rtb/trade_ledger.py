@@ -19,6 +19,7 @@ def trade_ledger(conn: Any, backtest_id: int | None) -> dict[str, Any]:
         "status": "unavailable", "reason": "persisted deals are unavailable",
         "pairing": "fifo", "attribution_basis": "unavailable",
         "trade_attribution_bases": [], "initial_balance": opening, "trades": [],
+        "clock": "broker_server_naive_unknown_offset",
     }
     if backtest_id is None:
         result["reason"] = "bound backtest is unavailable"

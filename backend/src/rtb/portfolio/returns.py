@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
 
 from rtb.analytics.deals import compute_deal_analytics
+from rtb.clock import TimestampBasis
 from rtb.portfolio.models import AlignedReturns, PortfolioError, ReturnSeries
 from rtb.storage.repositories import Deal
 
@@ -230,6 +232,21 @@ def build_return_series(asset_id: str, deals: Sequence[Deal]) -> ReturnSeries:
             "value to serve as the fixed base for fractional returns"
         )
 
+    bases = {deal.timestamp_basis for deal in sorted_deals}
+    if len(bases) != 1 or not bases <= {
+        TimestampBasis.UTC, TimestampBasis.BROKER_SERVER_NAIVE_UNKNOWN_OFFSET,
+    }:
+        raise PortfolioError(f'asset {asset_id!r}: incompatible deal clock provenance')
+    clock = next(iter(bases)).value
+    try:
+        timestamps = [datetime.fromisoformat(deal.time_value.replace('Z', '+00:00'))
+                      for deal in sorted_deals]
+        if clock == 'utc' and any(stamp.utcoffset() != timedelta(0) for stamp in timestamps):
+            raise ValueError('UTC requires an explicit zero offset')
+        if clock != 'utc' and any(stamp.tzinfo is not None for stamp in timestamps):
+            raise ValueError('server clock requires naive timestamps')
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise PortfolioError(f'asset {asset_id!r}: inconsistent deal clock: {exc}') from exc
     analytics = compute_deal_analytics(sorted_deals)
     monthly = analytics.monthly_breakdown
     if not monthly:
@@ -250,7 +267,7 @@ def build_return_series(asset_id: str, deals: Sequence[Deal]) -> ReturnSeries:
             "refusing to build a return series that would poison downstream covariance"
         )
 
-    return ReturnSeries(asset_id=asset_id, months=months, returns=returns)
+    return ReturnSeries(asset_id=asset_id, months=months, returns=returns, clock=clock)
 
 
 def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -> AlignedReturns:
@@ -274,6 +291,9 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
     asset_ids = [one_series.asset_id for one_series in series]
     if len(set(asset_ids)) != len(asset_ids):
         raise PortfolioError(f"duplicate asset_id in input series: {asset_ids!r}")
+
+    if len(series) > 1 and any(item.clock != 'utc' for item in series):
+        raise PortfolioError('return series clock is incompatible or unverified')
 
     window_start = max(pd.Period(one_series.months[0], freq="M") for one_series in series)
     window_end = min(pd.Period(one_series.months[-1], freq="M") for one_series in series)
@@ -307,4 +327,5 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
         for row, month in enumerate(months):
             matrix[row, column] = lookup[month]
 
-    return AlignedReturns(asset_ids=tuple(asset_ids), months=months, matrix=matrix)
+    return AlignedReturns(asset_ids=tuple(asset_ids), months=months, matrix=matrix,
+                          clock=series[0].clock)

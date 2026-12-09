@@ -211,8 +211,10 @@ result. Section 8 gives the per-metric policy.
 
 A missing clock, window or currency is `unavailable` with a machine-readable
 reason. It is never filled with a plausible default. Final-results charts use the
-run's evidenced account currency and observed clock, otherwise explicitly name
-them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
+run's evidenced account currency and the balance samples' own clock, otherwise
+explicitly name them undocumented. The legacy `deals.time_utc` column and its
+projection fields preserve tester server-calendar values, not UTC instants; their
+clock is `broker_server_naive_unknown_offset`. Naive
 broker-server or historical timestamps retain their reported calendar components
 without conversion. Catalogue entries carry no account-currency/observed-clock
 fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
@@ -223,6 +225,9 @@ one monetary and calendar axis only if both report the same evidenced currency
 and an explicitly supported common clock (currently UTC); an unknown clock on
 both sides is not proof of compatibility. Otherwise each run gets its own panel,
 scale, clock label and dates without silently aligning broker-server wall time.
+Portfolio return series retain their clock provenance; aligning multiple monthly
+series requires a verified UTC basis. Unknown broker clocks are not evidence of
+a shared calendar, even when both use the same unknown-clock label.
 
 The primary completed-trade count is shown only when the retained run proves
 `completed_trade_count` on `completed_round_trip`. Without that proof, native

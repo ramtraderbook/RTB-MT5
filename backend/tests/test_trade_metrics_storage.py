@@ -29,10 +29,12 @@ def assembled_db():
     conn.close()
 
 
-def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000):
+def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000,
+              start_value='2024-01-01T00:00:00Z', end_value='2024-04-01T00:00:00Z',
+              clock_value=None):
     profile = {}
     for key, value in {'deposit': deposit, 'sessions': ['mon-fri:09:00-17:00'],
-                       'broker_clock': {'kind': 'iana', 'timezone': 'UTC'}}.items():
+                       'broker_clock': clock_value or {'kind': 'iana', 'timezone': 'UTC'}}.items():
         if key != missing and value is not None:
             profile[key] = {'value': value, 'verification': 'verified'}
     conn.execute('INSERT INTO tester_execution_profiles VALUES (1,2,4,?,?,?)',
@@ -40,8 +42,8 @@ def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000):
     conn.execute("INSERT INTO campaign_execution_profiles VALUES (1,1,1,'now')")
     params = {} if missing == 'planned_risk' else {'InpRiskPerTrade': risk}
     context = json.dumps({'parameters_json': json.dumps(params)})
-    start = None if missing == 'window' else '2024-01-01T00:00:00Z'
-    end = None if missing == 'window' else '2024-04-01T00:00:00Z'
+    start = None if missing == 'window' else start_value
+    end = None if missing == 'window' else end_value
     if missing == 'window':
         context = None
     conn.execute("INSERT INTO candidate_backtests "
@@ -55,6 +57,28 @@ def _populate(conn, *, missing=None, risk=50, opening=10000, deposit=10000):
                      "'in',1,1,1,0,0,0,10000,'')")
         conn.execute("INSERT INTO deals VALUES (2,1,1,'2024-01-02T01:00:00',2,'X','sell',"
                      "'out',1,1,2,0,0,10,10010,'')")
+
+
+@pytest.mark.parametrize('clock, expected', [
+    (None, 'unavailable'),
+    ({'kind': 'iana', 'timezone': 'Europe/Athens'}, 'available'),
+])
+def test_utc_date_window_uses_evidenced_broker_clock(assembled_db, clock, expected):
+    from rtb.storage.trade_metrics import read_trade_metrics
+
+    _populate(assembled_db, missing='broker_clock' if clock is None else None,
+              start_value='2024-01-02', end_value='2024-01-02', clock_value=clock)
+    before = assembled_db.total_changes
+    result = read_trade_metrics(assembled_db, 1)
+    assert assembled_db.total_changes == before
+    assert result['exposure_pct']['status'] == expected
+    assert result['monthly_returns']['status'] == expected
+    if clock is None:
+        assert result['exposure_pct']['reason'] == 'broker clock not evidenced'
+        assert result['monthly_returns']['reason'] == 'broker clock not evidenced'
+    else:
+        assert result['exposure_pct']['value'] == 0
+        assert sum(row['net_change'] for row in result['monthly_returns']['value']) == 0
 
 
 def test_judgment_context_and_missing_deals(assembled_db):
