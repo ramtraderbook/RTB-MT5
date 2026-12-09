@@ -1,6 +1,6 @@
 import { formatSpanishDate, formatSpanishNumber } from './format.mjs';
 import * as vendor from './vendor-lightweight-charts.mjs';
-import { buildSample, longestStagnation, parseLedgerTime, linearRegression } from './trade-ledger.mjs';
+import { buildSample, longestStagnation, stagnationPeriods, parseLedgerTime, linearRegression } from './trade-ledger.mjs';
 
 // A pane primitive keeps bands aligned with the chart while it is scrolled or resized.
 function band(chart, range, color, label, ink, font, bottom) {
@@ -48,7 +48,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const rangeHeading = doc.createElement('h3'); rangeHeading.textContent = 'Rango visible';
   const disclosure = doc.createElement('p'); disclosure.textContent = 'Derivado para visualización';
   const rangeData = doc.createElement('div'); rangeData.textContent = 'No disponible';
-  panel.append(panelHeading, panelData, rangeHeading, disclosure, rangeData);
+  const stagnations = doc.createElement('div'); stagnations.className = 'equity-chart__stagnations';
+  panel.append(panelHeading, panelData, rangeHeading, disclosure, rangeData, stagnations);
   const rail = doc.createElement('nav'); rail.className = 'equity-chart__rail'; rail.setAttribute('aria-label', 'Herramientas del gráfico');
   const move = doc.createElement('button'); move.type = 'button'; move.textContent = 'Mover'; move.setAttribute('aria-label', 'Mover'); move.setAttribute('aria-pressed', 'true'); move.title = 'Arrastra el eje para ajustar la escala; Auto restaura el ajuste automático.'; rail.append(move);
   const auto = doc.createElement('button'); auto.type = 'button'; auto.className = 'equity-chart__auto'; auto.textContent = 'Auto'; auto.setAttribute('aria-label', 'Auto'); auto.title = 'Restaurar escala automática'; rail.append(auto);
@@ -71,7 +72,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     ['Eje X', 'axis', [['Tiempo', 'time'], ['N.º operación', 'index']]],
     ['Drawdown', 'drawdown', [['Dinero', 'money'], ['%', 'percent'], ['Off', 'off']]],
     ['Tipo DD', 'drawdownStyle', [['Línea', 'line'], ['Barras', 'bars']]],
-    ['Estancamiento', 'stagnation', [['No', 'off'], ['Sí', 'on']]],
+    ['Estancamiento', 'stagnation', [['No', 'off'], ['Máximo', 'max'], ['Top 3', 'top3'], ['Top 5', 'top5'], ['Todos', 'all']]],
     ['Tendencia', 'trend', [['No', 'off'], ['Sí', 'on']]],
     ['Máx. histórico', 'hwm', [['No', 'off'], ['Sí', 'on']]],
   ];
@@ -91,7 +92,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   }
   const token = (name, fallback) => doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue(name).trim() || fallback;
   const chart = chartLib.createChart(frame, { height: 460, handleScale: { axisPressedMouseMove: { price: true, time: true }, axisDoubleClickReset: true }, leftPriceScale: { visible: true }, rightPriceScale: { visible: false }, timeScale: { fixLeftEdge: true, fixRightEdge: true }, layout: { background: { color: token('--surface', '#1a2b3e') }, textColor: token('--text', '#e3ebf3'), attributionLogo: false, panes: { separatorColor: token('--line', '#46505b'), separatorHoverColor: token('--line', '#46505b') } }, grid: { vertLines: { color: token('--grid', '#354658') }, horzLines: { color: token('--grid', '#354658') } }, crosshair: { vertLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') }, horzLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') } } });
-  let balance, histogram = null, histogramStyle = null, pnl = null, ddMarkers = null, baselineLine = null, gridSeries = null, trend = null, hwm = null, oosRange = null, stagnationRange = null, displayed = [], logicalTimes = [], rangeTrades = [], keyboardIndex = -1, currency = '', trendText = '';
+  let balance, histogram = null, histogramStyle = null, pnl = null, ddMarkers = null, baselineLine = null, gridSeries = null, trend = null, hwm = null, oosRange = null, stagnationRanges = [], displayed = [], logicalTimes = [], rangeTrades = [], keyboardIndex = -1, currency = '', trendText = '';
   const updateRange = range => {
     if (!range || !displayed.length || !logicalTimes.length) { rangeData.textContent = 'No disponible'; return; }
     const from = logicalTimes[Math.max(0, Math.ceil(range.from))];
@@ -132,7 +133,20 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       context.font = `11px ${bandFont()}`; context.fillText('IS | OOS', x + 5, 14); context.restore();
     });
   } }) }] });
-  balance.attachPrimitive(band(chart, () => stagnationRange, 'rgba(229,174,98,0.12)', 'Estancamiento', bandInk, bandFont, 23));
+  balance.attachPrimitive({ paneViews: () => [{ zOrder: () => 'bottom', renderer: () => ({ draw(target) {
+    const scale = chart.timeScale();
+    target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+      for (const { start, end, days, maximum } of stagnationRanges) {
+        const x1 = scale.timeToCoordinate(start), x2 = scale.timeToCoordinate(end);
+        if (x1 == null || x2 == null) continue;
+        const left = Math.min(x1, x2), width = Math.max(2, Math.abs(x2 - x1));
+        context.fillStyle = 'rgba(229,174,98,0.12)'; context.fillRect(left, 0, width, mediaSize.height);
+        const short = `${formatSpanishNumber(Math.round(days))} d`;
+        const label = maximum && width > 100 ? `Máx. ${formatSpanishNumber(Math.round(days))} días` : short;
+        if (width > (label.length * 7 + 12)) { context.fillStyle = bandInk(); context.font = `11px ${bandFont()}`; context.fillText(label, left + 6, mediaSize.height - 23); }
+      }
+    });
+  } }) }] });
   const timeFor = point => state.axis === 'index' ? point.index : Math.floor(parseLedgerTime(point.close_time) / 86400000) * 86400;
   const resizePanes = () => { const panes = chart.panes(); if (panes.length > 1) { panes[0].setStretchFactor(65); panes[1].setStretchFactor(panes.length > 2 ? 20 : 35); if (panes[2]) panes[2].setStretchFactor(15); } };
   const placePaneTitle = () => doc.defaultView?.requestAnimationFrame?.(() => {
@@ -156,7 +170,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (percentButton.disabled && state.drawdown === 'percent') state.drawdown = 'money';
     for (const button of controls.querySelectorAll('button[data-key]')) button.setAttribute('aria-pressed', String(state[button.dataset.key] === button.dataset.value));
     chart.clearCrosshairPosition(); announcement.textContent = '';
-    details.replaceChildren(); tooltip.textContent = ''; panelData.textContent = 'No disponible'; rangeData.textContent = 'No disponible'; logicalTimes = []; rangeTrades = []; summary.replaceChildren(); keyboardIndex = -1; oosRange = null; stagnationRange = null; oos.hidden = true; trendText = '';
+    details.replaceChildren(); tooltip.textContent = ''; panelData.textContent = 'No disponible'; rangeData.textContent = 'No disponible'; logicalTimes = []; rangeTrades = []; summary.replaceChildren(); stagnations.replaceChildren(); keyboardIndex = -1; oosRange = null; stagnationRanges = []; oos.hidden = true; trendText = '';
     const currencies = state.sample === 'complete' ? [currencyFor('is'), currencyFor('oos')] : [currencyFor(state.sample)];
     currency = currencies.every(item => item && item === currencies[0]) ? currencies[0] : '';
     if (trend) { chart.removeSeries(trend); trend = null; }
@@ -243,11 +257,25 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       hwm = chart.addSeries(chartLib.LineSeries, { title: 'Máx. histórico', priceScaleId: 'left', color: token('--axis', '#aebccc'), lineStyle: chartLib.LineStyle.Dashed, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, 0);
       hwm.setData(displayed.map(point => ({ time: timeFor(point), value: point.balance - point.drawdown })));
     }
-    if (state.stagnation === 'on') {
-      const interval = longestStagnation(sample.points, sample.baseline);
-      if (interval) {
-        stagnationRange = [timeFor(interval.start), timeFor(interval.end)]; legend.append(stagnantKey);
-        const p = doc.createElement('span'); p.textContent = `Estancamiento más largo: ${formatSpanishNumber(Math.round(interval.days))} días (${formatSpanishDate(interval.start.close_time)} → ${formatSpanishDate(interval.end.close_time)})`; details.append(p);
+    if (state.stagnation !== 'off') {
+      const ranked = stagnationPeriods(sample.points, sample.baseline).sort((a, b) => b.days - a.days);
+      const count = { max: 1, top3: 3, top5: 5, all: ranked.length }[state.stagnation];
+      const selected = ranked.slice(0, count);
+      const heading = doc.createElement('h3'); heading.textContent = 'Estancamientos';
+      const note = doc.createElement('p'); note.textContent = 'derivado para visualización';
+      stagnations.append(heading, note);
+      const date = value => new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(parseLedgerTime(value))).replace('.', '');
+      selected.forEach((interval, index) => {
+        const start = timeFor(interval.start), end = timeFor(interval.end);
+        stagnationRanges.push({ start, end, days: interval.days, maximum: index === 0 });
+        const button = doc.createElement('button'); button.type = 'button';
+        button.textContent = `${index + 1} · ${date(interval.start.close_time)} – ${date(interval.end.close_time)} · ${formatSpanishNumber(Math.round(interval.days))} días`;
+        button.addEventListener('click', () => { if (start < end) chart.timeScale().setVisibleRange({ from: start, to: end }); });
+        stagnations.append(button);
+      });
+      if (longest) {
+        legend.append(stagnantKey);
+        const p = doc.createElement('span'); p.textContent = `Estancamiento más largo: ${formatSpanishNumber(Math.round(longest.days))} días (${formatSpanishDate(longest.start.close_time)} → ${formatSpanishDate(longest.end.close_time)})`; details.append(p);
       } else { const p = doc.createElement('span'); p.textContent = 'Sin período de estancamiento disponible.'; details.append(p); }
     }
     if (state.trend === 'on') {

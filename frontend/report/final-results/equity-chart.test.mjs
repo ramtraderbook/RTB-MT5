@@ -163,7 +163,7 @@ it('shows only drawn legend keys and titles the drawdown pane', () => {
   expect(legend.textContent).not.toContain('Estancamiento');
   expect(legend.textContent).not.toContain('Tendencia');
   expect(host.querySelector('.equity-chart__pane-title').textContent).toBe('Drawdown');
-  host.querySelector('[aria-label="Estancamiento"] button[data-value="on"]').click();
+  host.querySelector('[aria-label="Estancamiento"] button[data-value="max"]').click();
   host.querySelector('[aria-label="Tendencia"] button[data-value="on"]').click();
   expect(legend.textContent).toContain('Estancamiento'); expect(legend.textContent).toContain('Tendencia');
   click(host, '%'); expect(host.querySelector('.equity-chart__pane-title').textContent).toBe('Drawdown (%)');
@@ -172,21 +172,38 @@ it('shows only drawn legend keys and titles the drawdown pane', () => {
 });
 it('uses contrasting theme ink, page font and separate rows for band labels', () => {
   const { host, chart } = setup({ ...payload, final_oos: { trade_ledger: ledger([trade(7, 10), trade(9, -1)], 200) } });
-  host.querySelector('[aria-label="Estancamiento"] button[data-value="on"]').click();
+  host.querySelector('[aria-label="Estancamiento"] button[data-value="max"]').click();
   const calls = [];
   chart.timeScale = () => ({ timeToCoordinate: time => time / 864, fitContent() {} });
   const context = { fillRect() {}, fillText(text, x, y) { calls.push({ text, y, font: this.font, ink: this.fillStyle }); } };
   for (const primitive of chart.series[0].primitives.filter(item => !item.isPhaseDivider)) primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace(draw) { draw({ context, mediaSize: { height: 300 } }); } });
-  expect(calls.map(call => call.text)).toEqual(['OOS', 'Estancamiento']);
+  expect(calls.map(call => call.text)).toEqual(['OOS', 'Máx. 8 días']);
   expect(calls[0].y).not.toBe(calls[1].y);
   expect(calls[0].ink).toBe(calls[1].ink);
   expect(calls[0].font).toContain(host.ownerDocument.defaultView.getComputedStyle(host).fontFamily || 'sans-serif');
 });
 it('labels binary overlays in Spanish and spells out Estancamiento', () => {
   const { host } = setup();
-  for (const name of ['Estancamiento', 'Tendencia']) expect([...host.querySelectorAll(`[aria-label="${name}"] button`)].map(button => button.textContent)).toEqual(['No', 'Sí']);
+  expect([...host.querySelectorAll('[aria-label="Estancamiento"] button')].map(button => button.textContent)).toEqual(['No', 'Máximo', 'Top 3', 'Top 5', 'Todos']);
+  expect([...host.querySelectorAll('[aria-label="Tendencia"] button')].map(button => button.textContent)).toEqual(['No', 'Sí']);
   expect(host.querySelector('[aria-label="Estancamiento"] > span').textContent).toBe('Estancamiento');
 });
+it('ranks selected stagnation periods and zooms their time range', () => {
+  const data = { selected_model4_is: { trade_ledger: ledger([trade(1, 10), trade(3, 10), trade(7, 10), trade(9, -1)]) } };
+  const { host, chart } = setup(data, { resetRangeOnSetData: true });
+  click(host, 'IS');
+  const group = host.querySelector('[aria-label="Estancamiento"]');
+  group.querySelector('[data-value="top3"]').click();
+  const list = host.querySelector('.equity-chart__stagnations');
+  expect(list.textContent).toContain('derivado para visualización');
+  expect([...list.querySelectorAll('button')].map(b => b.textContent)).toEqual(['1 · 3 ene 2024 – 7 ene 2024 · 4 días', '2 · 1 ene 2024 – 3 ene 2024 · 2 días', '3 · 7 ene 2024 – 9 ene 2024 · 2 días']);
+  let range; chart.timeScale().setVisibleRange = value => { range = value; };
+  list.querySelector('button').click();
+  expect(range).toEqual({ from: Date.UTC(2024, 0, 3) / 1000, to: Date.UTC(2024, 0, 7) / 1000 });
+  group.querySelector('[data-value="max"]').click(); expect(list.querySelectorAll('button')).toHaveLength(1);
+  group.querySelector('[data-value="off"]').click(); expect(list.querySelectorAll('button')).toHaveLength(0);
+});
+
 it('recreates drawdown with current theme tokens after a theme switch', async () => {
   const { host, chart, mounted } = setup();
   const html = host.ownerDocument.documentElement;
@@ -223,7 +240,7 @@ it('preserves zoom when overlays change and moves the keyboard crosshair', () =>
   const { host, chart } = setup();
   const before = chart.fitCalls;
   host.querySelector('[aria-label="Tendencia"] button[data-value="on"]').click();
-  host.querySelector('[aria-label="Estancamiento"] button[data-value="on"]').click();
+  host.querySelector('[aria-label="Estancamiento"] button[data-value="max"]').click();
   click(host, '%');
   expect(chart.fitCalls).toBe(before);
   host.querySelector('.equity-chart__frame').dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
@@ -306,7 +323,7 @@ it('marks OOS only in complete, toggles drawdown and stagnation', () => {
   const money = chart.series[1].data[2].value;
   click(host, '%'); expect(chart.series[1].data[2].value).not.toBe(money);
   expect(chart.series[1].options.priceFormat.formatter(-4.8)).toBe('-4,8 %');
-  host.querySelector('[aria-label="Estancamiento"] button[data-value="on"]').click(); expect(host.textContent).toContain('Estancamiento más largo: 6 días (01 ene 2024 → 07 ene 2024)');
+  host.querySelector('[aria-label="Estancamiento"] button[data-value="max"]').click(); expect(host.textContent).toContain('Estancamiento más largo: 6 días (01 ene 2024 → 07 ene 2024)');
   click(host, 'IS'); expect(host.querySelector('.equity-chart__oos').hidden).toBe(true);
   click(host, 'Off'); expect(chart.series.filter(s => s.type.kind === 'Baseline')).toHaveLength(0);
   chart.moveCrosshair(1704240000); expect(host.querySelector('.equity-chart__tooltip').textContent).toContain('Drawdown: -20,00');

@@ -75,16 +75,21 @@ export function linearRegression(values, coordinates = values?.map((_, i) => i))
   return { intercept: meanY - slope * meanX, slope, rSquared: yy === 0 ? 1 : Math.max(0, Math.min(1, xy * xy / (xx * yy))) };
 }
 
-export function longestStagnation(points, baseline = points?.[0]?.balance) {
-  if (!points || points.length < 2) return null;
-  let high = Math.max(baseline, points[0].balance), start = points[0], longest = null;
+export function stagnationPeriods(points, baseline = points?.[0]?.balance) {
+  if (!points || points.length < 2) return [];
+  let high = Math.max(baseline, points[0].balance), start = points[0];
+  const periods = [];
   for (let i = 1; i < points.length; i++) {
     const point = points[i];
     if (point.balance > high || i === points.length - 1) {
       const days = (parseLedgerTime(point.close_time) - parseLedgerTime(start.close_time)) / 86400000;
-      if (days >= 0 && (!longest || days > longest.days)) longest = { start, end: point, days };
+      if (days >= 0) periods.push({ start, end: point, days });
     }
     if (point.balance > high) { high = point.balance; start = point; }
   }
-  return longest;
+  return periods;
+}
+
+export function longestStagnation(points, baseline = points?.[0]?.balance) {
+  return stagnationPeriods(points, baseline).reduce((longest, period) => !longest || period.days > longest.days ? period : longest, null);
 }
