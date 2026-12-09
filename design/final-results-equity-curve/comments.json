@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "e87343tn",
+      "file": "04-pro-terminal.html",
+      "selector": "#toolbar > label:nth-of-type(7)",
+      "excerpt": "HWM No Sí",
+      "comment": "que es hvm?",
+      "createdAt": "2026-12-09T00:38:26.937Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T01:16:03.454Z",
+      "resolvedAt": "2026-12-09T01:19:14.691Z",
+      "resolution": "En producción: 'Máx. histórico' con tooltip, arrastre del eje Y + Auto, Tipo DD Línea/Barras, Estancamiento No/Máximo/Top 3/Top 5/Todos con días etiquetados y lista con zoom."
+    },
+    {
+      "id": "y21s0snb",
+      "file": "04-pro-terminal.html",
+      "selector": "#chart > section > div:nth-of-type(2) > canvas",
+      "excerpt": "",
+      "comment": "eje y podriamos modificar la escala arrastando con el mouse? o es muy complicado?",
+      "createdAt": "2026-12-09T00:40:09.871Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T01:16:03.454Z",
+      "resolvedAt": "2026-12-09T01:19:14.704Z",
+      "resolution": "En producción: 'Máx. histórico' con tooltip, arrastre del eje Y + Auto, Tipo DD Línea/Barras, Estancamiento No/Máximo/Top 3/Top 5/Todos con días etiquetados y lista con zoom."
+    },
+    {
+      "id": "rs130qrh",
+      "file": "04-pro-terminal.html",
+      "selector": "#chart > section > div:nth-of-type(2) > canvas",
+      "excerpt": "",
+      "comment": "quisiera tener una opcion para cambiar el tipo de grafico de DD de la linea/curva a barras!!",
+      "createdAt": "2026-12-09T00:41:18.348Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T01:16:03.454Z",
+      "resolvedAt": "2026-12-09T01:19:14.713Z",
+      "resolution": "En producción: 'Máx. histórico' con tooltip, arrastre del eje Y + Auto, Tipo DD Línea/Barras, Estancamiento No/Máximo/Top 3/Top 5/Todos con días etiquetados y lista con zoom."
+    },
+    {
+      "id": "t8499yf2",
+      "file": "04-pro-terminal.html",
+      "selector": "#toolbar > label:nth-of-type(5)",
+      "excerpt": "Estancamiento No Sí",
+      "comment": "cuando seleccionamos estancamiento SI, en la grafica sin ser invasivos quisera observar los dias de estancamiento, dias maximo!!  osea la zona roja corresponde a cuantos dias!!",
+      "createdAt": "2026-12-09T00:42:50.642Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T01:16:03.454Z",
+      "resolvedAt": "2026-12-09T01:19:14.708Z",
+      "resolution": "En producción: 'Máx. histórico' con tooltip, arrastre del eje Y + Auto, Tipo DD Línea/Barras, Estancamiento No/Máximo/Top 3/Top 5/Todos con días etiquetados y lista con zoom."
+    },
+    {
+      "id": "5ob9w66p",
+      "file": "04-pro-terminal.html",
+      "selector": "#toolbar > label:nth-of-type(5)",
+      "excerpt": "Estancamiento No Sí",
+      "comment": "ademas, podemos agregar la seleccion para agergar varios peridos de estancamientos? los representivos, los de mas dias..... que sea seleccion... pero claro, si estan uno encima del otro no tiene sentido..",
+      "createdAt": "2026-12-09T01:15:46.282Z",
+      "status": "resolved",
+      "sentAt": "2026-12-09T01:16:03.454Z",
+      "resolvedAt": "2026-12-09T01:19:14.708Z",
+      "resolution": "En producción: 'Máx. histórico' con tooltip, arrastre del eje Y + Auto, Tipo DD Línea/Barras, Estancamiento No/Máximo/Top 3/Top 5/Todos con días etiquetados y lista con zoom."
+    }
+  ]
+}

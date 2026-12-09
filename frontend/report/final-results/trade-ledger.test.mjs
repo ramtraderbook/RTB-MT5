@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildSample, longestStagnation, balanceSeries, linearRegression } from './trade-ledger.mjs';
+import { buildSample, longestStagnation, stagnationPeriods, balanceSeries, linearRegression } from './trade-ledger.mjs';
 
 const trade = (day, net, direction = 'long') => ({ close_time: `2024-01-${String(day).padStart(2, '0')}T00:00:00Z`, net, direction });
 const ledger = (initial_balance, trades) => { let balance = initial_balance ?? 0; return { status: 'available', initial_balance, trades: trades.map(t => ({ ...t, balance_after: t.balance_after ?? (balance += t.net) })) }; };
@@ -58,6 +58,16 @@ describe('trade ledger samples', () => {
     const underwater = buildSample({ selected_model4_is: { trade_ledger: ledger(100, [trade(1, -20), trade(9, 1)]) } }, 'is');
     expect(longestStagnation(underwater.points, underwater.baseline).days).toBe(8);
   });
+});
+
+it('shares the longest definition with all non-overlapping periods, including ties and unavailable data', () => {
+  const ties = buildSample({ selected_model4_is: { trade_ledger: ledger(100, [trade(1, 1), trade(3, 1), trade(5, 1)]) } }, 'is');
+  for (const sample of [buildSample(payload, 'is'), buildSample(payload, 'oos'), ties, { points: [] }, {}]) {
+    const periods = stagnationPeriods(sample.points, sample.baseline);
+    const max = periods.reduce((best, period) => !best || period.days > best.days ? period : best, null);
+    expect(longestStagnation(sample.points, sample.baseline)).toEqual(max);
+  }
+  expect(stagnationPeriods(ties.points, ties.baseline).map(p => p.days)).toEqual([2, 2]);
 });
 
 it('fits ordinary least squares and refuses insufficient data', () => {

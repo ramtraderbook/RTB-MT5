@@ -111,6 +111,7 @@
 .equity-chart { min-width: 0; padding: 16px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .equity-chart__header { display: flex; align-items: start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
 .equity-chart__header h2 { margin: 0; font-size: 19px; }
+.equity-chart__context { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .equity-chart__summary { display: flex; flex-wrap: wrap; gap: 8px 20px; font-variant-numeric: tabular-nums; }
 .equity-chart__summary > div { display: grid; gap: 1px; }
 .equity-chart__summary span { color: var(--muted); font-size: 11px; }
@@ -118,22 +119,49 @@
 .equity-chart__summary strong.sign-positive { color: var(--green); }
 .equity-chart__summary strong.sign-negative { color: var(--red); }
 .equity-chart__controls { display: grid; gap: 6px; margin-bottom: 12px; }
-.equity-chart__control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
-.equity-chart__group { display: flex; align-items: center; gap: 5px; }
-.equity-chart__group > span { color: var(--muted); font-size: 11px; white-space: nowrap; }
-.equity-chart__controls .seg .seg__btn { padding-inline: 6px; color: var(--text); font-size: 12px; }
-.equity-chart__controls .seg .seg__btn[aria-pressed="true"] { color: var(--heading); }
+.equity-chart__control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 2px; min-width: 0; padding-bottom: 4px; }
+.equity-chart__control-row .equity-chart__group { flex: 0 0 auto; }
+.equity-chart__group { display: flex; align-items: center; gap: 2px; }
+.equity-chart__group > span { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.equity-chart__group select { min-height: 28px; max-width: 102px; padding: 3px 2px; font-size: 10px; }
 .equity-chart__reset { min-height: 28px; margin-left: auto; padding: 3px 5px; border: 1px solid var(--control-line); background: transparent; color: var(--heading); font-size: 12px; }
 .equity-chart__reset:hover { background: color-mix(in srgb, var(--balance) 12%, var(--surface)); }
+.equity-chart__workspace { display: grid; grid-template-columns: 36px minmax(0, 1fr) 248px; }
+.equity-chart__rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 2px; border-right: 1px solid var(--line); }
+.equity-chart__rail button { width: 30px; height: 30px; min-height: 0; margin: 0; padding: 0; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; }
+.equity-chart__rail button[aria-pressed="true"] { color: var(--balance); border-color: var(--balance); background: color-mix(in srgb, var(--balance) 12%, var(--surface)); }
+.equity-chart__auto { position: absolute; z-index: 3; left: 2px; top: 4px; min-height: 0; padding: 2px 4px; border: 1px solid var(--balance); background: var(--surface); color: var(--heading); font-size: 10px; }
+.equity-chart__rail button:disabled { opacity: .5; cursor: not-allowed; }
+.equity-chart__rail button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.equity-chart__panel { border-left: 1px solid var(--line); padding: 16px; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.equity-chart__panel-group + .equity-chart__panel-group { margin-top: 12px; }
+.equity-chart__panel-group h4 { margin: 0 0 4px; color: var(--heading); font-size: 11px; }
+.equity-chart__panel-group > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.equity-chart__panel-group > div span { color: var(--muted); }
+.equity-chart__panel-group > div strong { flex-shrink: 0; text-align: right; white-space: nowrap; }
+.equity-chart__panel-data .sign-positive { color: var(--green); }
+.equity-chart__panel-data .sign-negative { color: var(--red); }
+.equity-chart__range { margin: 0; }
+.equity-chart__range > div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.equity-chart__range dt { font-size: 12px; }
+.equity-chart__range dd { margin: 0; color: var(--heading); font-weight: 600; text-align: right; }
+.equity-chart__panel h3 { margin: 0 0 8px; color: var(--heading); font-size: 13px; }
+.equity-chart__panel h3:not(:first-child) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.equity-chart__panel p { color: var(--muted); }
+.equity-chart__ruler-panel:not(:empty) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--heading); }
+.equity-chart__ruler-overlay:not([hidden]) { position: absolute; z-index: 3; max-width: min(320px, 90%); padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--heading); font-size: 11px; pointer-events: none; }
+.equity-chart__workspace:fullscreen { background: var(--surface); overflow: auto; }
+.equity-chart__stagnations:not(:empty) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.equity-chart__stagnations button { display: block; width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.equity-chart__stagnations button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 900px) { .equity-chart__workspace { grid-template-columns: auto minmax(0, 1fr); } .equity-chart__panel { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); } }
 .equity-chart__chart { position: relative; min-width: 0; }
 .equity-chart__frame { width: 100%; min-width: 0; height: clamp(460px, 62vh, 760px); }
  .equity-chart__empty:not([hidden]) { min-height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; color: var(--muted); font-size: 13px; }
  .equity-chart__empty strong { color: var(--heading); }
-.equity-chart__tooltip { position: absolute; z-index: 2; top: 38px; left: 80px; max-width: calc(100% - 88px); padding: 3px 6px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--heading); font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums; pointer-events: none; }
-.equity-chart__tooltip:empty { display: none; }
  .equity-chart__announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .equity-chart__foot, .equity-chart__details { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 8px; }
-.equity-chart__legend { position: absolute; z-index: 2; top: 8px; left: 80px; display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 7px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--heading); font-size: 11px; pointer-events: none; }
+.equity-chart__legend { position: absolute; z-index: 2; top: 4px; left: 80px; display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 3px 5px; background: var(--surface); color: var(--text); font-size: 10px; pointer-events: none; }
 .equity-chart__legend[hidden], .equity-chart__legend [hidden], .equity-chart__pane-title[hidden] { display: none; }
 .equity-chart__legend span::before { content: ''; display: inline-block; width: 12px; height: 3px; margin: 0 5px 3px 0; background: var(--comparison); }
 .equity-chart__legend .equity-chart__balance-key::before { background: var(--balance); }
@@ -246,6 +274,7 @@
 /* The reused card tile carries its own label; the column header (or data-label) already names it. */
 .catalogue-table td dt { display: none; }
 .catalogue-table a { color: var(--link); }
+.catalogue-table tbody th > a { display: inline-flex; align-items: center; min-height: 24px; }
 @media (max-width: 759px) {
   .catalogue-table { min-width: 0; }
   /* Sorting stays available on narrow screens: the header row becomes a wrapping row of sort buttons. */
