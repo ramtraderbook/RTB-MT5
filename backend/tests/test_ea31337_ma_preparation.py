@@ -32,6 +32,49 @@ def test_approved_cost_ceilings():
         assert values["CEILINGS"]["EURUSD"] == ceiling
 
 
+def test_cross_market_preparations():
+    ceilings = {"XAUUSD": (46, 114.6), "XTIUSD": (6, 129.7),
+                "GBPUSD": (19, 7.8), "USDJPY": (16, 37)}
+    for symbol, ceiling in ceilings.items():
+        name = f"20261209-{symbol.lower()}-h1-ea31337-ma-001"
+        mission = MISSIONS / name
+        prep = json.loads((mission / "profile-preparation.json").read_text(encoding="utf-8"))
+        auth = json.loads((mission / "authorization.json").read_text(encoding="utf-8"))
+        assert prep["campaign_id"] == name and prep["symbol"] == symbol
+        assert prep["period"] == "H1" and prep["screening_opt_in"] is False
+        assert prep["train_start_utc"] == "2022-01-01T00:00:00Z"
+        assert prep["train_end_utc"] == "2025-10-31T00:00:00Z"
+        assert prep["oos_start_utc"] == "2025-11-01T00:00:00Z"
+        assert prep["oos_end_utc"] == "2026-08-30T00:00:00Z"
+        assert auth["allow_final_oos"] is True
+        assert auth["prior_family_policy"] == auth["prior_family_unverified_policy"] == "stop"
+        assert prep["spec"]["reference_capital"] == 10000
+        assert prep["spec"]["risk_per_operation_usd"] == 50
+        pipe = json.loads((mission / "config/pipeline.json").read_text(encoding="utf-8"))
+        baseline = json.loads((MISSIONS / "20261207-eurusd-h1-ea31337-ma-002/config/pipeline.json")
+                              .read_text(encoding="utf-8"))
+        assert pipe == baseline and pipe["optimization"]["max_grid_points"] == 81
+        assert pipe["oos_promotion_policy"] == "professional"
+        assert pipe["execution_fidelity"]["name"] == "funnel-v1"
+        risk = pipe["monte_carlo"]["risk_policy"]
+        assert (risk["max_drawdown_pct"], risk["min_profit_p10_pct"],
+                risk["ruin_critical_loss_pct"], risk["ruin_max_frequency_pct"]) == (25, 1, 75, 5)
+        runner = json.loads((mission / "preparation/runner-template.json")
+                            .read_text(encoding="utf-8"))["prepare"]
+        assert runner["source_mode"] == "library"
+        assert runner["candidate_id"] == name.removesuffix("001") + "c001"
+        assert runner["library_declaration"]["symbol"] == symbol
+        assert runner["drive_arguments"]["oos_spend_confirmed"] is True
+        source = (mission / "preparation/validate_costs.py").read_text(encoding="utf-8")
+        nodes = ast.parse(source).body
+        values = next(ast.literal_eval(n.value) for n in nodes if isinstance(n, ast.Assign)
+                      and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CEILINGS")
+        assert values[symbol] == ceiling
+        binding = (mission / "preparation/set_library.py").read_text(encoding="utf-8")
+        assert "v-a3d7616c8cb12b7800092b8218fc665c" in binding
+        assert "d80a7d003d76706e2a747ad2a6facd19669e008875113cf9a731eb1816dce0ab" in binding
+
+
 def test_design_and_portable_static_checks():
     design = StrategyDesign.model_validate_json(DESIGN.read_text(encoding="utf-8"))
     validate_strategy_design_for_registration(design)
@@ -161,13 +204,16 @@ def test_runner_templates_and_operator_flow():
         assert runner["candidate_id"] == mission.name.removesuffix(suffix) + "c" + suffix
         assert runner["drive_arguments"]["oos_spend_confirmed"] is True
         if tf == "h1":
-            assert not (mission / "config/pipeline-ready.json").exists()
+            assert (mission / "config/pipeline-ready.json").is_file()
         for name in ("build_submission.py", "validate_costs.py"):
             assert (mission / "preparation" / name).is_file()
         if tf == "h1":
             decl = runner["library_declaration"]
-            assert decl["version_id"] is None and decl["expected_manifest_sha256"] is None
-            assert decl["profile_id"] is None and decl["evaluation_windows"] == []
+            assert decl["version_id"] == "v-a3d7616c8cb12b7800092b8218fc665c"
+            assert decl["expected_manifest_sha256"] == (
+                "d80a7d003d76706e2a747ad2a6facd19669e008875113cf9a731eb1816dce0ab"
+            )
+            assert decl["profile_id"] is not None and decl["evaluation_windows"]
             assert decl["requested_inputs"]["MaPeriod"] == 26
             assert decl["requested_inputs"]["OpenLevelPips"] == 0.2
             assert (mission / "preparation/set_library.py").is_file()
@@ -186,7 +232,11 @@ def test_cumulative_table_marks_selected_pending_mission(tmp_path):
     script = MISSIONS / "ea31337_ma_cumulative_table.py"
     copy = tmp_path / script.name
     copy.write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
-    for mission in ("20261207-eurusd-m15-ea31337-ma-002", "20261207-eurusd-h1-ea31337-ma-001"):
+    for mission in (
+        "20261207-eurusd-m15-ea31337-ma-002",
+        "20261207-eurusd-h1-ea31337-ma-001",
+        *(f"20261209-{sym}-h1-ea31337-ma-001" for sym in ("xauusd", "xtiusd", "gbpusd", "usdjpy")),
+    ):
         folder = tmp_path / mission / "config"
         folder.mkdir(parents=True)
         (folder / "pipeline.json").write_text("{}", encoding="utf-8")
@@ -198,5 +248,7 @@ def test_cumulative_table_marks_selected_pending_mission(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "| ▶ EURUSD | M15 | en curso |" in result.stdout
     assert "| EURUSD | H1 | en curso |" in result.stdout
+    for symbol in ("XAUUSD", "XTIUSD", "GBPUSD", "USDJPY"):
+        assert f"| {symbol} | H1 | en curso |" in result.stdout
     assert result.stdout.count("▶") == 1
     assert result.stderr == ""
