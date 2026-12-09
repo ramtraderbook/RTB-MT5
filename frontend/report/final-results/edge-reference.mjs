@@ -71,7 +71,7 @@ export function renderSensitivityReference(block, headingLevel = 4) {
       const direction = (value > 100 ? 1 : value < 100 ? -1 : 0) * (row.original < 0 ? -1 : 1) * metricDirection;
       const quality = direction > 0 ? 'edge-good' : direction < 0 ? 'edge-bad' : 'edge-neutral';
       const reading = direction > 0 ? '✓ Favorable' : direction < 0 ? '! Adverso' : '— Neutral';
-      const glyph = Number.isFinite(value) && value >= 0 ? `<span class="edge-glyph" aria-hidden="true"><i style="width:${Math.min(value / 2, 100)}%"></i></span>` : '';
+      const glyph = Number.isFinite(value) && value >= 0 ? `<span class="edge-glyph" aria-hidden="true"><i data-edge-width="${Math.min(value / 2, 100)}"></i></span>` : '';
       const percent = Number.isFinite(value) ? `<td class="num"><span class="edge-delta ${quality}">${e(number(value, 'percent'))} · ${reading}</span>${glyph}</td>` : cell(value, row.percent_reason, 'percent');
       return `<tr><th scope="row">${e(label)}<small>${e(unit)}</small>${shared ? '' : `<small class="edge-counts">${counts(row)}</small>`}</th>${cell(row.original, row.original_reason, row.metric)}${cell(row.median, row.median_reason, row.metric, true)}${percent}</tr>`;
     }).join('');
@@ -144,7 +144,10 @@ export async function mountEdgeReference(root, url, fetcher = fetch) {
       request.catch(() => { if (referenceCache.get(url) === request) referenceCache.delete(url); });
     }
     const payload = await referenceCache.get(url);
-    slots[0].forEach((slot) => { slot.innerHTML = renderSensitivityReference(payload.sensitivity, slot.hasAttribute('data-edge-summary') ? 3 : 4); });
+    slots[0].forEach((slot) => {
+      slot.innerHTML = renderSensitivityReference(payload.sensitivity, slot.hasAttribute('data-edge-summary') ? 3 : 4);
+      slot.querySelectorAll('[data-edge-width]').forEach((bar) => { bar.style.width = `${bar.dataset.edgeWidth}%`; });
+    });
     slots[1].forEach((slot) => {
       slot.innerHTML = renderMonteCarloReference(payload.monte_carlo, slot.hasAttribute('data-edge-summary') ? 3 : 4);
       if (payload.monte_carlo?.available) {
