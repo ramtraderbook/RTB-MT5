@@ -138,6 +138,9 @@
 .equity-chart__panel h3 { margin: 0 0 8px; color: var(--heading); font-size: 13px; }
 .equity-chart__panel h3:not(:first-child) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .equity-chart__panel p { color: var(--muted); }
+.equity-chart__ruler-panel:not(:empty) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--heading); }
+.equity-chart__ruler-overlay:not([hidden]) { position: absolute; z-index: 3; max-width: min(320px, 90%); padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--heading); font-size: 11px; pointer-events: none; }
+.equity-chart__workspace:fullscreen { background: var(--surface); overflow: auto; }
 .equity-chart__stagnations:not(:empty) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .equity-chart__stagnations button { display: block; width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
 .equity-chart__stagnations button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

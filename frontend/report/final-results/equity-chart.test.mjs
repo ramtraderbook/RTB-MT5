@@ -32,6 +32,38 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
   return { host, chart: fake.charts[0], mounted };
 }
 const click = (host, text) => [...host.querySelectorAll('button')].find(button => button.textContent === text).click();
+it('measures a drag, clears with Escape and zooms with keyboard', () => {
+  const { host, chart } = setup(payload, { resetRangeOnSetData: true });
+  const frame = host.querySelector('.equity-chart__frame');
+  const scale = chart.timeScale();
+  scale.coordinateToTime = x => Date.UTC(2024, 0, x < 50 ? 1 : 7) / 1000;
+  host.querySelector('[aria-label="Regla"]').click();
+  frame.dispatchEvent(new host.ownerDocument.defaultView.MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, button: 0 }));
+  frame.dispatchEvent(new host.ownerDocument.defaultView.MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 20 }));
+  frame.dispatchEvent(new host.ownerDocument.defaultView.MouseEvent('pointerup', { bubbles: true, clientX: 100, clientY: 20 }));
+  expect(host.querySelector('.equity-chart__ruler-panel').textContent).toContain('15,00');
+  expect(host.querySelector('.equity-chart__ruler-panel').textContent).toContain('6 días');
+  expect(host.querySelector('.equity-chart__ruler-panel').textContent).toContain('3 operaciones');
+  expect(host.querySelector('.equity-chart__ruler-overlay').textContent).toContain('15,00');
+  scale.setVisibleLogicalRange({ from: 0, to: 10 });
+  frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: '+', bubbles: true }));
+  expect(scale.getVisibleLogicalRange().to - scale.getVisibleLogicalRange().from).toBeLessThan(10);
+  frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(host.querySelector('.equity-chart__ruler-panel').textContent).not.toContain('15,00');
+});
+
+it('exports a PNG and handles denied fullscreen', async () => {
+  const { host, chart } = setup();
+  let downloaded = false;
+  chart.takeScreenshot = () => ({ toDataURL: () => { downloaded = true; return 'data:image/png;base64,AA=='; } });
+  host.ownerDocument.defaultView.HTMLAnchorElement.prototype.click = () => {};
+  host.querySelector('[aria-label="PNG"]').click(); expect(downloaded).toBe(true);
+  host.querySelector('.equity-chart__workspace').requestFullscreen = () => Promise.reject(new Error('denied'));
+  host.querySelector('[aria-label="Pantalla completa"]').click();
+  await Promise.resolve(); await Promise.resolve();
+  expect(host.querySelector('[aria-live]').textContent).toContain('Pantalla completa no disponible');
+});
+
 it('enables native axis scaling and restores all price scales with Auto without resetting time zoom', () => {
   const { host, chart } = setup();
   expect(chart.options.handleScale.axisPressedMouseMove).toEqual({ price: true, time: true });
@@ -98,7 +130,7 @@ it('offers the S1 terminal controls, evidence header, sign colors and display-on
   expect(hwm.title).toBe('High-water mark: máximo balance alcanzado hasta cada punto (balance − drawdown). Derivado para visualización.');
   const rail = host.querySelector('[aria-label="Herramientas del gráfico"]');
   expect(rail.querySelector('[aria-label="Mover"]').getAttribute('aria-pressed')).toBe('true');
-  for (const name of ['Regla', 'PNG', 'Pantalla completa']) expect(rail.querySelector(`[aria-label="${name}"]`).disabled).toBe(true);
+  for (const name of ['Regla', 'PNG', 'Pantalla completa']) expect(rail.querySelector(`[aria-label="${name}"]`).disabled).toBe(false);
   const before = chart.fitCalls; rail.querySelector('[aria-label="Restablecer"]').click(); expect(chart.fitCalls).toBe(before + 1);
   expect(host.querySelector('.equity-chart__net').classList.contains('sign-positive')).toBe(true);
   expect(host.querySelector('.equity-chart__drawdown').classList.contains('sign-negative')).toBe(true);

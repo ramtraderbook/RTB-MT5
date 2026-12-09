@@ -17,10 +17,12 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 
 - T1: S1,S2; route gentle-ai-worker; commit: 1ffbb175; visual verification pending.
 - T2: S3,S4; route gentle-ai-worker; commit: b653cf9a; implementation and focused tests complete, visual verification pending.
-- T3: S5,S6; route gentle-ai-worker; commit: pending; implementation and focused tests complete, visual verification pending.
-- T4: S7; route gentle-ai-worker; commit: pending.
+- T3: S5,S6; route gentle-ai-worker; commit: 462407d9; implementation and focused tests complete, visual verification pending.
+- T4: S7; route gentle-ai-worker; commit: pending; implementation and focused tests complete, browser verification blocked.
 
 ## Log
+
+- T4 S7: `cd frontend && npx vitest run report/final-results` RED 3 failed / 873 passed; GREEN 876 passed. Playwright browser launch refused: profile already in use; no services restarted and visual verification remains pending.
 
 - T3 S5/S6: `cd frontend && npx vitest run report/final-results` RED ledger 1 failed / 872 passed; selector RED 6 failed / 868 passed; GREEN 874 passed. Shared stagnation definition and ranking implemented; visual verification pending.
 

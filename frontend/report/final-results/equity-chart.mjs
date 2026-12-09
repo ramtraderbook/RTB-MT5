@@ -49,13 +49,16 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const disclosure = doc.createElement('p'); disclosure.textContent = 'Derivado para visualización';
   const rangeData = doc.createElement('div'); rangeData.textContent = 'No disponible';
   const stagnations = doc.createElement('div'); stagnations.className = 'equity-chart__stagnations';
-  panel.append(panelHeading, panelData, rangeHeading, disclosure, rangeData, stagnations);
+  const rulerPanel = doc.createElement('div'); rulerPanel.className = 'equity-chart__ruler-panel';
+  const rulerOverlay = doc.createElement('div'); rulerOverlay.className = 'equity-chart__ruler-overlay'; rulerOverlay.hidden = true; chartWrap.append(rulerOverlay);
+  panel.append(panelHeading, panelData, rangeHeading, disclosure, rangeData, stagnations, rulerPanel);
   const rail = doc.createElement('nav'); rail.className = 'equity-chart__rail'; rail.setAttribute('aria-label', 'Herramientas del gráfico');
   const move = doc.createElement('button'); move.type = 'button'; move.textContent = 'Mover'; move.setAttribute('aria-label', 'Mover'); move.setAttribute('aria-pressed', 'true'); move.title = 'Arrastra el eje para ajustar la escala; Auto restaura el ajuste automático.'; rail.append(move);
   const auto = doc.createElement('button'); auto.type = 'button'; auto.className = 'equity-chart__auto'; auto.textContent = 'Auto'; auto.setAttribute('aria-label', 'Auto'); auto.title = 'Restaurar escala automática'; rail.append(auto);
-  const ruler = doc.createElement('button'); ruler.type = 'button'; ruler.textContent = 'Regla'; ruler.setAttribute('aria-label', 'Regla'); ruler.disabled = true; rail.append(ruler);
+  const ruler = doc.createElement('button'); ruler.type = 'button'; ruler.textContent = 'Regla'; ruler.setAttribute('aria-label', 'Regla'); ruler.setAttribute('aria-pressed', 'false'); rail.append(ruler);
   const reset = doc.createElement('button'); reset.type = 'button'; reset.className = 'equity-chart__reset'; reset.textContent = '↺ Restablecer zoom'; reset.setAttribute('aria-label', 'Restablecer'); rail.append(reset);
-  for (const name of ['PNG', 'Pantalla completa']) { const button = doc.createElement('button'); button.type = 'button'; button.textContent = name; button.setAttribute('aria-label', name); button.disabled = true; rail.append(button); }
+  const png = doc.createElement('button'); png.type = 'button'; png.textContent = 'PNG'; png.setAttribute('aria-label', 'PNG'); rail.append(png);
+  const fullscreen = doc.createElement('button'); fullscreen.type = 'button'; fullscreen.textContent = 'Pantalla completa'; fullscreen.setAttribute('aria-label', 'Pantalla completa'); rail.append(fullscreen);
   workspace.append(rail, chartWrap, panel); root.append(workspace);
   const foot = doc.createElement('div'); foot.className = 'equity-chart__foot';
   const balanceKey = doc.createElement('span'); balanceKey.className = 'equity-chart__balance-key'; balanceKey.textContent = 'Balance';
@@ -161,7 +164,37 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const resetZoom = () => { chart.timeScale().fitContent(); restoreAutoScale(); };
   reset.addEventListener('click', resetZoom); listeners.push(() => reset.removeEventListener('click', resetZoom));
   auto.addEventListener('click', restoreAutoScale); listeners.push(() => auto.removeEventListener('click', restoreAutoScale));
+  let rulerActive = false, rulerStart = null, dragging = false;
+  const clearRuler = () => { rulerStart = null; dragging = false; rulerOverlay.hidden = true; rulerOverlay.textContent = ''; rulerPanel.replaceChildren(); };
+  const setRuler = active => { rulerActive = active; ruler.setAttribute('aria-pressed', String(active)); move.setAttribute('aria-pressed', String(!active)); chart.applyOptions({ handleScroll: !active }); if (!active) clearRuler(); };
+  const rulerPoint = event => {
+    const rect = frame.getBoundingClientRect();
+    const time = chart.timeScale().coordinateToTime(event.clientX - rect.left);
+    if (typeof time !== 'number' || !displayed.length) return null;
+    return displayed.reduce((best, point) => Math.abs(timeFor(point) - time) < Math.abs(timeFor(best) - time) ? point : best);
+  };
+  const updateRuler = (point, event) => {
+    if (!rulerStart || !point) return;
+    const delta = point.balance - rulerStart.balance;
+    const percent = rulerStart.balance === 0 ? 'No disponible' : `${formatSpanishNumber(delta / rulerStart.balance * 100, 2)} %`;
+    const days = Math.abs(parseLedgerTime(point.close_time) - parseLedgerTime(rulerStart.close_time)) / 86400000;
+    const count = Math.abs(point.index - rulerStart.index);
+    const label = `Δ ${money(delta)} · Δ ${percent} · ${formatSpanishNumber(Math.round(days))} días · ${formatSpanishNumber(count)} operaciones`;
+    rulerPanel.textContent = `Regla · ${label}`; rulerOverlay.textContent = label; rulerOverlay.hidden = false;
+    const rect = chartWrap.getBoundingClientRect();
+    rulerOverlay.style.left = `${Math.max(0, Math.min(event.clientX - rect.left, rect.width - 220))}px`;
+    rulerOverlay.style.top = `${Math.max(0, event.clientY - rect.top - 35)}px`;
+  };
+  const pointerDown = event => { if (!rulerActive || event.button !== 0) return; rulerStart = rulerPoint(event); dragging = !!rulerStart; if (dragging) { event.preventDefault(); frame.setPointerCapture?.(event.pointerId); } };
+  const pointerMove = event => { if (dragging) updateRuler(rulerPoint(event), event); };
+  const pointerUp = event => { if (dragging) { updateRuler(rulerPoint(event), event); dragging = false; } };
+  const toggleRuler = () => setRuler(!rulerActive);
+  const activateMove = () => setRuler(false);
+  const exportPng = () => { try { const link = doc.createElement('a'); link.download = 'curva-de-capital.png'; link.href = chart.takeScreenshot().toDataURL('image/png'); link.click(); } catch { announcement.textContent = 'Exportación PNG no disponible.'; } };
+  const openFullscreen = async () => { try { if (!workspace.requestFullscreen) throw new Error('unavailable'); await workspace.requestFullscreen(); } catch { announcement.textContent = 'Pantalla completa no disponible.'; } };
+  for (const [element, type, handler] of [[ruler, 'click', toggleRuler], [move, 'click', activateMove], [png, 'click', exportPng], [fullscreen, 'click', openFullscreen], [frame, 'pointerdown', pointerDown], [frame, 'pointermove', pointerMove], [frame, 'pointerup', pointerUp], [frame, 'pointercancel', pointerUp]]) { element.addEventListener(type, handler); listeners.push(() => element.removeEventListener(type, handler)); }
   function render(shouldFit = true) {
+    clearRuler();
     const visibleRange = shouldFit ? null : chart.timeScale().getVisibleLogicalRange?.();
     const sample = buildSample(payload, state.sample, state.direction);
     const percentButton = controls.querySelector('button[data-key="drawdown"][data-value="percent"]');
@@ -303,6 +336,12 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   }
   const crosshair = event => { const point = displayed.find(item => timeFor(item) === event.time); tooltip.textContent = displayed.length ? describe(point || displayed.at(-1)) : ''; panelData.textContent = tooltip.textContent || 'No disponible'; };
   const onKey = event => {
+    if (event.key === 'Escape') { clearRuler(); return; }
+    if (['+', '=', '-'].includes(event.key)) {
+      const scale = chart.timeScale(), range = scale.getVisibleLogicalRange?.();
+      if (range) { const mid = (range.from + range.to) / 2, half = (range.to - range.from) * (event.key === '-' ? 0.6 : 0.4); scale.setVisibleLogicalRange({ from: mid - half, to: mid + half }); event.preventDefault(); }
+      return;
+    }
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !displayed.length) return;
     event.preventDefault(); keyboardIndex = Math.max(0, Math.min(displayed.length - 1, keyboardIndex + (event.key === 'ArrowRight' ? 1 : -1)));
     const point = displayed[keyboardIndex];
