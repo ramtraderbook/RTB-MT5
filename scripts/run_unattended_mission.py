@@ -37,6 +37,8 @@ from rtb.reporting.pipeline_summary import (
 )
 from rtb.requests.models import ResearchExecutionMode
 from rtb.strategy_library.authored_revisions import AuthoredRevisionDeclaration
+from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.folds import generate_fold_windows
 
 
 class ConfigError(ValueError):
@@ -254,7 +256,7 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
         raise ConfigError("selected terminal must be research mode")
     pipeline_profile = _path(base, prepare, "pipeline_profile")
     try:
-        load_pipeline_config_file(pipeline_profile)
+        configs = load_pipeline_config_file(pipeline_profile)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise ConfigError(f"invalid pipeline_profile: {exc}") from exc
     bundle_path = _path(base, prepare, "bundle_path")
@@ -264,6 +266,13 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
         raise ConfigError("prepare.source_mode must be authored or library")
     _validate_authored_revision(prepare, source_mode)
     bundle, design = _validate_compact_bundle(_read_json_object(bundle_path, "bundle"))
+    campaign = CampaignCreateRequest.model_validate(bundle["campaign"])
+    try:
+        generate_fold_windows(
+            campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+        )
+    except FoldWindowError as exc:
+        raise ConfigError(f"invalid campaign/pipeline fold geometry: {exc}") from exc
     authorization = _read_json_object(authorization_path, "authorization")
     _validate_authorization_for_client(authorization)
     library_declaration = prepare.get("library_declaration")

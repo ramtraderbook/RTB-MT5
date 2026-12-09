@@ -179,7 +179,10 @@ def test_professional_capture_json_reports_the_created_campaign_and_screening_op
         doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
     )
     monkeypatch.setattr(doctor_main, "resolve_pipeline_jobs_root", lambda _path: tmp_path)
-    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
+    from rtb.walkforward.config import WalkForwardConfig
+
+    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: SimpleNamespace(
+        walk_forward=WalkForwardConfig()))
     captured_requests: list[object] = []
 
     def capture(*args, **_kwargs):
@@ -458,7 +461,10 @@ def test_doctor_profile_only_cli_uses_explicit_preparation_option(
         doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
     )
     monkeypatch.setattr(doctor_main, "resolve_pipeline_jobs_root", lambda _path: tmp_path)
-    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
+    from rtb.walkforward.config import WalkForwardConfig
+
+    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: SimpleNamespace(
+        walk_forward=WalkForwardConfig()))
     captured_requests: list[object] = []
 
     def prepare(*args, **_kwargs):

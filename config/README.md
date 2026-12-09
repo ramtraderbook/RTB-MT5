@@ -32,6 +32,18 @@ If v2 is desired but the existing pin is v1, a new campaign with the required
 operator decisions is needed; do not silently repin. Omitted rules on both sides
 retain legacy v1 behavior.
 
+## Walk-forward fold geometry
+
+Doctor professional capture and profile preparation, and compact unattended
+mission preparation, validate the campaign and pipeline together before opening
+storage. The in-sample window divided by `walk_forward.n_folds`, rounded down,
+must meet `walk_forward.min_fold_days`. A refusal reports the window, fold
+count, computed length and minimum; adjust the declared configuration explicitly.
+The driver reads the persisted campaign through a read-only connection and
+checks it before journal pruning or a migration-capable connection. If the
+campaign window cannot be read from the existing schema, the driver falls back
+to checking after connection; that connection can apply pending migrations.
+
 ## Execution fidelity funnel
 
 The current professional pipeline declares the closed `funnel-v1`
