@@ -43,6 +43,16 @@ def test_edge_reference_assets_are_served_with_correct_types(tmp_path: Path) -> 
     assert unknown.json() == {"detail": "not found"}
 
 
+def test_sensitivity_matrix_stylesheet_is_served(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    response = _client(database, tmp_path).get("/reports/final-results/sensitivity-matrix.css")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/css")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text == final_results_report.report_asset("sensitivity-matrix.css")
+
+
 def test_optimization_grid_assets_are_served_with_correct_types(tmp_path: Path) -> None:
     database = tmp_path / "catalog.db"
     _seed_catalog(database)

@@ -32,6 +32,7 @@ FINAL_RESULTS_ASSETS = frozenset(
         "edge-reference.css",
         "optimization-grid.mjs",
         "optimization-grid.css",
+        "sensitivity-matrix.css",
         "helpers.mjs",
         "charts.mjs",
         "catalogue.mjs",

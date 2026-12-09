@@ -1,0 +1,30 @@
+.sensitivity-overview, .sensitivity-matrix-section { margin: 0 0 20px; font-variant-numeric: tabular-nums; }
+.sensitivity-verdict { display: inline-block; border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; font-weight: 700; }
+.sensitivity-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.sensitivity-kpis > div { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; min-width: 0; }
+.sensitivity-kpis span, .sensitivity-kpis small, .sensitivity-matrix small { display: block; color: var(--muted); font-size: 12px; }
+.sensitivity-kpis strong { display: block; color: var(--heading); font-size: 21px; }
+.sensitivity-kpis strong small { font-weight: normal; }
+.sensitivity-matrix-reading { background: var(--surface); border-left: 3px solid var(--balance); padding: 12px 16px; margin: 12px 0; }
+.sensitivity-matrix-reading h5, .sensitivity-matrix-reading p { margin: 4px 0; }
+.sensitivity-eyebrow { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; margin: 0 0 4px; }
+.sensitivity-subtitle { color: var(--muted); font-size: 12px; }
+table.data-table.sensitivity-matrix { table-layout: fixed; width: 100%; min-width: 650px; }
+.sensitivity-matrix th, .sensitivity-matrix td { padding: 7px 4px; vertical-align: middle; }
+.sensitivity-matrix th:first-child { width: 24%; text-align: left; }
+.sensitivity-matrix thead th { font-size: 12px; }
+.sensitivity-matrix th small { font-weight: normal; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.sensitivity-matrix td { text-align: right; white-space: nowrap; }
+.sensitivity-matrix td strong { display: block; }
+.sensitivity-matrix td small { color: var(--text); font-size: 10px; white-space: nowrap; }
+.sensitivity-matrix .matrix-good, .matrix-swatches .matrix-good { background: color-mix(in srgb, var(--balance) 10%, var(--surface)); }
+.sensitivity-matrix .matrix-good.level-2, .matrix-swatches .matrix-good.level-2 { background: color-mix(in srgb, var(--balance) 18%, var(--surface)); }
+.sensitivity-matrix .matrix-good.level-3, .matrix-swatches .matrix-good.level-3 { background: color-mix(in srgb, var(--balance) 27%, var(--surface)); }
+.sensitivity-matrix .matrix-bad, .matrix-swatches .matrix-bad { background: color-mix(in srgb, var(--drawdown) 10%, var(--surface)); }
+.sensitivity-matrix .matrix-bad.level-2, .matrix-swatches .matrix-bad.level-2 { background: color-mix(in srgb, var(--drawdown) 18%, var(--surface)); }
+.sensitivity-matrix .matrix-bad.level-3, .matrix-swatches .matrix-bad.level-3 { background: color-mix(in srgb, var(--drawdown) 27%, var(--surface)); }
+.sensitivity-matrix .matrix-neutral, .sensitivity-matrix .matrix-unavailable, .sensitivity-matrix .matrix-balance { background: var(--surface); }
+.sensitivity-matrix-legend { margin-top: 16px; }
+.matrix-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.matrix-swatches span { border: 1px solid var(--line); padding: 5px 8px; }
+@media (max-width: 700px) { .sensitivity-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
