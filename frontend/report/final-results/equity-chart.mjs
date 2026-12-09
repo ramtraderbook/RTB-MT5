@@ -95,14 +95,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   }
   const token = (name, fallback) => doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue(name).trim() || fallback;
   let balance, histogram = null, histogramStyle = null, pnl = null, ddMarkers = null, baselineLine = null, gridSeries = null, trend = null, hwm = null, oosRange = null, stagnationRanges = [], displayed = [], logicalTimes = [], rangeTrades = [], keyboardIndex = -1, currency = '', trendText = '';
-  const chart = chartLib.createChart(frame, { height: 460, handleScale: { axisPressedMouseMove: { price: true, time: true }, axisDoubleClickReset: true }, leftPriceScale: { visible: true }, rightPriceScale: { visible: false }, timeScale: { fixLeftEdge: true, fixRightEdge: true }, localization: { tickmarksPriceFormatter: values => {
-    const range = balance?.priceScale().getVisibleRange?.(), last = displayed.at(-1)?.balance;
-    const isBalance = range && last != null && values.some(value => Math.abs(value - last) < (range.to - range.from) * 0.05);
-    const span = values.length > 1 ? Math.max(...values) - Math.min(...values) : 0;
-    const ddRange = histogram?.priceScale().getVisibleRange?.();
-    const isPercentDD = !isBalance && state.drawdown === 'percent' && ddRange && values.every(value => value >= ddRange.from && value <= ddRange.to);
-    return values.map(value => isBalance && last != null && Math.abs(value - last) < (range.to - range.from) * 0.05 ? '' : isPercentDD ? `${formatSpanishNumber(value, 1)} %` : formatSpanishNumber(value, span >= 100 ? 0 : 2, true));
-  } }, layout: { background: { color: token('--surface', '#1a2b3e') }, textColor: token('--text', '#e3ebf3'), attributionLogo: false, panes: { separatorColor: token('--line', '#46505b'), separatorHoverColor: token('--line', '#46505b') } }, grid: { vertLines: { color: token('--grid', '#354658') }, horzLines: { color: token('--grid', '#354658') } }, crosshair: { vertLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') }, horzLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') } } });
+  const chart = chartLib.createChart(frame, { height: 460, handleScale: { axisPressedMouseMove: { price: true, time: true }, axisDoubleClickReset: true }, leftPriceScale: { visible: true }, rightPriceScale: { visible: false }, timeScale: { fixLeftEdge: true, fixRightEdge: true }, layout: { background: { color: token('--surface', '#1a2b3e') }, textColor: token('--text', '#e3ebf3'), attributionLogo: false, panes: { separatorColor: token('--line', '#46505b'), separatorHoverColor: token('--line', '#46505b') } }, grid: { vertLines: { color: token('--grid', '#354658') }, horzLines: { color: token('--grid', '#354658') } }, crosshair: { vertLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') }, horzLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') } } });
   const updateRange = range => {
     if (!range || !displayed.length || !logicalTimes.length) { rangeData.textContent = 'No disponible'; return; }
     const from = logicalTimes[Math.max(0, Math.ceil(range.from))];
@@ -118,7 +111,11 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     }
   }; 
   const axisFormat = (series, value) => { const range = series?.priceScale().getVisibleRange?.(); return formatSpanishNumber(value, range && range.to - range.from >= 100 ? 0 : 2, true); };
-  balance = chart.addSeries(chartLib.AreaSeries, { priceScaleId: 'left', lineColor: token('--balance', '#00a8a8'), topColor: 'rgba(0,168,145,0.22)', bottomColor: 'rgba(0,168,145,0.01)', priceLineVisible: true, lastValueVisible: true, priceFormat: { type: 'custom', minMove: 0.01, formatter: value => formatSpanishNumber(value, 2, true) } });
+  balance = chart.addSeries(chartLib.AreaSeries, { priceScaleId: 'left', lineColor: token('--balance', '#00a8a8'), topColor: 'rgba(0,168,145,0.22)', bottomColor: 'rgba(0,168,145,0.01)', priceLineVisible: true, lastValueVisible: true, priceFormat: { type: 'custom', minMove: 0.01, formatter: value => formatSpanishNumber(value, 2, true), tickmarksFormatter: values => {
+    const range = balance?.priceScale().getVisibleRange?.(), last = displayed.at(-1)?.balance;
+    const span = values.length > 1 ? Math.max(...values) - Math.min(...values) : 0;
+    return values.map(value => range && last != null && Math.abs(value - last) < (range.to - range.from) * 0.05 ? '' : formatSpanishNumber(value, span >= 100 ? 0 : 2, true));
+  } } });
   balance.priceScale().applyOptions({ scaleMargins: { top: 0.22, bottom: 0.18 } });
   const negativeColors = () => {
     const negative = token('--red', '#da6f54');

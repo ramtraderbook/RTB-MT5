@@ -42,12 +42,34 @@ it('keeps equity markup free of inline style markup and makes the last axis valu
   chart.series[0].scale.getVisibleRange = () => ({ from: 0, to: 1000 });
   expect(format(125)).toBe('125,00');
   expect(format(120.25)).toBe('120,25');
-  const ticks = chart.options.localization.tickmarksPriceFormatter;
+  expect(chart.options.localization?.tickmarksPriceFormatter).toBeUndefined();
+  const ticks = chart.series[0].options.priceFormat.tickmarksFormatter;
   expect(ticks([0, 120, 200])).toEqual(['0', '', '200']);
-  expect(format(200)).toBe('200,00');
+  expect(format(120.25)).toBe('120,25');
+  const dd = chart.series.find(item => item.type.kind === 'Baseline');
+  const pnl = chart.series.find(item => item.type.kind === 'Histogram');
+  dd.scale.getVisibleRange = () => ({ from: -300, to: 0 });
+  expect(dd.options.priceFormat.tickmarksFormatter).toBeUndefined();
+  expect(pnl.options.priceFormat?.tickmarksFormatter).toBeUndefined();
+  expect(dd.options.priceFormat.formatter(-120)).toBe('-120');
   choose(host.querySelector('[aria-label="Drawdown"]'), 'percent');
-  chart.series.find(item => item.type.kind === 'Baseline').scale.getVisibleRange = () => ({ from: -10, to: 0 });
-  expect(ticks([-10, -5, 0])).toEqual(['-10,0 %', '-5,0 %', '0,0 %']);
+  expect(dd.options.priceFormat.formatter(-5)).toBe('-5,0 %');
+});
+it('isolates balance tick suppression from overlapping drawdown and P/L scales', () => {
+  const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, -300), trade(3, 120), trade(5, -120)], 300) } });
+  click(host, 'IS');
+  const balance = chart.series[0], dd = chart.series.find(item => item.type.kind === 'Baseline');
+  const pnl = chart.series.find(item => item.type.kind === 'Histogram');
+  balance.scale.getVisibleRange = () => ({ from: 0, to: 300 });
+  dd.scale.getVisibleRange = () => ({ from: -300, to: 0 });
+  expect(balance.options.priceFormat.tickmarksFormatter([0, 150, 300])).toEqual(['', '150', '300']);
+  expect(balance.options.priceFormat.formatter(0.25)).toBe('0,25');
+  expect(dd.options.priceFormat.formatter(0)).toBe('0');
+  expect(dd.options.priceFormat.formatter(-300)).toBe('-300');
+  expect(dd.options.priceFormat.tickmarksFormatter).toBeUndefined();
+  expect(pnl.options.priceFormat?.tickmarksFormatter).toBeUndefined();
+  expect(pnl.data.map(point => point.value)).toEqual([-300, 120, -120]);
+  expect(chart.options.localization?.tickmarksPriceFormatter).toBeUndefined();
 });
 it('presents icon tools and hides the legacy tooltip visually', () => {
   const { host } = setup(); const rail = host.querySelector('.equity-chart__rail');
@@ -425,7 +447,7 @@ it('formats ticks by scale range and styles the legend, separator and KPIs', () 
   const balance = chart.series[0], drawdown = chart.series[1];
   balance.scale.getVisibleRange = () => ({ from: 10000, to: 15000 });
   expect(balance.options.priceFormat.formatter(15200)).toBe('15.200,00');
-  expect(chart.options.localization.tickmarksPriceFormatter([10000, 15200])).toEqual(['10.000', '15.200']);
+  expect(balance.options.priceFormat.tickmarksFormatter([10000, 15200])).toEqual(['10.000', '15.200']);
   balance.scale.getVisibleRange = () => ({ from: 10, to: 20 });
   expect(balance.options.priceFormat.formatter(15.2)).toBe('15,20');
   expect(drawdown.scale.optionCalls.some(call => call.scaleMargins?.bottom > 0)).toBe(true);
