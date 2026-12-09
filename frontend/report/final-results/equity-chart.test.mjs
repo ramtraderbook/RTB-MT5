@@ -105,6 +105,22 @@ it('separates daily point timestamps from hovered close timestamps and balances'
   choose(host.querySelector('select[data-key="axis"]'), 'index'); chart.moveCrosshair(2);
   expect(group('Punto del gráfico').textContent).toContain('01 ene 2024 12:00'); expect(group('Operación').textContent).toContain('930,00');
 });
+it('does not present unavailable timed trade P/L as a measured zero', () => {
+  const close_time = '2024-01-03T12:00:00Z';
+  const { host, chart, mounted } = setup({ selected_model4_is: { trade_ledger: ledger([{ ...trade(3, 50), close_time }, { ...trade(3, -30), close_time }]) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });
+  try {
+    chart.timeScale().setVisibleLogicalRange({ from: 0, to: 1 });
+    choose(host.querySelector('select[data-key="trend"]'), 'on');
+    const rows = Object.fromEntries([...host.querySelectorAll('.equity-chart__range > div')].map(row => [row.firstElementChild.textContent, row.lastElementChild.textContent]));
+    expect(rows['Δ balance']).toBe('+20,00');
+    expect(rows['P/L operaciones visibles']).toBe('No disponible');
+    expect(rows.Operaciones).toBe('No disponible'); expect(rows.Ganadoras).toBe('No disponible');
+    choose(host.querySelector('select[data-key="axis"]'), 'index');
+    chart.timeScale().setVisibleLogicalRange({ from: 0, to: 2 }); choose(host.querySelector('select[data-key="trend"]'), 'off');
+    const indexRows = Object.fromEntries([...host.querySelectorAll('.equity-chart__range > div')].map(row => [row.firstElementChild.textContent, row.lastElementChild.textContent]));
+    expect(indexRows['P/L operaciones visibles']).toBe('+20,00'); expect(indexRows.Operaciones).toBe('2'); expect(indexRows.Ganadoras).toBe('1');
+  } finally { mounted.dispose(); }
+});
 it('shows endpoint change and visible trade P/L independently', () => {
   const trades = [trade(1, 10), { ...trade(1, -80), close_time: '2024-01-01T12:00:00Z' }, { ...trade(1, 30), close_time: '2024-01-01T15:00:00Z' }];
   const { host, chart } = setup({ selected_model4_is: { trade_ledger: ledger(trades, 1000) }, final_oos: { trade_ledger: ledger([]) } }, { resetRangeOnSetData: true });

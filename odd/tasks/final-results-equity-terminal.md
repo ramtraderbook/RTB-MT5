@@ -22,6 +22,8 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 
 ## Log
 
+- Re-judge round 3 (S1): when the time-axis P/L pane is unavailable, visible trade P/L, operation count and winner count now read `No disponible`; endpoint balance change remains available. Index-axis trade counts remain available. Focused tests RED 1 failed / 73 passed; GREEN 74 passed.
+
 - Re-judge round 2 (S1/S2): split the data window into separately timestamped chart-point and trade groups, including the trade's post-close balance; preserve actual intraday event identity alongside the daily point. Visible-range endpoint balance change and visible-trade net P/L are separate rows. Focused tests RED 2 failed / 71 passed; GREEN 73 passed. Browser script passed with zero console/page errors; inspected 1366/1440 light and dark screenshots. No ledger evidence changed.
 
 - Independent re-audit correction (S1/S2/S5, linked S7): daily balance rows now use the plotted daily point while actual close rows use the hovered P/L event; visible-range delta uses the counted closes' balances. Opening-anchor ruler durations are unavailable, and theme changes preserve completed ruler measurements. Offscreen stagnation bands and overlapping lower-ranked labels are suppressed. The opening price reference is one canvas tag rather than separate axis and title tags. Focused tests RED 6 failed / 65 passed; GREEN 71 passed. Browser script passed with zero console/page errors; inspected 1366/1440 light and dark screenshots. No ledger evidence changed.

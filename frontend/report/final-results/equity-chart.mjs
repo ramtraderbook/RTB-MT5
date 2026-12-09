@@ -114,7 +114,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     const net = trades.reduce((sum, point) => sum + point.net, 0);
     const signed = value => `${value > 0 ? '+' : ''}${money(value)}`;
     rangeData.replaceChildren();
-    for (const [label, value] of [['Δ balance', signed(delta)], ['P/L operaciones visibles', signed(net)], ['Operaciones', formatSpanishNumber(trades.length)], ['Ganadoras', formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
+    const timedTradesUnavailable = state.axis === 'time' && !pnl;
+    for (const [label, value] of [['Δ balance', signed(delta)], ['P/L operaciones visibles', timedTradesUnavailable ? 'No disponible' : signed(net)], ['Operaciones', timedTradesUnavailable ? 'No disponible' : formatSpanishNumber(trades.length)], ['Ganadoras', timedTradesUnavailable ? 'No disponible' : formatSpanishNumber(trades.filter(point => point.net > 0).length)]]) {
       const row = doc.createElement('div'), term = doc.createElement('dt'), description = doc.createElement('dd'); term.textContent = label; description.textContent = value; row.append(term, description); rangeData.append(row);
     }
   };
