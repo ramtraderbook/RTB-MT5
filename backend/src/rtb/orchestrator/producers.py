@@ -1163,6 +1163,21 @@ class OwnedMt5ProfessionalBoundary:
         )
 
 
+def _attempt_nonce(candidate_id: str, stage: str, ordinal: int) -> str:
+    """Derive the stable per-stage reservation nonce."""
+    return hashlib.sha256(f"{candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+
+
+def _retry_reservation_identity(
+    reservation: ReservationIdentity, *, stage: str, ordinal: int,
+) -> ReservationIdentity:
+    """Derive a retry from frozen authority using the canonical reservation nonce."""
+    reservation.require_complete()
+    return dataclasses.replace(
+        reservation, attempt_nonce=_attempt_nonce(reservation.candidate_id, stage, ordinal),
+    )
+
+
 def _reservation(
     conn, campaign, candidate, artifacts, parameters, *, stage, ordinal, from_date, to_date,
     oos_spend_confirmed: bool = False,
@@ -1180,7 +1195,7 @@ def _reservation(
     assert selected.seed is not None
     if GenerationAttemptRepository(conn).code_sha256(selected.attempt_id) != artifacts.code_sha256:
         raise ValueError("selected generation code authority differs from candidate artifact")
-    nonce = hashlib.sha256(f"{candidate.candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+    nonce = _attempt_nonce(candidate.candidate_id, stage, ordinal)
     return ReservationIdentity(
         candidate_id=candidate.candidate_id,
         campaign_id=campaign.campaign_id,

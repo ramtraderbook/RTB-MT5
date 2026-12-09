@@ -3,14 +3,17 @@ import hashlib
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from threading import Barrier
 
 import pytest
-from backend.tests.test_staged_optimization_resume import _db, _receipt, _run
+from backend.tests.test_linked_recovery import _genuine_fixture
+from backend.tests.test_staged_optimization_resume import _run
 from backend.tests.test_staged_recovery_command import _failed_drive_job, _recover
 
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.orchestrator.producers import _reservation
 from rtb.orchestrator.staged_recovery import StagedRecoveryRefusal
 from rtb.storage.db import connect
 from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
@@ -29,7 +32,7 @@ def test_reconciled_lost_owned_drive_with_report_can_be_recovered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str, case: str,
 ) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
-    conn = _db()
+    conn, campaign, candidate, artifacts = _genuine_fixture(tmp_path)
     with pytest.raises(RuntimeError, match="injected crash"):
         _run(conn, [], crash=("DECISIVE_MODEL4", 0))
     dispatch = next(
@@ -37,11 +40,9 @@ def test_reconciled_lost_owned_drive_with_report_can_be_recovered(
         if item.stage == "DECISIVE_MODEL4" and item.point_ordinal == 0
     )
     attempts = ProfessionalAttemptRepository(conn)
-    reservation = dataclasses.replace(
-        _receipt().reservation_identity, candidate_id="cand-1", campaign_id="c-1",
-        requested_parameters_json='{"p":0}',
-        requested_window_from_utc="2025-01-01T00:00:00Z",
-        requested_window_to_utc="2025-02-01T00:00:00Z",
+    reservation = _reservation(
+        conn, campaign, candidate, artifacts, {"p": 0}, stage="optimization", ordinal=1,
+        from_date=date(2025, 1, 1), to_date=date(2025, 2, 1),
     )
     attempt = attempts.reserve_durable(
         candidate_id=1, stage="optimization", ordinal=1, identity=reservation,

@@ -162,7 +162,10 @@ def _failed_drive_recovery_job(conn, database: Path, *, append_later_successor: 
     return repository.get(successor.id)
 
 
-def _recover(conn, database: Path, dispatch_id: str, job_id: str, processes=(), now="now"):
+def _recover(
+    conn, database: Path, dispatch_id: str, job_id: str, processes=(),
+    now="2026-12-09T15:15:15Z",
+):
     ExecutionFidelityRepository(conn).pin(
         campaign_id=1, policy=ExecutionFidelityPolicy(), recorded_at_utc="2026-01-01T00:00:00Z",
     )

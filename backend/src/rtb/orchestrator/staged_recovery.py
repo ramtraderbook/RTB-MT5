@@ -598,6 +598,14 @@ def recover_staged_dispatch(
             if any(path.is_symlink() for path in report_files):
                 raise StagedRecoveryRefusal("untrusted report contains a symlink")
             proof_payload["untrusted_report_manifest"] = _report_manifest(report_files, work)
+    if professional is not None and proof_payload.get("no_report") is True:
+        try:
+            if repository._linked_claim_has_owner(dispatch_id):
+                repository._require_linked_no_report_tree(dispatch_id, proof_payload)
+        except ValueError as error:
+            raise StagedRecoveryRefusal(
+                "linked recovery requires an owned claim and dead tree"
+            ) from error
     proof = json.dumps(proof_payload, sort_keys=True, separators=(",", ":"))
     replacement = repository.abandon_and_replace(dispatch_id, proof, now_fn())
     after = _oos_counts(conn, campaign.id, candidate.id)

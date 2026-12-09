@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from backend.tests.test_linked_recovery import _genuine_fixture
 from backend.tests.test_professional_receipts import _database, _run_diagnostic
 from backend.tests.test_staged_optimization_resume import _db, _receipt, _run
 from backend.tests.test_staged_recovery_command import (
@@ -21,6 +22,7 @@ from backend.tests.test_staged_recovery_command import (
 from backend.tests.test_tester_backtest import TestClosedBarEarlyMarketDivergence as BacktestFixture
 
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.orchestrator.producers import _reservation
 from rtb.orchestrator.staged_recovery import StagedRecoveryRefusal
 from rtb.owned_process import (
     PostRunArtifactEvidence,
@@ -138,16 +140,14 @@ def test_bound_report_recovers_exact_owned_drive(
     tmp_path: Path, monkeypatch, symbol: str, case: str,
 ) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
-    conn = _db()
+    conn, campaign, candidate, artifacts = _genuine_fixture(tmp_path)
     with pytest.raises(RuntimeError, match="injected crash"):
         _run(conn, [], crash=("DECISIVE_MODEL4", 0))
     dispatch = next(row for row in StagedOptimizationRepository(conn).list_dispatches(1)
                     if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0)
-    reservation = dataclasses.replace(
-        _receipt().reservation_identity, candidate_id="cand-1", campaign_id="c-1",
-        requested_parameters_json='{"p":0}',
-        requested_window_from_utc="2025-01-01T00:00:00Z",
-        requested_window_to_utc="2025-02-01T00:00:00Z",
+    reservation = _reservation(
+        conn, campaign, candidate, artifacts, {"p": 0}, stage="optimization", ordinal=1,
+        from_date=date(2025, 1, 1), to_date=date(2025, 2, 1),
     )
     attempts = ProfessionalAttemptRepository(conn)
     attempt = attempts.reserve_durable(
@@ -224,11 +224,17 @@ def test_bound_report_recovers_exact_owned_drive(
         if case == "receipt":
             base = _receipt()
             receipt = dataclasses.replace(
-                base, reservation_identity=reservation, recorded_at_utc="2026-08-19T00:00:02Z",
+                base, schema_version=6, reservation_identity=reservation,
+                report_sha256=artifacts.report_sha256, recorded_at_utc="2026-08-19T00:00:02Z",
                 post_run_evidence=dataclasses.replace(
                     base.post_run_evidence,
                     reservation_sha256=reservation.canonical_sha256(),
+                    causal_authority_sha256=reservation.causal_authority_sha256,
                     effective_parameters_json=reservation.requested_parameters_json,
+                    report_sha256=artifacts.report_sha256,
+                    spawn_origin_json=origin.canonical_json(),
+                    artifact_evidence_json=artifacts.canonical_json(),
+                    owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
                 ),
             )
         attempts.commit(

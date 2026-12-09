@@ -2048,9 +2048,19 @@ class StagedOptimizationRepository:
                 StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS
                 if staged_claimed else StagedAttemptAdmissionKind.CURRENT_LIVE
             )
-        if len(candidates) != 1 or not staged_claimed:
+        if len(candidates) != 1:
             return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
         attempt = candidates[0]
+        if not staged_claimed:
+            recovery = self._conn.execute(
+                "SELECT dispatch_id FROM staged_attempt_recoveries "
+                "WHERE replacement_dispatch_id=? AND kind='ABANDONED'", (dispatch_id,),
+            ).fetchone()
+            if (
+                recovery is None or self.replacement_for(recovery[0]) != dispatch_id
+                or attempt.state != "DISPATCHED" or attempt.execution_claim_token is not None
+            ):
+                return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
         try:
             reservation = ReservationIdentity(**json.loads(attempt.identity_json))
             candidate = self._conn.execute(
@@ -2681,6 +2691,121 @@ class StagedOptimizationRepository:
             }
         return material
 
+    def _linked_claim_has_owner(self, dispatch_id: str) -> bool:
+        """Keep direct or historical claims distinct from owned claim epochs."""
+        dispatch = self.get_dispatch(dispatch_id)
+        identity = json.loads(dispatch.identity_json)
+        attempt = self._conn.execute(
+            "SELECT attempt_id,execution_claim_token FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage=? AND ordinal=?",
+            (dispatch.candidate_id, identity["professional_stage"],
+             identity["professional_ordinal"]),
+        ).fetchone()
+        if attempt is None or attempt[1] is None:
+            raise ValueError("linked professional claim is absent")
+        digest = hashlib.sha256(attempt[1].encode()).hexdigest()
+        epoch = self._conn.execute(
+            "SELECT attribution_kind FROM professional_execution_claim_epochs "
+            "WHERE attempt_id=? AND claim_sha256=?", (attempt[0], digest),
+        ).fetchone()
+        bound = self._conn.execute(
+            "SELECT 1 FROM professional_execution_claim_bindings WHERE attempt_id=? "
+            "AND claim_sha256=?", (attempt[0], digest),
+        ).fetchone() is not None
+        if epoch is None:
+            if bound:
+                raise ValueError("legacy claim has inconsistent owner binding")
+            return False
+        if epoch[0] == "direct_cli" and not bound:
+            return False
+        if epoch[0] != "operator_job" or not bound:
+            raise ValueError("owned claim attribution is inconsistent")
+        return True
+
+    def _require_linked_no_report_tree(
+        self, dispatch_id: str, proof: dict[str, object],
+    ) -> None:
+        """Require the exact owned claim and absent Job Objects for no-report recovery."""
+        from rtb.orchestrator.bootstrap import resolve_pipeline_jobs_root
+        from rtb.orchestrator.staged_recovery import (
+            _argument,
+            _job_terminal_dir,
+            _oos_counts,
+            _report_evidence,
+            _require_zero_target_oos,
+            _validate_failed_job,
+        )
+        from rtb.owned_process import OwnedProcessLauncher
+
+        try:
+            authority = proof["failure_authority"]
+            job = OperatorJobRepository(self._conn).get(authority["job_id"])
+            if authority["kind"] != "failed_drive_job" or job.kind != "drive":
+                raise ValueError("unsupported job authority")
+            dispatch = self.get_dispatch(dispatch_id)
+            identity = json.loads(dispatch.identity_json)
+            campaign = self._conn.execute(
+                "SELECT campaign_id FROM candidates WHERE id=?", (dispatch.candidate_id,),
+            ).fetchone()
+            if campaign is None or has_oos_overlapping_professional_attempt(
+                self._conn, campaign[0]
+            ):
+                raise ValueError("campaign has OOS-overlapping professional authority")
+            _require_zero_target_oos(_oos_counts(self._conn, campaign[0], dispatch.candidate_id))
+            if self._conn.execute(
+                "SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id=?", (job.id,),
+            ).fetchone():
+                raise ValueError("job owns OOS")
+            attempt = self._conn.execute(
+                "SELECT attempt_id,execution_claim_token,execution_claimed_at_utc "
+                "FROM professional_stage_attempts WHERE candidate_id=? AND stage=? AND ordinal=?",
+                (dispatch.candidate_id, identity["professional_stage"],
+                 identity["professional_ordinal"]),
+            ).fetchone()
+            claim_sha = hashlib.sha256(attempt[1].encode()).hexdigest()
+            staged_claim = self._conn.execute(
+                "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+                (dispatch_id,),
+            ).fetchone()
+            database_row = self._conn.execute("PRAGMA database_list").fetchone()
+            database = (Path(database_row[2]) if database_row and database_row[2]
+                        else Path(_argument(job.arguments, "--db")))
+            kind, _ = _validate_failed_job(
+                job, candidate_id=job.candidate_public_id, campaign_id=job.campaign_public_id,
+                dispatch_id=dispatch_id, database=database,
+                staged_claimed_at=staged_claim[0], professional_claimed_at=attempt[2],
+                conn=self._conn,
+            )
+            config = Path(_argument(job.arguments, "--config"))
+            if hashlib.sha256(config.read_bytes()).hexdigest() != _argument(
+                job.arguments, "--profile-sha256"
+            ):
+                raise ValueError("profile changed")
+            blocker, report_digest = _report_evidence(
+                attempt[0], _job_terminal_dir(job), resolve_pipeline_jobs_root(config),
+                allow_untrusted_report=False,
+            )
+            if kind != "failed_drive_job" or blocker is not None or report_digest is not None:
+                raise ValueError("job or no-report proof differs")
+            bound = self._conn.execute(
+                "SELECT 1 FROM professional_execution_claim_bindings b "
+                "JOIN professional_execution_claim_epochs e ON e.attempt_id=b.attempt_id "
+                "AND e.claim_sha256=b.claim_sha256 AND e.attribution_kind='operator_job' "
+                "WHERE b.attempt_id=? AND b.operator_job_id=? AND b.owner_name=? "
+                "AND b.claim_sha256=? AND b.claimed_at_utc=? AND e.claimed_at_utc=b.claimed_at_utc",
+                (attempt[0], job.id, job.owner_name, claim_sha, attempt[2]),
+            ).fetchone()
+            launcher = OwnedProcessLauncher()
+            if (
+                bound is None or launcher.owner_exists(job.owner_name)
+                or launcher.owner_exists(f"Global\\rtb-professional-{attempt[0][:16]}")
+            ):
+                raise ValueError("owner is live or claim is foreign")
+        except Exception as error:
+            raise ValueError(
+                "linked recovery requires an owned claim and dead process tree"
+            ) from error
+
     def _require_lost_untrusted_report(
         self, dispatch_id: str, proof: dict[str, object],
     ) -> None:
@@ -2887,6 +3012,7 @@ class StagedOptimizationRepository:
         with transaction(self._conn):
             original = self.get_dispatch(dispatch_id)
             assert original is not None
+            original_identity = json.loads(original.identity_json)
             if "untrusted_report_sha256" in proof:
                 if proof["failure_authority"]["kind"] == "owner_lost_untrusted_report":
                     self._require_lost_untrusted_report(dispatch_id, proof)
@@ -2930,7 +3056,12 @@ class StagedOptimizationRepository:
                 raise ValueError("staged abandonment requires a claimed-uncommitted dispatch")
             if self.sealed_outcome(dispatch_id) is not None:
                 raise ValueError("authenticated staged outcome must be sealed, not abandoned")
-            identity = json.loads(original.identity_json)
+            if (
+                proof.get("no_report") is True and original_identity.get("professional_stage")
+                and self._linked_claim_has_owner(dispatch_id)
+            ):
+                self._require_linked_no_report_tree(dispatch_id, proof)
+            identity = original_identity
             professional_stage = identity.get("professional_stage")
             professional_ordinal = identity.get("professional_ordinal")
             if (professional_stage is None) != (professional_ordinal is None):
@@ -2967,6 +3098,73 @@ class StagedOptimizationRepository:
                 json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False),
                 recorded_at_utc,
             )
+            if professional_stage is not None:
+                from types import SimpleNamespace
+
+                from rtb.orchestrator.producers import _reservation, _retry_reservation_identity
+                from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+                from rtb.tester.receipt import ReservationIdentity
+
+                previous = ReservationIdentity(**json.loads(row.identity_json))
+                candidate_key = self._conn.execute(
+                    "SELECT candidate_id FROM candidates WHERE id=?", (original.candidate_id,),
+                ).fetchone()
+                if candidate_key is None:
+                    raise ValueError("replacement candidate is absent")
+                candidate = CandidateRepository(self._conn).get(candidate_key[0])
+                campaign = CampaignRepository(self._conn).get_by_row_id(candidate.campaign_id)
+                if self._linked_claim_has_owner(dispatch_id):
+                    admission = self.classify_attempt_admission(dispatch_id)
+                    if (
+                        admission.kind is not StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
+                        or admission.attempt_id != row.attempt_id
+                    ):
+                        raise ValueError("linked professional attempt identity differs")
+                    replacement_reservation = _reservation(
+                        self._conn, campaign, candidate,
+                        SimpleNamespace(
+                            code_sha256=previous.code_sha256, period=previous.requested_period,
+                        ),
+                        json.loads(previous.requested_parameters_json),
+                        stage=professional_stage, ordinal=identity["professional_ordinal"],
+                        from_date=datetime.fromisoformat(
+                            previous.requested_window_from_utc[:10]
+                        ).date(),
+                        to_date=datetime.fromisoformat(
+                            previous.requested_window_to_utc[:10]
+                        ).date(),
+                    )
+                else:
+                    replacement_reservation = _retry_reservation_identity(
+                        previous, stage=professional_stage,
+                        ordinal=identity["professional_ordinal"],
+                    )
+                if dataclasses.replace(
+                    replacement_reservation, attempt_nonce=previous.attempt_nonce,
+                ) != previous:
+                    raise ValueError("replacement professional authority differs from original")
+                existing_attempt = self._conn.execute(
+                    "SELECT 1 FROM professional_stage_attempts "
+                    "WHERE candidate_id=? AND stage=? AND ordinal=?",
+                    (original.candidate_id, professional_stage, identity["professional_ordinal"]),
+                ).fetchone()
+                if existing_attempt is not None:
+                    raise ValueError("replacement professional ordinal already exists")
+                try:
+                    instant = datetime.fromisoformat(recorded_at_utc.replace("Z", "+00:00"))
+                    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(None):
+                        raise ValueError("replacement timestamp must be UTC")
+                    dispatched_at = instant.strftime(CANONICAL_UTC_FORMAT)
+                except (TypeError, ValueError):
+                    if self._linked_claim_has_owner(dispatch_id):
+                        raise ValueError("replacement timestamp must be canonical UTC") from None
+                    # Preserve historical direct-CLI recovery's existing proof path.
+                    dispatched_at = recorded_at_utc
+                ProfessionalAttemptRepository(self._conn, self._authority).reserve(
+                    candidate_id=original.candidate_id, stage=professional_stage,
+                    ordinal=identity["professional_ordinal"], identity=replacement_reservation,
+                    dispatched_at_utc=dispatched_at,
+                )
             material = self._abandonment_material(original, replacement, proof)
             payload_json = json.dumps(
                 {**material, "authority_sha256": self._authority.sign(_json_bytes(material))},
