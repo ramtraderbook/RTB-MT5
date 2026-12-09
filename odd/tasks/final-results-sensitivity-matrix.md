@@ -14,11 +14,12 @@ Worktree `.worktrees/final-results-sensitivity`, branch `feat/final-results-sens
 
 ## Tasks
 
-- T1 [S2,S3,S4,S5,S6] sensitivity stage panel (presentation.mjs + CSS + tests) — writer — commit: pending
-- T2 [S1,S6] Referencia de sensibilidad table improvement (edge-reference.mjs + CSS + tests) — writer — commit: pending
+- T1 [S2,S3,S4,S5,S6] sensitivity stage panel (presentation.mjs + CSS + tests) — writer — commits: e354a16f, e96caebd, f9a077f7, cfb7e311 — done
+- T2 [S1,S6] Referencia de sensibilidad table improvement (edge-reference.mjs + CSS + tests) — writer — commits: 3e59a8d6, f9a077f7, cfb7e311 — done
 
 ## Log
 
 - L1 (user request): "http://localhost:5183/api/reports/final-results.html?source=discovered-41f6b0a53e3c5eb610ba71754c54f0b51879d13d444e99f80aab2a8625495c62&candidate=20261108-usdjpy-h1-sqx-1103-mom-stoch-002#etapa-sensitivity SENSIBILIDAD [screenshot] LA TABLA LA VAMOS A CONSERVAR: Referencia de sensibilidad, ESO SI LA puedes mejorar!! mejora desde un punto de vista profesional, completo, funcional, utiliza todas las herramientas que tiene rtb-financial-ui-design, no me des un re diseno novato. quiero algo bien hechoho a partir de la informacion que disponemos.. podria hacer hasta graficas de mesetas o cosas semejantes y calro que se entienda la informacion, que no sea un desorden ni confusion.... por favor que el diseno sea profesional, de alto valor y nivel, para esto tienes herramientas completas Trabaja en workter para no interferir con otra ramas"
 - L2: Three artboards produced (design/sensitivity-pro); user comment qy9dohcv on 02 (S4) applied to the artboard; user chose 02-matriz-estabilidad.html for implementation.
+- L4: Independent verify + rtb-financial-ui-audit: round 1 81/100 (S3/S4/S6 blockers), round 2 82/100 (S1 mobile overlap, S6 point-detail locale), final on cfb7e311: S1-S6 met, 90/100 provisional, no remaining findings. Gates: `cd frontend && npm test -- report/final-results` 874 passed; e2e 390px test passed; backend test_api_final_results_report.py 61 passed; ruff clean. Risk: item 2 (served-asset allowlist +1 entry), verified no widening.
 - L3: Persisted data gaps: sensitivity criterion threshold and stage currency not persisted ("no declarado"); the 10 reference metrics have only original + median (no per-neighbor values).
