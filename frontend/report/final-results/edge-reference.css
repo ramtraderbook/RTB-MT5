@@ -3,9 +3,16 @@
 .edge-reference th small { display: block; font-weight: normal; color: var(--muted); }
 .edge-notes { color: var(--muted); font-size: 12px; margin: var(--space-2) 0 var(--space-3); }
 .edge-notes p { margin: var(--space-1) 0; }
-.edge-sensitivity-table { width: 100%; table-layout: fixed; }
-.edge-sensitivity-table col:first-child { width: 40%; }
-.edge-sensitivity-table col:not(:first-child) { width: 20%; }
+.edge-sensitivity-scroll { overflow-x: auto; }
+.edge-sensitivity-table { width: 100%; min-width: 650px; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.edge-sensitivity-table col:first-child { width: 34%; }
+.edge-sensitivity-table col:nth-child(2), .edge-sensitivity-table col:nth-child(3) { width: 16%; }
+.edge-sensitivity-table col:last-child { width: 34%; }
+.edge-reference .data-table .edge-group th { text-align: left; background: var(--surface); color: var(--heading); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.edge-sensitivity-table .edge-glyph { display: inline-block; width: 72px; height: 7px; position: relative; margin-left: 8px; vertical-align: middle; background: var(--line); border-radius: 5px; }
+.edge-sensitivity-table .edge-glyph::before { content: ''; position: absolute; left: 50%; top: -3px; height: 13px; border-left: 1px solid var(--heading); }
+.edge-sensitivity-table .edge-glyph i { display: block; height: 100%; background: var(--link); border-radius: inherit; }
+.edge-reference .data-table.edge-sensitivity-table thead th.num, .edge-reference .data-table.edge-sensitivity-table tbody td.num { text-align: right; }
 .edge-sensitivity-table th, .edge-sensitivity-table td { padding: var(--space-2); border-bottom: 1px solid var(--line); vertical-align: baseline; overflow-wrap: anywhere; }
 .edge-sensitivity-table tbody th { text-align: left; }
 .edge-sensitivity-table .num { text-align: center; font-variant-numeric: tabular-nums; }
@@ -53,7 +60,7 @@
 .edge-reference .data-table tbody td { color: var(--text); background: transparent; }
 .edge-reference .data-table tbody th { background: transparent; }
 .edge-reference .edge-mc-scroll tbody th:first-child { background: var(--paper); }
-.edge-delta { font-size: 9px; }
+.edge-delta { font-size: 12px; white-space: nowrap; }
 .edge-good { color: var(--green); }
 .edge-bad { color: var(--red); }
 .edge-neutral { color: var(--muted); }
