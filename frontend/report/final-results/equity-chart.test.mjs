@@ -35,6 +35,25 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
 }
 const choose = (group, value) => { const select = group.matches('select') ? group : group.querySelector('select'); select.value = value; select.dispatchEvent(new select.ownerDocument.defaultView.Event('change', { bubbles: true })); };
 const click = (host, text) => { const option = [...host.querySelectorAll('option')].find(item => item.textContent === text); if (option) choose(option.parentElement, option.value); else [...host.querySelectorAll('button')].find(button => button.textContent === text).click(); };
+it('retains the percentage beside monetary drawdown in the data window', () => {
+  const { host } = setup({ selected_model4_is: { trade_ledger: ledger([trade(1, -5)]) }, final_oos: { trade_ledger: ledger([]) } });
+  expect(host.querySelector('.equity-chart__panel-data').textContent).toMatch(/-5,00\s*%/);
+});
+it('repositions the P/L heading when drawdown is turned off', () => {
+  const { host, chart } = setup(); const view = host.ownerDocument.defaultView;
+  view.requestAnimationFrame = cb => { cb(0); return 1; };
+  const rect = top => new view.DOMRect(0, top, 400, 80);
+  host.querySelector('.equity-chart__frame').getBoundingClientRect = () => rect(100);
+  chart.panes().forEach((pane, i) => { pane.getHTMLElement = () => ({ getBoundingClientRect: () => rect([100, 250, 350][i]) }); });
+  click(host, 'Dinero'); const title = host.querySelector('.equity-chart__pnl-title'); expect(title.style.top).toBe('252px');
+  click(host, 'Off'); expect(title.style.top).toBe('152px');
+});
+it('zooms in with Z without resetting to the full time range', () => {
+  const { host, chart } = setup(payload, { resetRangeOnSetData: true }); const frame = host.querySelector('.equity-chart__frame'), scale = chart.timeScale();
+  scale.setVisibleLogicalRange({ from: 0, to: 10 }); const fits = chart.fitCalls;
+  frame.dispatchEvent(new host.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'z', bubbles: true }));
+  const { from, to } = scale.getVisibleLogicalRange(); expect(to - from).toBeLessThan(10); expect(chart.fitCalls).toBe(fits);
+});
 it('positions drawdown markers after the time grid is populated for both styles', () => {
   const { host, chart, markerState } = setup();
   expect(markerState.at(-1)[0]).toBeGreaterThan(0);
@@ -75,7 +94,7 @@ it('toggles fullscreen and supports keyboard shortcuts without intercepting inpu
   doc.exitFullscreen = async () => { doc.fullscreenElement = null; doc.dispatchEvent(new doc.defaultView.Event('fullscreenchange')); };
   const full = host.querySelector('[aria-label="Pantalla completa"]'); full.click(); await Promise.resolve(); expect(full.getAttribute('aria-pressed')).toBe('true'); full.click(); await Promise.resolve(); expect(full.getAttribute('aria-pressed')).toBe('false');
   doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'r', bubbles: true })); expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
-  const before = chart.fitCalls; doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'z', bubbles: true })); expect(chart.fitCalls).toBe(before + 1);
+  const before = chart.fitCalls; doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'z', bubbles: true })); expect(chart.fitCalls).toBe(before);
   const input = doc.createElement('input'); host.append(input); input.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'r', bubbles: true })); expect(host.querySelector('[aria-label="Regla"]').getAttribute('aria-pressed')).toBe('true');
 });
 it('handles percentage drawdown without a positive peak', () => {

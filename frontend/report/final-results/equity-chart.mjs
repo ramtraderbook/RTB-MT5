@@ -163,6 +163,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   });
   const restoreAutoScale = () => { chart.panes().forEach((_, i) => { chart.priceScale('left', i).applyOptions({ autoScale: true }); chart.priceScale('right', i).applyOptions({ autoScale: true }); }); };
   const resetZoom = () => { chart.timeScale().fitContent(); restoreAutoScale(); };
+  const zoom = factor => { const scale = chart.timeScale(), range = scale.getVisibleLogicalRange?.(); if (range) { const mid = (range.from + range.to) / 2, half = (range.to - range.from) * factor; scale.setVisibleLogicalRange({ from: mid - half, to: mid + half }); } };
   reset.addEventListener('click', resetZoom); listeners.push(() => reset.removeEventListener('click', resetZoom));
   auto.addEventListener('click', restoreAutoScale); listeners.push(() => auto.removeEventListener('click', restoreAutoScale));
   let rulerActive = false, rulerStart = null, dragging = false;
@@ -197,7 +198,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   doc.addEventListener('fullscreenchange', fullscreenChange); listeners.push(() => doc.removeEventListener('fullscreenchange', fullscreenChange)); fullscreenChange();
   const shortcuts = event => {
     if (event.target?.closest?.('input, select, textarea, [contenteditable="true"]') || event.ctrlKey || event.altKey || event.metaKey) return;
-    const action = { r: toggleRuler, z: resetZoom, f: openFullscreen }[event.key.toLowerCase()];
+    const action = { r: toggleRuler, z: () => zoom(0.4), f: openFullscreen }[event.key.toLowerCase()];
     if (action) { event.preventDefault(); action(); }
   };
   doc.addEventListener('keydown', shortcuts); listeners.push(() => doc.removeEventListener('keydown', shortcuts));
@@ -344,13 +345,13 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     tooltip.textContent = describe(displayed.at(-1)); updatePanel(displayed.at(-1));
     if (shouldFit) chart.timeScale().fitContent(); else if (visibleRange) chart.timeScale().setVisibleLogicalRange(visibleRange);
     updateRange(chart.timeScale().getVisibleLogicalRange?.());
-    if (histogram) placePaneTitle();
+    if (histogram || pnl) placePaneTitle();
   }
   function updatePanel(point) {
     if (!point) { panelData.textContent = 'No disponible'; return; }
     const baseline = displayed[0].balance;
     panelData.replaceChildren();
-    for (const [label, value] of [['Fecha', dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', money(point.balance - baseline)], ['Drawdown', money(point.drawdown)], ['Dist. máx. histórico', money(-point.drawdown)], ['Operación #', String(point.index)], ['P/L operación', point.index ? money(point.net) : '—']]) {
+    for (const [label, value] of [['Fecha', dateTime(point.close_time)], ['Balance', money(point.balance)], ['Δ vs inicio', money(point.balance - baseline)], ['Drawdown', `${money(point.drawdown)}${point.drawdownPercent == null ? '' : ` (${formatSpanishNumber(point.drawdownPercent, 2)} %)`}`], ['Dist. máx. histórico', money(-point.drawdown)], ['Operación #', String(point.index)], ['P/L operación', point.index ? money(point.net) : '—']]) {
       const row = doc.createElement('div'), name = doc.createElement('span'), amount = doc.createElement('strong'); name.textContent = label; amount.textContent = value; row.append(name, amount); panelData.append(row);
     }
   }
@@ -358,8 +359,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const onKey = event => {
     if (event.key === 'Escape') { clearRuler(); return; }
     if (['+', '=', '-'].includes(event.key)) {
-      const scale = chart.timeScale(), range = scale.getVisibleLogicalRange?.();
-      if (range) { const mid = (range.from + range.to) / 2, half = (range.to - range.from) * (event.key === '-' ? 0.6 : 0.4); scale.setVisibleLogicalRange({ from: mid - half, to: mid + half }); event.preventDefault(); }
+      zoom(event.key === '-' ? 0.6 : 0.4); event.preventDefault();
       return;
     }
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !displayed.length) return;

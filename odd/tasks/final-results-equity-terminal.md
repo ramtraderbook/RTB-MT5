@@ -22,6 +22,8 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 
 ## Log
 
+- Fix round 2 after `80f755aa`: restored data-window DD percentage, repositioned the P/L title when DD is off, and made Z zoom in without resetting. `cd frontend && npx vitest run report/final-results/equity-chart.test.mjs report/final-results/trade-ledger.test.mjs`: RED 3 failed / 51 passed; GREEN 54 passed. Browser 1440×900: no console errors, toolbar 1010/1010, DD `-18,36 USD (-0,14 %)`, ruler Δ 1.047,06 USD. Inspected `after-fix-default.png` and `after-fix-drawdown-off.png`; P/L title is at the pane top in both.
+
 - DD marker correction: marker registration now follows P/L and daily-grid data, avoiding stale time-index resolution. RED: 1 failed / 884 passed; subsequent focused directory run: equity-chart 39 passed, full directory 2 failed / 886 passed (concurrently modified `optimization-grid.test.mjs`: missing heat cells and `no todas`). Browser at 1440×900: 0 console errors, toolbar 1010/1010, ruler Δ 1.047,06 USD; inspected `after-fix-default.png` and `after-fix-top3-barras.png`, both show the complete Máx. -265 marker below the actual trough.
 
 - Browser check at 1440×900 after hard reload: served module HTTP 200 contains native-select code; 0 console/page errors; toolbar 1010/1010 px, all eight groups on one row; DD ticks visible in inspected screenshots; index ruler #56→#163 Δ 1.047,06 USD. Screenshots: `.rtb-oos-visual-check/equity-terminal/after-fix-{default,top3-barras,ruler}.png`. Added spacing to data-window rows. Visual inspection still finds the maximum-DD marker clipped at the top of the DD pane in time-axis line and bar views; index-axis bar marker is visible. This remains unresolved.
