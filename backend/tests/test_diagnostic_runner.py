@@ -14,10 +14,10 @@ from rtb.tester.diagnostic_runner import (
 from rtb.tester.tick_divergence import build_tick_segment_evidence
 
 
-@pytest.mark.parametrize("model", [None, "1 minute OHLC", "Every tick based on real ticks"])
+@pytest.mark.parametrize("quality", [None, "100%", "100% real ticks"])
 @pytest.mark.parametrize("trades", [0, 1])
-def test_owned_native_report_model_and_zero_trades(model, trades):
-    model_row = "" if model is None else f"<tr><td>Model:</td><td>{model}</td></tr>"
+def test_owned_native_report_model_and_zero_trades(quality, trades):
+    model_row = "" if quality is None else f"<tr><td>History Quality:</td><td>{quality}</td></tr>"
     metrics = "".join(f"<tr><td>{key}:</td><td>{value}</td></tr>" for key, value in (
         ("Total Net Profit", "0"), ("Gross Profit", "0"), ("Gross Loss", "0"),
         ("Profit Factor", "0"), ("Expected Payoff", "0"), ("Total Trades", str(trades)),
@@ -25,20 +25,21 @@ def test_owned_native_report_model_and_zero_trades(model, trades):
     header = "".join(f"<td>{name}</td>" for name in (
         "Time", "Deal", "Symbol", "Type", "Direction", "Volume", "Price", "Order",
         "Commission", "Swap", "Profit", "Balance", "Comment"))
-    raw = ("<html><body><table><tr><td>Settings</td></tr>" + model_row
+    raw = ("<html><body><table><tr><td>Broker (Build 6182)</td></tr>"
+           "<tr><td>Settings</td></tr>" + model_row
            + "<tr><td>Results</td></tr>" + metrics + "</table><table>"
            + "<tr><td>Deals</td></tr><tr>" + header + "</tr></table></body></html>").encode()
-    if model == "Every tick based on real ticks" and trades == 0:
-        authenticate_diagnostic_report(raw)
+    if quality == "100% real ticks" and trades == 0:
+        authenticate_diagnostic_report(raw, terminal_build=6182)
     else:
         with pytest.raises(ValueError):
-            authenticate_diagnostic_report(raw)
+            authenticate_diagnostic_report(raw, terminal_build=6182)
 
 
 def test_captured_native_report_without_model_fails_closed():
     report = Path(__file__).parent / "fixtures/tester_reports/real_backtest_report.htm"
-    with pytest.raises(ValueError, match="does not prove real-tick"):
-        authenticate_diagnostic_report(report.read_bytes())
+    with pytest.raises(ValueError, match="cannot prove real-tick"):
+        authenticate_diagnostic_report(report.read_bytes(), terminal_build=5833)
 
 
 def test_owned_runner_accepts_frame_admission_at_journal_boundary(monkeypatch):

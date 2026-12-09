@@ -4,6 +4,7 @@ This module does not yet execute a terminal or establish process ownership.
 """
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -38,8 +39,8 @@ def diagnostic_expert_source() -> str:
     return mql_tick_attestation_source() + "\n" + lifecycle.replace(marker, marker + "\n" + runtime)
 
 
-def authenticate_diagnostic_report(raw: bytes) -> None:
-    """Require a uniquely declared real-tick model and no report trade activity."""
+def authenticate_diagnostic_report(raw: bytes, *, terminal_build: int) -> None:
+    """Authenticate report observations; a separately bound Model=4 config is required."""
     report = parse_report_bytes(raw)
     rows = _parse_html_rows(_decode_report_bytes(raw, path="diagnostic report"),
                             path="diagnostic report")
@@ -47,10 +48,15 @@ def authenticate_diagnostic_report(raw: bytes) -> None:
     results = [i for i, row in enumerate(rows) if row == ["Results"]]
     if len(sections) != 1 or len(results) != 1 or sections[0] >= results[0]:
         raise ValueError("diagnostic report settings section is ambiguous")
-    models = [row[1:] for row in rows[sections[0] + 1:results[0]]
-              if row and row[0].strip() == "Model:"]
-    if models != [["Every tick based on real ticks"]]:
-        raise ValueError("diagnostic report does not prove real-tick Model4")
+    builds = [m.group(1) for row in rows[:sections[0]] for cell in row
+              for m in re.finditer(r"\(Build ([0-9]+)\)", cell)]
+    if type(terminal_build) is not int or builds != [str(terminal_build)]:
+        raise ValueError("diagnostic report build differs from runtime build")
+    qualities = [row[i + 1] for row in rows[sections[0] + 1:results[0]]
+                 for i, cell in enumerate(row[:-1]) if cell == "History Quality:"]
+    if (len(qualities) != 1
+            or not re.fullmatch(r"(?:100|[0-9]{1,2})% real ticks", qualities[0])):
+        raise ValueError("diagnostic report build cannot prove real-tick modelling")
     if report.metrics.total_trades != 0 or report.deals or report.orders:
         raise ValueError("diagnostic report contains trade activity")
 
