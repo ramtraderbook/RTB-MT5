@@ -1,0 +1,48 @@
+{
+  "title": "Curva de capital · resultados finales",
+  "brief": "Propuestas para explorar el balance realizado, el contexto IS/OOS y el drawdown sin modificar cálculos.",
+  "artboards": [
+    {
+      "file": "04-pro-terminal.html",
+      "title": "Terminal interactivo",
+      "tradeoff": "Añade herramientas de navegación y detalle sincronizado; dedica espacio lateral a los datos.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "05-risk-workbench.html",
+      "title": "Riesgo y drawdown",
+      "tradeoff": "Prioriza el riesgo: drawdowns, recuperación y estancamiento; los periodos requieren soporte de backend.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "06-trade-explorer.html",
+      "title": "Explorador de operaciones",
+      "tradeoff": "Vincula curva y operaciones; más densidad de información.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "01-refined.html",
+      "title": "Refinado",
+      "tradeoff": "Conserva la estructura familiar y reduce el ruido; las capas quedan bajo un desplegable.",
+      "width": 1340,
+      "height": 1000
+    },
+    {
+      "file": "02-segmented.html",
+      "title": "IS / OOS segmentado",
+      "tradeoff": "Prioriza el contexto de las muestras y los intervalos de riesgo; requiere verificar disponibilidad de métricas por tramo.",
+      "width": 1340,
+      "height": 1000
+    },
+    {
+      "file": "03-navigator.html",
+      "title": "Foco + contexto",
+      "tradeoff": "Separa lectura y navegación temporal; usa más espacio horizontal.",
+      "width": 1340,
+      "height": 1050
+    }
+  ]
+}
