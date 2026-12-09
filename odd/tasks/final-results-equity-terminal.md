@@ -15,12 +15,14 @@ The production report uses vanilla ES modules and Lightweight Charts v5.
 
 ## Tasks
 
-- T1: S1,S2; route gentle-ai-worker; commit: pending; S1/S2 implementation in place; visual verification pending.
-- T2: S3,S4; route gentle-ai-worker; commit: pending.
+- T1: S1,S2; route gentle-ai-worker; commit: 1ffbb175; visual verification pending.
+- T2: S3,S4; route gentle-ai-worker; commit: pending; implementation and focused tests complete, visual verification pending.
 - T3: S5,S6; route gentle-ai-worker; commit: pending.
 - T4: S7; route gentle-ai-worker; commit: pending.
 
 ## Log
+
+- T2 S3/S4: `cd frontend && npx vitest run report/final-results` RED 2 failed / 870 passed, GREEN 872 passed. Auto remains visible and restores price autoscaling without resetting time zoom.
 
 - T1 partial verification: `cd frontend && npx vitest run report/final-results` passed 866 tests for the existing data window. Visible-range test RED: 1 failed / 866 passed; GREEN: 867 passed. Gate artifacts written under `.rtb-oos-visual-check/`.
 - T1 S1 toolbar/rail/HWM slice: `cd frontend && npx vitest run report/final-results` RED 1 failed / 867 passed; GREEN 868 passed.

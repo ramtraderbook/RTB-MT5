@@ -32,6 +32,31 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
   return { host, chart: fake.charts[0], mounted };
 }
 const click = (host, text) => [...host.querySelectorAll('button')].find(button => button.textContent === text).click();
+it('enables native axis scaling and restores all price scales with Auto without resetting time zoom', () => {
+  const { host, chart } = setup();
+  expect(chart.options.handleScale.axisPressedMouseMove).toEqual({ price: true, time: true });
+  expect(chart.options.handleScale.axisDoubleClickReset).toBe(true);
+  expect(host.querySelector('[aria-label="Mover"]').title).toContain('eje');
+  const before = chart.fitCalls;
+  host.querySelector('button[aria-label="Auto"]').click();
+  expect(chart.fitCalls).toBe(before);
+  for (let i = 0; i < chart.panes().length; i++) for (const id of ['left', 'right']) expect(chart.priceScaleCalls).toContainEqual({ id, paneIndex: i, options: { autoScale: true } });
+});
+it('switches drawdown line and bars without changing points, extrema, marker or zoom', () => {
+  const { host, chart } = setup();
+  const group = host.querySelector('[aria-label="Tipo DD"]');
+  expect(group.querySelector('[data-value="line"]').getAttribute('aria-pressed')).toBe('true');
+  const original = chart.series.find(series => series.type.kind === 'Baseline');
+  const points = original.data, marker = original.markers;
+  const before = chart.fitCalls;
+  group.querySelector('[data-value="bars"]').click();
+  const bars = chart.series.find(series => series.type.kind === 'Histogram' && series.paneIndex === 1);
+  expect(bars.data).toEqual(points); expect(bars.markers).toEqual(marker);
+  expect(chart.fitCalls).toBe(before);
+  group.querySelector('[data-value="line"]').click();
+  const line = chart.series.find(series => series.type.kind === 'Baseline');
+  expect(line.data).toEqual(points); expect(line.markers).toEqual(marker);
+});
 it('renders evidenced S2 phases, references, drawdown and trade P/L panes', () => {
   const data = { ...payload, selected_model4_is: { ...payload.selected_model4_is, snapshot: { evidence: { snapshot_created_at_utc: '2024-01-08T00:00:00Z' } } } };
   const { host, chart } = setup(data);

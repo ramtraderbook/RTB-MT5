@@ -131,6 +131,7 @@
 .equity-chart__rail { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border-right: 1px solid var(--line); }
 .equity-chart__rail button { padding: 5px; border: 1px solid var(--control-line); background: transparent; color: var(--heading); font-size: 11px; }
 .equity-chart__rail button[aria-pressed="true"] { color: var(--balance); }
+.equity-chart__rail .equity-chart__auto { border-color: var(--balance); color: var(--heading); font-variant-numeric: tabular-nums; }
 .equity-chart__rail button:disabled { opacity: .5; cursor: not-allowed; }
 .equity-chart__rail button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .equity-chart__panel { border-left: 1px solid var(--line); padding: 16px; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

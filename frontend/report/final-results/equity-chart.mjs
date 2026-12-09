@@ -50,7 +50,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const rangeData = doc.createElement('div'); rangeData.textContent = 'No disponible';
   panel.append(panelHeading, panelData, rangeHeading, disclosure, rangeData);
   const rail = doc.createElement('nav'); rail.className = 'equity-chart__rail'; rail.setAttribute('aria-label', 'Herramientas del gráfico');
-  const move = doc.createElement('button'); move.type = 'button'; move.textContent = 'Mover'; move.setAttribute('aria-label', 'Mover'); move.setAttribute('aria-pressed', 'true'); rail.append(move);
+  const move = doc.createElement('button'); move.type = 'button'; move.textContent = 'Mover'; move.setAttribute('aria-label', 'Mover'); move.setAttribute('aria-pressed', 'true'); move.title = 'Arrastra el eje para ajustar la escala; Auto restaura el ajuste automático.'; rail.append(move);
+  const auto = doc.createElement('button'); auto.type = 'button'; auto.className = 'equity-chart__auto'; auto.textContent = 'Auto'; auto.setAttribute('aria-label', 'Auto'); auto.title = 'Restaurar escala automática'; rail.append(auto);
   const ruler = doc.createElement('button'); ruler.type = 'button'; ruler.textContent = 'Regla'; ruler.setAttribute('aria-label', 'Regla'); ruler.disabled = true; rail.append(ruler);
   const reset = doc.createElement('button'); reset.type = 'button'; reset.className = 'equity-chart__reset'; reset.textContent = '↺ Restablecer zoom'; reset.setAttribute('aria-label', 'Restablecer'); rail.append(reset);
   for (const name of ['PNG', 'Pantalla completa']) { const button = doc.createElement('button'); button.type = 'button'; button.textContent = name; button.setAttribute('aria-label', name); button.disabled = true; rail.append(button); }
@@ -63,12 +64,13 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   foot.append('Balance realizado de operaciones cerradas, sin capital flotante · Hora registrada por el tester/bróker · ');
   const link = doc.createElement('a'); link.href = 'https://www.tradingview.com/'; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'TradingView Lightweight Charts™'; foot.append(link, ' Copyright (c) 2026 TradingView, Inc.'); root.append(foot);
   const details = doc.createElement('div'); details.className = 'equity-chart__details'; root.append(details); container.append(root);
-  const state = { sample: 'complete', direction: 'all', axis: 'time', drawdown: 'money', stagnation: 'off', trend: 'off', hwm: 'off' };
+  const state = { sample: 'complete', direction: 'all', axis: 'time', drawdown: 'money', drawdownStyle: 'line', stagnation: 'off', trend: 'off', hwm: 'off' };
   const groups = [
     ['Muestra', 'sample', [['Completa', 'complete'], ['IS', 'is'], ['OOS', 'oos']]],
     ['Dirección', 'direction', [['Todas', 'all'], ['Largos', 'long'], ['Cortos', 'short']]],
     ['Eje X', 'axis', [['Tiempo', 'time'], ['N.º operación', 'index']]],
     ['Drawdown', 'drawdown', [['Dinero', 'money'], ['%', 'percent'], ['Off', 'off']]],
+    ['Tipo DD', 'drawdownStyle', [['Línea', 'line'], ['Barras', 'bars']]],
     ['Estancamiento', 'stagnation', [['No', 'off'], ['Sí', 'on']]],
     ['Tendencia', 'trend', [['No', 'off'], ['Sí', 'on']]],
     ['Máx. histórico', 'hwm', [['No', 'off'], ['Sí', 'on']]],
@@ -88,8 +90,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     group.append(segmented); row.append(group);
   }
   const token = (name, fallback) => doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue(name).trim() || fallback;
-  const chart = chartLib.createChart(frame, { height: 460, leftPriceScale: { visible: true }, rightPriceScale: { visible: false }, timeScale: { fixLeftEdge: true, fixRightEdge: true }, layout: { background: { color: token('--surface', '#1a2b3e') }, textColor: token('--text', '#e3ebf3'), attributionLogo: false, panes: { separatorColor: token('--line', '#46505b'), separatorHoverColor: token('--line', '#46505b') } }, grid: { vertLines: { color: token('--grid', '#354658') }, horzLines: { color: token('--grid', '#354658') } }, crosshair: { vertLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') }, horzLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') } } });
-  let balance, histogram = null, pnl = null, ddMarkers = null, baselineLine = null, gridSeries = null, trend = null, hwm = null, oosRange = null, stagnationRange = null, displayed = [], logicalTimes = [], rangeTrades = [], keyboardIndex = -1, currency = '', trendText = '';
+  const chart = chartLib.createChart(frame, { height: 460, handleScale: { axisPressedMouseMove: { price: true, time: true }, axisDoubleClickReset: true }, leftPriceScale: { visible: true }, rightPriceScale: { visible: false }, timeScale: { fixLeftEdge: true, fixRightEdge: true }, layout: { background: { color: token('--surface', '#1a2b3e') }, textColor: token('--text', '#e3ebf3'), attributionLogo: false, panes: { separatorColor: token('--line', '#46505b'), separatorHoverColor: token('--line', '#46505b') } }, grid: { vertLines: { color: token('--grid', '#354658') }, horzLines: { color: token('--grid', '#354658') } }, crosshair: { vertLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') }, horzLine: { color: token('--axis', '#aebccc'), labelBackgroundColor: token('--paper', '#142131') } } });
+  let balance, histogram = null, histogramStyle = null, pnl = null, ddMarkers = null, baselineLine = null, gridSeries = null, trend = null, hwm = null, oosRange = null, stagnationRange = null, displayed = [], logicalTimes = [], rangeTrades = [], keyboardIndex = -1, currency = '', trendText = '';
   const updateRange = range => {
     if (!range || !displayed.length || !logicalTimes.length) { rangeData.textContent = 'No disponible'; return; }
     const from = logicalTimes[Math.max(0, Math.ceil(range.from))];
@@ -141,8 +143,10 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       if (rect?.height > 0) paneTitle.style.top = `${rect.top - frame.getBoundingClientRect().top + 8}px`;
     });
   });
-  const resetZoom = () => { chart.timeScale().fitContent(); chart.panes().forEach((_, i) => { chart.priceScale('left', i).applyOptions({ autoScale: true }); chart.priceScale('right', i).applyOptions({ autoScale: true }); }); };
+  const restoreAutoScale = () => { chart.panes().forEach((_, i) => { chart.priceScale('left', i).applyOptions({ autoScale: true }); chart.priceScale('right', i).applyOptions({ autoScale: true }); }); };
+  const resetZoom = () => { chart.timeScale().fitContent(); restoreAutoScale(); };
   reset.addEventListener('click', resetZoom); listeners.push(() => reset.removeEventListener('click', resetZoom));
+  auto.addEventListener('click', restoreAutoScale); listeners.push(() => auto.removeEventListener('click', restoreAutoScale));
   function render(shouldFit = true) {
     const visibleRange = shouldFit ? null : chart.timeScale().getVisibleLogicalRange?.();
     const sample = buildSample(payload, state.sample, state.direction);
@@ -158,6 +162,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (trend) { chart.removeSeries(trend); trend = null; }
     if (hwm) { chart.removeSeries(hwm); hwm = null; }
     if (pnl) { chart.removeSeries(pnl); pnl = null; }
+    if (histogram && histogramStyle !== state.drawdownStyle) { chart.removeSeries(histogram); histogram = null; ddMarkers = null; }
     if (baselineLine) { if (balance.removePriceLine) balance.removePriceLine(baselineLine); else baselineLine.applyOptions({ lineVisible: false, axisLabelVisible: false }); baselineLine = null; }
     const currencyMismatch = state.sample === 'complete' && currencies[0] && currencies[1] && currencies[0] !== currencies[1];
     const noData = !sample.available || sample.balanceReason || currencyMismatch || !sample.points.length;
@@ -198,7 +203,10 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     } else {
       if (!histogram) {
         const { negative, fill } = negativeColors();
-        histogram = chart.addSeries(chartLib.BaselineSeries, { priceScaleId: 'right', baseValue: { type: 'price', price: 0 }, topFillColor1: 'rgba(0,0,0,0)', topFillColor2: 'rgba(0,0,0,0)', topLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill, bottomLineColor: negative, lineWidth: 2, priceLineVisible: false, lastValueVisible: false }, 1);
+        histogramStyle = state.drawdownStyle;
+        histogram = histogramStyle === 'bars'
+          ? chart.addSeries(chartLib.HistogramSeries, { priceScaleId: 'right', color: negative, base: 0, priceLineVisible: false, lastValueVisible: false }, 1)
+          : chart.addSeries(chartLib.BaselineSeries, { priceScaleId: 'right', baseValue: { type: 'price', price: 0 }, topFillColor1: 'rgba(0,0,0,0)', topFillColor2: 'rgba(0,0,0,0)', topLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill, bottomLineColor: negative, lineWidth: 2, priceLineVisible: false, lastValueVisible: false }, 1);
         chart.priceScale('right', 1).applyOptions({ visible: true });
         histogram.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.15 } });
         ddMarkers = chartLib.createSeriesMarkers?.(histogram, []);
@@ -283,7 +291,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     trend?.applyOptions({ color: token('--axis', '#aebccc') });
     hwm?.applyOptions({ color: token('--axis', '#aebccc') });
     const { negative, fill } = negativeColors();
-    histogram?.applyOptions({ topLineColor: negative, bottomLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill });
+    if (histogramStyle === 'bars') histogram?.applyOptions({ color: negative });
+    else histogram?.applyOptions({ topLineColor: negative, bottomLineColor: negative, bottomFillColor1: fill, bottomFillColor2: fill });
   }) : null;
   themeObserver?.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   observer?.observe(frame); render();
