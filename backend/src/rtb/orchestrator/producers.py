@@ -990,7 +990,7 @@ class OwnedMt5ProfessionalBoundary:
             terminal_data_dir=self.terminal_data_dir,
             lease_sha256=reservation_sha256,
             journal_path=journal_path,
-            journal_ready=journal_ready,
+            frame_admission=journal_ready,
             journal_diagnostics=journal_diagnostics,
                 journal_canary=journal_canary,
                 startup_wait_seconds=self._tester_timeout_seconds,

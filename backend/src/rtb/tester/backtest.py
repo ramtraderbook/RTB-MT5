@@ -387,8 +387,14 @@ class AttestedBacktestResult:
     market_divergence: MarketDivergenceEvidence | None = None
 
 
-def make_owned_process_runner(**kwargs: object) -> process.OwnedProcessRunner:
-    """Construct the reviewed tester process owner without leaking its spawn API."""
+def make_owned_process_runner(
+    *, frame_admission: Callable[[bytes], bool] | None = None, **kwargs: object,
+) -> process.OwnedProcessRunner:
+    """Construct the reviewed process owner with its journal admission rule."""
+    if frame_admission is not None:
+        if "journal_ready" in kwargs:
+            raise ValueError("journal admission is specified twice")
+        kwargs["journal_ready"] = frame_admission
     return process.OwnedProcessRunner(**kwargs)
 
 
