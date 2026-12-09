@@ -211,8 +211,10 @@ result. Section 8 gives the per-metric policy.
 
 A missing clock, window or currency is `unavailable` with a machine-readable
 reason. It is never filled with a plausible default. Final-results charts use the
-run's evidenced account currency and observed clock, otherwise explicitly name
-them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
+run's evidenced account currency and the balance samples' own clock, otherwise
+explicitly name them undocumented. The legacy `deals.time_utc` column and its
+projection fields preserve tester server-calendar values, not UTC instants; their
+clock is `broker_server_naive_unknown_offset`. Naive
 broker-server or historical timestamps retain their reported calendar components
 without conversion. Catalogue entries carry no account-currency/observed-clock
 fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
@@ -223,6 +225,9 @@ one monetary and calendar axis only if both report the same evidenced currency
 and an explicitly supported common clock (currently UTC); an unknown clock on
 both sides is not proof of compatibility. Otherwise each run gets its own panel,
 scale, clock label and dates without silently aligning broker-server wall time.
+Portfolio return series retain their clock provenance; aligning multiple monthly
+series requires a verified UTC basis. Unknown broker clocks are not evidence of
+a shared calendar, even when both use the same unknown-clock label.
 
 The primary completed-trade count is shown only when the retained run proves
 `completed_trade_count` on `completed_round_trip`. Without that proof, native
@@ -664,12 +669,11 @@ These points about the orphan family each have a way of being misread:
   maximum hold, or derived as a robust multiple (five) of the sample's **median**
   hold. The median rather than the mean, because the marked slices themselves would
   drag a mean upward and hide behind it.
-- **`concurrent_same_side_closes` is a detection, not a correction.** A tester report
-  carries no position identity, so pairing attributes each close to the oldest leg on
-  its side. With two same-side legs open, a close targeting the newer leg lands on the
-  older one. Resolving that needs data the report does not have; *detecting* it does
-  not. Zero is a real guarantee: with one leg per side, FIFO and a position-targeted
-  close cannot disagree.
+- **Native reports do not supply position identity.** Their Order column identifies an
+  order, not a position. Pairing fails closed when unidentified same-side entries
+  overlap; an explicitly requested FIFO fallback is flagged. Every emitted slice
+  exposes its attribution basis, including FIFO matches with only one available entry.
+  When a source supplies position IDs, closes match their own position instead.
 - **The exposure denominator is the declared measured window** when a positive one was
   supplied. Falling back to the observed first-entry-to-last-exit span understates the
   window whenever the strategy waited before entering, and the fallback is reported as
@@ -814,7 +818,8 @@ and canonicalized inputs; it is not authentication of the underlying evidence. A
 existing row is never overwritten. Missing or ambiguous inputs remain unavailable,
 not zero. The final-results API and summary presentation expose these metrics.
 
-The calculation pairs persisted deals FIFO and uses profit plus commission and swap as
+The calculation pairs persisted deals using available position identity or flagged FIFO
+when identity is unavailable, and uses profit plus commission and swap as
 net. It stores trade count, monthly realized net changes and annualized monthly Sharpe
 (risk-free rate zero; monthly change divided by initial capital), expectancy R (mean net
 per trade divided by evidenced `InpRiskPerTrade`), SQN (`sqrt(min(N,100))` times mean

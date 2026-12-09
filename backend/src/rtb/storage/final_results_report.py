@@ -106,6 +106,7 @@ def _balance_series(rows: Any, opening: Any) -> dict[str, Any]:
         samples.append({"time_utc": str(time_utc), "balance": value, "drawdown": value - peak})
     return {
         "kind": "realized_balance",
+        "clock": "broker_server_naive_unknown_offset",
         "samples": samples,
         "available": bool(samples),
         "unavailable_reason": None if samples else "persisted balance samples are unavailable",
@@ -189,14 +190,16 @@ def _capital(conn: sqlite3.Connection, backtest_id: int) -> dict[str, Any]:
         (backtest_id,),
     ).fetchone()
     if opening is not None:
-        return {"available": True, "initial": opening[0], "at_utc": opening[1]}
+        return {"available": True, "initial": opening[0], "at_utc": opening[1],
+                "clock": "broker_server_naive_unknown_offset"}
     first = conn.execute(
         "SELECT balance,time_utc FROM deals WHERE backtest_id=? AND balance IS NOT NULL "
         "ORDER BY seq LIMIT 1",
         (backtest_id,),
     ).fetchone()
     return (
-        {"available": True, "initial": first[0], "at_utc": first[1], "derived": True}
+        {"available": True, "initial": first[0], "at_utc": first[1], "derived": True,
+         "clock": "broker_server_naive_unknown_offset"}
         if first is not None
         else {"available": False, "unavailable_reason": "persisted opening balance is unavailable"}
     )
@@ -460,7 +463,7 @@ def _selected_revalidation(conn: sqlite3.Connection, candidate_db_id: int, artif
                 except (AnalyticsError, ValueError):
                     metrics["return_to_max_drawdown"] = None
                 metrics["final_balance"] = final_balance({"balance": series})["value"]
-                run.update(available=True, backtest_id=None, balance=series, metrics=metrics, capital={"available": opening is not None, "initial": report.opening_balance, "at_utc": opening[1] if opening else None}, artifact_provenance={"kind": "receipt_hash_bound_native_archive", "sha256": context["report_sha256"]})
+                run.update(available=True, backtest_id=None, balance=series, metrics=metrics, capital={"available": opening is not None, "initial": report.opening_balance, "at_utc": opening[1] if opening else None, "clock": "broker_server_naive_unknown_offset"}, artifact_provenance={"kind": "receipt_hash_bound_native_archive", "sha256": context["report_sha256"]})
                 run["archive_detail"] = {
                     **archived_run_detail(report, metrics), "source": "receipt_hash_bound_native_archive",
                     "role": RunRole.SELECTED_IS.value, "attempt_id": attempt["attempt_id"],

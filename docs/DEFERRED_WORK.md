@@ -42,7 +42,26 @@ Measured timings for mission `20261102-xauusd-h1-macd-rsi-004`: whole job 4h37m;
 | U4 | Audit raw-summary redesign, cross-surface theme/localization, extra statistical charts and multi-candidate scoring: these are separate product scopes. | Their scope is separately approved. | [UI design](archive/plans/ui-results-interpretation/design.md#deferred-not-part-of-core) |
 | U5 | Monte Carlo chart tick precision: a non-blocking visual followup. **To re-verify.** | A bounded presentation correction is authorized after verifying the current rendering. | [UI verification](archive/plans/ui-results-interpretation/verification.md) |
 | U6 | Comparison-table header scope: an accessibility followup, not a claim about all report headers. **To re-verify.** | Current affected headers are confirmed and a bounded correction is authorized. | [UI verification](archive/plans/ui-results-interpretation/verification.md) |
-| U7 | Sparse WFO/sensitivity metric columns: partial availability needs a per-column design rather than a single detail flag. | Reconcile current diagnostics and agree the availability and expectancy contract. | [Report presentation](../frontend/report/README.md) |
+| U7 | **Resolved:** WFO/sensitivity grid reports use per-column availability for sparse metrics. | — | `f18e8ff6`; [Report presentation](../frontend/report/README.md) |
+
+## Open-backlog audit outcomes
+
+Statuses below describe this branch, not GitHub administrative closure. Partial items remain open; the evidence does not authorize terminal execution.
+
+- #165 — Incomplete or duplicate generated lifecycle: **resolved**, `95102b7f`; generation rejects it using shared `rtb/mql_lifecycle.py`.
+- #214 — Fold geometry before database access: **resolved**, `110da182`; Doctor and unattended runner validate before DB open, while the driver reads the campaign read-only before migration and retains a post-connect fallback.
+- #209 — Incomplete dispatch claims: **resolved**, `952c1495`, `9d515f0d`; durable pre-dispatch claim state (migration 104) permits a live owner to resume its own never-entered claim once.
+- #182 — Report-bearing attestation refusal recovery: **resolved**, `96c05b59`; refusal is bound and recovered append-only, with a conservative OOS-overlap reservation guard.
+- #199 — Owner loss and untrusted reports: **resolved**, `6247bc2a`; `owner_lost_untrusted_report` asserts only owner loss and an observed untrusted report, never cause or order.
+- #84 — Acquisition and recovery policy: **resolved**, `a768ca1f`, `d3d9d9cf`; shared acquisition policy and atomic linked staged+professional replacement, with legacy unbound claims retaining the audited path. Audit notes: `tester/conversion_quote_probe.py:326-343` maps empty tick windows separately; `tester/process.py:2210-2213` accepts a caller tick reader without selector.
+- #99 — Staged claim timestamps: **verified and fixed**, `775dbf24`; canonical timestamps and production-composition proof.
+- #166 — Unconfirmed drive boundaries: **resolved**, `9f532567`; stops before causality and OOS content, retaining guard existence reads.
+- #201 — First divergent segment: **resolved**, `ebee71a8`; fail-fast divergence and bounded stdin channel in `owned_process`.
+- #275 — H1 BB-ATR delivery: **delivered and closable**, PRs #276–#282 merged, `a7d8cdfe` in main.
+- #181 / #184 / #185 — Tick divergence diagnostics: **deferred by user decision (2026-12-09)**. Delivered groundwork, not used by any production path (`6b6a86f2`, `cb904838`, `4fec3dc8`, `1697065b`): independent segment adapter, frame/report authentication and config binding. Authentication requires History Quality 'real ticks'; Build 5833 reports cannot prove real-tick modelling. Remaining: owned diagnostic composition with exclusively owned staging (`flow/adapters.py:208` deletes an existing staging directory), CLI and live wiring test. #201 already stops at the first divergent segment. Reopen when a real-tick attestation divergence recurs and its root cause must be diagnosed.
+- #187 / #191 — Seconds-fast professional pipeline journey and supervised staged execution test: **deferred by user decision (2026-12-09)**; `bb8f8b64` delivered independent process-level test collection. Blockers remain: `tester/guard.py:321` refuses temporary terminal prefixes, and supervised staged execution requires a pre-existing unclaimed dispatch (`staged_execution.py:220-231`) versus synchronous driver claims (`staged_optimization.py:107-110,146-149`). Reopen when a production-seam defect escapes the existing tests.
+
+Other audit outcomes: **S1** native tester reports carry no position identity; pairing now exposes attribution basis (`72688cd9`). **S2** tester times carry server-clock provenance, and UTC windows convert only with an evidenced broker clock (`c0bf61e7`).
 
 ## Operational and verification followups
 

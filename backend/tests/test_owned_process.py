@@ -911,6 +911,27 @@ def test_observation_handle_rejects_pid_reuse_or_wrong_job_membership(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_owned_stdin_transfers_bounded_payload() -> None:
+    import hashlib
+
+    payload = b"evidence" * 20000
+    owned = OwnedProcessLauncher().start(
+        f"Global\\RTB-MT5-stdin-{uuid4().hex}",
+        (sys.executable, "-c",
+         "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())"),
+        stdin_pipe=True,
+    )
+    try:
+        owned.resume()
+        owned.send_stdin(payload)
+        code, stdout, stderr = owned.communicate_tree()
+        assert (code, stdout.strip(), stderr) == (0, hashlib.sha256(payload).hexdigest(), "")
+        assert owned.ownership_verified
+    finally:
+        owned.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
 def test_windows_adapter_contains_fast_verbose_child_and_drains_both_pipes() -> None:
     owned = OwnedProcessLauncher().start(
         f"Global\\RTB-MT5-test-{uuid4().hex}",

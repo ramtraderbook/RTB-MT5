@@ -1913,6 +1913,28 @@ describe("evidenced position-opening headlines", () => {
     },
   ));
 
+  it("uses balance sample clocks instead of a run UTC clock for separate charts", () => withShell(
+    () => {
+      const left = correctionRun("selected_is", "GBP", "UTC", "2024-01-01T23:00:00");
+      const right = correctionRun("final_oos", "GBP", "UTC", "2024-01-02T23:00:00");
+      for (const run of [left, right]) run.balance.clock = "broker_server_naive_unknown_offset";
+      return vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(left, right)), { headers: { "Content-Type": "application/json" } })));
+    },
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      const panels = [...document.querySelectorAll(".combined-run-chart-host")];
+      expect(panels).toHaveLength(2);
+      for (const panel of panels) {
+        panel.querySelector(".chart-frame").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+        expect(panel.querySelector("output").textContent).toContain("reloj del servidor del bróker; desfase desconocido");
+        expect(panel.querySelector("output").textContent).not.toContain(" UTC");
+      }
+    },
+  ));
+
   it("W1 correction: matching evidenced GBP and UTC can share a combined chart", () => withShell(
     () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
       correctionRun("selected_is", "GBP", "UTC", "2024-01-01T00:30:00Z"),

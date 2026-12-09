@@ -263,7 +263,7 @@ def execute_exact_dispatch(
             conn, candidate, json.loads(candidate.params_json)
         ),
         config=configs.optimization,
-        now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     after = _oos_counts(conn, campaign.id, candidate.id)
     _require_zero_target_oos(after)

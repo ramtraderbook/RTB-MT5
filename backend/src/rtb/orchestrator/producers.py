@@ -760,8 +760,8 @@ class OwnedMt5ProfessionalBoundary:
             from rtb.tester.attestation import IndependentTickEvidenceReader
 
             terminal_path = self.terminal_data_dir / "terminal64.exe"
-            self.copy_ticks_range = IndependentTickEvidenceReader(
-                lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
+            def read_ticks(symbol, start, end, flags, timeframe=None, *, owned_segments=None):
+                return read_owned_tick_stream(
                     terminal_path,
                     symbol,
                     start,
@@ -769,8 +769,12 @@ class OwnedMt5ProfessionalBoundary:
                     flags,
                     timeout=self._independent_tick_timeout_seconds(),
                     **({"timeframe": timeframe} if timeframe is not None else {}),
+                    **({"owned_segments": owned_segments} if owned_segments is not None else {}),
                     **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )
+
+            self.copy_ticks_range = IndependentTickEvidenceReader(
+                read_ticks, supports_segment_comparison=True,
             )
         else:
             self.copy_ticks_range = copy_ticks_range
@@ -1159,6 +1163,21 @@ class OwnedMt5ProfessionalBoundary:
         )
 
 
+def _attempt_nonce(candidate_id: str, stage: str, ordinal: int) -> str:
+    """Derive the stable per-stage reservation nonce."""
+    return hashlib.sha256(f"{candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+
+
+def _retry_reservation_identity(
+    reservation: ReservationIdentity, *, stage: str, ordinal: int,
+) -> ReservationIdentity:
+    """Derive a retry from frozen authority using the canonical reservation nonce."""
+    reservation.require_complete()
+    return dataclasses.replace(
+        reservation, attempt_nonce=_attempt_nonce(reservation.candidate_id, stage, ordinal),
+    )
+
+
 def _reservation(
     conn, campaign, candidate, artifacts, parameters, *, stage, ordinal, from_date, to_date,
     oos_spend_confirmed: bool = False,
@@ -1176,7 +1195,7 @@ def _reservation(
     assert selected.seed is not None
     if GenerationAttemptRepository(conn).code_sha256(selected.attempt_id) != artifacts.code_sha256:
         raise ValueError("selected generation code authority differs from candidate artifact")
-    nonce = hashlib.sha256(f"{candidate.candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+    nonce = _attempt_nonce(candidate.candidate_id, stage, ordinal)
     return ReservationIdentity(
         candidate_id=candidate.candidate_id,
         campaign_id=campaign.campaign_id,
@@ -1641,23 +1660,31 @@ def _execute_attempt(
             receipt,
             ForwardMetrics(outcome["net_profit"], outcome["total_trades"]),
         )
-    if attempt.execution_claim_token is not None:
-        raise ValueError("claimed-uncommitted professional execution requires recovery")
+    from rtb.operator_jobs.claim_context import consume_claim, remember_claim
+
     subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
                f"stage={stage};attempt={attempt.attempt_id}")
-    claim = secrets.token_hex(32)
-    job_id, owner_name = claim_attribution_from_environment()
-    attempts.claim_execution_durable(
-        attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
-        operator_job_id=job_id, owner_name=owner_name,
-    )
+    if attempt.execution_claim_token is not None:
+        claim = consume_claim(conn, attempt.attempt_id)
+        if claim is None or not attempts.claim_not_entered(attempt.attempt_id, claim):
+            raise ValueError("claimed-uncommitted professional execution requires recovery")
+    else:
+        claim = secrets.token_hex(32)
+        job_id, owner_name = claim_attribution_from_environment()
+        attempts.claim_execution_durable(
+            attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
+            operator_job_id=job_id, owner_name=owner_name,
+        )
+        remember_claim(conn, attempt.attempt_id, claim)
+    evaluation_mode = _persisted_evaluation_mode(conn, candidate)
+    attempts.mark_boundary_entered(attempt.attempt_id, claim)
     execution = boundary(
         approved=approved,
         artifacts=artifacts,
         reservation=reservation,
         stage=stage,
         ordinal=ordinal,
-        evaluation_mode=_persisted_evaluation_mode(conn, candidate),
+        evaluation_mode=evaluation_mode,
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,

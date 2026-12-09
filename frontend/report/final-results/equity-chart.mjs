@@ -68,7 +68,11 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
   const oos = doc.createElement('span'); oos.className = 'equity-chart__oos'; oos.textContent = 'OOS';
   const stagnantKey = doc.createElement('span'); stagnantKey.className = 'equity-chart__stagnant-key'; stagnantKey.textContent = 'Estancamiento';
   const trendKey = doc.createElement('span'); trendKey.className = 'equity-chart__trend-key'; trendKey.textContent = 'Tendencia';
-  foot.append('Balance realizado de operaciones cerradas, sin capital flotante · Hora registrada por el tester/bróker · ');
+  const clocks = [payload?.selected_model4_is?.trade_ledger?.clock, payload?.final_oos?.trade_ledger?.clock].filter(Boolean);
+  const clockLabel = clocks.includes('broker_server_naive_unknown_offset')
+    ? 'reloj del servidor del tester/bróker; desfase desconocido'
+    : clocks.length && clocks.every(clock => clock === 'utc') ? 'UTC' : 'reloj no documentado';
+  foot.append(`Balance realizado de operaciones cerradas, sin capital flotante · ${clockLabel} · `);
   const link = doc.createElement('a'); link.href = 'https://www.tradingview.com/'; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'TradingView Lightweight Charts™'; foot.append(link, ' Copyright (c) 2026 TradingView, Inc.'); root.append(foot);
   const details = doc.createElement('div'); details.className = 'equity-chart__details'; root.append(details); container.append(root);
   const state = { sample: 'complete', direction: 'all', axis: 'time', drawdown: 'money', drawdownStyle: 'line', stagnation: 'off', trend: 'off', hwm: 'off' };
@@ -365,7 +369,8 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
       });
       if (longest) {
         legend.append(stagnantKey);
-        const p = doc.createElement('span'); p.textContent = `Estancamiento más largo: ${formatSpanishNumber(Math.round(longest.days))} días (${formatSpanishDate(longest.start.close_time)} → ${formatSpanishDate(longest.end.close_time)})`; details.append(p);
+        const fullDate = value => new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(parseLedgerTime(value))).replace('.', '');
+        const p = doc.createElement('span'); p.textContent = `Estancamiento más largo: ${formatSpanishNumber(Math.round(longest.days))} días (${fullDate(longest.start.close_time)} → ${fullDate(longest.end.close_time)})`; details.append(p);
       } else { const p = doc.createElement('span'); p.textContent = 'Sin período de estancamiento disponible.'; details.append(p); }
     }
     if (state.trend === 'on') {

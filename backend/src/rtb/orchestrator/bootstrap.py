@@ -1014,6 +1014,7 @@ def build_result_document(
     divergence_incident_id: int | None = None,
     strategy: Strategy | None = None,
     retry_hint: str | None = None,
+    report_binding: dict[str, object] | None = None,
 ) -> tuple[dict[str, object], int]:
     """Build the launcher's ONE stdout JSON document plus its exit code
     (design D7/D8) for `kind`. `__main__.py` (PR2) is this function's
@@ -1038,6 +1039,8 @@ def build_result_document(
     }
     if retry_hint is not None:
         document["retry_hint"] = retry_hint
+    if report_binding is not None:
+        document["report_binding"] = report_binding
     return document, _EXIT_CODES[kind]
 
 

@@ -313,12 +313,15 @@ class _PyWin32Adapter:
 
     def create_suspended(
         self, argv: tuple[str, ...], *, environment: Mapping[str, str] | None = None,
+        stdin_pipe: bool = False,
     ) -> tuple[Any, Any, int, Any, Any]:
         with _CREATE_PROCESS_LOCK:
-            return self._create_suspended_locked(argv, environment=environment)
+            options = {"stdin_pipe": True} if stdin_pipe else {}
+            return self._create_suspended_locked(argv, environment=environment, **options)
 
     def _create_suspended_locked(
         self, argv: tuple[str, ...], *, environment: Mapping[str, str] | None = None,
+        stdin_pipe: bool = False,
     ) -> tuple[Any, Any, int, Any, Any]:
         import _winapi
 
@@ -332,10 +335,17 @@ class _PyWin32Adapter:
         stderr_capture = _PipeCapture(stderr_read, self.api, self.file)
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= self.con.STARTF_USESTDHANDLES
-        startup.hStdInput = 0
+        stdin_read = stdin_write = None
+        if stdin_pipe:
+            stdin_read, stdin_write = self.pipe.CreatePipe(security, 0)
+            self.api.SetHandleInformation(stdin_write, self.con.HANDLE_FLAG_INHERIT, 0)
+        startup.hStdInput = int(stdin_read) if stdin_read is not None else 0
         startup.hStdOutput = int(stdout_write)
         startup.hStdError = int(stderr_write)
-        startup.lpAttributeList = {"handle_list": [int(stdout_write), int(stderr_write)]}
+        handles = [int(stdout_write), int(stderr_write)]
+        if stdin_read is not None:
+            handles.append(int(stdin_read))
+        startup.lpAttributeList = {"handle_list": handles}
         flags = self.process.CREATE_SUSPENDED | self.process.CREATE_NO_WINDOW
         try:
             process, thread, pid, _tid = _winapi.CreateProcess(
@@ -352,10 +362,16 @@ class _PyWin32Adapter:
         except Exception:
             stdout_capture.close()
             stderr_capture.close()
+            if stdin_write is not None:
+                self.api.CloseHandle(stdin_write)
             raise
         finally:
             self.api.CloseHandle(stdout_write)
             self.api.CloseHandle(stderr_write)
+            if stdin_read is not None:
+                self.api.CloseHandle(stdin_read)
+        if stdin_write is not None:
+            stdout_capture.stdin_write = stdin_write
         return process, thread, int(pid), stdout_capture, stderr_capture
 
     def assign(self, job: Any, process: Any) -> None:
@@ -533,6 +549,20 @@ class OwnedProcess:
         self._communication_lock = threading.Lock()
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
+
+    def send_stdin(self, payload: bytes) -> None:
+        """Send one bounded payload to the explicitly requested inherited pipe."""
+        if not isinstance(payload, bytes) or len(payload) > 2 * 1024 * 1024:
+            raise ValueError("owned process stdin payload is invalid")
+        handle = getattr(self.stdout_file, "stdin_write", None)
+        if handle is None or not self._resumed:
+            raise RuntimeError("owned process stdin is unavailable")
+        self.stdout_file.stdin_write = None
+        try:
+            for offset in range(0, len(payload), 65536):
+                self.adapter.file.WriteFile(handle, payload[offset:offset + 65536])
+        finally:
+            self.adapter.api.CloseHandle(handle)
 
     @property
     def termination_requested(self) -> bool:
@@ -932,6 +962,10 @@ class _PipeCapture:
         return bytes(self.data).decode("utf-8", errors="replace")
 
     def close(self) -> None:
+        stdin_write = getattr(self, "stdin_write", None)
+        if stdin_write is not None:
+            self.stdin_write = None
+            self.api.CloseHandle(stdin_write)
         if self.handle is None:
             return
         self.api.CloseHandle(self.handle)
@@ -954,6 +988,7 @@ class OwnedProcessLauncher:
         argv: tuple[str, ...],
         *,
         environment: Mapping[str, str] | None = None,
+        stdin_pipe: bool = False,
     ) -> OwnedProcess:
         job = self.adapter.create_job(owner_name)
         completion_port = process = thread = stdout_file = stderr_file = None
@@ -963,8 +998,9 @@ class OwnedProcessLauncher:
         try:
             completion_port = self.adapter.create_completion_port()
             self.adapter.associate_completion_port(job, completion_port, completion_key)
+            options = {"stdin_pipe": True} if stdin_pipe else {}
             process, thread, pid, stdout_file, stderr_file = self.adapter.create_suspended(
-                argv, environment=environment
+                argv, environment=environment, **options
             )
             self.adapter.assign(job, process)
             assigned = True

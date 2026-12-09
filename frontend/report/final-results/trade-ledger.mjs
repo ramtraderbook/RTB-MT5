@@ -1,7 +1,9 @@
 import { parseUtcTime } from './format.mjs';
+import { reportedCalendarInstant } from './charts.mjs';
 
-// Interpret naive tester wall-clock fields without the browser's local timezone.
-export const parseLedgerTime = value => parseUtcTime(value);
+// Naive server-calendar values use a layout coordinate, not a UTC instant.
+export const parseLedgerTime = value => typeof value === 'string' &&
+  !/(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? reportedCalendarInstant(value) : parseUtcTime(value);
 
 // Pure projections of the retained, paired closing rows. No persisted balance is rewritten.
 export function readLedgers(payload) {
@@ -16,6 +18,12 @@ export function buildSample(payload, sample = 'complete', direction = 'all') {
     if (!ledger || ledger.status !== 'available' || !Array.isArray(ledger.trades)) {
       return { available: false, reason: `${phase.toUpperCase()}: ${ledger?.reason || 'registro de operaciones no disponible'}` };
     }
+  }
+  const utcClock = ledger => ledger.trades.length === 0 || ledger.clock === 'utc' || (!ledger.clock && ledger.trades.every(trade =>
+    [trade.close_time, ...(trade.open_time ? [trade.open_time] : [])].every(value => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(value))));
+  const populatedPhases = phases.filter(phase => ledgers[phase].trades.length > 0);
+  if (sample === 'complete' && populatedPhases.length > 1 && populatedPhases.some(phase => !utcClock(ledgers[phase]))) {
+    return { available: false, reason: 'Los relojes de las muestras no tienen una base común verificada' };
   }
   const initial = ledgers[phases[0]].initial_balance;
   const cumulative = !Number.isFinite(initial);

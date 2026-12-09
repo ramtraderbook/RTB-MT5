@@ -38,8 +38,8 @@ designs. The final-results page is separately served and uses its own modules.
 The index can refresh its embedded snapshot from `GET /reports` when served by
 the API; when opened from disk it falls back to the snapshot. It distinguishes
 pipeline from exploratory reports and keeps older rows available through history.
-The grid shows detailed metric columns only when `has_detail` is supplied;
-unavailable values must not be presented as zero. Comparison links are supplied
+The grid records availability independently for each detailed metric column.
+Unavailable values render as dashes; measured zero remains zero. Comparison links are supplied
 by the report writer. Robustness pages use their corresponding result views;
 the generated Monte Carlo page shows aggregate results, not a reconstructed
 simulation distribution. Final-results loads its catalogue and details from the

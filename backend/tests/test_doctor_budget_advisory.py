@@ -50,7 +50,10 @@ def test_profile_preparation_artifacts_and_verdict_are_advisory_independent(
     # and writes a deterministic stand-in database without starting MT5.
     monkeypatch.setattr(doctor, 'load_registry', lambda path: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(doctor, 'resolve_pipeline_jobs_root', lambda path: None)
-    monkeypatch.setattr(doctor, 'load_pipeline_config_file', lambda path: object())
+    from rtb.walkforward.config import WalkForwardConfig
+
+    monkeypatch.setattr(doctor, 'load_pipeline_config_file',
+                        lambda path: SimpleNamespace(walk_forward=WalkForwardConfig()))
     monkeypatch.setattr(doctor.db, 'connect', sqlite3.connect)
     monkeypatch.setattr(doctor, 'diagnose', lambda **kw: {'ready': False, 'blockers': ['example']})
 
@@ -78,9 +81,9 @@ def test_profile_preparation_artifacts_and_verdict_are_advisory_independent(
         preparation = folder / 'profile-preparation.json'
         preparation.write_text(json.dumps({
             'campaign_id': 'test', 'spec': {}, 'limits': {},
-            'train_start_utc': '2020', 'train_end_utc': '2021',
-            'validation_start_utc': '2021', 'validation_end_utc': '2022',
-            'oos_start_utc': '2022', 'oos_end_utc': '2023',
+            'train_start_utc': '2020-01-01', 'train_end_utc': '2021-01-01',
+            'validation_start_utc': '2021-01-01', 'validation_end_utc': '2022-01-01',
+            'oos_start_utc': '2022-01-01', 'oos_end_utc': '2023-01-01',
             'symbol': 'EURUSD', 'period': 'H1',
         }), encoding='utf-8')
         capture = folder / 'capture.json'

@@ -647,7 +647,7 @@ class TestBuildReturnSeriesDensifiesGapMonths:
 
 
 def _series(asset_id: str, months: tuple[str, ...], returns: tuple[float, ...]) -> ReturnSeries:
-    return ReturnSeries(asset_id=asset_id, months=months, returns=returns)
+    return ReturnSeries(asset_id=asset_id, months=months, returns=returns, clock='utc')
 
 
 _TWELVE_MONTHS = tuple(f"2025-{month:02d}" for month in range(1, 13))

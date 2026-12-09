@@ -20,6 +20,7 @@ from rtb.owned_process import OwnedProcessLauncher
 from rtb.registry import load_registry
 from rtb.storage import db
 from rtb.tester.profile_probe import capture_profile
+from rtb.walkforward.folds import generate_fold_windows
 
 
 def _budget_advisory(path: Path, seconds: float | None) -> str | None:
@@ -96,6 +97,7 @@ def main() -> int:
         terminal = load_registry(args.registry).get(args.terminal_id)
         resolve_pipeline_jobs_root(args.pipeline)
         configs = load_pipeline_config_file(args.pipeline)
+        generate_fold_windows(request.train_start_utc, request.oos_start_utc, configs.walk_forward)
         conn = db.connect(args.database)
         try:
             captured = capture_professional_campaign(
@@ -121,6 +123,7 @@ def main() -> int:
         terminal = load_registry(args.registry).get(args.terminal_id)
         resolve_pipeline_jobs_root(args.pipeline)
         configs = load_pipeline_config_file(args.pipeline)
+        generate_fold_windows(request.train_start_utc, request.oos_start_utc, configs.walk_forward)
         conn = db.connect(args.database)
         try:
             professional_preparation = prepare_professional_profile(

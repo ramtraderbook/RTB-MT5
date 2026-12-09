@@ -320,6 +320,8 @@ from rtb.tester_log_retention import (
     prune_tester_logs,
     rotate_oversized_current_logs,
 )
+from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.folds import generate_fold_windows
 
 __all__ = ["main"]
 
@@ -637,6 +639,27 @@ def _preflight_db_path(path: Path) -> None:
             "reports schema version 0, so it was not created by this project -- refusing to "
             "drive. Point --db at a different path."
         )
+
+
+def _read_campaign_window(path: Path, candidate_id: str) -> tuple[str, str] | None:
+    """Read an available campaign window without migration or journal changes."""
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        row = conn.execute(
+            "SELECT campaign.train_start_utc, campaign.oos_start_utc "
+            "FROM candidates AS candidate JOIN campaigns AS campaign "
+            "ON campaign.id=candidate.campaign_id WHERE candidate.candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        return (row[0], row[1]) if row is not None else None
+    except sqlite3.DatabaseError:
+        # An older or incomplete schema is handled by the existing migrated path.
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _preflight_professional_evidence_authority(path: Path, candidate_id: str) -> None:
@@ -985,6 +1008,10 @@ def _load_configs(config_path: str) -> LoadedPipelineProfile:
     launcher could ever cause, so a broad `except Exception` here is
     deliberate and safe, not a shortcut: by this function's own contract,
     every exception it can raise belongs in the `REFUSED` bucket."""
+    return _read_config_profile(config_path)
+
+
+def _read_config_profile(config_path: str) -> LoadedPipelineProfile:
     try:
         resolve_pipeline_jobs_root(config_path)
         return load_profile_document(Path(config_path))
@@ -1915,6 +1942,20 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         _preflight_db_path(db_path)
         registry = _load_registry(args.registry)
         approved = _approve(registry, args.terminal_id)
+        window = _read_campaign_window(db_path, candidate_id)
+        geometry_profile = None
+        if window is not None:
+            geometry_profile = _read_config_profile(args.config)
+            if args.profile_sha256 is not None and geometry_profile.sha256 != args.profile_sha256:
+                raise _Refusal("pipeline profile changed after durable admission")
+            walk_forward = getattr(
+                geometry_profile.profile.to_pipeline_configs(), "walk_forward", None
+            )
+            try:
+                if walk_forward is not None:
+                    generate_fold_windows(*window, walk_forward)
+            except FoldWindowError as exc:
+                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
         _prune_tester_journals(approved)
         _preflight_professional_evidence_authority(db_path, candidate_id)
         conn = _connect_db(db_path)
@@ -1922,6 +1963,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate = _resolve_candidate(conn, candidate_id)
             campaign = _resolve_campaign(conn, candidate)
             campaign_id = campaign.campaign_id
+            fallback_profile = None
+            if geometry_profile is None:
+                fallback_profile = _load_configs(args.config)
+                if (
+                    args.profile_sha256 is not None
+                    and fallback_profile.sha256 != args.profile_sha256
+                ):
+                    raise _Refusal("pipeline profile changed after durable admission")
+                walk_forward = getattr(
+                    fallback_profile.profile.to_pipeline_configs(), "walk_forward", None
+                )
+                try:
+                    if walk_forward is not None:
+                        generate_fold_windows(
+                            campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                        )
+                except FoldWindowError as exc:
+                    raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             _require_exact_mission_for_campaign_drive(
                 conn, campaign=campaign, mission_id=args.mission_id
             )
@@ -1930,13 +1989,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_campaign_is_active(campaign)
             design = _resolve_design(conn, candidate)
             _check_entry_state(candidate)
-            loaded_profile = _load_configs(args.config)
+            loaded_profile = fallback_profile or _load_configs(args.config)
             if (
-                args.profile_sha256 is not None
-                and loaded_profile.sha256 != args.profile_sha256
+                (args.profile_sha256 is not None and loaded_profile.sha256 != args.profile_sha256)
+                or (
+                    geometry_profile is not None
+                    and loaded_profile.sha256 != geometry_profile.sha256
+                )
             ):
                 raise _Refusal("pipeline profile changed after durable admission")
             configs = loaded_profile.profile.to_pipeline_configs()
+            walk_forward = getattr(configs, "walk_forward", None)
+            try:
+                if walk_forward is not None:
+                    generate_fold_windows(
+                        campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                    )
+            except FoldWindowError as exc:
+                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             try:
                 persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
             except ValueError as exc:
@@ -2065,11 +2135,17 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             "python -m rtb.orchestrator: unclassified failure driving candidate %r",
             candidate_id,
         )
+        from rtb.tester.attestation import TickAttestationError
+
         return build_result_document(
             LauncherOutcomeKind.FAILED,
             candidate_id=candidate_id,
             campaign_id=campaign_id,
             failure=repr(exc),
+            report_binding=(
+                getattr(exc, "report_binding", None)
+                if isinstance(exc, TickAttestationError) else None
+            ),
         )
 
 

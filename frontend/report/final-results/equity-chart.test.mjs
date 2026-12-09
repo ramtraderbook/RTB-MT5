@@ -35,6 +35,12 @@ function setup(data = payload, { resetRangeOnSetData = false } = {}) {
 }
 const choose = (group, value) => { const select = group.matches('select') ? group : group.querySelector('select'); select.value = value; select.dispatchEvent(new select.ownerDocument.defaultView.Event('change', { bubbles: true })); };
 const click = (host, text) => { const option = [...host.querySelectorAll('option')].find(item => item.textContent === text); if (option) choose(option.parentElement, option.value); else [...host.querySelectorAll('button')].find(button => button.textContent === text).click(); };
+it('visibly identifies naive tester ledger times as server calendar time', () => {
+  const data = { selected_model4_is: { trade_ledger: { ...ledger([{ ...trade(1, 10), close_time: '2024-01-01T23:00:00' }]), clock: 'broker_server_naive_unknown_offset' } } };
+  const { host } = setup(data);
+  expect(host.textContent).toContain('reloj del servidor');
+  expect(host.textContent).toContain('desfase desconocido');
+});
 it('shows the opening anchor without an invented date, trade number or negative zero', () => {
   const { host, chart } = setup();
   chart.moveCrosshair(Date.UTC(2023, 11, 31) / 1000);

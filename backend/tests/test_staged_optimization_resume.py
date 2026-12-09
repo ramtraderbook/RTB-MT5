@@ -813,7 +813,7 @@ def test_current_unclaimed_professional_attempt_resumes_without_recovery() -> No
     repo = StagedOptimizationRepository(conn)
     _reserve_ranking_attempt(conn, original, claim=True)
     replacement = repo.abandon_and_replace(
-        original.dispatch_id, _abandonment_proof(original.dispatch_id), "later",
+        original.dispatch_id, _abandonment_proof(original.dispatch_id), "2026-08-14T00:00:00Z",
     )
     repo.claim(replacement.dispatch_id, "f" * 64, '{"owner":"resume"}', "later")
     _reserve_ranking_attempt(conn, replacement)
