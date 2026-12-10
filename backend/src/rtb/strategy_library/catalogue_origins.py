@@ -41,7 +41,7 @@ from rtb.strategy_library.origins import (
     _workspace_identity,
 )
 
-MAX_ORIGIN_REFERENCES = 256
+MAX_ORIGIN_REFERENCES = 2048
 """Maximum external database reads, after verifying the origin references."""
 
 _MAX_REGISTRY_ENTRIES = 4096
@@ -56,7 +56,7 @@ skipped. A `<64hex>.json` name of the WRONG TYPE is not skipped: it is resolved
 and refused, so a substitution attempt is visible instead of absent.
 """
 
-_SCHEMA_CACHE_LIMIT = 256
+_SCHEMA_CACHE_LIMIT = 2048
 _SCHEMA_CACHE: OrderedDict[tuple, None] = OrderedDict()
 _SCHEMA_CACHE_LOCK = threading.Lock()
 

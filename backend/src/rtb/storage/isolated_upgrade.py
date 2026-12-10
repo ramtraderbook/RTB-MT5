@@ -34,13 +34,15 @@ backup, verification and swap path. Stored results are never edited.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import sqlite3
 import stat
+import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -280,9 +282,16 @@ def _upgrade_one(label: str, path: Path, *, root: Path, run: _BackupRun) -> Isol
                 f'could not discard unused work copy or backup; original unchanged; {detail}',
             )
         return IsolatedUpgradeEntry(label, shown, 'current', version, version, detail=detail)
+    old_identity = _identity(path)
     entry = _swap(label, shown, path, work, directory, fingerprint, version, reached, backup_shown)
+    origin_detail: str | None = None
+    if entry.outcome == "upgraded":
+        new_identity = _identity(path)
+        origin_detail = _rekey_strategy_library_origin(
+            path, old_identity=old_identity, new_identity=new_identity, root=root
+        )
     return replace(entry, detail='; '.join(filter(None, (entry.detail, inspection_detail,
-                                                        metrics_detail))))
+                                                        metrics_detail, origin_detail))))
 
 
 def _has_missing_trade_metrics(path: Path) -> bool:
@@ -663,6 +672,402 @@ def _identity(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return (status.st_dev, status.st_ino)
+
+
+_ORIGIN_MAX_DESCRIPTOR_BYTES = 4096
+_ORIGIN_DESCRIPTOR_KEYS = frozenset(
+    {"schema_version", "origin_key", "database_path", "database_identity"}
+)
+_ORIGIN_WORKSPACE_KEYS = frozenset(
+    {"schema_version", "origin_key", "workspace_path", "workspace_identity"}
+)
+_ORIGIN_IDENTITY_KEYS = frozenset({"device", "file_index"})
+_ORIGIN_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _origin_is_plain_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _origin_is_link_like(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    tag = getattr(info, "st_reparse_tag", None)
+    if tag is None:
+        return os.name == "nt"
+    return bool(tag)
+
+
+def _origin_usable_identity(info: os.stat_result) -> tuple[int, int]:
+    if not _origin_is_plain_int(info.st_dev) or info.st_dev < 0:
+        raise ValueError("unusable device identity")
+    if not _origin_is_plain_int(info.st_ino) or info.st_ino <= 0:
+        raise ValueError("unusable file index")
+    return (info.st_dev, info.st_ino)
+
+
+def _origin_key_for(canonical_path: str, device: int, file_index: int) -> str:
+    payload = "\x00".join((canonical_path, str(device), str(file_index))).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _origin_reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    document: dict[str, object] = {}
+    for key, value in pairs:
+        if key in document:
+            raise ValueError("duplicate JSON key")
+        document[key] = value
+    return document
+
+
+def _origin_reject_nonfinite(_token: str) -> object:
+    raise ValueError("non-finite JSON constant")
+
+
+def _origin_strict_json(raw: bytes) -> object:
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_origin_reject_duplicate_keys,
+            parse_constant=_origin_reject_nonfinite,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"invalid JSON: {exc}") from exc
+
+
+def _origin_strict_descriptor(document: object) -> dict[str, object]:
+    if not isinstance(document, dict) or set(document) != _ORIGIN_DESCRIPTOR_KEYS:
+        raise ValueError("existing descriptor is invalid: wrong keys")
+    identity = document["database_identity"]
+    if not isinstance(identity, dict) or set(identity) != _ORIGIN_IDENTITY_KEYS:
+        raise ValueError("existing descriptor is invalid: wrong identity keys")
+    version = document["schema_version"]
+    if not _origin_is_plain_int(version) or version != 1:
+        raise ValueError("existing descriptor is invalid: schema_version is not 1")
+    device, file_index = identity["device"], identity["file_index"]
+    if (
+        not _origin_is_plain_int(device)
+        or device < 0
+        or not _origin_is_plain_int(file_index)
+        or file_index <= 0
+    ):
+        raise ValueError("existing descriptor is invalid: invalid database_identity")
+    key = document["origin_key"]
+    if not isinstance(key, str) or len(key) != 64 or not set(key) <= _ORIGIN_HEX_CHARS:
+        raise ValueError("existing descriptor is invalid: invalid origin_key")
+    db_path = document["database_path"]
+    if not isinstance(db_path, str) or not db_path:
+        raise ValueError("existing descriptor is invalid: invalid database_path")
+    return document
+
+
+def _origin_strict_workspace(document: object) -> dict[str, object]:
+    if not isinstance(document, dict) or set(document) != _ORIGIN_WORKSPACE_KEYS:
+        raise ValueError("existing workspace binding is invalid: wrong keys")
+    identity = document["workspace_identity"]
+    if not isinstance(identity, dict) or set(identity) != _ORIGIN_IDENTITY_KEYS:
+        raise ValueError("existing workspace binding is invalid: wrong identity keys")
+    version = document["schema_version"]
+    if not _origin_is_plain_int(version) or version != 1:
+        raise ValueError("existing workspace binding is invalid: schema_version is not 1")
+    key = document["origin_key"]
+    if not isinstance(key, str) or len(key) != 64 or not set(key) <= _ORIGIN_HEX_CHARS:
+        raise ValueError("existing workspace binding is invalid: invalid origin_key")
+    ws_path = document["workspace_path"]
+    if not isinstance(ws_path, str) or not ws_path or not os.path.isabs(ws_path):
+        raise ValueError("existing workspace binding is invalid: invalid workspace_path")
+    device, file_index = identity["device"], identity["file_index"]
+    if (
+        not _origin_is_plain_int(device)
+        or device < 0
+        or not _origin_is_plain_int(file_index)
+        or file_index <= 0
+    ):
+        raise ValueError("existing workspace binding is invalid: invalid workspace_identity")
+    return document
+
+
+def _origin_inspect_confined_dir(directory: Path, *, var_root: Path, root: Path) -> bool:
+    """Inspect every component from ``root`` to ``directory`` without following aliases."""
+    current = root
+    for part in directory.relative_to(root).parts:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise ValueError(
+                f"origin directory {current.name} could not be inspected: {exc}"
+            ) from exc
+        if _origin_is_link_like(info):
+            raise ValueError(f"origin directory {current.name} is an alias")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"origin path {current.name} is not a directory")
+    try:
+        directory.resolve(strict=True).relative_to(var_root.resolve(strict=True))
+    except (OSError, ValueError) as exc:
+        raise ValueError("origin directory escapes backend/var") from exc
+    return True
+
+
+def _origin_read_existing(
+    path: Path, *, validator: Callable[[object], dict[str, object]]
+) -> dict[str, object] | None:
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if _origin_is_link_like(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError(f"{path.name} is not a regular single-link file")
+    before_identity = _origin_usable_identity(before)
+    if before.st_size > _ORIGIN_MAX_DESCRIPTOR_BYTES:
+        raise ValueError(f"{path.name} exceeds {_ORIGIN_MAX_DESCRIPTOR_BYTES} bytes")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        raw = handle.read(_ORIGIN_MAX_DESCRIPTOR_BYTES + 1)
+        after = os.fstat(handle.fileno())
+    if len(raw) > _ORIGIN_MAX_DESCRIPTOR_BYTES:
+        raise ValueError(f"{path.name} exceeds {_ORIGIN_MAX_DESCRIPTOR_BYTES} bytes")
+    if (
+        not stat.S_ISREG(after.st_mode)
+        or after.st_nlink != 1
+        or _origin_usable_identity(after) != before_identity
+        or after.st_size != len(raw)
+    ):
+        raise ValueError(f"{path.name} changed while being read")
+    return validator(_origin_strict_json(raw))
+
+
+def _origin_publish_exclusive(
+    target: Path,
+    document: dict[str, object],
+    *,
+    validator: Callable[[object], dict[str, object]],
+) -> bool:
+    """Publish complete bytes via ``os.link`` without overwriting a concurrent winner.
+
+    Returns ``True`` when this call created ``target``, or ``False`` when ``target``
+    already existed with an equal validated v1 document.
+    """
+    payload = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    tmp_path = Path(tmp_name)
+    linked = False
+    try:
+        try:
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_path, target)
+            linked = True
+        except FileExistsError:
+            linked = False
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    if linked:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return True
+    try:
+        tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    winner = _origin_read_existing(target, validator=validator)
+    if winner is None or winner != document:
+        raise ValueError(f"target {target.name} already exists with different content")
+    return False
+
+
+def _rekey_strategy_library_origin(
+    path: Path,
+    *,
+    old_identity: tuple[int, int] | None,
+    new_identity: tuple[int, int] | None,
+    root: Path,
+) -> str | None:
+    """Re-key an existing strategy-library origin descriptor after a file swap.
+
+    Kept stdlib-only (no `rtb.strategy_library` import) to preserve the strict
+    API/tester import boundary. Never registers an unregistered database, never
+    mutates tampered/aliased descriptors, validates both origin and workspace
+    bindings before writing any file, publishes exclusively without replacing
+    concurrent winners, and only removes superseded `<old_key>.json` files
+    after all replacement descriptor(s) are durably published.
+    """
+    if old_identity is None or new_identity is None or old_identity == new_identity:
+        return None
+    old_dev, old_ino = old_identity
+    new_dev, new_ino = new_identity
+    if (
+        not _origin_is_plain_int(old_dev)
+        or old_dev < 0
+        or not _origin_is_plain_int(old_ino)
+        or old_ino <= 0
+        or not _origin_is_plain_int(new_dev)
+        or new_dev < 0
+        or not _origin_is_plain_int(new_ino)
+        or new_ino <= 0
+    ):
+        return None
+    try:
+        live_status = os.lstat(path)
+    except OSError:
+        return None
+    if (
+        _origin_is_link_like(live_status)
+        or not stat.S_ISREG(live_status.st_mode)
+        or live_status.st_nlink != 1
+        or (live_status.st_dev, live_status.st_ino) != (new_dev, new_ino)
+    ):
+        return None
+
+    var_root = root / "backend" / "var"
+    library_root = var_root / "strategy-library"
+    origins_dir = library_root / "origins"
+    try:
+        has_origins = _origin_inspect_confined_dir(origins_dir, var_root=var_root, root=root)
+    except ValueError as exc:
+        return f"strategy-library origin not re-keyed: {exc}"
+    if not has_origins:
+        return None
+
+    canonical = os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+    old_key = _origin_key_for(canonical, old_dev, old_ino)
+    new_key = _origin_key_for(canonical, new_dev, new_ino)
+    if new_key == old_key:
+        return None
+
+    old_descriptor = origins_dir / f"{old_key}.json"
+    new_descriptor = origins_dir / f"{new_key}.json"
+    workspaces_dir = library_root / "workspace-origins"
+    old_workspace = workspaces_dir / f"{old_key}.json"
+    new_workspace = workspaces_dir / f"{new_key}.json"
+
+    try:
+        doc = _origin_read_existing(old_descriptor, validator=_origin_strict_descriptor)
+        if doc is None:
+            return None
+        identity_doc = doc["database_identity"]
+        if (
+            not isinstance(identity_doc, dict)
+            or doc["origin_key"] != old_key
+            or doc["database_path"] != canonical
+            or (identity_doc["device"], identity_doc["file_index"]) != (old_dev, old_ino)
+        ):
+            return "strategy-library origin not re-keyed: existing descriptor is invalid"
+
+        new_doc: dict[str, object] = {
+            "schema_version": 1,
+            "origin_key": new_key,
+            "database_path": canonical,
+            "database_identity": {"device": new_dev, "file_index": new_ino},
+        }
+        existing_new_origin = _origin_read_existing(
+            new_descriptor, validator=_origin_strict_descriptor
+        )
+        if existing_new_origin is not None and existing_new_origin != new_doc:
+            return (
+                "strategy-library origin not re-keyed: "
+                f"target {new_descriptor.name} already exists with different content"
+            )
+
+        new_ws_doc: dict[str, object] | None = None
+        has_workspaces = _origin_inspect_confined_dir(
+            workspaces_dir, var_root=var_root, root=root
+        )
+        if has_workspaces:
+            ws_doc = _origin_read_existing(old_workspace, validator=_origin_strict_workspace)
+            if ws_doc is not None:
+                ws_identity = ws_doc["workspace_identity"]
+                if not isinstance(ws_identity, dict) or ws_doc["origin_key"] != old_key:
+                    return (
+                        "strategy-library origin not re-keyed: "
+                        "existing workspace binding is invalid"
+                    )
+                new_ws_doc = {
+                    "schema_version": 1,
+                    "origin_key": new_key,
+                    "workspace_path": ws_doc["workspace_path"],
+                    "workspace_identity": {
+                        "device": ws_identity["device"],
+                        "file_index": ws_identity["file_index"],
+                    },
+                }
+                existing_new_ws = _origin_read_existing(
+                    new_workspace, validator=_origin_strict_workspace
+                )
+                if existing_new_ws is not None and existing_new_ws != new_ws_doc:
+                    return (
+                        "strategy-library origin not re-keyed: "
+                        f"target {new_workspace.name} already exists with different content"
+                    )
+
+        created_origin = _origin_publish_exclusive(
+            new_descriptor, new_doc, validator=_origin_strict_descriptor
+        )
+        if new_ws_doc is not None:
+            try:
+                _origin_publish_exclusive(
+                    new_workspace, new_ws_doc, validator=_origin_strict_workspace
+                )
+            except Exception as ws_exc:
+                if created_origin:
+                    try:
+                        new_descriptor.unlink(missing_ok=True)
+                    except OSError as rollback_exc:
+                        return (
+                            "strategy-library origin partially re-keyed: "
+                            f"workspace binding failed ({type(ws_exc).__name__}: {ws_exc}) "
+                            f"and rollback of {new_descriptor.name} failed "
+                            f"({type(rollback_exc).__name__}: {rollback_exc})"
+                        )
+                raise
+
+        unlink_errors: list[str] = []
+        if new_ws_doc is not None:
+            try:
+                old_workspace.unlink(missing_ok=True)
+            except OSError as exc:
+                unlink_errors.append(f"{old_workspace.name}: {exc}")
+        try:
+            old_descriptor.unlink(missing_ok=True)
+        except OSError as exc:
+            unlink_errors.append(f"{old_descriptor.name}: {exc}")
+        if unlink_errors:
+            return (
+                "strategy-library origin re-keyed, but superseded descriptor(s) "
+                f"could not be removed: {'; '.join(unlink_errors)}"
+            )
+    except Exception as exc:
+        return f"strategy-library origin not re-keyed: {type(exc).__name__}: {exc}"
+    return None
 
 
 def _sidecar(path: Path, suffix: str) -> Path:

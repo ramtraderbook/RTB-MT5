@@ -55,6 +55,12 @@ export default defineConfig({
   // `undefined` when no redirect was declared, and vite falls back to its own default for a
   // falsy `cacheDir` (`frontend/node_modules/.vite`).
   cacheDir: GATE_VITE_CACHE_DIR ?? undefined,
+  // Restrict dependency pre-bundling scan to the React SPA entrypoint.
+  // `frontend/report/final-results/index.html` is served directly by FastAPI under `/reports/`,
+  // so its relative `final-results/page.js` script path is not resolvable from Vite's root.
+  optimizeDeps: {
+    entries: ["index.html"],
+  },
   plugins: [react()],
   server: {
     // 5183, NOT vite's 5173 default, and pinned for the same reason the

@@ -645,3 +645,473 @@ def test_the_sanctioned_relabel_never_hides_another_column_change() -> None:
     )
     assert normalized == [("job-1", 120.0, "legacy_environment")]
     assert normalized != after
+
+
+def test_upgrade_rekeys_registered_strategy_library_origin_and_workspace(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from rtb.strategy_library.catalogue_origins import resolve_origin, resolve_origin_workspace
+    from rtb.strategy_library.origins import register_origin, register_origin_workspace
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-origin-001/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    workspace = root / "backend/var/missions/20260101-origin-001/workspace"
+    workspace.mkdir(parents=True)
+
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+        register_origin_workspace(
+            conn=conn, artifact_root=artifact_root, workspace_root=workspace
+        )
+    old_key = old_reg.origin_key
+    old_origin_file = artifact_root / "origins" / f"{old_key}.json"
+    old_ws_file = artifact_root / "workspace-origins" / f"{old_key}.json"
+    assert old_origin_file.is_file()
+    assert old_ws_file.is_file()
+
+    report = _run(root)
+    entry = _entry(report, "20260101-origin-001")
+    assert entry.outcome == "upgraded"
+
+    assert not old_origin_file.exists()
+    assert not old_ws_file.exists()
+    origin_files = list((artifact_root / "origins").glob("*.json"))
+    ws_files = list((artifact_root / "workspace-origins").glob("*.json"))
+    assert len(origin_files) == 1
+    assert len(ws_files) == 1
+
+    new_key = origin_files[0].stem
+    assert new_key != old_key
+    resolved = resolve_origin(artifact_root=artifact_root, origin_key=new_key)
+    assert Path(resolved.database_path).resolve() == db.resolve()
+    resolved_ws = resolve_origin_workspace(artifact_root=artifact_root, origin_key=new_key)
+    assert resolved_ws is not None
+    assert resolved_ws.resolve() == workspace.resolve()
+
+
+def test_upgrade_leaves_unregistered_database_without_origin_artifacts(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-unreg-001/research.db"
+    _old_database(db)
+
+    entry = _entry(_run(root), "20260101-unreg-001")
+    assert entry.outcome == "upgraded"
+    assert not (root / "backend/var/strategy-library").exists()
+
+
+def test_upgrade_refuses_tampered_origin_descriptor_without_mutating_it(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-tampered-001/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    tampered_bytes = b'{"schema_version":1,"origin_key":"tampered"}'
+    old_origin_file.write_bytes(tampered_bytes)
+
+    entry = _entry(_run(root), "20260101-tampered-001")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "existing descriptor is invalid" in entry.detail
+    assert old_origin_file.read_bytes() == tampered_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+
+
+def _make_dir_alias(alias: Path, target: Path) -> None:
+    import os
+    import subprocess
+
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(alias), str(target)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        os.symlink(target, alias, target_is_directory=True)
+
+
+def _remove_dir_alias(alias: Path) -> None:
+    import os
+
+    if not os.path.lexists(alias):
+        return
+    if os.name == "nt":
+        os.rmdir(alias)
+    else:
+        os.unlink(alias)
+
+
+def test_rekey_invalid_workspace_binding_leaves_old_origin_untouched_and_writes_no_new_key(
+    tmp_path: Path,
+) -> None:
+    """JD-01: invalid workspace binding must fail before writing origins/<new_key>.json."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin, register_origin_workspace
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-jd01-001/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    workspace = root / "backend/var/missions/20260101-jd01-001/workspace"
+    workspace.mkdir(parents=True)
+
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+        register_origin_workspace(
+            conn=conn, artifact_root=artifact_root, workspace_root=workspace
+        )
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    old_ws_file = artifact_root / "workspace-origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+    bad_ws_bytes = b'{"schema_version":1,"origin_key":"bad"}'
+    old_ws_file.write_bytes(bad_ws_bytes)
+
+    entry = _entry(_run(root), "20260101-jd01-001")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "strategy-library origin not re-keyed" in entry.detail
+    assert old_origin_file.read_bytes() == old_origin_bytes
+    assert old_ws_file.read_bytes() == bad_ws_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+    assert list((artifact_root / "workspace-origins").glob("*.json")) == [old_ws_file]
+
+
+def test_rekey_rolls_back_new_origin_when_workspace_publish_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JD-01: if workspace publish fails after new origin creation, roll back new origin."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin, register_origin_workspace
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-jd01-rb/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    workspace = root / "backend/var/missions/20260101-jd01-rb/workspace"
+    workspace.mkdir(parents=True)
+
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+        register_origin_workspace(
+            conn=conn, artifact_root=artifact_root, workspace_root=workspace
+        )
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    old_ws_file = artifact_root / "workspace-origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+    old_ws_bytes = old_ws_file.read_bytes()
+
+    real_publish = isolated_upgrade._origin_publish_exclusive
+    calls = 0
+
+    def fail_on_workspace(target, document, *, validator):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated workspace publish failure")
+        return real_publish(target, document, validator=validator)
+
+    monkeypatch.setattr(isolated_upgrade, "_origin_publish_exclusive", fail_on_workspace)
+
+    entry = _entry(_run(root), "20260101-jd01-rb")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "strategy-library origin not re-keyed" in entry.detail
+    assert old_origin_file.read_bytes() == old_origin_bytes
+    assert old_ws_file.read_bytes() == old_ws_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+    assert list((artifact_root / "workspace-origins").glob("*.json")) == [old_ws_file]
+
+
+def test_rekey_refuses_regular_file_at_workspace_origins(tmp_path: Path) -> None:
+    """JD-02: a regular file at workspace-origins must be refused before any write/unlink."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-jd02-file/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+    ws_file = artifact_root / "workspace-origins"
+    ws_file.write_bytes(b"not a directory")
+
+    entry = _entry(_run(root), "20260101-jd02-file")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "not a directory" in entry.detail
+    assert old_origin_file.read_bytes() == old_origin_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+    assert ws_file.read_bytes() == b"not a directory"
+
+
+def test_rekey_refuses_alias_at_strategy_library_and_workspace_origins(tmp_path: Path) -> None:
+    """JD-02: aliased strategy-library or workspace-origins must be refused before traversal."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    # Case 1: strategy-library itself is a junction/symlink to an external empty directory
+    root1 = _repo(tmp_path / "case1")
+    db1 = root1 / "backend/var/missions/20260101-jd02-alias1/research.db"
+    _old_database(db1)
+    external_empty = tmp_path / "external_empty"
+    external_empty.mkdir()
+    lib_alias = root1 / "backend/var/strategy-library"
+    _make_dir_alias(lib_alias, external_empty)
+    try:
+        entry1 = _entry(_run(root1), "20260101-jd02-alias1")
+        assert entry1.outcome == "upgraded"
+        assert entry1.detail is not None and "alias" in entry1.detail
+    finally:
+        _remove_dir_alias(lib_alias)
+
+    # Case 2: workspace-origins is a junction/symlink to an external empty directory
+    root2 = _repo(tmp_path / "case2")
+    db2 = root2 / "backend/var/missions/20260101-jd02-alias2/research.db"
+    _old_database(db2)
+    artifact_root2 = root2 / "backend/var/strategy-library"
+    with closing(sqlite3.connect(db2)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root2)
+    old_origin_file = artifact_root2 / "origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+    ws_alias = artifact_root2 / "workspace-origins"
+    _make_dir_alias(ws_alias, external_empty)
+    try:
+        entry2 = _entry(_run(root2), "20260101-jd02-alias2")
+        assert entry2.outcome == "upgraded"
+        assert entry2.detail is not None and "alias" in entry2.detail
+        assert old_origin_file.read_bytes() == old_origin_bytes
+        assert list((artifact_root2 / "origins").glob("*.json")) == [old_origin_file]
+    finally:
+        _remove_dir_alias(ws_alias)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["bool_version", "float_version", "duplicate_key", "nan_constant"],
+)
+def test_rekey_rejects_malformed_origin_descriptor_parity(tmp_path: Path, case: str) -> None:
+    """JD-03: bool/float schema_version, duplicate JSON keys, and NaN are rejected."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    root = _repo(tmp_path)
+    db = root / f"backend/var/missions/20260101-jd03-{case}/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    base_doc = old_reg.to_document()
+    if case == "bool_version":
+        bad_bytes = json.dumps({**base_doc, "schema_version": True}).encode("utf-8")
+    elif case == "float_version":
+        bad_bytes = json.dumps({**base_doc, "schema_version": 1.0}).encode("utf-8")
+    elif case == "duplicate_key":
+        body = json.dumps(base_doc, sort_keys=True, separators=(",", ":"))
+        bad_bytes = ('{"schema_version":1,' + body[1:]).encode("utf-8")
+    else:
+        bad_bytes = (
+            json.dumps(base_doc, sort_keys=True, separators=(",", ":"))
+            .replace(f'"device":{old_reg.device}', '"device":NaN')
+            .encode("utf-8")
+        )
+    old_origin_file.write_bytes(bad_bytes)
+
+    entry = _entry(_run(root), f"20260101-jd03-{case}")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "strategy-library origin not re-keyed" in entry.detail
+    assert old_origin_file.read_bytes() == bad_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["relative_path", "bool_version", "duplicate_key", "negative_device", "zero_file_index"],
+)
+def test_rekey_rejects_malformed_workspace_binding_parity(tmp_path: Path, case: str) -> None:
+    """JD-03: relative workspace_path, bool version, duplicate keys, bad identity are rejected."""
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin, register_origin_workspace
+
+    root = _repo(tmp_path)
+    db = root / f"backend/var/missions/20260101-jd03-ws-{case}/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    workspace = root / f"backend/var/missions/20260101-jd03-ws-{case}/workspace"
+    workspace.mkdir(parents=True)
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+        register_origin_workspace(
+            conn=conn, artifact_root=artifact_root, workspace_root=workspace
+        )
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    old_ws_file = artifact_root / "workspace-origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+    ws_doc = json.loads(old_ws_file.read_text(encoding="utf-8"))
+    if case == "relative_path":
+        ws_doc["workspace_path"] = "relative/workspace"
+        bad_bytes = json.dumps(ws_doc).encode("utf-8")
+    elif case == "bool_version":
+        ws_doc["schema_version"] = True
+        bad_bytes = json.dumps(ws_doc).encode("utf-8")
+    elif case == "duplicate_key":
+        body = json.dumps(ws_doc, sort_keys=True, separators=(",", ":"))
+        bad_bytes = ('{"schema_version":1,' + body[1:]).encode("utf-8")
+    elif case == "negative_device":
+        ws_doc["workspace_identity"]["device"] = -1
+        bad_bytes = json.dumps(ws_doc).encode("utf-8")
+    else:
+        ws_doc["workspace_identity"]["file_index"] = 0
+        bad_bytes = json.dumps(ws_doc).encode("utf-8")
+    old_ws_file.write_bytes(bad_bytes)
+
+    entry = _entry(_run(root), f"20260101-jd03-ws-{case}")
+    assert entry.outcome == "upgraded"
+    assert entry.detail is not None and "strategy-library origin not re-keyed" in entry.detail
+    assert old_origin_file.read_bytes() == old_origin_bytes
+    assert old_ws_file.read_bytes() == bad_bytes
+    assert list((artifact_root / "origins").glob("*.json")) == [old_origin_file]
+    assert list((artifact_root / "workspace-origins").glob("*.json")) == [old_ws_file]
+
+
+def test_rekey_rejects_invalid_old_identity(tmp_path: Path) -> None:
+    """JD-03: old_dev < 0 or old_ino <= 0 must be refused before reading/writing."""
+    import os
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-jd03-id/research.db"
+    _old_database(db)
+    live = os.lstat(db)
+    new_identity = (live.st_dev, live.st_ino)
+    origins_dir = root / "backend/var/strategy-library/origins"
+    origins_dir.mkdir(parents=True)
+
+    for bad_old in ((-1, 1), (0, 0), (True, 1), (1, False)):
+        assert (
+            isolated_upgrade._rekey_strategy_library_origin(
+                db, old_identity=bad_old, new_identity=new_identity, root=root
+            )
+            is None
+        )
+    assert list(origins_dir.glob("*.json")) == []
+
+
+@pytest.mark.parametrize("target_kind", ["oversized", "conflicting"])
+def test_rekey_never_overwrites_oversized_or_conflicting_new_key_descriptor(
+    tmp_path: Path, target_kind: str
+) -> None:
+    """JD-04: oversized or conflicting <new_key>.json is refused and never overwritten."""
+    import os
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    root = _repo(tmp_path)
+    db = root / f"backend/var/missions/20260101-jd04-{target_kind}/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+    old_identity = (old_reg.device, old_reg.file_index)
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+    old_origin_bytes = old_origin_file.read_bytes()
+
+    # Replace db with a fresh inode at the same path
+    replacement = db.with_name("research.db.new")
+    replacement.write_bytes(db.read_bytes())
+    db.unlink()
+    replacement.rename(db)
+    new_stat = os.lstat(db)
+    new_identity = (new_stat.st_dev, new_stat.st_ino)
+    assert new_identity != old_identity
+
+    new_key = isolated_upgrade._origin_key_for(old_reg.database_path, *new_identity)
+    new_origin_file = artifact_root / "origins" / f"{new_key}.json"
+    if target_kind == "oversized":
+        existing_bytes = b"{" + b" " * 4096 + b"}"
+    else:
+        existing_bytes = json.dumps(
+            {
+                "schema_version": 1,
+                "origin_key": new_key,
+                "database_path": old_reg.database_path + ".other",
+                "database_identity": {"device": new_identity[0], "file_index": new_identity[1]},
+            }
+        ).encode("utf-8")
+    new_origin_file.write_bytes(existing_bytes)
+
+    detail = isolated_upgrade._rekey_strategy_library_origin(
+        db, old_identity=old_identity, new_identity=new_identity, root=root.resolve()
+    )
+    assert detail is not None and "strategy-library origin not re-keyed" in detail
+    assert new_origin_file.read_bytes() == existing_bytes
+    assert old_origin_file.read_bytes() == old_origin_bytes
+
+
+def test_rekey_accepts_whitespace_equivalent_valid_v1_new_key_idempotently(
+    tmp_path: Path,
+) -> None:
+    """JD-04: whitespace-equivalent valid v1 <new_key>.json is accepted without overwrite."""
+    import os
+    from contextlib import closing
+
+    from rtb.strategy_library.origins import register_origin
+
+    root = _repo(tmp_path)
+    db = root / "backend/var/missions/20260101-jd04-idem/research.db"
+    _old_database(db)
+    artifact_root = root / "backend/var/strategy-library"
+    with closing(sqlite3.connect(db)) as conn:
+        old_reg = register_origin(conn=conn, artifact_root=artifact_root)
+    old_identity = (old_reg.device, old_reg.file_index)
+    old_origin_file = artifact_root / "origins" / f"{old_reg.origin_key}.json"
+
+    replacement = db.with_name("research.db.new")
+    replacement.write_bytes(db.read_bytes())
+    db.unlink()
+    replacement.rename(db)
+    new_stat = os.lstat(db)
+    new_identity = (new_stat.st_dev, new_stat.st_ino)
+    assert new_identity != old_identity
+
+    new_key = isolated_upgrade._origin_key_for(old_reg.database_path, *new_identity)
+    new_origin_file = artifact_root / "origins" / f"{new_key}.json"
+    pretty_bytes = (
+        json.dumps(
+            {
+                "origin_key": new_key,
+                "schema_version": 1,
+                "database_identity": {"file_index": new_identity[1], "device": new_identity[0]},
+                "database_path": old_reg.database_path,
+            },
+            indent=2,
+        )
+        .replace("\n", "\r\n")
+        .encode("utf-8")
+    )
+    new_origin_file.write_bytes(pretty_bytes)
+    before_stat = os.lstat(new_origin_file)
+
+    detail = isolated_upgrade._rekey_strategy_library_origin(
+        db, old_identity=old_identity, new_identity=new_identity, root=root.resolve()
+    )
+    assert detail is None
+    assert not old_origin_file.exists()
+    assert new_origin_file.read_bytes() == pretty_bytes
+    after_stat = os.lstat(new_origin_file)
+    assert (after_stat.st_dev, after_stat.st_ino) == (before_stat.st_dev, before_stat.st_ino)
