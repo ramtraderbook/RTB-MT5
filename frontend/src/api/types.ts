@@ -649,6 +649,20 @@ export interface StagedSearchAttemptProjection {
   point_ordinal: number; outcome_sha256: string | null; receipt_sha256: string | null;
   search_cost_charge: number; status: string;
 }
+export interface FunnelSearchCostProjection {
+  source: "funnel-grid";
+  status: "complete" | "unavailable";
+  reason: string | null;
+  trial_count: number | null;
+  selection_counts: Record<string, number>;
+  validation_counts: Record<string, number>;
+}
+
+export interface ReportFunnelSearchCostProjection extends FunnelSearchCostProjection {
+  undeflated_confidence: number | null;
+  deflated_confidence: number | null;
+}
+
 export interface StagedSearchCostProjection {
   integrity: "PASS" | "INCONCLUSIVE" | "LEGACY"; selection_total: number | null;
   categories: Record<string, number>; validation_counts: Record<string, number>;
@@ -661,6 +675,7 @@ export interface ProfessionalEvidenceProjection {
   causality: PersistedEvidenceReference | null; true_walk_forward: PersistedEvidenceReference | null;
   total_search_cost: number; attempts: ProfessionalAttemptProjection[];
   staged_search: StagedSearchCostProjection;
+  funnel_search_cost?: FunnelSearchCostProjection | null;
   walk_forward_checkpoints: WalkForwardCheckpointProjection[]; summary_lineage_sha256: string | null;
 }
 export interface OptimizationTrialProjection {
@@ -743,6 +758,7 @@ export interface ReportResponse {
   max_stagnation_days: number | null;
   trade_count: number | null;
   search_cost: ReportSearchCostResponse | null;
+  funnel_search_cost?: ReportFunnelSearchCostProjection | null;
 }
 
 /** What the NEXT research MCP server start will bind to.

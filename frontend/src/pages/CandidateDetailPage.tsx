@@ -23,6 +23,17 @@ function isOosConsentPause(job: OperatorJobResponse | null, candidateId: string)
   } catch { return false; }
 }
 
+function isTrueWalkForwardBudgetPause(job: OperatorJobResponse | null, candidateId: string): boolean {
+  if (job?.kind !== "drive" || job.state !== "succeeded" || job.exit_code !== 0 || !job.stdout) return false;
+  try {
+    const outcome: unknown = JSON.parse(job.stdout);
+    if (typeof outcome !== "object" || outcome === null) return false;
+    const value = outcome as Record<string, unknown>;
+    return value.candidate_id === candidateId && value.exit_code === 0 &&
+      value.kind === "OPERATOR_DECISION_REQUIRED" && value.retry_hint === "true-walk-forward-budget-unavailable";
+  } catch { return false; }
+}
+
 interface RouteValue<T> {
   candidateId: string;
   value: T;
@@ -381,6 +392,7 @@ export function CandidateDetailPage() {
         </div>}
         {job && <div role="status">
           <p>Job {job.job_id}: {job.state}</p>
+          {isTrueWalkForwardBudgetPause(job, routeCandidateId) && <p>True walk-forward Model4 dispatch budget unavailable; operator decision required (true-walk-forward-budget-unavailable).</p>}
           {job.state === "refused" && <p>The orchestrator refused this run before completion.
             Review the output and readiness blockers, then correct the cause.</p>}
           {job.error && <p>{job.error}</p>}

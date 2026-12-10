@@ -326,6 +326,30 @@ describe("CandidateDetailPage", () => {
     }
   });
 
+  it("explains a true walk-forward budget pause from the candidate's drive result", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = dossier;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) body = { status: "legacy_absent", artifact: null };
+      else if (url.startsWith("/api/operator-jobs?")) body = { items: [], next_cursor: null };
+      else if (url.includes("/readiness?")) body = { candidate_state: "OPTIMIZED", next_stage: "OUT_OF_SAMPLE_PASSED", powershell_command: null, ready: true, blockers: [], processes: [] };
+      else if (init?.method === "POST") body = { job_id: "budget-job", kind: "drive", state: "succeeded", candidate_id: "cand-5", exit_code: 0,
+        stdout: JSON.stringify({ kind: "OPERATOR_DECISION_REQUIRED", candidate_id: "cand-5", exit_code: 0, retry_hint: "true-walk-forward-budget-unavailable" }),
+        stderr: "", error: null, result_path: null };
+      return new Response(JSON.stringify(body), { status: init?.method === "POST" ? 202 : 200 });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(await screen.findByRole("button", { name: "Drive pipeline" }));
+    expect(await screen.findByText(/true walk-forward Model4 dispatch budget unavailable/i)).toHaveTextContent("operator decision");
+    expect(screen.queryByRole("button", { name: "Authorize OOS and resume" })).not.toBeInTheDocument();
+  });
+
   it("shows the server command and renders a refused drive truthfully", async () => {
     vi.stubGlobal("confirm", vi.fn(() => true));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

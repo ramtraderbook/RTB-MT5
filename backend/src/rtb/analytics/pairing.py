@@ -100,7 +100,9 @@ def _closing_side(deal_type: str) -> str | None:
     return None
 
 
-def pair_deals(deals: Sequence[Deal]) -> PairingResult:
+def pair_deals(
+    deals: Sequence[Deal], *, fifo_assumed_tickets: set[int] | None = None
+) -> PairingResult:
     """FIFO-pair `deals` into `Trade` slices, per `(symbol, side)`, in
     `seq` order (never the timestamp value alone -- design decision "ordered by
     seq").
@@ -112,24 +114,12 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
     and the module docstring), never whichever leg happens to sit at a
     shared queue's head.
 
-    KNOWN LIMITATION -- FIFO same-side attribution under hedging
-    (Judgment Day forensic R2, change `phase-3-jd-r2-followups`, NOT
-    fixable in this change): MT5 hedging allows a close to target a
-    SPECIFIC same-side position by its position id -- not necessarily
-    the OLDEST one. `rtb.storage.repositories.Deal` (built from
-    `rtb.tester.report.TesterDeal`, which carries only `deal_ticket`/
-    `order_ticket`, no position id) has no way to know which SPECIFIC
-    same-side leg a closing deal actually targeted, so when two or more
-    same-side legs are open at once on the same symbol, a
-    position-targeted close of a NEWER leg is still FIFO-attributed to
-    the OLDER leg -- producing a `Trade` with the wrong entry
-    price/time/ticket/duration, with `pairing_ok` remaining `True`
-    (this is a distinct failure mode from every OTHER ambiguity this
-    function flags: there is no signal to detect it from the data
-    available today). Fixing this requires a position id in the source
-    data, which the current tester report does not provide -- deferred
-    to the scheduled data-model rebuild; no schema/parser change is
-    attempted here.
+    Identified deals match only their own position. Native tester reports
+    do not provide position identity; order tickets are not position IDs.
+    Without identity, overlapping entries fail closed unless the caller
+    explicitly requests FIFO attribution via `fifo_assumed_tickets`.
+    Each emitted slice identifies its attribution basis, including FIFO
+    matches where only one entry was available.
 
     Returns `PairingResult(trades, pairing_ok, ambiguous_deal_count)`.
     `pairing_ok=False` means at least one deal could not be paired
@@ -189,8 +179,9 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 # With no position identity a later close may target either
                 # leg. Mark this queue until every potentially misattributed
                 # leg is consumed; no Trade from that interval may escape.
-                pairing_ok = False
-                ambiguous_deal_count += 1
+                if fifo_assumed_tickets is None:
+                    pairing_ok = False
+                    ambiguous_deal_count += 1
                 ambiguous_keys.add(key)
             queue.append(
                 _OpenLeg(
@@ -255,7 +246,9 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 # Still consume the matched volume so the loop makes
                 # progress (never an infinite loop over the same leg).
                 deal_ambiguous = True
-            elif key not in ambiguous_keys:
+            elif key not in ambiguous_keys or fifo_assumed_tickets is not None:
+                if key in ambiguous_keys and fifo_assumed_tickets is not None:
+                    fifo_assumed_tickets.add(deal.deal_ticket)
                 entry_fraction = matched / leg.total_volume
                 exit_fraction = matched / deal.volume
                 trades.append(
@@ -275,6 +268,10 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                         ),
                         swap=leg.swap * entry_fraction + deal.swap * exit_fraction,
                         duration_seconds=duration,
+                        attribution_basis=(
+                            "position-identified" if deal.position_id is not None
+                            else "fifo-assumed"
+                        ),
                     )
                 )
             leg.remaining_volume -= matched

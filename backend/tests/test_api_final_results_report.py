@@ -43,6 +43,46 @@ def test_edge_reference_assets_are_served_with_correct_types(tmp_path: Path) -> 
     assert unknown.json() == {"detail": "not found"}
 
 
+def test_sensitivity_matrix_stylesheet_is_served(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    response = _client(database, tmp_path).get("/reports/final-results/sensitivity-matrix.css")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/css")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text == final_results_report.report_asset("sensitivity-matrix.css")
+
+
+def test_optimization_grid_assets_are_served_with_correct_types(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+    for name, content_type in (("optimization-grid.mjs", "text/javascript"),
+                               ("optimization-grid.css", "text/css")):
+        response = client.get(f"/reports/final-results/{name}")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith(content_type)
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.text == final_results_report.report_asset(name)
+
+
+@pytest.mark.parametrize("name", [
+    "trade-ledger.mjs", "equity-chart.mjs", "trade-breakdowns.mjs",
+    "breakdowns-panel.mjs", "trades-table.mjs",
+])
+def test_analytics_module_route_is_registered(tmp_path: Path, monkeypatch, name: str) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    asset = tmp_path / name
+    asset.write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(final_results_report, "_asset_paths", lambda _name: (asset, asset))
+    response = _client(database, tmp_path).get(f"/reports/final-results/{name}")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text == "export {};"
+
+
 def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: Path) -> None:
     database = tmp_path / "catalog.db"
     _seed_catalog(database)
@@ -57,7 +97,11 @@ def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: P
         response = client.get(f"/reports/final-results/{asset}")
         assert response.status_code == 200
         assert response.headers["x-content-type-options"] == "nosniff"
-    assert client.get("/reports/final-results/unexpected.js").status_code == 404
+    for name in ("unexpected.js", "chart-fake.mjs", "equity-chart.test.mjs",
+                 "trade-breakdowns.test.mjs", "breakdowns-panel.test.mjs"):
+        response = client.get(f"/reports/final-results/{name}")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "not found"}
 
 
 #: The document a browser is handed, and the flat route its assets come from.
@@ -375,6 +419,7 @@ def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_pat
     assert payload["completion"] == "complete"
     assert payload["final_oos"]["balance"] == {
         "kind": "realized_balance",
+        "clock": "broker_server_naive_unknown_offset",
         "samples": [],
         "available": False,
         "unavailable_reason": "persisted balance samples are unavailable",
@@ -470,6 +515,7 @@ def test_missing_opening_keeps_first_retained_balance_derived_in_api(tmp_path: P
     assert run["capital"] == {
         "available": True, "initial": 120.0,
         "at_utc": "2024-01-02T00:00:00Z", "derived": True,
+        "clock": "broker_server_naive_unknown_offset",
     }
     assert database.read_bytes() == before
 
@@ -1309,7 +1355,19 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                     # These captures retain closing rows, not opening-lifecycle proof.
                     assert value["opened_operations"]["status"] == "unavailable"
                     assert value["opened_operations"]["value"] is None
-                additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory", "trade_metrics"}
+                if "trade_ledger" in value:
+                    assert value["trade_ledger"]["status"] == "unavailable"
+                    assert value["trade_ledger"]["reason"]
+                additive = {"recorded_detail", "opened_operations", "oos_outcome", "oos_sample_advisory", "trade_metrics", "trade_ledger"}
+                if "clock" in value and (
+                    value.get("kind") == "realized_balance"
+                    or {"initial", "at_utc"} <= value.keys()
+                ):
+                    assert value["clock"] == "broker_server_naive_unknown_offset"
+                    additive.add("clock")
+                if value.get("key") == "optimization":
+                    assert value["funnel_search_cost"] is None
+                    additive.add("funnel_search_cost")
                 if value.get("key") == "monte_carlo":
                     # T4.2 additive projection: these archives predate the stored
                     # distribution, so it reads as not recorded -- never recomputed.

@@ -515,11 +515,20 @@ def test_direct_cli_drive_refuses_bound_campaign_mission_before_pipeline_composi
     args = SimpleNamespace(
         dry_compose=False, db="fixture.db", registry="fixture.yaml", terminal_id="research_01",
         candidate_id="candidate-001", mission_id=mission_id, workspace_root=None,
+        config="fixture.json", profile_sha256=None,
     )
     candidate = SimpleNamespace(candidate_id="candidate-001", campaign_id=7)
-    campaign = SimpleNamespace(id=7, campaign_id="campaign-001")
+    campaign = SimpleNamespace(
+        id=7, campaign_id="campaign-001", train_start_utc="2020-01-01",
+        oos_start_utc="2021-01-01",
+    )
     monkeypatch.setattr(orchestrator_main, "_parse_args", lambda _argv: args)
     monkeypatch.setattr(orchestrator_main, "_preflight_db_path", lambda _path: None)
+    monkeypatch.setattr(orchestrator_main, "_read_campaign_window", lambda *_args: None)
+    monkeypatch.setattr(
+        orchestrator_main, "_load_configs",
+        lambda _path: SimpleNamespace(profile=SimpleNamespace(to_pipeline_configs=_configs)),
+    )
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _path: object())
     monkeypatch.setattr(orchestrator_main, "_approve", lambda _registry, _terminal: object())
     monkeypatch.setattr(
@@ -624,8 +633,8 @@ def _advance_candidate(
         strategy_id=strategy.strategy_id,
         version=strategy.version,
         magic_number=strategy.magic_number,
-        symbol="EURUSD",
-        timeframe="M15",
+        symbol=strategy.symbol,
+        timeframe=strategy.timeframe,
     )
     target_index = _ORDER.index(target)
 
@@ -1041,6 +1050,7 @@ def _setup_persisted_m1_robustness_for_screening(
     legacy_execution_fidelity: bool = False,
     profile_bound: bool = True,
     oos_promotion_policy: OOSPromotionPolicy | None = None,
+    funnel_stage: bool = False,
 ) -> tuple[Candidate, Campaign, Strategy, PipelineConfigs]:
     """Park a profile-bound candidate after its persisted Model1 evidence."""
 
@@ -1051,7 +1061,8 @@ def _setup_persisted_m1_robustness_for_screening(
         _configs(mc_seed=12345),
         execution_fidelity=None if legacy_execution_fidelity else ExecutionFidelityPolicy(),
         true_walk_forward=ProfessionalWalkForwardConfig(
-            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0,
+            funnel_stage=funnel_stage,
         ),
     )
     campaign = _make_campaign(
@@ -2429,6 +2440,75 @@ def test_legacy_driver_oos_binds_the_single_supervised_job_evidence(
     assert conn.execute(
         "SELECT operator_job_id,campaign_id,candidate_id,oos_result_id FROM operator_job_oos_bindings"
     ).fetchall() == [(job_id, campaign.id, candidate.id, oos.id)]
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCONCLUSIVE"])
+def test_opt_in_true_wfo_follows_revalidation_before_oos(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="true_wfo_" + verdict.lower(), screening_opt_in=False,
+        funnel_stage=True,
+    )
+    calls: list[str] = []
+    config = configs.true_walk_forward
+    assert config is not None
+    windows = build_forward_windows("2020-01-01", "2021-06-01", config)
+    result = run_true_walk_forward(
+        windows,
+        select_fn=lambda window: FrozenSelection(
+            {"period": 10}, window.train_from, window.train_to, "a" * 64
+        ),
+        evaluate_fn=lambda *_: ForwardMetrics(-1.0 if verdict == "FAIL" else 1.0,
+                                              0 if verdict == "INCONCLUSIVE" else 10),
+    )
+    def produce(**_kwargs):
+        calls.append("wfo")
+        TrueWalkForwardEvidenceRepository(conn).append(
+            campaign_id=campaign.id, candidate_id=candidate.id, config=config, result=result,
+            verdict=verdict, recorded_at_utc="2026-08-22T00:00:00Z",
+        )
+    def revalidate(**_kwargs):
+        calls.append("revalidation")
+        return RevalidationOutcome("PASS", candidate.params_json, 1)
+    def final(**_kwargs):
+        calls.append("final-oos")
+        raise SystemExit("final reached")
+    monkeypatch.setattr("rtb.orchestrator.driver._selected_revalidation_backtest_id",
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr("rtb.orchestrator.driver.require_oos_causality_precondition",
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition",
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr("rtb.campaign.pipeline.require_authenticated_true_walk_forward_failure",
+                        lambda *_a, **_k: result)
+    monkeypatch.setattr("rtb.orchestrator.driver.require_authenticated_true_walk_forward_result",
+                        lambda *_a, **_k: result)
+    deps = dataclasses.replace(FakeTester([]).deps(), revalidation_producer_fn=revalidate,
+                               true_walk_forward_fn=produce, final_oos_fn=final)
+    if verdict == "PASS":
+        with pytest.raises(SystemExit, match="final reached"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                 configs=configs, deps=deps)
+        assert calls == ["revalidation", "wfo", "final-oos"]
+    else:
+        outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                       configs=configs, deps=deps)
+        assert calls == ["revalidation", "wfo"]
+        assert outcome.kind is (OutcomeKind.REJECTED_BY_GATE if verdict == "FAIL"
+                                else OutcomeKind.INCONCLUSIVE)
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+            "CANDIDATE_REJECTED" if verdict == "FAIL" else "OPTIMIZED"
+        )
+        assert OOSResultRepository(conn).get(campaign.id) is None
+        if verdict == "INCONCLUSIVE":
+            repeated = _run(
+                conn, campaign=campaign, candidate=CandidateRepository(conn).get(candidate.candidate_id),
+                strategy=strategy, configs=configs, deps=deps,
+            )
+            assert repeated.kind is OutcomeKind.INCONCLUSIVE
+            assert calls == ["revalidation", "wfo", "revalidation"]
+            assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(

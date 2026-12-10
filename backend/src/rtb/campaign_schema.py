@@ -155,6 +155,9 @@ def campaign_creation_schema() -> dict[str, object]:
         "robustness_config.true_walk_forward",
         required_all=True,
     )
+    for descriptor in descriptors:
+        if descriptor["path"] == "robustness_config.true_walk_forward.funnel_stage":
+            descriptor["required"] = False
     # Seed is accepted by the engine object but deliberately not part of a campaign pin.
     # The declared risk policy is a nested object: its opaque scalar entry is
     # replaced by one descriptor per policy field (`_risk_policy_fields()`).

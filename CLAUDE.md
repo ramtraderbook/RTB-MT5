@@ -64,6 +64,21 @@ implicitly or describe its protected-session draft as verified operation.
   `uv sync --locked --all-extras`; use `uv lock --check` to check the lock.
 - On Windows invoke backend tools with `./.venv/Scripts/python.exe` or activate
   that environment first. Do not substitute an ad-hoc editable install.
+- The root `.venv` is shared by concurrent sessions. Never manually install,
+  uninstall or upgrade its packages with `pip` or `uv pip`, or use `uv add` or
+  `uv remove` without an authorized dependency change. Change it only with
+  `uv sync --locked --all-extras` from the repository root; omitting
+  `--all-extras` removes extras and breaks other sessions.
+- A `ModuleNotFoundError` for a locked dependency (for example `anyio` under
+  `rtb.mcp`) is an environment fault, not a code regression. Confirm with
+  `uv sync --locked --all-extras --dry-run`, then repair with the same command
+  without `--dry-run`. Do not diagnose test failures until it is complete.
+- Worktrees under `.worktrees/` running long suites or needing isolation use
+  their own environment, for example
+  `UV_PROJECT_ENVIRONMENT=<worktree>/.venv-<name> uv sync --locked --all-extras`,
+  then point the worktree `.venv` at it. Before removing a worktree, remove any
+  `.venv` or `frontend/node_modules` junction with `rmdir` first so shared
+  targets are not deleted.
 - React, Vite and TypeScript live under `frontend/` and have a separate test
   runner.
 
@@ -218,6 +233,7 @@ Root modules (same directory):
 | `research_binding.py` | Research session binding; no-rtb leaf. |
 | `serialization.py` | Shared JSON serialization; no-rtb leaf. |
 | `tester_log_retention.py` | Research terminal journal retention. |
+| `trade_ledger.py` | Read-only round-trip trade ledger for final-results reports. |
 
 ## Operator protocol
 
@@ -306,12 +322,25 @@ mode forbids source text/path and requires `library_declaration` fields
 Select among matching versions explicitly; a preview or source proof is not the
 target run's qualification. Refusal is not permission to author a duplicate.
 
+For new `walk_forward` and `true_walk_forward` pins, consult `GET /walk-forward-policy` using the timeframe and in-sample dates. Recommendations are not mandatory; explicit valid configurations remain accepted. For an unattended opted-in true walk-forward, declare `true_walk_forward_model4_dispatches` sufficient for `n_windows * (shortlist size + 1)`; unavailable budget pauses before OOS with `true-walk-forward-budget-unavailable`.
+
 The pipeline profile file and the stored professional `execution_profile_id`
 are different identities; neither is inferred from the other. The stored
 execution profile's captured deposit is the capital authority: a conflicting
-request capital is refused.
+request capital is refused. Profile-bound Model1 dispatches use the captured
+deposit, currency and leverage; conflicting account requests are refused.
 
 ## Evaluation pipeline
+
+For every new terminal mission, use both `zone-median-v2` campaign/bundle and
+drive JSON snippets by default unless the operator explicitly chooses legacy v1;
+merge them as documented in
+[config/README.md](config/README.md#terminal-preparation-promotion-policy).
+They are partial snippets, not runnable configurations. Resume existing campaigns
+with their persisted pins unchanged. On a persisted-pin mismatch, use a drive
+config matching that immutable pin; a v2 change requires a new campaign rather
+than editing history. The unattended runner's `--config` takes the prepared
+mission manifest; the orchestrator drive's `--config` takes the pipeline file.
 
 Every new campaign pins its OOS promotion policy write-once at creation:
 `professional` (the canonical v4 profile) or an explicit `none` (the legacy
@@ -337,7 +366,8 @@ stop. Older pins can show the same failure code as a plain rejection.
 | Funnel exploration (whole grid) | 1 | `build_optimization_producer` → `run_funnel_selection` |
 | Funnel robustness | 1 / none | sensitivity and classic walk-forward use M1; Monte Carlo resamples persisted deals |
 | Funnel decisive revalidation (ordered shortlist) | 4 | `build_revalidation_producer`, stage `winner-revalidation` |
-| Legacy true walk-forward (historical code path; not reachable for a campaign without a persisted fidelity pin) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
+| Funnel true walk-forward (optional, after winner revalidation and before OOS) | 4 | Frozen shortlist training and validation; `true_walk_forward.funnel_stage` |
+| Legacy true walk-forward (historical path, not reachable for a profile-bound campaign without a persisted fidelity pin) | 4 | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
 | Sensitivity grid | 1 | `_measure_sensitivity` → `run_sensitivity` |
 | Classic walk-forward folds | 1 | `_measure_walk_forward` → `run_walk_forward` |
 | Monte Carlo | — | no backtest; resamples persisted deals |
@@ -436,7 +466,7 @@ Measurement runs evaluate the campaign's own window and declared capital.
 Separate every gate verdict from its measurement. MCP `ok` indicates that a
 tool ran, not that a gate passed; inspect the named verdict such as `passed`.
 
-Deflated Sharpe and its trial count are approximate search-cost evidence,
+`funnel_search_cost` exposes the measured funnel trial count in the dossier and reports index/API; it does not change the OOS promotion `search_cost` input. Deflated Sharpe and its trial count are approximate search-cost evidence,
 never a gate. Show the undeflated and deflated figures together with the trial
 count and caveat; do not assume missing search context is one trial.
 
@@ -451,6 +481,14 @@ a write path.
 Use `ReportWriter` for generated reports, rather than assembling them by hand.
 Relay both the local file link and the API HTTP link; report pages and index
 serve persisted evidence, not authority to recompute or dispatch.
+
+The standalone final-results catalogue and detail page use the separately served
+assets in `frontend/report/final-results/`, not the React shell or generated
+inline report assets. The API serves allowlisted assets and applies CSP
+`style-src 'self'` to the page: keep styles compatible with that policy rather
+than adding inline style attributes. Its equity terminal, optimization surface
+and sensitivity matrix present retained evidence, not new gates. See
+[frontend/report/README.md](frontend/report/README.md) for asset and test details.
 
 ## Storage rules
 
@@ -481,6 +519,10 @@ marked `mt5live` or `real_terminal` by default. Run via the pinned venv:
 ./.venv/Scripts/python.exe -m ruff check .
 cd frontend && npm test
 ```
+
+Report page tests under `frontend/report/` also run with the frontend Vitest
+configuration in `frontend/vite.config.ts`; from `frontend/`, use
+`npx vitest run report` for that focused set.
 
 Professional evidence is signed with a local HMAC authority created on first
 use, protected with Windows DPAPI for the current user under

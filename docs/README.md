@@ -6,6 +6,7 @@ Current guidance is grouped by audience; documents may serve more than one group
 
 - [Usage guide](GUIA_DE_USO.md) — Spanish: operating workflows and decisions.
 - [Data coverage](DATA-COVERAGE.md) — Spanish: historical market-data coverage and its limits.
+- [Tick divergence](TICK_DIVERGENCE.md) — English: diagnostic status and staging boundary.
 - [Author intent confirmation](AUTHOR_INTENT_CONFIRMATION.md) — English: approval before preparing a new interpretation.
 - [In-sample checkpoint](IN_SAMPLE_CHECKPOINT.md) — English: in-sample review and continuation.
 - [Post-mint validation](POST_MINT_VALIDATION.md) — English: validation after minting.
@@ -14,14 +15,15 @@ Current guidance is grouped by audience; documents may serve more than one group
 ## Researchers
 
 - [Backtesting](BACKTESTING.md) — English: backtest results, measurements, interpretation and [derived trade-metrics backfill](BACKTESTING.md#57-derived-per-trade-metrics).
-- [Sensitivity analysis](SENSITIVITY-ANALYSIS.md) — English: sensitivity methodology and evidence.
+- [Sensitivity analysis](SENSITIVITY-ANALYSIS.md) — English: sensitivity methodology, evidence and final-results stability matrix.
+- [Report presentation assets](../frontend/report/README.md) — English: final-results navigation, chart controls, evidence limits and browser tests.
 - [EA lifecycle verification](EA_LIFECYCLE_VERIFICATION.md) — English: lifecycle verification contract.
 - [EA and results ledger](../research/README.md) — English: historical research outcomes.
 
 ## Contributors
 
 - [Architecture](ARCHITECTURE.md) — English: system boundaries and design.
-- [Roadmap](ROADMAP.md) — English: delivered phases and capabilities at 1.0.0.
+- [Roadmap](ROADMAP.md) — English: delivered phases and later capabilities.
 - [Non-goals](NON-GOALS.md) — English: deliberately excluded capabilities.
 - [Deferred work](DEFERRED_WORK.md) — English: deferred work and its boundaries.
 - [Pipeline diagrams](diagrams/pipeline-atlas.html) — Spanish: navigable workflow diagrams and [interactive module explorer](diagrams/pipeline-explorer.html).

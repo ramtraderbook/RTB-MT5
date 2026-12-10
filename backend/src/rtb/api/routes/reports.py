@@ -79,6 +79,7 @@ from rtb.reports_root import (
     describe_slug,
     is_servable_segment,
     parse_report_stem,
+    read_report_funnel_search_cost,
     read_report_metrics,
     read_report_monte_carlo,
     read_report_provenance,
@@ -185,6 +186,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     # file just stopped carrying the value.
                     kind=kind,
                     search_cost=read_report_search_cost(report),
+                    funnel_search_cost=read_report_funnel_search_cost(report),
                     monte_carlo=read_report_monte_carlo(report),
                     **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )

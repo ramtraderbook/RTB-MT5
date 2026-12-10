@@ -1,0 +1,27 @@
+{
+  "title": "Optimización · rediseño profesional",
+  "brief": "Tres propuestas analíticas para la etapa de optimización del informe final, basadas en la instantánea real USDJPY H1.",
+  "artboards": [
+    {
+      "file": "01-superficie-meseta.html",
+      "title": "Superficie de meseta",
+      "tradeoff": "Expone la estructura y los vecinos; exige interpretar perfiles marginales.",
+      "width": 1440,
+      "height": 1184
+    },
+    {
+      "file": "02-frontera-riesgo-retorno.html",
+      "title": "Frontera riesgo-retorno",
+      "tradeoff": "Prioriza riesgo y beneficio; la geometría paramétrica queda secundaria.",
+      "width": 1440,
+      "height": 1574
+    },
+    {
+      "file": "03-dossier-decision.html",
+      "title": "Dossier de decisión",
+      "tradeoff": "Facilita auditoría y ordenación; mayor densidad tabular.",
+      "width": 1440,
+      "height": 1271
+    }
+  ]
+}

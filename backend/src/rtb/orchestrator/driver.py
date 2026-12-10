@@ -418,10 +418,58 @@ def _retry_reservation(
     return reserve
 
 
+def _bind_m1_profile_account(deps: TesterDeps, profile: object) -> TesterDeps:
+    from types import MappingProxyType
+
+    account = MappingProxyType({
+        "deposit": float(profile.deposit), "currency": profile.currency,
+        "leverage": profile.leverage,
+    })
+    run_backtest_fn = deps.run_backtest_fn
+
+    class ProfileBacktest:
+        __slots__ = ()
+
+        @property
+        def __wrapped__(self):
+            return run_backtest_fn
+
+        def __getattr__(self, name):
+            return getattr(run_backtest_fn, name)
+
+        def __call__(self, *args, **kwargs):
+            for key, expected in account.items():
+                if key in kwargs and kwargs[key] != expected:
+                    raise InputBindingError(
+                        f"requested {key} conflicts with the campaign execution profile"
+                    )
+            kwargs.update(account)
+            return run_backtest_fn(*args, **kwargs)
+
+    return dataclasses.replace(
+        deps, run_backtest_fn=ProfileBacktest(), m1_profile_account=account,
+        m1_default_account=None,
+    )
+
+
+def _walk_forward_account(
+    deps: TesterDeps, artifacts: CandidateArtifacts, configs: PipelineConfigs,
+) -> dict[str, object] | None:
+    if deps.m1_profile_account is not None:
+        return dict(deps.m1_profile_account)
+    if deps.m1_default_account is None:
+        return None
+    account = dict(deps.m1_default_account)
+    kwargs = _model_kwargs(artifacts, configs, robustness=True)
+    account.update({key: kwargs[key] for key in account if key in kwargs})
+    return account
+
+
 def _walk_forward_provenance(
     *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
     params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
     windows: tuple[FoldWindow, ...],
+    m1_profile_account: Mapping[str, object] | None = None,
 ) -> tuple[str, str]:
     """Canonical pre-dispatch identity for a walk-forward evaluation."""
     try:
@@ -450,6 +498,9 @@ def _walk_forward_provenance(
         "walk_forward_config": json.loads(canonical_config_json(configs.walk_forward)),
         "windows": [window.to_dict() for window in windows],
     }
+    if m1_profile_account is not None:
+        payload["robustness_backtest_kwargs"].update(m1_profile_account)
+        payload["m1_profile_account"] = dict(m1_profile_account)
     canonical = json.dumps(payload, allow_nan=False, sort_keys=True, separators=(",", ":"))
     return canonical, hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -593,6 +644,18 @@ def _first_retryable_diagnostic(error: BaseException) -> str:
 
 
 def _run_with_retry(
+    step_fn: Callable[[], object],
+    retry_policy: RetryPolicy,
+    *,
+    before_retry: Callable[[int], None] | None = None,
+) -> object:
+    from rtb.operator_jobs.claim_context import retry_claim_scope
+
+    with retry_claim_scope():
+        return _run_with_retry_inner(step_fn, retry_policy, before_retry=before_retry)
+
+
+def _run_with_retry_inner(
     step_fn: Callable[[], object],
     retry_policy: RetryPolicy,
     *,
@@ -2076,26 +2139,48 @@ def _emit_backtest_report(
             window_to=window_to,
         )
         trial_count = _search_trial_count(conn, artifacts)
+        extra: dict[str, object] = {}
         if role_snapshot is not None and _sink_accepts_role_snapshot(sink):
-            outcome = sink.emit_backtest(
-                report, identity, trial_count=trial_count, role_snapshot=role_snapshot
-            )
-        else:
-            if role_snapshot is not None:
-                # A STRUCTURAL COMPATIBILITY STATEMENT, not a rendering failure: the
-                # sink predates the retained extension, so the stage is reported the
-                # way it was always reported, with the extension's absence stated on
-                # the page rather than the page being lost.
-                _LOG.info(
-                    "report sink %s does not accept the retained role extension; stage "
-                    "%s is emitted with the legacy call shape and no extension attached",
-                    type(sink).__name__,
-                    stage,
-                )
-            outcome = sink.emit_backtest(report, identity, trial_count=trial_count)
+            extra["role_snapshot"] = role_snapshot
+        elif role_snapshot is not None:
+            _LOG.info("report sink %s does not accept retained role evidence", type(sink).__name__)
+        if _sink_accepts_funnel_search_cost(sink):
+            try:
+                ExecutionFidelityRepository(conn).require(campaign.id)
+            except ValueError:
+                pass
+            else:
+                try:
+                    extra["funnel_search_cost"] = (
+                        StagedOptimizationRepository(conn).funnel_search_cost(candidate.id)
+                    )
+                except Exception:
+                    _LOG.exception("funnel search-cost evidence is unavailable")
+                    extra["funnel_search_cost"] = {
+                        "source": "funnel-grid", "status": "unavailable",
+                        "reason": "funnel evidence authority is unavailable", "trial_count": None,
+                        "selection_counts": {}, "validation_counts": {},
+                    }
+        outcome = sink.emit_backtest(report, identity, trial_count=trial_count, **extra)
         _LOG.info("backtest report written: %s", outcome.page_path)
     except Exception:
         _LOG.exception("operator report generation failed for stage %s", stage)
+
+
+def _sink_accepts_funnel_search_cost(sink: object) -> bool:
+    import inspect
+
+    try:
+        parameters = inspect.signature(sink.emit_backtest).parameters.values()  # type: ignore[attr-defined]
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD
+        or (item.name == "funnel_search_cost" and item.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+        ))
+        for item in parameters
+    )
 
 
 def _sink_accepts_role_snapshot(sink: object) -> bool:
@@ -3595,6 +3680,7 @@ def _load_persisted_sensitivity_result(
 def _load_persisted_walk_forward_result(
     conn: sqlite3.Connection, *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
     params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
+    deps: TesterDeps,
 ) -> tuple[object, str, bool]:
     """Read-only validation and consumption of frozen walk-forward evidence."""
     stored = WalkForwardResultRepository(conn).get(candidate.id)
@@ -3612,9 +3698,27 @@ def _load_persisted_walk_forward_result(
     windows = generate_fold_windows(
         campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
     )
+    try:
+        stored_provenance = json.loads(stored.provenance_json)
+        has_account = (isinstance(stored_provenance, dict)
+                       and "m1_profile_account" in stored_provenance)
+    except (TypeError, ValueError) as exc:
+        raise InputBindingError("persisted walk-forward provenance is malformed") from exc
+    account = _walk_forward_account(deps, artifacts, configs) if has_account else None
+    if has_account and account is None:
+        profiles = ExecutionProfileRepository(conn)
+        profile_id = profiles.project_for_campaign(campaign.id).profile_id
+        if profile_id is None:
+            raise InputBindingError("persisted walk-forward account is unavailable")
+        profile = profiles.runtime_projection(profile_id).runtime_profile
+        account = {
+            "deposit": float(profile.deposit), "currency": profile.currency,
+            "leverage": profile.leverage,
+        }
     provenance_json, provenance_sha256 = _walk_forward_provenance(
         approved=approved, campaign=campaign, candidate=candidate, params=params,
         artifacts=artifacts, configs=configs, windows=windows,
+        m1_profile_account=account,
     )
     if (stored.provenance_json, stored.provenance_sha256) != (provenance_json, provenance_sha256):
         raise InputBindingError(
@@ -3746,6 +3850,91 @@ def _produce_revalidation_or_reject_inconclusive(
         raise
 
 
+def _run_true_walk_forward_gate(
+    conn, *, approved, campaign, candidate, params, artifacts, configs, usage, now_fn, deps,
+) -> bool:
+    """Produce or replay the pinned true-WFO gate; return True for a rejection."""
+    if configs.true_walk_forward is None:
+        raise FoldExecutionError(
+            "profile-bound campaign requires configured true walk-forward"
+        )
+    true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    if true_wfo is None:
+        if deps.true_walk_forward_fn is None:
+            raise InputBindingError(
+                "profile-bound campaign has no true walk-forward producer"
+            )
+        deps.true_walk_forward_fn(
+            conn=conn,
+            approved=approved,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            parameters=params,
+            config=configs.true_walk_forward,
+            optimization_config=configs.optimization,
+            now_fn=now_fn,
+        )
+        true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    if (
+        true_wfo is None
+        or true_wfo.campaign_id != campaign.id
+        or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
+        or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
+        != true_wfo.result_sha256
+    ):
+        raise FoldExecutionError(
+            "profile-bound campaign lacks complete true walk-forward evidence"
+        )
+    result = TrueWalkForwardResult.from_json(true_wfo.result_json)
+    _emit_robustness_page(
+        deps,
+        result,
+        config=configs.true_walk_forward,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="true-walk-forward",
+    )
+    if true_wfo.verdict == "FAIL":
+        record_true_walk_forward_rejection(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            config=configs.true_walk_forward,
+            now_utc=now_fn(),
+        )
+        return True
+    if true_wfo.verdict == "INCONCLUSIVE":
+        raise TrueWalkForwardInconclusiveError(
+            "profile-bound campaign true walk-forward evidence is "
+            "INCONCLUSIVE and write-once; re-driving the same candidate "
+            "cannot produce new evidence. Recovery: author and verify a new "
+            "strategy design, then run freeze_and_mint to mint a new candidate; "
+            "create a new campaign first if this campaign budget is exhausted."
+        )
+    if true_wfo.verdict != "PASS":
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward verdict is unsupported"
+        )
+    if result.evidence_kind != "true_walk_forward" or not result.folds:
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward summary is incomplete"
+        )
+    if true_walk_forward_verdict(result, configs.true_walk_forward) != "PASS":
+        raise FoldExecutionError(
+            "profile-bound campaign true walk-forward PASS disagrees with its evidence"
+        )
+
+    if configs.execution_fidelity is not None:
+        require_authenticated_true_walk_forward_result(
+            conn, campaign_id=campaign.id, candidate_id=candidate.id,
+            attempt_repository=ProfessionalAttemptRepository(conn),
+        )
+    return False
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -3815,7 +4004,13 @@ def _step_optimized(
     _refuse_if_campaign_closed(
         conn, campaign=campaign, dispatch="the campaign's locked out-of-sample backtest"
     )
-    existing_oos = OOSResultRepository(conn).get(campaign.id)
+    oos_repository = OOSResultRepository(conn)
+    if not oos_spend_confirmed and oos_repository.locked(campaign.id):
+        raise OperatorDecisionRequiredError(
+            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+            retry_hint="confirm-oos-spend",
+        )
+    existing_oos = oos_repository.get(campaign.id) if oos_spend_confirmed else None
     if existing_oos is not None and existing_oos.candidate_id != candidate.id:
         raise OOSWriteOnceViolationError(
             f"campaign {campaign.campaign_id!r} already has a recorded oos_results "
@@ -3918,7 +4113,7 @@ def _step_optimized(
         else:
             _walk_forward, _, walk_forward_passed = _load_persisted_walk_forward_result(
                 conn, approved=approved, campaign=campaign, candidate=candidate, params=params,
-                artifacts=artifacts, configs=configs
+                artifacts=artifacts, configs=configs, deps=deps,
             )
             robust_campaign, robust_candidate, robust_usage = campaign, candidate, usage
             if not walk_forward_passed:
@@ -3980,79 +4175,11 @@ def _step_optimized(
                 )
 
         if profile_bound and configs.execution_fidelity is None:
-            if configs.true_walk_forward is None:
-                raise FoldExecutionError(
-                    "profile-bound campaign requires configured true walk-forward"
-                )
-            true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
-            if true_wfo is None:
-                if deps.true_walk_forward_fn is None:
-                    raise InputBindingError(
-                        "profile-bound campaign has no true walk-forward producer"
-                    )
-                deps.true_walk_forward_fn(
-                    conn=conn,
-                    approved=approved,
-                    campaign=campaign,
-                    candidate=candidate,
-                    artifacts=artifacts,
-                    parameters=params,
-                    config=configs.true_walk_forward,
-                    optimization_config=configs.optimization,
-                    now_fn=now_fn,
-                )
-                true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
-            if (
-                true_wfo is None
-                or true_wfo.campaign_id != campaign.id
-                or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
-                or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
-                != true_wfo.result_sha256
+            if _run_true_walk_forward_gate(
+                conn, approved=approved, campaign=campaign, candidate=candidate, params=params,
+                artifacts=artifacts, configs=configs, usage=usage, now_fn=now_fn, deps=deps,
             ):
-                raise FoldExecutionError(
-                    "profile-bound campaign lacks complete true walk-forward evidence"
-                )
-            result = TrueWalkForwardResult.from_json(true_wfo.result_json)
-            _emit_robustness_page(
-                deps,
-                result,
-                config=configs.true_walk_forward,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                stage="true-walk-forward",
-            )
-            if true_wfo.verdict == "FAIL":
-                record_true_walk_forward_rejection(
-                    conn,
-                    campaign=campaign,
-                    candidate=candidate,
-                    usage=usage,
-                    config=configs.true_walk_forward,
-                    now_utc=now_fn(),
-                )
                 return 0
-            if true_wfo.verdict == "INCONCLUSIVE":
-                raise TrueWalkForwardInconclusiveError(
-                    "profile-bound campaign true walk-forward evidence is "
-                    "INCONCLUSIVE and write-once; re-driving the same candidate "
-                    "cannot produce new evidence. Recovery: author and verify a new "
-                    "strategy design, then run freeze_and_mint to mint a new candidate; "
-                    "create a new campaign first if this campaign budget is exhausted."
-                )
-            if true_wfo.verdict != "PASS":
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward verdict is unsupported"
-                )
-            if result.evidence_kind != "true_walk_forward" or not result.folds:
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward summary is incomplete"
-                )
-            if true_walk_forward_verdict(result, configs.true_walk_forward) != "PASS":
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward PASS disagrees with its evidence"
-                )
-
         _log_oos_sample_advisory(conn, campaign=campaign, candidate=candidate)
         if profile_bound:
             # ONE capture channel per drive, created before EITHER Model4 role is
@@ -4121,6 +4248,13 @@ def _step_optimized(
                         if deps.report_sink is not None else None
                     ),
                 )
+                if configs.true_walk_forward is not None and configs.true_walk_forward.funnel_stage:
+                    if _run_true_walk_forward_gate(
+                        conn, approved=approved, campaign=campaign, candidate=candidate,
+                        params=params, artifacts=artifacts, configs=configs, usage=usage,
+                        now_fn=now_fn, deps=deps,
+                    ):
+                        return 0
                 if configs.oos_promotion_policy is not None:
                     assert promotion_search_cost is not None
                     assert selected_evidence is not None
@@ -4142,16 +4276,23 @@ def _step_optimized(
                             now_utc=now_fn(),
                         )
                         return 0
-            else:
-                if deps.causal_producer_fn is None:
-                    raise CausalityPreconditionError(
-                        "profile-bound campaign has no authenticated causal producer"
-                    )
-                deps.causal_producer_fn(
-                    conn=conn, approved=approved, campaign=campaign,
-                    candidate=candidate, artifacts=artifacts,
-                    parameters=params, now_fn=now_fn,
+        # The bounded job may persist decisive pre-OOS evidence, but must stop
+        # before causal ownership or any final-OOS access.
+        if not oos_spend_confirmed:
+            raise OperatorDecisionRequiredError(
+                reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+                retry_hint="confirm-oos-spend",
+            )
+        if profile_bound and configs.execution_fidelity is None:
+            if deps.causal_producer_fn is None:
+                raise CausalityPreconditionError(
+                    "profile-bound campaign has no authenticated causal producer"
                 )
+            deps.causal_producer_fn(
+                conn=conn, approved=approved, campaign=campaign,
+                candidate=candidate, artifacts=artifacts,
+                parameters=params, now_fn=now_fn,
+            )
         require_oos_causality_precondition(
             conn,
             campaign_id=campaign.id,
@@ -4170,15 +4311,6 @@ def _step_optimized(
         # Guard/invariant refusals retain their original type and message; only
         # the outer retry classifier decides retryable and inconclusive errors.
         raise
-
-    # Consent belongs to the holdout effect, not to the drive's entry state.
-    # All pre-OOS evidence is durable and replayable when the operator resumes.
-    # Pause before even reserving a legacy look or calling an owned OOS producer.
-    if not oos_spend_confirmed:
-        raise OperatorDecisionRequiredError(
-            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
-            retry_hint="confirm-oos-spend",
-        )
 
     if not profile_bound:
         _reserve_legacy_oos_dispatch(
@@ -4363,6 +4495,7 @@ def _measure_walk_forward(
     provenance_json, provenance_sha256 = _walk_forward_provenance(
         approved=approved, campaign=campaign, candidate=candidate, params=params,
         artifacts=artifacts, configs=configs, windows=windows,
+        m1_profile_account=_walk_forward_account(deps, artifacts, configs),
     )
     cwd = artifacts.jobs_cwd / "wf" if artifacts.jobs_cwd is not None else None
     result = run_walk_forward(
@@ -4765,6 +4898,8 @@ def _persist_professional_approval_evidence(
         (campaign.id,),
     ).fetchone()
     funnel = fidelity_row is not None
+    wfo_pin = CampaignTrueWalkForwardConfigRepository(conn).get(campaign.id)
+    funnel_wfo = bool(funnel and wfo_pin and json.loads(wfo_pin.config_json).get("funnel_stage"))
     robustness = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     oos = OOSResultRepository(conn).get(campaign.id)
     walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
@@ -4796,7 +4931,7 @@ def _persist_professional_approval_evidence(
     ):
         raise ValueError("professional approval evidence is incomplete")
 
-    if not funnel:
+    if not funnel or funnel_wfo:
         require_authenticated_true_walk_forward_result(
             conn,
             campaign_id=campaign.id,
@@ -4827,6 +4962,14 @@ def _persist_professional_approval_evidence(
         calibrated = FunnelCalibrationRepository(conn).outcome(candidate.id)
         if calibrated is None or len(attempt_rows) != calibrated.selected_shortlist_position:
             raise ValueError("professional funnel selected attempt is absent or ambiguous")
+        if funnel_wfo:
+            if true_wfo is None or wfo_pin is None or true_wfo.config_json != wfo_pin.config_json:
+                raise ValueError("professional funnel true walk-forward pin differs")
+            attempt_rows.extend(conn.execute(
+                "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage LIKE 'wfo-%' ORDER BY stage,ordinal,attempt_id",
+                (candidate.id,),
+            ).fetchall())
     else:
         staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
         if staged_search is None or staged_search["integrity"] != "PASS":
@@ -4873,7 +5016,7 @@ def _persist_professional_approval_evidence(
     if funnel:
         assert fidelity_row is not None
         policy_document["execution_fidelity"] = json.loads(fidelity_row[0])
-    else:
+    if not funnel or funnel_wfo:
         assert true_wfo is not None
         policy_document["true_walk_forward"] = json.loads(true_wfo.config_json)
     policy_json = json.dumps(
@@ -4905,8 +5048,16 @@ def _persist_professional_approval_evidence(
             "staged_search": staged_search,
             **(
                 {"funnel_calibration": "PASS"}
-                if funnel
-                else {"true_walk_forward_result_sha256": true_wfo.result_sha256}
+                if funnel else {}
+            ),
+            **(
+                {"true_walk_forward_result_sha256": true_wfo.result_sha256}
+                if not funnel or funnel_wfo else {}
+            ),
+            **(
+                {"true_walk_forward_pin_sha256": hashlib.sha256(
+                    wfo_pin.config_json.encode()).hexdigest()}
+                if funnel_wfo else {}
             ),
         },
         sort_keys=True,
@@ -5516,6 +5667,13 @@ def run_candidate_pipeline(
 
     from rtb.orchestrator.limit_dispatch import install_limit_dispatch
 
+    if deps.run_backtest_fn is _DEFAULT_TESTER_DEPS.run_backtest_fn:
+        from inspect import signature
+
+        parameters = signature(deps.run_backtest_fn).parameters
+        deps = dataclasses.replace(deps, m1_default_account={
+            key: parameters[key].default for key in ("deposit", "currency", "leverage")
+        })
     artifacts, deps = install_limit_dispatch(conn, approved, candidate, artifacts, deps)
     if artifacts.verified_limit_ex5_sha256 is not None:
         # A technical uncertainty cannot be hidden by replaying a whole stage.
@@ -5705,6 +5863,7 @@ def run_candidate_pipeline(
             )
         except ValueError as exc:
             raise InputBindingError(str(exc)) from exc
+        deps = _bind_m1_profile_account(deps, runtime_profile)
         snapshot_json = runtime_profile.dataset_snapshot_json
         snapshot_symbol = manifest.symbol
     else:
@@ -5735,6 +5894,16 @@ def run_candidate_pipeline(
         while True:
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
+            if not oos_spend_confirmed and state in {
+                CandidateState.OUT_OF_SAMPLE_PASSED, CandidateState.WALK_FORWARD_PASSED,
+                CandidateState.SENSITIVITY_PASSED, CandidateState.MONTE_CARLO_PASSED,
+                CandidateState.APPROVED_FOR_DEMO, CandidateState.CANDIDATE_POSITIVE_INCONCLUSIVE,
+            }:
+                raise OperatorDecisionRequiredError(
+                    reason=("OOS spend confirmation required; resume with "
+                            "--oos-spend-confirmed true"),
+                    retry_hint="confirm-oos-spend",
+                )
             if target_magic is not None:
                 _verify_reused_target_source(
                     conn,
@@ -5751,8 +5920,14 @@ def run_candidate_pipeline(
             )
             if profile_bound and (
                 CandidateBacktestRepository(conn).get(current.id, "out-of-sample") is not None
-                or oos_repo.get(campaign.id) is not None
+                or oos_repo.locked(campaign.id)
             ):
+                if not oos_spend_confirmed:
+                    raise OperatorDecisionRequiredError(
+                        reason=("OOS spend confirmation required; resume with "
+                                "--oos-spend-confirmed true"),
+                        retry_hint="confirm-oos-spend",
+                    )
                 try:
                     _require_profiled_final_oos_binding(
                         conn,
@@ -5776,7 +5951,7 @@ def run_candidate_pipeline(
             # real persisted `backtest_id`, so the outcome this function
             # eventually returns is non-null on ANY path past OOS, never
             # only the fresh-run OPTIMIZED-dispatch path.
-            if oos_backtest_id is None:
+            if oos_spend_confirmed and oos_backtest_id is None:
                 persisted_oos = oos_repo.get(campaign.id)
                 if persisted_oos is not None and persisted_oos.candidate_id == current.id:
                     oos_backtest_id = persisted_oos.backtest_id

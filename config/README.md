@@ -8,6 +8,42 @@
 
 For pipeline policy and operator authority, see [CLAUDE.md](../CLAUDE.md) and [Backtesting](../docs/BACKTESTING.md). The executable schemas and validators remain authoritative for configuration shape.
 
+## Terminal preparation: promotion policy
+
+For every new terminal mission, use both `zone-median-v2` snippets by default
+unless the operator explicitly chooses legacy v1. Resume existing campaigns
+with their persisted pins unchanged. For the default, merge the fields from
+[the campaign/bundle snippet](templates/campaign-zone-median-v2.json) into
+`campaign.robustness_config.optimization`, and those from
+[the drive snippet](templates/pipeline-zone-median-v2.json) into the pipeline's
+`optimization`. These are partial JSON fragments, not runnable configurations:
+retain and supply all other operator-authorized values in both documents. The
+rule uses radius `"0.5"`; remove any nonzero v1-only `promotion_plateau_epsilon`
+and `promotion_minimum_neighbours`. Match all other pinned robustness sections,
+not just these fields. The unattended runner's `--config` takes the prepared
+mission manifest; the orchestrator drive's `--config` takes the completed
+pipeline file. These are different files.
+
+If preflight refuses a mismatch, inspect the campaign's persisted robustness pin
+and compare it with the completed pipeline, then prepare a pipeline that
+canonicalizes identically to that pin and retry only under existing authority.
+The pin is write-once: do not edit historical evidence or change it to v2.
+If v2 is desired but the existing pin is v1, a new campaign with the required
+operator decisions is needed; do not silently repin. Omitted rules on both sides
+retain legacy v1 behavior.
+
+## Walk-forward fold geometry
+
+Doctor professional capture and profile preparation, and compact unattended
+mission preparation, validate the campaign and pipeline together before opening
+storage. The in-sample window divided by `walk_forward.n_folds`, rounded down,
+must meet `walk_forward.min_fold_days`. A refusal reports the window, fold
+count, computed length and minimum; adjust the declared configuration explicitly.
+The driver reads the persisted campaign through a read-only connection and
+checks it before journal pruning or a migration-capable connection. If the
+campaign window cannot be read from the existing schema, the driver falls back
+to checking after connection; that connection can apply pending migrations.
+
 ## Execution fidelity funnel
 
 The current professional pipeline declares the closed `funnel-v1`

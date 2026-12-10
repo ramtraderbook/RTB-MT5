@@ -1,0 +1,6 @@
+{
+  "optimization": {
+    "promotion_rule": "zone-median-v2",
+    "promotion_plateau_radius": "0.5"
+  }
+}

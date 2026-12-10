@@ -1,6 +1,36 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { renderSensitivityReference } from "../report/final-results/edge-reference.mjs";
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+
+test('keeps the complete sensitivity reading exposed at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const styles = ['page.css', 'edge-reference.css'].map((name) => readFileSync(`report/final-results/${name}`, 'utf8')).join('\n');
+  const fixture = renderSensitivityReference({ available: true, neighbour_count: 4, rows: [{ metric: 'net_profit', original: 2381.1, median: 2108.935, median_as_percent_of_original: 88.57, available_neighbours: 4, unavailable_neighbours: 0 }] });
+  await page.setContent(`<html><head><style>${styles}</style></head><body><main style="width:320px">${fixture}</main></body></html>`);
+  for (const theme of ['light', 'dark']) {
+    await page.locator('html').evaluate((html, value) => { html.dataset.theme = value; }, theme);
+    const result = await page.locator('.edge-sensitivity-scroll').evaluate((scroll) => {
+      const head = scroll.querySelector('th[scope="row"]') as HTMLElement;
+      const delta = scroll.querySelector('.edge-delta') as HTMLElement;
+      const td = delta.closest('td')!;
+      scroll.scrollLeft = scroll.scrollWidth;
+      const container = scroll.getBoundingClientRect(), header = head.getBoundingClientRect();
+      const range = document.createRange(); range.selectNodeContents(delta);
+      const rectangles = [...range.getClientRects()];
+      const hits = rectangles.flatMap((rect) => Array.from({ length: Math.ceil(rect.width) }, (_, i) => {
+        const x = rect.left + Math.min(i + 0.5, rect.width - 0.5), y = rect.top + rect.height / 2;
+        return x >= container.left && x < container.right && Boolean(document.elementFromPoint(x, y)?.closest('td') === td);
+      }));
+      return { moved: scroll.scrollLeft, pinned: Math.abs(header.left - container.left) < 1, hits, rectangles: rectangles.length };
+    });
+    expect(result.moved).toBeGreaterThan(0);
+    expect(result.pinned).toBe(true);
+    expect(result.rectangles).toBeGreaterThan(0);
+    expect(result.hits.length).toBeGreaterThan(0);
+    expect(result.hits.every(Boolean)).toBe(true);
+  }
+});
 
 const reportPath = "/reports/final-results.html";
 const pilotSource = "pilot-20260920-xauusd-h1-turtle-donchian-006";
@@ -710,3 +740,75 @@ test.describe("F3 controlled", () => {
     }
   });
 });
+
+for (const width of [1920, 1366, 768]) {
+  test(`retained report keeps matrix and exploratory metrics readable at ${width}px`, async ({ page }) => {
+    const url = process.env.RTB_FINAL_RESULTS_VISUAL_URL;
+    test.skip(!url, 'Requires the retained report URL');
+    const cspErrors: string[] = [];
+    page.on('console', message => { if (message.type() === 'error' && /content security policy|content-security-policy/i.test(message.text())) cspErrors.push(message.text()); });
+    await page.setViewportSize({ width, height: 1080 });
+    await page.goto(url!, { waitUntil: 'networkidle' });
+    await page.getByLabel('Tema de la página').selectOption('dark');
+    await page.locator('[data-stage-key="optimization"]').click();
+    const profiles = page.locator('#stage-panel-optimization .og-multiples');
+    await expect(profiles.locator(':scope > section')).toHaveCount(5);
+    const profileLayout = await profiles.evaluate(node => {
+      const area = node.getBoundingClientRect();
+      const heading = node.parentElement!.querySelector('h3')!.getBoundingClientRect();
+      const cards = [...node.querySelectorAll(':scope > section')].map(card => card.getBoundingClientRect());
+      return { areaWidth: area.width, parentWidth: node.parentElement!.getBoundingClientRect().width, headingBottom: heading.bottom, top: area.top, tops: cards.map(card => card.top), widths: cards.map(card => card.width) };
+    });
+    expect(profileLayout.headingBottom).toBeLessThanOrEqual(profileLayout.top);
+    expect(profileLayout.areaWidth / profileLayout.parentWidth).toBeGreaterThan(0.9);
+    expect(Math.min(...profileLayout.widths)).toBeGreaterThan(200);
+    if (width === 1920) expect(new Set(profileLayout.tops).size).toBe(1);
+    const captions = page.locator('#stage-panel-optimization .og-charts > p');
+    await expect(captions).toHaveCount(2);
+    const captionGap = await captions.evaluateAll(nodes => nodes[1].getBoundingClientRect().top - nodes[0].getBoundingClientRect().bottom);
+    expect.soft(captionGap).toBeLessThan(24);
+    const headers = page.locator('#stage-panel-optimization th[data-parameter-heading] abbr');
+    const trend = headers.filter({ hasText: 'Filtro de tendencia' });
+    await expect(trend).toHaveCount(1);
+    await expect(trend).toHaveText('Filtro de tendencia · período');
+    const headerGeometry = await headers.evaluateAll(nodes => nodes.map(node => ({ text: node.textContent, title: node.getAttribute('title'), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight })));
+    for (const header of headerGeometry) {
+      expect.soft(header.text).toBe(header.title);
+      expect.soft(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+      expect.soft(header.scrollHeight).toBeLessThanOrEqual(header.clientHeight);
+    }
+    await page.locator('[data-stage-key="sensitivity"]').click();
+    const matrix = page.locator('.sensitivity-matrix');
+    await expect(matrix.locator('tbody tr').first().locator('td').nth(1)).toContainText(/80,25\s*%.*2\.326,76/s);
+    const geometry = await matrix.evaluate((table) => {
+      const scroller = table.parentElement!;
+      const label = table.querySelector('tbody th')!;
+      const left = label.getBoundingClientRect().left;
+      scroller.scrollLeft = scroller.scrollWidth;
+      return { moved: scroller.scrollLeft, drift: Math.abs(label.getBoundingClientRect().left - left), background: getComputedStyle(label).backgroundColor };
+    });
+    expect(geometry.moved).toBeGreaterThan(0);
+    expect(geometry.drift).toBeLessThan(1);
+    expect(geometry.background).toMatch(/^rgb\(/);
+    const bars = page.locator('#stage-panel-sensitivity .edge-glyph i');
+    await expect.poll(() => bars.count()).toBeGreaterThan(1);
+    const widths = await bars.evaluateAll(nodes => nodes.map(node => ({ width: node.getBoundingClientRect().width, track: node.parentElement!.getBoundingClientRect().width, expected: Number((node as HTMLElement).dataset.edgeWidth) })));
+    expect(new Set(widths.map(bar => bar.width)).size).toBeGreaterThan(1);
+    for (const bar of widths) expect(Math.abs(bar.width / bar.track * 100 - bar.expected)).toBeLessThan(0.1);
+    if (width === 768) {
+      for (const key of ['optimization', 'sensitivity', 'classic_walk_forward', 'monte_carlo']) {
+        await page.locator(`[data-stage-key="${key}"]`).click();
+        const layout = await page.locator(`[data-stage-key="${key}"]`).getAttribute('aria-controls');
+        const entry = page.locator(`#${layout} .journey-entry`).first();
+        const boxes = await entry.evaluate(node => ({ header: node.querySelector(':scope > header')!.getBoundingClientRect().bottom, panel: node.querySelector(':scope > .panel')!.getBoundingClientRect().top }));
+        expect(boxes.panel).toBeGreaterThanOrEqual(boxes.header);
+      }
+    }
+    await page.locator('[data-stage-key="exploratory_is_m1"]').click();
+    await page.getByText('Ver resultados propios del IS exploratorio', { exact: true }).click();
+    const metric = page.locator('.phase-card .summary-table-group th').filter({ hasText: /^Métrica$/ }).first();
+    await expect(metric).toBeVisible();
+    expect(await metric.evaluate((cell) => { const r = document.createRange(); r.selectNodeContents(cell); return r.getClientRects().length; })).toBe(1);
+    expect(cspErrors).toEqual([]);
+  });
+}

@@ -542,8 +542,8 @@ class TestTheScannersAgree:
         assert set(embedded) == set(ReportResponse.model_fields) - omitted_when_empty
 
     def test_an_optional_sidecar_reaches_the_row_when_present(self) -> None:
-        # The other side of the same rule: with the Monte Carlo sidecar
-        # present, the row carries every key the response can emit.
+        # Optional sidecars are independent: a Monte Carlo sidecar does not
+        # imply that funnel search-cost evidence is also present.
         embedded = _row(
             ReportEntry(
                 slug="cand-001",
@@ -555,7 +555,9 @@ class TestTheScannersAgree:
                 monte_carlo={"status": "recorded"},
             )
         )
-        assert set(embedded) == set(ReportResponse.model_fields)
+        assert set(embedded) == set(
+            ReportResponse.model_validate(embedded).model_dump()
+        )
 
     def test_every_metric_field_reaches_both_shapes(self) -> None:
         # Narrower and more specific than the shape check above: it names

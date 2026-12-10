@@ -49,6 +49,7 @@ class ReturnSeries:
     asset_id: str
     months: tuple[str, ...]
     returns: tuple[float, ...]
+    clock: str | None = None
 
     def __post_init__(self) -> None:
         """Fail-closed boundary guard: EVERY consumer of `ReturnSeries`
@@ -69,6 +70,8 @@ class ReturnSeries:
         with a bare `KeyError: '2025-01'`. Rewriting the accepted value
         to its canonical spelling deletes that entire mismatch class at
         the boundary instead of patching the lookup downstream."""
+        if self.clock not in (None, 'utc', 'broker_server_naive_unknown_offset'):
+            raise PortfolioError('return series clock is unsupported')
         if not self.months:
             raise PortfolioError(
                 f"ReturnSeries for asset_id={self.asset_id!r} has empty months"
@@ -134,6 +137,7 @@ class ReturnSeries:
             "asset_id": self.asset_id,
             "months": list(self.months),
             "returns": list(self.returns),
+            "clock": self.clock,
         }
 
 
@@ -152,6 +156,7 @@ class AlignedReturns:
     asset_ids: tuple[str, ...]
     months: tuple[str, ...]
     matrix: np.ndarray
+    clock: str | None = None
 
     def __post_init__(self) -> None:
         """Fail-closed boundary guard + real (not merely nominal)
@@ -236,6 +241,7 @@ class AlignedReturns:
             "asset_ids": list(self.asset_ids),
             "months": list(self.months),
             "matrix": self.matrix.tolist(),
+            "clock": self.clock,
         }
 
 

@@ -20,6 +20,14 @@ from tests.test_production_path_integration import _GOOD_SOURCE
 from tests.test_unattended_mission_stdio import _bundle, _prepare_profile
 
 
+def _pipeline_fixture():
+    from types import SimpleNamespace
+
+    from rtb.walkforward.config import WalkForwardConfig
+
+    return SimpleNamespace(walk_forward=WalkForwardConfig(n_folds=2, min_fold_days=1))
+
+
 def _runner():
     path = Path(__file__).resolve().parents[2] / "scripts" / "run_unattended_mission.py"
     spec = importlib.util.spec_from_file_location("run_unattended_mission", path)
@@ -188,12 +196,35 @@ def _compact_config(
     }
 
 
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPUSD"])
+def test_compact_rejects_fold_geometry_before_database_open(tmp_path, monkeypatch, symbol):
+    runner = _runner()
+    bundle = _bundle(1)
+    bundle["campaign"].update({"symbol": symbol, "train_start_utc": "2020-01-01",
+                               "oos_start_utc": "2024-11-26"})
+    bundle["strategy_request"]["symbol"] = symbol
+    bundle["strategy_design"]["market"]["symbol"] = symbol
+    body = _compact_config(tmp_path, bundle=bundle)
+    from types import SimpleNamespace
+
+    from rtb.walkforward.config import WalkForwardConfig
+
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _: SimpleNamespace(
+        walk_forward=WalkForwardConfig(n_folds=5, min_fold_days=365)))
+    opened = []
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: opened.append(a))
+    path = _write_config(tmp_path, body, create_kernel=False)
+    with pytest.raises(runner.ConfigError, match=r"358 day\(s\).*1791-day.*5 fold\(s\).*365"):
+        runner.load_config(path)
+    assert opened == []
+
+
 @pytest.mark.parametrize("field", ["db", "active_binding", "workspace_root", "kernel_root",
                                    "evidence_path", "stderr_path"])
 def test_existing_compact_null_path_keeps_default(tmp_path, monkeypatch, field):
     runner = _runner()
     body = _compact_config(tmp_path)
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     original = _write_config(tmp_path, body, create_kernel=False)
     expected = runner.load_config(original)
     body["prepare"]["paths"][field] = None
@@ -205,7 +236,7 @@ def test_existing_compact_null_db_keeps_default(tmp_path, monkeypatch):
     runner = _runner()
     body = _compact_config(tmp_path)
     body["prepare"]["paths"]["db"] = None
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     path = _write_config(tmp_path, body, create_kernel=False)
     assert runner.load_config(path).server.db == tmp_path / "mission root" / "pilot.db"
 
@@ -215,7 +246,7 @@ def test_compact_prior_lookup_paths_reject_null(tmp_path, monkeypatch, field):
     runner = _runner()
     body = _compact_config(tmp_path)
     body["prepare"]["paths"][field] = None
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     path = _write_config(tmp_path, body, create_kernel=False)
     with pytest.raises(runner.ConfigError, match=field):
         runner.load_config(path)
@@ -246,7 +277,7 @@ def test_optional_verification_limits_normalize(tmp_path, monkeypatch, compact, 
     section = body["prepare" if compact else "mission"]
     section.update(limits)
     path = _write_config(tmp_path, body, create_kernel=not compact)
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     existing = set(tmp_path.rglob("*"))
     config = runner.load_config(path)
     assert config.mission.tester_timeout_seconds == limits.get("tester_timeout_seconds", 300.0)
@@ -293,7 +324,7 @@ def test_registered_resume_fields_preserve_raw_source(tmp_path, monkeypatch, com
         body = _compact_config(tmp_path)
         body["prepare"]["resume_existing_registration"] = True
         (tmp_path / "declarations" / "source file.mq5").write_bytes(raw)
-        monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+        monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
         path = tmp_path / "compact.json"
     else:
         body = _config()
@@ -338,7 +369,7 @@ def test_compact_library_mode_omits_source_path_and_derives_source_filename(
         "requested_inputs": {},
         "evaluation_windows": [["2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]],
     }
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     path = tmp_path / "library.json"
     path.write_text(json.dumps(body), encoding="utf-8")
 
@@ -394,7 +425,7 @@ def test_library_config_rejects_mixed_source_declaration_before_launch(
     prepare = body["prepare"]  # type: ignore[index]
     prepare["source_mode"] = "library"
     prepare["library_declaration"] = {"version_id": "version-001"}
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     path = tmp_path / "mixed.json"
     path.write_text(json.dumps(body), encoding="utf-8")
 
@@ -422,7 +453,8 @@ def test_compact_config_normalizes_to_the_existing_runner_contract(
     config_path = tmp_path / "mission configuración con espacios.json"
     config_path.write_text(json.dumps(body), encoding="utf-8")
     calls: list[Path] = []
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda path: calls.append(Path(path)))
+    monkeypatch.setattr(runner, "load_pipeline_config_file",
+                        lambda path: calls.append(Path(path)) or _pipeline_fixture())
 
     loaded = runner.load_config(config_path)
 
@@ -467,7 +499,7 @@ def test_compact_and_full_configs_normalize_equivalently(
     bundle = _bundle(1)
     bundle["strategy_design"]["acceptance_examples"][0].pop("condition_tolerances")  # type: ignore[index]
     compact = _compact_config(tmp_path, bundle=bundle)
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     compact_path = tmp_path / "compact.json"
     compact_path.write_text(json.dumps(compact), encoding="utf-8")
     authorization = json.loads(
@@ -534,7 +566,7 @@ def test_compact_refuses_terminal_contradictions_before_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: object, message: str
 ) -> None:
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     body = _compact_config(tmp_path)
     mutation(body)  # type: ignore[operator]
     path = tmp_path / "compact.json"
@@ -586,7 +618,7 @@ def test_compact_preserves_authorization_and_rejects_bundle_contradictions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     body = _compact_config(tmp_path)
     authorization = tmp_path / "declarations" / "authorization.json"
     authorization.write_text(
@@ -620,7 +652,7 @@ def test_compact_preserves_deferred_authorization_digest_and_bundle_defaults(
 ) -> None:
     """RED: client-owned digest binding and omitted native defaults stay untouched."""
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     body = _compact_config(tmp_path)
     authorization_path = tmp_path / "declarations" / "authorization.json"
     bundle_path = tmp_path / "declarations" / "bundle.json"
@@ -656,7 +688,7 @@ def test_compact_accepts_omitted_optional_campaign_market_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     bundle = _bundle(1)
     bundle["campaign"].pop("symbol", None)  # type: ignore[index]
     bundle["campaign"].pop("timeframe", None)  # type: ignore[index]
@@ -674,7 +706,7 @@ def test_compact_checks_each_market_and_risk_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     cases = (
         ("campaign", "symbol", "GBPUSD", "campaign symbol"),
         ("campaign", "timeframe", "M15", "campaign timeframe"),
@@ -696,7 +728,7 @@ def test_compact_paths_relocate_and_remain_confined(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner()
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     relocated = tmp_path / "relocated configuración ñ"
     relocated.mkdir()
     body = _compact_config(relocated)
@@ -842,7 +874,7 @@ def test_smoke_diagnostics_closed_config(tmp_path, monkeypatch, compact, diagnos
     body = _compact_config(tmp_path) if compact else _config()
     body["prepare" if compact else "mission"]["smoke_diagnostics"] = diagnostic
     path = _write_config(tmp_path, body, create_kernel=not compact)
-    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: _pipeline_fixture())
     if type(diagnostic) is bool:
         assert runner.load_config(path).mission.smoke_diagnostics is diagnostic
     else:

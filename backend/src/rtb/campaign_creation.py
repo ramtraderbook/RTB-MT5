@@ -244,6 +244,21 @@ def create_profile_bound_campaign(
     except RiskPolicyAdmissionError as exc:
         raise CampaignCreationError(str(exc)) from exc
     spec = spec_with_instrument(request)
+    true_wfo = request.robustness_config.true_walk_forward.to_config()
+    if true_wfo.funnel_stage:
+        from rtb.walkforward.errors import FoldWindowError
+        from rtb.walkforward.windows import build_forward_windows
+
+        if spec.get("timeframe") not in {"M15", "M30", "H1"}:
+            raise CampaignCreationError("true walk-forward funnel stage requires M15, M30 or H1")
+        try:
+            build_forward_windows(
+                request.train_start_utc[:10], request.oos_start_utc[:10], true_wfo,
+            )
+        except FoldWindowError as exc:
+            raise CampaignCreationError(
+                "true walk-forward geometry exceeds in-sample range"
+            ) from exc
     validate_campaign_declaration(
         limits=request.limits,
         train_start_utc=request.train_start_utc,

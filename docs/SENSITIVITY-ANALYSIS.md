@@ -59,6 +59,18 @@ Eligibility is explicit, not inferred from profit, a name or an AI recommendatio
 | `percent-v1` axis | `percent=20`, `requested_levels=5`; levels must be odd and at least 3; optional `zero_anchor_span` and declared bounds | Separate new-mode range construction, not a rewrite of legacy axes |
 | `percentage-oat-v1` | Integer `max_grid_points` in 2-50, default 50; baseline once; no joint sampling | Existing sensitivity criterion and robustness controls remain native authority |
 
+### Optimization budget advisory
+
+Doctor previews the grid using declared eligible baselines, which still require validation
+against the candidate. The suggested budget is `min(N, maximum levels per axis × target)`;
+the default target of 30 observations per level is a reading heuristic, not an industry
+standard or a gate. Marginal averages do not guarantee sampled hits. The three-level
+alternative applies the same calculation to every axis at three levels, subject to valid
+candidate domains. These suggestions do not change the explicit budget or execution.
+Supply `--seconds-per-pass` only with an observed duration to estimate runtime; without it
+no duration is assumed. The profile budget remains limited to 1–1000 even if a suggestion
+is higher.
+
 `min_trades_per_point` defaults to 10 in the opt-in configs; promotion and sensitivity
 controls reuse existing rules. A planning cap neither increases runtime/launch budgets
 nor certifies statistical sufficiency. An OAT request beyond its cap is refused, not
@@ -226,10 +238,15 @@ proof or new promotion thresholds. See [profile_neighbours.py](../backend/src/rt
 
 ## Final-results phase detail
 
-The final-results report copies retained sensitivity point metrics into an accessible,
-locally scrollable table beside the net-profit bars: index, parameters, declared offset,
-net, profit factor, expected payoff, monetary drawdown, its associated percentage and
-MT5 trade count. Missing/nonfinite values stay unavailable; zero remains zero. Point
+The final-results sensitivity stage presents the recorded verdict and KPI header,
+a locally scrollable stability matrix and a grouped Original/Median reference table.
+Matrix cells compare each retained point with the base, with raw values, direction-aware
+text and intensity; the reading guide explains that this is descriptive and does not
+replace the robustness criterion. The reference groups profitability, risk and
+consistency and identifies its provenance. Expandable point details retain index,
+parameters, declared offset, net, profit factor, expected payoff, monetary drawdown,
+its associated percentage and MT5 trade count. Missing/nonfinite values stay
+unavailable; zero remains zero. Point
 and metric identities must be unique numeric indices (or explicit ordinals), never
 matched by array position. Unmatched metric identities retain their own scalars without
 borrowing parameters; duplicate identities cannot establish a link. Id-less legacy

@@ -254,6 +254,13 @@ def validate_profile_document(document: Mapping[str, object]) -> ProfilePlan | N
         raise ValueError("staged promotion bounds differ from full profile domain")
     config = plan.envelope()["config"]
     policy = document["promotion_policy"]
+    v2 = config.get("promotion_rule") == "zone-median-v2"
+    expected_versions = (("zone-median-v2", "normalized-farthest-floor-v2") if v2 else
+                         ("plateau-v1", "normalized-farthest-v1"))
+    if (v2 or "plateau_version" in policy or "diversity_version" in policy) and (
+        policy.get("plateau_version"), policy.get("diversity_version")
+    ) != expected_versions:
+        raise ValueError("staged promotion version differs from profile config")
     for source, target in (
         ("promotion_quantum", "quantum"), ("promotion_plateau_radius", "plateau_radius"),
         ("promotion_plateau_epsilon", "plateau_epsilon"),

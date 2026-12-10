@@ -1,0 +1,48 @@
+{
+  "title": "Walk-forward clásico",
+  "brief": "Tres alternativas para leer evidencia de robustez Model1 con parámetros fijos.",
+  "artboards": [
+    {
+      "file": "01-comparacion.html",
+      "title": "Comparación y acumulado",
+      "tradeoff": "Comparación inmediata; mayor densidad tabular.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "02-tarjetas.html",
+      "title": "Tarjetas por ventana",
+      "tradeoff": "Detalle legible por ventana; ocupa más espacio vertical.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "03-secuencia.html",
+      "title": "Secuencia de evidencia",
+      "tradeoff": "Orden temporal explícito; comparación de métricas menos compacta.",
+      "width": 1440,
+      "height": 1100
+    },
+    {
+      "file": "04-matriz.html",
+      "title": "Matriz por métrica",
+      "tradeoff": "Comparación densa con escalas independientes; requiere desplazamiento horizontal.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "05-criterio.html",
+      "title": "Veredicto y criterio",
+      "tradeoff": "Explica las condiciones del veredicto; depende de exponer los umbrales congelados.",
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "file": "06-referencia.html",
+      "title": "Referencia IS exploratoria",
+      "tradeoff": "Contextualiza cada ventana; la referencia tiene límites de comparabilidad y autenticación.",
+      "width": 1440,
+      "height": 1000
+    }
+  ]
+}

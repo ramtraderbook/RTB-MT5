@@ -554,6 +554,9 @@ class ReportResponse(BaseModel):
     max_stagnation_days: float | None = None
     trade_count: int | None = None
     search_cost: ReportSearchCostResponse | None = None
+    funnel_search_cost: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     monte_carlo: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     """The Monte Carlo distribution sidecar, as `rtb.reports_root.read_report_monte_carlo`
     validates it (`status` recorded or malformed). OMITTED, not null, when a
@@ -1327,6 +1330,15 @@ class StagedSearchCostProjection(BaseModel):
     attempts: list[StagedSearchAttemptProjection]
 
 
+class FunnelSearchCostProjection(BaseModel):
+    source: Literal["funnel-grid"]
+    status: Literal["complete", "unavailable"]
+    reason: str | None
+    trial_count: int | None
+    selection_counts: dict[str, int]
+    validation_counts: dict[str, int]
+
+
 class ProfessionalEvidenceProjection(BaseModel):
     integrity: Literal["PASS", "INCONCLUSIVE", "LEGACY"]
     next_action: str
@@ -1336,6 +1348,7 @@ class ProfessionalEvidenceProjection(BaseModel):
     true_walk_forward: PersistedEvidenceReference | None
     total_search_cost: int
     staged_search: StagedSearchCostProjection
+    funnel_search_cost: FunnelSearchCostProjection | None = None
     attempts: list[ProfessionalAttemptProjection]
     walk_forward_checkpoints: list[WalkForwardCheckpointProjection]
     summary_lineage_sha256: str | None
@@ -1794,6 +1807,7 @@ class AutomaticProfileConfigRequest(OptimizationConfigRequest):
     strategy_revision: StrictStr
     eligible_parameters: list[EligibleParameterRequest]
     seed_label: StrictStr = "0"
+    promotion_rule: Literal["zone-median-v2"] | None = None
 
     def to_config(self) -> AutomaticProfileConfig:
         return parse_optimization_config(self.model_dump(exclude_unset=True))
@@ -1812,6 +1826,7 @@ class ProfessionalWalkForwardConfigRequest(BaseModel):
     min_trades_per_forward_window: StrictInt | None = None
     min_profitable_fold_fraction: _JsonNumber | None = None
     max_fold_profit_share: _JsonNumber | None = None
+    funnel_stage: StrictBool = False
 
     def to_config(self) -> ProfessionalWalkForwardConfig:
         values = self.model_dump(exclude_none=True)

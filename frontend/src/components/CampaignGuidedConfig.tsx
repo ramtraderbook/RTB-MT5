@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCampaignCreationSchema } from "../api/campaigns";
 import type { CampaignCreationField } from "../api/types";
+import { getWalkForwardPolicy, type WalkForwardPolicy } from "../api/walkForwardPolicy";
+import type { ApiResult } from "../api/client";
 
 type Props = {
   onLimits: (value: string) => void;
   onRobustness: (value: string) => void;
+  timeframe?: string;
+  trainStart?: string;
+  oosStart?: string;
+  onApplyPolicy?: (value: WalkForwardPolicy["walk_forward"]) => boolean;
+  onApplyTruePolicy?: (value: NonNullable<NonNullable<WalkForwardPolicy["true_walk_forward"]>["config"]>) => boolean;
 };
 
 type CollectionRows = Record<string, Array<Record<string, string>>>;
@@ -102,11 +109,25 @@ function childrenFor(
   return fields.filter((field) => field.path.startsWith(`${prefix}.`));
 }
 
-export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
+export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", trainStart = "",
+  oosStart = "", onApplyPolicy, onApplyTruePolicy }: Props) {
   const [fields, setFields] = useState<CampaignCreationField[] | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [collections, setCollections] = useState<CollectionRows>({});
   const [error, setError] = useState<string | null>(null);
+  const [recommendation, setRecommendation] = useState<{
+    key: string; result: ApiResult<WalkForwardPolicy>;
+  } | null>(null);
+  const policyKey = JSON.stringify([timeframe, trainStart, oosStart]);
+
+  useEffect(() => {
+    if (!timeframe || !trainStart || !oosStart) return;
+    let active = true;
+    void getWalkForwardPolicy(timeframe, trainStart, oosStart).then((result) => {
+      if (active) setRecommendation({ key: policyKey, result });
+    });
+    return () => { active = false; };
+  }, [timeframe, trainStart, oosStart, policyKey]);
 
   const publish = useCallback((
     next: Record<string, string>, rows: CollectionRows, descriptors: CampaignCreationField[],
@@ -211,6 +232,25 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
     publish(next, collections, fields);
   };
 
+  const resolved = recommendation?.key === policyKey ? recommendation.result : null;
+  const applyRecommendation = () => {
+    if (resolved?.kind !== "ok") return;
+    const policy = resolved.data.walk_forward;
+    if (onApplyPolicy && !onApplyPolicy(policy)) return;
+    const next = { ...values, ...Object.fromEntries(Object.entries(policy).map(([key, value]) =>
+      [`robustness_config.walk_forward.${key}`, String(value)])) };
+    setValues(next);
+    if (!onApplyPolicy) publish(next, collections, fields);
+  };
+  const applyTrueRecommendation = () => {
+    if (resolved?.kind !== "ok") return;
+    const policy = resolved.data.true_walk_forward?.config;
+    if (!policy || (onApplyTruePolicy && !onApplyTruePolicy(policy))) return;
+    const next = { ...values, ...Object.fromEntries(Object.entries(policy).map(([key, value]) =>
+      [`robustness_config.true_walk_forward.${key}`, String(value)])) };
+    setValues(next);
+    if (!onApplyTruePolicy) publish(next, collections, fields);
+  };
   const policyFields = fields.filter(isPolicyField);
   const costFields = fields.filter(isCostField);
   const costLabel = (field: CampaignCreationField) =>
@@ -228,7 +268,42 @@ export function CampaignGuidedConfig({ onLimits, onRobustness }: Props) {
 
   return <section>
     <h3>Guided immutable configuration</h3>
-    <p>Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 &gt; 0; el peor vecino se informa pero no veta.</p>
+    {resolved?.kind === "ok" && <div>
+      <p>Folds depend on timeframe; minimum 230 days per fold, ≥66% profitable folds, and maximum profit share scales with fold count.</p>
+      <dl className="policy-recommendation">
+        <div><dt>Folds</dt><dd>{resolved.data.walk_forward.n_folds}</dd></div>
+        <div><dt>Minimum days per fold</dt><dd>{resolved.data.walk_forward.min_fold_days}</dd></div>
+        <div><dt>Minimum trades per fold</dt><dd>{resolved.data.walk_forward.min_trades_per_fold}</dd></div>
+        <div><dt>Profitable folds required</dt><dd>{Number((resolved.data.walk_forward.min_profitable_fold_fraction * 100).toPrecision(12))} %</dd></div>
+        <div><dt>Maximum profit share in one fold</dt><dd>{Number((resolved.data.walk_forward.max_fold_profit_share * 100).toPrecision(12))} %</dd></div>
+      </dl>
+      <button type="button" onClick={applyRecommendation}>Apply recommended walk-forward policy ({resolved.data.policy_version})</button>
+    </div>}
+    {resolved?.kind === "ok" && resolved.data.true_walk_forward && <div>
+      <h4>True walk-forward recommendation</h4>
+      <p>Adds Model4 forward validation before final OOS; about 4 windows × (shortlist + 1) Model4 runs.</p>
+      {resolved.data.true_walk_forward.config ? <>
+        <dl className="policy-recommendation">
+          <div><dt>Mode</dt><dd>{resolved.data.true_walk_forward.config.mode === "ANCHORED" ? "Anchored" : resolved.data.true_walk_forward.config.mode}</dd></div>
+          <div><dt>Windows</dt><dd>{resolved.data.true_walk_forward.config.n_windows}</dd></div>
+          <div><dt>Training days</dt><dd>{resolved.data.true_walk_forward.config.train_days}</dd></div>
+          <div><dt>Validation days</dt><dd>{resolved.data.true_walk_forward.config.validation_days}</dd></div>
+          <div><dt>Step days</dt><dd>{resolved.data.true_walk_forward.config.step_days}</dd></div>
+          <div><dt>Minimum trades per window</dt><dd>{resolved.data.true_walk_forward.config.min_trades_per_forward_window}</dd></div>
+          <div><dt>Profitable windows required</dt><dd>{Number((resolved.data.true_walk_forward.config.min_profitable_fold_fraction * 100).toPrecision(12))} %</dd></div>
+          <div><dt>Maximum profit share in one window</dt><dd>{Number((resolved.data.true_walk_forward.config.max_fold_profit_share * 100).toPrecision(12))} %</dd></div>
+          <div><dt>Funnel stage</dt><dd>{resolved.data.true_walk_forward.config.funnel_stage ? "Enabled" : "Disabled"}</dd></div>
+        </dl>
+        <button type="button" onClick={applyTrueRecommendation}>Apply recommended true walk-forward (funnel stage)</button>
+      </> : <p>Not available for {timeframe}: {resolved.data.true_walk_forward.reason ?? "reason unavailable"}</p>}
+    </div>}
+    {resolved?.kind === "validationError" && <p role="alert">
+      {resolved.fieldErrors.map((item) => item.message).join("; ")}
+    </p>}
+    {resolved && resolved.kind !== "ok" && resolved.kind !== "validationError" && <p>
+      {resolved.kind === "notFound" ? resolved.detail : resolved.message}
+    </p>}
+    <p>Neighbor distribution: ≥80% profitable, median ≥50% of the selected point, 25th percentile &gt; 0; the worst neighbor is reported but does not veto.</p>
     {policyFields.length > 0 && <fieldset>
       <legend>Monte Carlo risk policy (required)</legend>
       <p>No value is pre-selected: declare every limit for this campaign. Drawdown, P10 and

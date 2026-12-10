@@ -39,6 +39,7 @@ class Trade:
     commission: float
     swap: float
     duration_seconds: float
+    attribution_basis: str = "unavailable"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -55,6 +56,7 @@ class Trade:
             "commission": self.commission,
             "swap": self.swap,
             "duration_seconds": self.duration_seconds,
+            "attribution_basis": self.attribution_basis,
         }
 
 
@@ -72,8 +74,16 @@ class PairingResult:
     pairing_ok: bool
     ambiguous_deal_count: int
 
+    @property
+    def attribution_basis(self) -> str:
+        bases = {trade.attribution_basis for trade in self.trades}
+        if not bases:
+            return "unavailable"
+        return next(iter(bases)) if len(bases) == 1 else "mixed"
+
     def to_dict(self) -> dict[str, object]:
         return {
+            "attribution_basis": self.attribution_basis,
             "trades": [trade.to_dict() for trade in self.trades],
             "pairing_ok": self.pairing_ok,
             "ambiguous_deal_count": self.ambiguous_deal_count,

@@ -110,6 +110,7 @@ def _policy(raw: object) -> PromotionPolicyV1:
         plateau_version=raw["plateau_version"],
         diversity_version=raw["diversity_version"],
         tie_order=tuple(raw["tie_order"]),
+        second_floor_fraction=raw.get("second_floor_fraction"),
     )
 
 

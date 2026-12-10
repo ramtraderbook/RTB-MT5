@@ -143,6 +143,115 @@ def test_durable_profile_sha_refuses_drift_before_pipeline_dispatch(
     assert loads == ["pipeline.json"]
 
 
+def test_persisted_campaign_geometry_refused_before_migration_or_pruning(tmp_path, monkeypatch):
+    import sqlite3
+
+    from rtb.fidelity import ExecutionFidelityPolicy
+    from rtb.storage import db
+    from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+
+    path = tmp_path / "campaign.sqlite"
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).create(
+        campaign_id="20260101-test-campaign", spec_json="{}",
+        limits={"max_candidates": 10, "max_generations": 10, "max_optimization_passes": 10,
+                "max_campaign_runtime_seconds": 1000, "max_parameter_count": 10,
+                "max_strategy_complexity_score": 10.0},
+        train_start_utc="2020-01-01T00:00:00Z", train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2024-11-26T00:00:00Z",
+        oos_start_utc="2024-11-26T00:00:00Z", oos_end_utc="2025-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z", execution_fidelity=ExecutionFidelityPolicy(),
+    )
+    CandidateRepository(conn).create(
+        campaign_id=campaign.id, candidate_id="candidate", params_json="{}", generation=1,
+        parameter_count=0, complexity_score=0.0, created_at_utc="2020-01-01T00:00:00Z",
+    )
+    conn.close()
+    with sqlite3.connect(path) as check:
+        check.execute("PRAGMA journal_mode=DELETE")
+        version = check.execute("PRAGMA user_version").fetchone()
+        journal = check.execute("PRAGMA journal_mode").fetchone()
+        counts = (check.execute("SELECT count(*) FROM campaigns").fetchone(),
+                  check.execute("SELECT count(*) FROM candidates").fetchone())
+    before = path.read_bytes()
+    effects = []
+    monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _: object())
+    monkeypatch.setattr(orchestrator_main, "_approve", lambda *a: object())
+    monkeypatch.setattr(
+        orchestrator_main, "_prune_tester_journals", lambda _: effects.append("prune")
+    )
+    monkeypatch.setattr(orchestrator_main, "db_connect", lambda *a: effects.append("migrate"))
+    monkeypatch.setattr(db, "connect", lambda *a: effects.append("db.connect"))
+    config_path = tmp_path / "config" / "pipeline.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps({**_CONFIG, "walk_forward": {
+        "n_folds": 5, "min_fold_days": 365}}), encoding="utf-8")
+    document, status = orchestrator_main._drive([
+        "--candidate-id", "candidate", "--db", str(path), "--registry", "registry.yaml",
+        "--terminal-id", "test", "--config", str(config_path), "--symbol", "EURUSD",
+        "--period", "H1", "--tick-pin-terminal-dir", "ticks", "--oos-spend-confirmed", "false",
+    ])
+    assert status == 5
+    assert document["kind"] == "REFUSED"
+    assert "358 day(s)" in document["failure"]
+    assert effects == []
+    assert path.read_bytes() == before
+    with sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as check:
+        assert check.execute("PRAGMA user_version").fetchone() == version
+        assert check.execute("PRAGMA journal_mode").fetchone() == journal
+        assert (check.execute("SELECT count(*) FROM campaigns").fetchone(),
+                check.execute("SELECT count(*) FROM candidates").fetchone()) == counts
+    assert not Path(str(path) + "-wal").exists()
+    assert not Path(str(path) + "-journal").exists()
+
+
+def test_drive_refuses_fold_geometry_without_database_changes(tmp_path, monkeypatch):
+    import sqlite3
+
+    from rtb.storage import db
+
+    path = tmp_path / "campaign.sqlite"
+    conn = db.connect(path)
+    conn.execute("CREATE TABLE fixture (value TEXT)")
+    conn.execute("INSERT INTO fixture VALUES ('unchanged')")
+    version = conn.execute("PRAGMA user_version").fetchone()
+    count = conn.execute("SELECT count(*) FROM fixture").fetchone()
+    conn.close()
+    before = path.read_bytes()
+    candidate = SimpleNamespace(candidate_id="candidate", campaign_id=1, state="GENERATED")
+    campaign = SimpleNamespace(id=1, campaign_id="campaign", state="ACTIVE",
+                               train_start_utc="2020-01-01", oos_start_utc="2024-11-26")
+    config = load_pipeline_configs({**_CONFIG, "walk_forward": {"n_folds": 5,
+                                                                 "min_fold_days": 365}})
+    monkeypatch.setattr(orchestrator_main, "_preflight_db_path", lambda _: None)
+    monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _: object())
+    monkeypatch.setattr(orchestrator_main, "_approve", lambda *a: object())
+    monkeypatch.setattr(orchestrator_main, "_prune_tester_journals", lambda _: None)
+    monkeypatch.setattr(
+        orchestrator_main, "_preflight_professional_evidence_authority", lambda *a: None
+    )
+    monkeypatch.setattr(orchestrator_main, "_resolve_candidate", lambda *a: candidate)
+    monkeypatch.setattr(orchestrator_main, "_resolve_campaign", lambda *a: campaign)
+    monkeypatch.setattr(orchestrator_main, "_load_configs", lambda _: SimpleNamespace(
+        sha256="a" * 64, profile=SimpleNamespace(to_pipeline_configs=lambda: config)))
+    dispatch = []
+    monkeypatch.setattr(orchestrator_main, "_resolve_design", lambda *a: dispatch.append("design"))
+    document, status = orchestrator_main._drive([
+        "--candidate-id", "candidate", "--db", str(path), "--registry", "registry.yaml",
+        "--terminal-id", "test", "--config", "config.json", "--symbol", "EURUSD",
+        "--period", "H1", "--tick-pin-terminal-dir", "ticks", "--oos-spend-confirmed", "false",
+    ])
+    assert status == 5
+    assert document["kind"] == "REFUSED"
+    assert "358 day(s)" in document["failure"]
+    assert dispatch == []
+    assert path.read_bytes() == before
+    with sqlite3.connect(path) as check:
+        assert check.execute("PRAGMA user_version").fetchone() == version
+        assert check.execute("SELECT count(*) FROM fixture").fetchone() == count
+
+
 def test_campaign_preflight_accepts_api_integer_spelled_pin_and_refuses_invalid_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

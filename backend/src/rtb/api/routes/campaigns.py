@@ -821,6 +821,25 @@ def _professional_evidence_projection(
                     calibration.get_attempt(candidate.id, position).professional_attempt_id
                     for position in range(1, selected_position + 1)
                 ]
+                from rtb.storage.campaigns import CampaignTrueWalkForwardConfigRepository
+
+                wfo_pin = CampaignTrueWalkForwardConfigRepository(conn).get(campaign.id)
+                funnel_wfo = bool(wfo_pin and json.loads(wfo_pin.config_json).get("funnel_stage"))
+                if funnel_wfo:
+                    if (true_wfo_reference is None or true_wfo_reference.status != "PASS"
+                            or true_wfo is None or true_wfo.config_json != wfo_pin.config_json
+                            or lineage.get("true_walk_forward_result_sha256")
+                            != true_wfo_reference.sha256
+                            or lineage.get("true_walk_forward_pin_sha256")
+                            != hashlib.sha256(wfo_pin.config_json.encode()).hexdigest()
+                            or json.loads(summary.policy_json).get("true_walk_forward")
+                            != json.loads(wfo_pin.config_json)):
+                        raise ValueError("funnel true walk-forward lineage is incomplete")
+                    expected_attempt_ids.extend(row[0] for row in conn.execute(
+                        "SELECT attempt_id FROM professional_stage_attempts "
+                        "WHERE candidate_id=? AND stage LIKE 'wfo-%' "
+                        "ORDER BY stage,ordinal,attempt_id", (candidate.id,),
+                    ))
                 expected_attempt_ids.append(final.attempt_id)
                 expected_attempts = []
                 for attempt_id in expected_attempt_ids:
@@ -860,6 +879,9 @@ def _professional_evidence_projection(
                     "legacy_gate_row_ids", "profile_sha256", "runtime_profile_sha256",
                     "schema_version", "staged_search", "funnel_calibration",
                 }
+                if funnel_wfo:
+                    expected_keys.update({"true_walk_forward_result_sha256",
+                                          "true_walk_forward_pin_sha256"})
                 valid_summary = (
                     set(lineage) == expected_keys
                     and canonical == summary.lineage_json
@@ -937,6 +959,10 @@ def _professional_evidence_projection(
         true_walk_forward=true_wfo_reference,
         total_search_cost=total_search_cost,
         staged_search=StagedSearchCostProjection.model_validate(staged_search),
+        funnel_search_cost=(
+            StagedOptimizationRepository(conn).funnel_search_cost(candidate.id)
+            if is_funnel else None
+        ),
         attempts=[
             ProfessionalAttemptProjection(
                 attempt_id=item.attempt_id,

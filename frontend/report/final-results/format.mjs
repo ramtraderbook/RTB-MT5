@@ -21,8 +21,10 @@ export function moneyHtml(value, currency = null, prefix = "") {
   return `<span class="money-amount" data-currency="${currency && currency.trim() ? "documented" : "unknown"}"><span class="money-value">${prefix}${amount}</span>${unit}</span>`;
 }
 
-export function formatSpanishNumber(value) {
-  return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(value);
+export function formatSpanishNumber(value, digits = null, groupThousands = false) {
+  const options = digits == null ? { maximumFractionDigits: 2 } : { minimumFractionDigits: digits, maximumFractionDigits: digits };
+  if (groupThousands) options.useGrouping = "always";
+  return new Intl.NumberFormat("es-ES", options).format(value);
 }
 
 export function formatEvidenceNumber(value) {
@@ -31,6 +33,11 @@ export function formatEvidenceNumber(value) {
   const [integer, fraction] = text.split(".");
   const grouped = new Intl.NumberFormat("es-ES").format(BigInt(integer));
   return fraction === undefined ? grouped : `${integer.startsWith("-") && grouped === "0" ? "-" : ""}${grouped},${fraction}`;
+}
+
+// Display-only parameter labels; the stored value remains unchanged.
+export function formatParameterNumber(value) {
+  return formatEvidenceNumber(Number(value.toPrecision(12)));
 }
 
 export function formatDisplayNumber(value, kind = "number") {

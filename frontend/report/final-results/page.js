@@ -1,10 +1,14 @@
 import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, recordedStages, bindHeatmapNavigation, bindSortableTables, sortHead, strategyPresentation, evidencedAccountCurrency } from "./presentation.mjs";
+import { bindOptimizationGrid } from "./optimization-grid.mjs";
 import { configureCharts, disposeCharts, renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import * as lightweightCharts from "./vendor-lightweight-charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber, formatEvidenceNumber, formatDisplayNumber, moneyHtml } from "./format.mjs";
 import { renderSummary } from "./summary.mjs";
 import { mountEdgeReference } from "./edge-reference.mjs";
+import { mountEquityChart } from "./equity-chart.mjs";
+import { mountBreakdowns } from "./breakdowns-panel.mjs";
+import { mountTradesTable } from "./trades-table.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 import { comparisonGroups, comparisonSummary, deltaReading, snapshotMetric, windowOverlap } from "./comparability.mjs";
 
@@ -909,6 +913,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 (function finalResultsPage() {
   "use strict";
 
+  let equityChart = null, breakdowns = null, trades = null;
+  const disposeEquityChart = () => { equityChart?.dispose(); equityChart = null; breakdowns?.dispose(); breakdowns = null; trades?.dispose(); trades = null; };
   const pageSize = 25;
   const state = { items: [], query: new URLSearchParams(location.search), total: 0, visibleDetailRoute: null };
   const byId = (id) => document.getElementById(id);
@@ -932,7 +938,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const amountUnit = () => "Balance realizado";
   const currencyContext = (run) => runCurrency(run) ? `Divisa: ${runCurrency(run)}` : "Divisa no documentada";
   const chartOptions = (run, extra = {}) => {
-    const clock = runClock(run);
+    // A run's window or snapshot clock is not the clock of its balance samples.
+    const clock = run?.balance?.clock || runClock(run);
     const reportedCalendar = isHistorical(run) || clock !== "utc" && clock !== "UTC" && clock !== "declared_campaign_window_utc";
     return { ...extra, currencyLabel: runCurrency(run) || "divisa no documentada",
       clockLabel: isHistorical(run) && !clock || clock === "historical_report_timestamp_as_recorded" ? "reloj original conservado; huso horario desconocido" : clock === "broker_server_naive_unknown_offset" ? "reloj del servidor del bróker; desfase desconocido" : clock || "reloj no documentado",
@@ -950,7 +957,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const authenticatedM4 = (run) => run?.authentication?.status === "authenticated" && run?.receipt_context?.available === true && run.receipt_context.model === "M4";
   const selectedTitle = (run) => run?.kind === "historical_reported_is" ? "IS histórico documentado" : run?.curve_authentication?.status === "authenticated" ? "IS revalidado M4 autenticado" : "IS seleccionado · curva de etapa";
   const selectedRun = (payload) => payload.selected_is || payload.selected_model4_is;
-  const runWindow = (run) => run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window || (run?.balance?.samples?.length ? { from_utc: run.balance.samples[0].time_utc, to_utc: run.balance.samples.at(-1).time_utc } : null);
+  const runWindow = (run) => run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window || (run?.balance?.samples?.length ? { from_utc: run.balance.samples[0].time_utc, to_utc: run.balance.samples.at(-1).time_utc, timezone_status: run.balance.clock === 'utc' ? 'known' : 'unknown' } : null);
   const runProof = (run) => run?.kind === "historical_reported_is" ? "Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado." : run?.curve_authentication?.status === "authenticated" ? "Curva vinculada al intento y al informe del recibo autenticado." : run?.curve_authentication?.status === "candidate_stage_only" ? "Curva registrada de la etapa; no se verificó su vínculo con el recibo del intento." : run?.model === "M4" && run?.authentication?.status === "authenticated" ? "Ejecución M4 autenticada." : "La autenticación de esta ejecución no está disponible; sus métricas no se presentan como evidencia profesional.";
   const runAvailabilityReason = (run) => snapshotReasonText(run?.unavailable_reason || run?.authentication?.reason || run?.receipt_context?.reason);
   const runTitle = (base, run) => authenticatedM4(run) ? `${base} M4 autenticado` : base === "OOS final" ? `${base} · autenticación no disponible` : `${base} · modelo no autenticado`;
@@ -1488,8 +1495,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
 
   function comparableCurveUnits(left, right) {
     const currency = runCurrency(left);
-    const leftClock = runClock(left);
-    const rightClock = runClock(right);
+    const leftClock = left?.balance?.clock || runClock(left);
+    const rightClock = right?.balance?.clock || runClock(right);
     // An equal unknown clock token is still not a shared time basis. Only an
     // explicitly evidenced UTC clock is understood by this combined renderer.
     return Boolean(currency && currency === runCurrency(right) &&
@@ -1617,6 +1624,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       }
     }
     const title = strategyTitle(payload.identity);
+    disposeEquityChart();
     const mcId = (payload.journey || []).find((row) => row.key === 'monte_carlo')?.backtest_id;
     const mcRuns = [[payload.exploratory_is, 'IS exploratorio'], [isRun, 'IS seleccionado'], [payload.final_oos, 'OOS final']].filter(([run]) => Number.isSafeInteger(mcId) && mcId > 0 && run?.available && run.backtest_id === mcId);
     const mcRunLabel = mcRuns.length === 1 ? mcRuns[0][1] : null;
@@ -1627,11 +1635,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ${recordedStages(railRows)}
       <div class="selector segmented" role="group" aria-label="Seleccionar fase"><button type="button" data-view="oos" aria-pressed="true">${escape(runTitle("OOS final", payload.final_oos))}</button><button type="button" data-view="is" aria-pressed="false">${escape(selectedTitle(isRun))}</button><button type="button" data-view="combined" aria-pressed="false">Vista del período <small>IS + OOS</small></button></div><div id="runview"></div>
       <section id="ejecuciones" class="section"><header class="section-heading"><span>01</span><h2>Ejecuciones documentadas</h2></header><p class="section-intro">Cada curva conserva su ventana y la referencia de balance disponible. No forman una cuenta continua.</p><div class="phase-grid">${phaseCard("exploratory-is", "IS exploratorio M1", payload.exploratory_is)}${phaseCard("selected-is", selectedTitle(isRun), isRun)}${phaseCard("final-oos", runTitle("OOS final", payload.final_oos), payload.final_oos)}</div></section>
-      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { monteCarloCurrency: monteCarloCurrency(payload, isRun), monteCarloRunLabel: mcRunLabel })}
+      ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [], { optimizationCurrency: monteCarloCurrency(payload, isRun), monteCarloCurrency: monteCarloCurrency(payload, isRun), monteCarloRunLabel: mcRunLabel })}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary, payload.final_oos)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>${(payload.limitations || []).some((item) => ["Las muestras de balance son balance realizado, no equity flotante.", "Balance realizado, no equity flotante."].includes(knownLimitation(item))) ? "" : "Balance realizado, no equity flotante. "}Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
     bindHeatmapNavigation(detail);
     bindSortableTables(detail);
+    bindOptimizationGrid(detail);
     const rail = detail.querySelector('.stage-rail');
     const layout = document.createElement('div'); layout.className = 'stage-layout';
     const main = document.createElement('div'); main.className = 'stage-main';
@@ -1647,8 +1656,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       railContainer.dataset.railStart = String(!previous.disabled);
       railContainer.dataset.railEnd = String(!next.disabled);
     };
-    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: 'smooth' });
-    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: 'smooth' });
+    previous.onclick = () => rail.scrollBy?.({ left: -rail.clientWidth * .75, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? 'auto' : 'smooth' });
+    next.onclick = () => rail.scrollBy?.({ left: rail.clientWidth * .75, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? 'auto' : 'smooth' });
     rail.addEventListener('scroll', updateRail, { passive: true });
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(() => { if (!rail.isConnected) { observer.disconnect(); return; } updateRail(); });
@@ -1668,8 +1677,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       if (node) panel.append(node);
       main.append(panel); stagePanels.set(key, panel); return panel;
     };
+    const equityPanel = makePanel('equity', null);
+    equityPanel.innerHTML = '<div class="equity-chart-host"></div>';
+    const breakdownsPanel = makePanel('breakdowns', null);
+    breakdownsPanel.innerHTML = '<h2>Análisis de resultados</h2><div class="breakdowns-host"></div>';
+    const tradesPanel = makePanel('trades', null);
+    tradesPanel.innerHTML = '<h2>Operaciones</h2><div class="trades-table-host"></div>';
     const summaryPanel = makePanel('summary', null);
-    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="group" aria-label="Vista del resumen"><button type="button" data-summary-view="is" aria-pressed="false">IS revalidado</button><button type="button" data-summary-view="oos" aria-pressed="true">OOS final</button><button type="button" data-summary-view="comparativo" aria-pressed="false">Comparativo</button><button type="button" data-summary-view="sensitivity" aria-pressed="false">Sensibilidad</button><button type="button" data-summary-view="monte_carlo" aria-pressed="false">Monte Carlo</button></div><div class="summary-content"></div><div data-edge-summary="sensitivity" hidden>No disponible: falta la identidad de la referencia.</div><div data-edge-summary="monte_carlo" hidden>No disponible: falta la identidad de la referencia.</div>`;
+    const summaryViews = [['is', 'IS revalidado'], ['oos', 'OOS final'], ['comparativo', 'Comparativo'], ['sensitivity', 'Sensibilidad'], ['monte_carlo', 'Monte Carlo']];
+    summaryPanel.innerHTML = `<h2>Resumen de resultados</h2><div class="segmented summary-selector" role="tablist" aria-label="Vista del resumen">${summaryViews.map(([key, label]) => `<button type="button" role="tab" id="summary-tab-${key}" data-summary-view="${key}" aria-controls="summary-view-${key}" aria-selected="${key === 'oos'}" tabindex="${key === 'oos' ? '0' : '-1'}">${label}</button>`).join('')}</div><div class="summary-content">${summaryViews.slice(0, 3).map(([key]) => `<div id="summary-view-${key}" role="tabpanel" aria-labelledby="summary-tab-${key}" hidden></div>`).join('')}</div>${summaryViews.slice(3).map(([key]) => `<div id="summary-view-${key}" role="tabpanel" aria-labelledby="summary-tab-${key}" data-edge-summary="${key}" hidden>No disponible: falta la identidad de la referencia.</div>`).join('')}`;
     const summaryRun = (run, phase) => {
       const window = run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window;
       return { ...run, summaryData: admittedSummary(run, phase), summaryGroups: admittedGroups(run, phase),
@@ -1680,14 +1696,35 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const summaryIs = summaryRun(isRun, 'selected-is'), summaryOos = summaryRun(oosRun, 'final-oos');
     summaryPanel.querySelector('[data-summary-view="is"]').textContent = summaryIs.summaryLabel || 'IS';
     summaryPanel.querySelector('[data-summary-view="oos"]').textContent = summaryOos.summaryLabel || 'OOS';
+    const summaryTabs = [...summaryPanel.querySelectorAll('[data-summary-view]')];
     const showSummary = (view) => {
-      summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.summaryView === view)));
       const edgeView = ['sensitivity', 'monte_carlo'].includes(view);
       summaryPanel.querySelector('.summary-content').hidden = edgeView;
-      summaryPanel.querySelectorAll('[data-edge-summary]').forEach((slot) => { slot.hidden = slot.dataset.edgeSummary !== view; });
-      if (!edgeView) summaryPanel.querySelector('.summary-content').innerHTML = renderSummary(summaryIs, summaryOos, view);
+      for (const button of summaryTabs) {
+        const selected = button.dataset.summaryView === view;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        const panel = summaryPanel.querySelector(`#${button.getAttribute('aria-controls')}`);
+        panel.hidden = !selected;
+        if (!['sensitivity', 'monte_carlo'].includes(button.dataset.summaryView)) {
+          panel.innerHTML = selected ? renderSummary(summaryIs, summaryOos, view) : '';
+        }
+      }
     };
-    summaryPanel.querySelectorAll('[data-summary-view]').forEach((button) => { button.onclick = () => showSummary(button.dataset.summaryView); });
+    summaryTabs.forEach((button, index) => {
+      button.onclick = () => showSummary(button.dataset.summaryView);
+      button.onkeydown = (event) => {
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % summaryTabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + summaryTabs.length - 1) % summaryTabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = summaryTabs.length - 1;
+        else return;
+        event.preventDefault();
+        summaryTabs[next].focus();
+        showSummary(summaryTabs[next].dataset.summaryView);
+      };
+    });
     showSummary('oos');
     makePanel('exploratory_is_m1', executions);
     main.append(journey);
@@ -1698,7 +1735,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       if (['exploratory_is_m1', 'selected_model4_is', 'final_oos_m4'].includes(row.key)) continue;
       const panel = makePanel(row.key, null); journeyBody.append(panel);
       const node = entries.get(row.key);
-      const absent = row.available !== true && !row.attempts?.length;
+      const absent = row.available !== true && !row.attempts?.length && !(row.kind === 'optimization' && Object.hasOwn(row, 'screening'));
       if (!node) { const label = [...rail.querySelectorAll('[data-stage-key]')].find((tab) => tab.dataset.stageKey === row.key)?.querySelector('strong')?.textContent || row.label; panel.innerHTML = `<section class="panel stage-empty"><h2>${escape(label)}</h2><p>${row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'}</p></section>`; }
       else { if (!node.querySelector('h2, h3')) { const heading = document.createElement('h2'); heading.textContent = row.label; panel.append(heading); const oldHeading = node.querySelector('h4'); if (oldHeading) { const subheading = document.createElement('h3'); subheading.textContent = oldHeading.textContent; oldHeading.replaceWith(subheading); } } if (absent) { node.classList.add('panel', 'stage-empty'); const status = document.createElement('p'); status.textContent = row.absence_context === 'stopped_after_oos_rejection' ? 'No alcanzada' : 'Sin registro disponible'; node.prepend(status); } panel.append(node); }
     }
@@ -1771,6 +1808,9 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       panel.setAttribute('aria-labelledby', tab.id);
       const changed = activeKey !== key;
       activeKey = key;
+      if (key === 'equity' && !equityChart) equityChart = mountEquityChart(equityPanel.querySelector('.equity-chart-host'), payload, { chartLib: lightweightCharts });
+      if (key === 'breakdowns' && !breakdowns) breakdowns = mountBreakdowns(breakdownsPanel.querySelector('.breakdowns-host'), payload);
+      if (key === 'trades' && !trades) trades = mountTradesTable(tradesPanel.querySelector('.trades-table-host'), payload);
       if (resultKeys.includes(key)) {
         const row = (payload.journey || []).find((item) => item.key === key);
         const absent = !displayable[key] && view !== 'combined';
@@ -1848,6 +1888,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const generation = (detailGeneration += 1);
     hideRetry();
     if (!candidateId) {
+      disposeEquityChart();
       requestedRoute = { view: "catalogue", detailRoute: null };
       state.visibleDetailRoute = null;
       setBusy("detail", false);
@@ -1875,13 +1916,15 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       // The detail is the active view now, so the wait is cleared; the catalogue's
       // own count is not left standing where the detail's state belongs.
       announce("");
-    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; state.visibleDetailRoute = null; selectDetailHash = null; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
+    }).catch(() => { const detail = byId("detail"); if (generation !== detailGeneration) return; state.visibleDetailRoute = null; selectDetailHash = null; detail.hidden = false; byId("catalogue").hidden = true; setBusy("detail", false); disposeEquityChart(); disposeCharts(detail); announce("No fue posible cargar este informe; la evaluación solicitada no está disponible."); showRetry(showRoute); detail.innerHTML = "<header class=\"detail-head\"><div><p class=\"kicker\">Informe de estrategia</p><h1>Resultado final no disponible</h1></div></header><p class=\"unavailable\">La evaluación solicitada no está disponible.</p>"; });
   }
 
   byId("filters").addEventListener("submit", (event) => { event.preventDefault(); state.query = catalogueQuery(new FormData(event.currentTarget)); state.items = []; updateUrl(); showRoute(); });
   byId("filters").addEventListener("reset", () => setTimeout(() => { state.query = new URLSearchParams(); state.items = []; updateUrl(); showRoute(); }));
   byId("more").onclick = () => loadCatalogue(true);
   document.addEventListener("keydown", (event) => { if (escapeState(event.key).hidden) document.querySelectorAll(".chart-tooltip").forEach((node) => { node.hidden = true; }); });
+  window.addEventListener("pagehide", disposeEquityChart);
+  window.addEventListener("pageshow", (event) => { if (event.persisted && !byId('detail').hidden) selectDetailHash?.(); });
   window.addEventListener("popstate", showRoute);
   window.addEventListener("hashchange", () => { if (!byId('detail').hidden) selectDetailHash?.(); });
   showRoute();

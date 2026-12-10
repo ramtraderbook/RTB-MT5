@@ -78,6 +78,44 @@ def _run(conn, *, config=None, train=None, select=None, validate=None):
     )
 
 
+def test_opt_in_shortlist_crash_resume_reuses_committed_validation() -> None:
+    conn = _connection()
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 2, 20, 5, 5, funnel_stage=True,
+    )
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+    shortlist = ({"period": 10}, {"period": 20})
+    binding = {"promotion_sha256": "a" * 64, "shortlist": list(shortlist),
+               "staged_plan_sha256": "b" * 64}
+    training, validations = [], []
+    crash = [True]
+    def train(window, parameters):
+        training.append((window.index, parameters["period"]))
+        return TrainingTrialOutcome(ForwardMetrics(float(parameters["period"]), 10), "c" * 64)
+    def select(window, trials):
+        if window.index == 1 and crash[0]:
+            crash[0] = False
+            raise RuntimeError("crash after first validation")
+        return FrozenSelection(trials[-1].parameters, window.train_from, window.train_to, "d" * 64)
+    def validate(window, _parameters):
+        validations.append(window.index)
+        return ForwardValidationOutcome(ForwardMetrics(10.0, 10), "e" * 64)
+    def run():
+        return run_resumable_true_walk_forward(
+            conn, campaign_id=1, candidate_id=11, config=config, windows=windows,
+            trial_plan_fn=lambda _: shortlist, train_trial_fn=train, select_fn=select,
+            evaluate_fn=validate, now_fn=lambda: "2026-08-18T00:00:00Z", plan_binding=binding,
+        )
+    with pytest.raises(RuntimeError, match="crash after first validation"):
+        run()
+    assert training == [(0, 10), (0, 20), (1, 10), (1, 20)]
+    assert validations == [0]
+    run()
+    assert training == [(0, 10), (0, 20), (1, 10), (1, 20)]
+    assert validations == [0, 1]
+    assert conn.execute("SELECT verdict FROM true_walk_forward_results").fetchone() == ("PASS",)
+
+
 def test_plan_trials_freeze_validation_and_stitch_are_persisted() -> None:
     conn = _connection()
     result = _run(conn)

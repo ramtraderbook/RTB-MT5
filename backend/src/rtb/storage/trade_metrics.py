@@ -43,7 +43,7 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
                   initial_capital=opening[0] if opening else None, chart_period=row[0],
                   planned_risk=None, sessions=None, timezone=None, broker_clock=None,
                   capital_conflict=False, provenance=provenance, native_trade_count=row[1],
-                  context_identity=None)
+                  context_identity=None, window_clock=None)
     links = conn.execute(
         "SELECT candidate_id,stage,inputs_json,evaluation_from_utc,evaluation_to_utc "
         "FROM candidate_backtests WHERE backtest_id=?", (backtest_id,)
@@ -77,6 +77,7 @@ def assemble_trade_metric_inputs(conn: sqlite3.Connection, backtest_id: int) -> 
     inputs['window_start'] = start or observed.get('actual_window_from_utc')
     inputs['window_end'] = end or observed.get('actual_window_to_utc')
     if inputs['window_start'] and inputs['window_end']:
+        inputs['window_clock'] = 'utc'
         provenance['window'] = (
             'candidate_backtests.evaluation_from_utc/evaluation_to_utc'
             if start and end else 'professional_stage_attempts.receipt_json.post_run_evidence'

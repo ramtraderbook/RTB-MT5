@@ -1,5 +1,6 @@
 import { translatedRules } from "./narrative.mjs";
-import { formatSpanishDate, formatDisplayNumber, parseUtcTime } from "./format.mjs";
+import { renderOptimizationGrid } from "./optimization-grid.mjs";
+import { formatSpanishDate, formatDisplayNumber, formatParameterNumber, parseUtcTime } from "./format.mjs";
 import { maxOf, minOf } from "./helpers.mjs";
 
 export const escapeHtml = (value) => String(value == null ? "No disponible" : value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -66,7 +67,7 @@ export function fieldValue(field) {
   try { return JSON.parse(value); } catch { return value; }
 }
 export function rawDisclosure(label, value) {
-  return `<details class="raw-evidence"><summary>${e(label)}</summary><pre>${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre></details>`;
+  return `<details class="raw-evidence"><summary>${e(label)}</summary><pre tabindex="0" role="region" aria-label="${e(label)}">${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre></details>`;
 }
 export function humanize(value) {
   return String(value || "No disponible").replace(/^Inp/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
@@ -89,7 +90,7 @@ const PARAMETER_LABELS = { InpMacdFast: "MACD · período rápido", InpMacdSlow:
 export const parameterLabel = (key) => PARAMETER_LABELS[key] || humanize(key);
 export function parameterTable(values) {
   if (!values || typeof values !== "object") return '<p class="unavailable">Parámetros no disponibles.</p>';
-  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : typeof value === "number" ? formatDisplayNumber(value) : value)}</dd></div>`).join("")}</dl>`;
+  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : typeof value === "number" ? formatParameterNumber(value) : value)}</dd></div>`).join("")}</dl>`;
 }
 export function parameterDisclosure(run) {
   const context = run?.receipt_context;
@@ -120,7 +121,7 @@ function pointEvidence(points, metrics) {
     return { id, ambiguous, point: !ambiguous ? p.get(id)?.[0] : null, metric: !ambiguous ? m.get(id)?.[0] : null };
   });
 }
-const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
+export const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
 function windowText(window) {
   const from = window?.from_utc || window?.from_date;
   const to = window?.to_utc || window?.to_date;
@@ -151,7 +152,26 @@ function bars(entries, label, currency, { baseline = null, headline = null } = {
   return `<div class="evidence-chart">${head}<div class="evidence-bars" role="img" aria-label="${e(aria)}">${rows}</div></div>`;
 }
 function optimization(row, currency) {
-  return (row.passes || []).map((pass) => {
+  const cost = row.funnel_search_cost;
+  const count = Number.isSafeInteger(cost?.trial_count) && cost.trial_count > 0 ? cost.trial_count : null;
+  const entries = (counts) => counts && typeof counts === "object" && !Array.isArray(counts)
+    ? Object.entries(counts).filter(([, value]) => Number.isSafeInteger(value) && value >= 0) : [];
+  const selection = entries(cost?.selection_counts), validation = entries(cost?.validation_counts);
+  const selectionLabels = { screening_model1_m1_ohlc: value => `${n(value)} en Model1`, winner_revalidation_model4: value => `${n(value)} revalidación${value === 1 ? "" : "es"} en Model4` };
+  const validationLabels = { wfo_validation_model4: "walk-forward", final_oos_model4: "OOS final" };
+  const selectionText = selection.map(([key, value]) => selectionLabels[key]?.(value) || `${n(value)} ${humanize(key)}`);
+  const validationText = validation.map(([key, value]) => `${validationLabels[key] || humanize(key)} ${n(value)}`);
+  const incomplete = count !== null && (!selection.length || selection.reduce((sum, [, value]) => sum + value, 0) !== count || selection.length !== Object.keys(cost?.selection_counts || {}).length);
+  const status = cost?.status && cost.status !== "complete" ? ` · estado: ${{incomplete: "incompleto", unavailable: "no disponible"}[cost.status] || humanize(cost.status)}` : "";
+  const validationIncomplete = cost?.validation_counts && typeof cost.validation_counts === "object" && !Array.isArray(cost.validation_counts) && validation.length !== Object.keys(cost.validation_counts).length;
+  const trialText = count === null ? "Coste de búsqueda no disponible para esta etapa" : `${n(count)} ensayos de selección${selectionText.length ? " · " + selectionText.join(" · ") : ""}${incomplete ? " · desglose de selección incompleto" : ""}`;
+  const sharpe = Number.isFinite(cost?.undeflated_confidence) && Number.isFinite(cost?.deflated_confidence)
+    ? `sin ajustar ${n(cost.undeflated_confidence)} · ajustada ${n(cost.deflated_confidence)} · ${count === null ? "recuento de ensayos no disponible" : n(count) + " ensayos de selección"}`
+    : "no disponible";
+  const searchCost = `<section class="optimization-search-cost"><h4>Coste de búsqueda</h4><p>${e(trialText + status)}</p><p>Validación fuera del recuento: ${e(validationText.length ? validationText.join(" · ") + (validationIncomplete ? " · desglose de validación incompleto" : "") : "no disponible")}</p><p>Confianza de Sharpe ajustada por búsqueda: ${e(sharpe)} · es una estimación del coste de búsqueda, no un criterio de aprobación.</p></section>`;
+  const screening = searchCost + (Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening, currency) : "");
+  if (screening && !(row.passes || []).length) return screening;
+  return screening + ((row.passes || []).map((pass) => {
     const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
     const evidence = pointEvidence(points, metrics);
     const objectiveOnly = !metrics.some((m) => m && ["net_profit", "total_net_profit", "net", "max_drawdown", "total_trades"].some((key) => Object.hasOwn(m, key))) && (scores.some(Number.isFinite) || metrics.some((m) => Number.isFinite(m?.objective)));
@@ -164,6 +184,11 @@ function optimization(row, currency) {
       const state = Number.isFinite(score) ? "scored" : measured && net(metric) <= 0 && pass.objective_name === "net_profit_over_max_drawdown" ? "excluded" : measured ? "unscored" : "unmeasured";
       return { point, position, metric, score, state, selected: position === pass.best_index };
     });
+    const surfaceAxes = Array.isArray(row.screening?.plan?.axes) ? row.screening.plan.axes.filter(axis => axis && typeof axis.name === "string") : [];
+    const surfaceAvailable = row.screening && row.screening.available !== false && surfaceAxes.length === 2 && surfaceAxes.every(axis => Array.isArray(axis.values) && axis.values.length > 0);
+    if (surfaceAvailable) {
+      return `<details class="optimization-selection-record"><summary>Registro de selección · ${points.length} ${points.length === 1 ? "configuración" : "configuraciones"}</summary><p>Este registro puede ser una selección y no describe la grilla completa.</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}<div class="optimization-points">${indexed.map(item => `<section><h4>Configuración ${e(item.position + 1)}${item.selected ? " · seleccionada" : ""}</h4><p>Puntuación: ${e(n(item.score))} · ${e(item.state === "scored" ? "Puntuada" : item.state === "excluded" ? "Excluida de la selección" : item.state === "unscored" ? "Medida sin puntuación" : "Medición no disponible")}</p><p>${e(objectiveOnly ? "Desglose financiero no conservado para este punto." : `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`)}</p>${parameterTable(item.point.params)}</section>`).join("")}</div></details>`;
+    }
     const keys = [...new Set(points.flatMap((point) => Object.keys(point.params || {})))];
     const dimensions = keys.map((key) => ({ key, values: [...new Set(points.map((point) => point.params?.[key]))].sort((a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) })).filter((axis) => axis.values.length > 1);
     const measured = indexed.filter((item) => item.state !== "unmeasured").length;
@@ -184,16 +209,16 @@ function optimization(row, currency) {
     const figures = (item) => Number.isFinite(net(item.metric)) && !objectiveOnly ? `Neto ${money(net(item.metric), currency)}` : "";
     const hasSelected = indexed.some((item) => item.selected);
     let tabStopTaken = hasSelected;
-    const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell${item.selected ? " is-selected" : ""}" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}${Number.isFinite(item.score) ? `; ${e(`Puntuación ${fmtScore(item.score)}`)}` : ""}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small>${figures(item) ? `<span class="cell-figures"><span>${e(figures(item))}</span></span>` : ""}<span class="cell-evidence">${e(metricText(item))}</span></div>`; };
+    const cell = (item) => { const tabStop = item.selected || (!tabStopTaken && (tabStopTaken = true)); return `<div class="heatmap-cell${item.selected ? " is-selected" : ""}" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}"${magnitudeStyle(item)} tabindex="${tabStop ? 0 : -1}" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${typeof v === "number" && Number.isFinite(v) ? formatParameterNumber(v) : v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}${Number.isFinite(item.score) ? `; ${e(`Puntuación ${fmtScore(item.score)}`)}` : ""}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small>${figures(item) ? `<span class="cell-figures"><span>${e(figures(item))}</span></span>` : ""}<span class="cell-evidence">${e(metricText(item))}</span></div>`; };
     let visual;
     if (dimensions.length === 2) {
       const [x, y] = dimensions;
-      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><p class="heatmap-axis" data-axis="x">Eje horizontal: <strong>${e(parameterLabel(x.key))}</strong></p><p class="heatmap-axis" data-axis="y">Eje vertical: <strong>${e(parameterLabel(y.key))}</strong></p><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><td></td>${x.values.map((value) => `<th scope="col"><span class="heatmap-axis-value">${e(value)}</span></th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row"><span class="heatmap-axis-value">${e(yv)}</span></th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div><div class="heatmap-footer">${scale}${stateKey}<details><summary>Cómo leer y navegar el mapa</summary><p class="heatmap-legend">★ Seleccionada: configuración elegida por el objetivo · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas. Teclado: use las flechas para moverse entre configuraciones, Inicio y Fin para ir a los extremos de la fila.</p></details></div>`;
+      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><p class="heatmap-axis" data-axis="x">Eje horizontal: <strong>${e(parameterLabel(x.key))}</strong></p><p class="heatmap-axis" data-axis="y">Eje vertical: <strong>${e(parameterLabel(y.key))}</strong></p><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><td></td>${x.values.map((value) => `<th scope="col"><span class="heatmap-axis-value">${e(typeof value === "number" && Number.isFinite(value) ? formatParameterNumber(value) : value)}</span></th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row"><span class="heatmap-axis-value">${e(typeof yv === "number" && Number.isFinite(yv) ? formatParameterNumber(yv) : yv)}</span></th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div><div class="heatmap-footer">${scale}${stateKey}<details><summary>Cómo leer y navegar el mapa</summary><p class="heatmap-legend">★ Seleccionada: configuración elegida por el objetivo · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas. Teclado: use las flechas para moverse entre configuraciones, Inicio y Fin para ir a los extremos de la fila.</p></details></div>`;
     } else {
       visual = `<div class="optimization-list"><div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected is-selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"${magnitudeStyle(item)}><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>${indexed.length ? `${scale}${stateKey}` : ""}</div>`;
     }
     return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones ${objectiveOnly ? "registradas" : "comparadas"}`}</h4><p>${objectiveOnly && points.length === 1 ? "No hay una grilla multidimensional que comparar. " : ""}${objectiveOnly ? "Solo se conservan puntuaciones y parámetros en este registro. La lista puede ser una selección: no describe la grilla completa ni permite reconstruir beneficio, drawdown u operaciones. La puntuación no sustituye ese desglose financiero." : points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto registrado." : `${measured} registros con beneficio o puntuación · ${scored} puntuados · ${excluded} excluidos de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
-  }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
+  }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>');
 }
 // Display-only comparisons preserve JSON types; absence never equals zero.
 function sameSensitivityValue(a, b) {
@@ -206,7 +231,8 @@ function sameSensitivityValue(a, b) {
     && keys.every((key) => Object.hasOwn(b, key) && sameSensitivityValue(a[key], b[key]));
 }
 const sensitivityParams = (point) => point?.params && typeof point.params === "object" && !Array.isArray(point.params) ? point.params : null;
-const sensitivityValue = (value) => typeof value === "number" ? formatDisplayNumber(value) : JSON.stringify(value);
+const sensitivityNumber = (value) => Math.abs(value) >= 1000 ? new Intl.NumberFormat('es-AR', { useGrouping: 'always', maximumFractionDigits: 12 }).format(Number(value.toPrecision(12))) : formatParameterNumber(value);
+const sensitivityValue = (value) => typeof value === "number" ? (Number.isFinite(value) ? sensitivityNumber(value) : "No disponible") : value == null ? "No disponible" : JSON.stringify(value);
 function sensitivityColumns(evidence, points) {
   const keys = [...new Set(evidence.flatMap(({ point }) => Object.keys(sensitivityParams(point) || {})))];
   const complete = evidence.length === points.length && evidence.every(({ point }) => sensitivityParams(point));
@@ -226,16 +252,48 @@ function sensitivityParameterCell(point, key, base) {
   const raw = present ? (typeof params[key] === "number" || typeof params[key] === "string" ? params[key] : sensitivityValue(params[key])) : undefined;
   return `<td ${present ? "data-parameter" : "data-missing-parameter"}="${e(key)}" data-parameter-change="${changed}"${typeof params?.[key] === "number" ? ' class="num"' : !present ? ' class="cell-null"' : ""}${sortAttr(raw)}><span class="sensitivity-parameter-value">${present ? e(sensitivityValue(params[key])) : "No disponible"}</span>${changed ? `<small class="sensitivity-change">≠ Base: ${e(sensitivityValue(original[key]))}</small>` : ""}</td>`;
 }
+function sensitivityMatrix(row, evidence, columns, fields, currency) {
+  const base = columns.base;
+  const variants = evidence.filter((item) => item.id !== base?.id && item.point && item.metric && !item.ambiguous && Number.isFinite(net(item.metric)));
+  const ordered = [...variants].sort((a, b) => net(a.metric) - net(b.metric));
+  const ratio = (value, original) => {
+    if (!Number.isFinite(value) || !Number.isFinite(original) || original === 0) return null;
+    const result = value / original * 100;
+    return Number.isFinite(result) ? result : null;
+  };
+  const pct = (value) => n(value, " %");
+  const extreme = (item) => item ? `${money(net(item.metric), currency)}<small>${pct(ratio(net(item.metric), row.baseline_net_profit))} de la base</small>` : 'No disponible';
+  const kpis = `<div class="sensitivity-kpis"><div><span>Fracción robusta</span><strong>${e(percentage(row.robust_point_fraction))}</strong><small>Umbral: no declarado</small></div><div><span>Beneficio base</span><strong>${e(money(row.baseline_net_profit, currency))}</strong><small>${e(currency || 'Divisa no documentada')}</small></div><div><span>${ordered.length ? `Menor variante · punto ${ordered[0].id}` : 'Menor variante'}</span><strong>${extreme(ordered[0])}</strong></div><div><span>${ordered.length ? `Mayor variante · punto ${ordered.at(-1).id}` : 'Mayor variante'}</span><strong>${extreme(ordered.at(-1))}</strong></div></div>`;
+  const metricValue = (item, key) => key === 'net_profit' ? net(item?.metric) : item?.metric?.[key];
+  const rawValue = (value, key) => !Number.isFinite(value) ? 'No disponible' : key === 'total_trades' ? n(value) : `${formatDisplayNumber(value, 'money')}${key === 'max_drawdown_percent' ? ' %' : ''}`;
+  const headerValue = (value) => typeof value === 'number' && Number.isFinite(value) ? (Math.abs(value) >= 1000 ? sensitivityNumber(value) : Number.isInteger(Number(value.toPrecision(12))) ? sensitivityNumber(value) : formatDisplayNumber(value, 'number').includes(',') ? formatDisplayNumber(value, 'money') : formatParameterNumber(value)) : sensitivityValue(value);
+  const compare = (item, key) => {
+    const value = metricValue(item, key), original = metricValue(base, key), percent = ratio(value, original);
+    if (percent === null) return { value, percent: null, status: 'unavailable', label: 'No disponible' };
+    const delta = value - original;
+    const direction = key === 'total_trades' || delta === 0 || item.id === base.id ? 0 : (key === 'max_drawdown' || key === 'max_drawdown_percent' ? -1 : 1);
+    const status = direction === 0 ? 'neutral' : delta * direction > 0 ? 'good' : 'bad';
+    const distance = Number((Math.abs(delta) / Math.abs(original) * 100).toFixed(10));
+    const level = distance < 5 ? 1 : distance < 15 ? 2 : 3;
+    return { value, percent, status, level, label: status === 'good' ? '✓ Favorable' : status === 'bad' ? '! Adverso' : item.id === base.id ? '— Base' : '— Neutral' };
+  };
+  const parameter = (item) => {
+    if (item.id === base?.id) return { text: 'Configuración base' };
+    const name = item.point?.param_name, original = sensitivityParams(base?.point), params = sensitivityParams(item.point);
+    const valid = (value) => value != null && (typeof value !== 'number' || Number.isFinite(value));
+    if (!name || !original || !params || !Object.hasOwn(original, name) || !Object.hasOwn(params, name) || !valid(original[name]) || !valid(params[name])) return { text: 'Cambio no disponible' };
+    return { text: `${parameterLabel(name)} ${headerValue(original[name])} → ${headerValue(params[name])}`, title: `Valores exactos: ${String(original[name])} → ${String(params[name])}` };
+  };
+  const headers = evidence.map((item) => { const p = parameter(item); return `<th scope="col">P${item.id} · ${item.id === base?.id ? 'base' : 'variante'}<small${p.title ? ` title="${e(p.title)}"` : ''}>${e(p.text)}</small></th>`; }).join('');
+  const rows = fields.map(([key, label]) => `<tr data-matrix-field="${key}"><th scope="row">${e(label)}<small>${key === 'total_trades' ? 'recuento' : key === 'max_drawdown_percent' ? '%' : ['net_profit', 'expected_payoff', 'max_drawdown'].includes(key) ? e(currency || 'divisa no documentada') : 'ratio'}</small></th>${evidence.map((item) => { const c = compare(item, key); return `<td data-matrix-point="${item.id}" class="matrix-${c.status}${c.status === 'good' || c.status === 'bad' ? ` level-${c.level}` : ''}"><strong>${e(pct(c.percent))}</strong><small>${e(c.label)} · ${e(rawValue(c.value, key))}</small></td>`; }).join('')}</tr>`).join('');
+  const balance = evidence.map((item) => { const comparisons = fields.filter(([key]) => key !== 'total_trades').map(([key]) => compare(item, key)); const available = comparisons.filter((c) => c.percent !== null); const good = available.filter((c) => c.status === 'good').length, bad = available.filter((c) => c.status === 'bad').length; return `<td data-matrix-balance="${item.id}"${item.id !== base?.id && available.length ? ` aria-label="${good} favorables, ${bad} adversas; ${available.length} métricas comparables"` : ''}>${item.id === base?.id ? '— Base' : !available.length ? 'No disponible' : `✓ ${good} · ! ${bad}<small>${available.length} comparables</small>`}</td>`; }).join('');
+  const example = evidence.filter((item) => item.id !== base?.id).flatMap((item) => fields.map(([key, label]) => ({ item, key, label, c: compare(item, key) }))).find(({ c }) => c.percent !== null);
+  const worked = example ? `Ejemplo · P${example.item.id}: ${example.label} ${rawValue(example.c.value, example.key)} frente a ${rawValue(metricValue(base, example.key), example.key)} de la base = ${pct(example.c.percent)} · ${example.c.label}.` : 'Ejemplo no disponible: no hay una celda comparable con la base.';
+  return `<div class="sensitivity-overview"><span class="sensitivity-verdict">${row.passed === true ? '✓ ' : row.passed === false ? '! ' : '— '}${e(result(row.passed))}</span>${kpis}<p>La fracción robusta y el resultado son los persistidos. El beneficio por sí solo no reproduce el criterio.</p></div><section class="sensitivity-matrix-section"><p class="sensitivity-eyebrow">01 / Comparación por punto</p><h4>Matriz de estabilidad</h4><p class="sensitivity-subtitle">Cada celda = valor del punto / valor base × 100 · no es un criterio de robustez</p><div class="sensitivity-matrix-reading"><h5>Cómo leer la matriz</h5><p>Filas: métricas. Columnas: base y variantes. Cada celda es valor del punto ÷ valor base × 100; 100 % equivale a la base. ✓ favorable y ! adverso respetan la dirección de la métrica; operaciones es neutral.</p><p>${e(worked)}</p><p>La matriz es descriptiva y no reemplaza el criterio de robustez persistido.</p></div><p class="sensitivity-scroll-cue">Deslice para ver todos los puntos&nbsp;→</p><div class="data-table-wrap" role="region" tabindex="0" aria-label="Matriz de estabilidad"><table class="data-table sensitivity-matrix"><thead><tr><th scope="col">Métrica / unidad</th>${headers}</tr></thead><tbody>${rows}<tr class="matrix-balance"><th scope="row">Balance de métricas<small>Sin contar operaciones</small></th>${balance}</tr></tbody></table></div><div class="sensitivity-matrix-legend"><strong>Intensidad del cambio frente al 100 %</strong><p>La intensidad mide la distancia absoluta al 100 %; la valoración favorable o adversa depende de la dirección de cada métrica.</p><p>! Adverso / ✓ Favorable: &lt;5 · 5–&lt;15 · ≥15 puntos porcentuales. — Base / neutral. Operaciones no se gradúa.</p><div class="matrix-swatches">${['bad', 'good'].flatMap((state) => [1, 2, 3].map((level) => `<span class="matrix-${state} level-${level}">${state === 'bad' ? '!' : '✓'} ${['&lt;5', '5–&lt;15', '≥15'][level - 1]}</span>`)).join('')}</div></div></section>`;
+}
 function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
   const evidence = pointEvidence(points, metrics);
-  const entries = evidence.map(({ id, point, metric }) => {
-    const name = point?.param_name ?? metric?.param_name;
-    const baseline = point?.offset === 0;
-    const label = baseline ? "Configuración base" : name ? parameterLabel(name) : "Parámetros no disponibles";
-    const note = !baseline && name ? String(point?.params?.[name] ?? "valor no disponible") : undefined;
-    return { label: `Punto ${id} · ${label}`, note, value: net(metric), baseline };
-  });
   const fields = [["net_profit", "Beneficio neto"], ["profit_factor", "Factor de beneficio"], ["expected_payoff", "Esperanza matemática"], ["max_drawdown", "DD monetario máximo"], ["max_drawdown_percent", "DD asociado (%)"], ["total_trades", "Operaciones según MT5"]];
   const columns = sensitivityColumns(evidence, points);
   const common = Object.keys(columns.common).length
@@ -243,12 +301,63 @@ function sensitivity(row, currency) {
     : '<p class="sensitivity-common-note">No hay parámetros comunes demostrados para todos los puntos; los valores disponibles se conservan en sus columnas.</p>';
   const legend = '<p class="sensitivity-evidence-legend"><strong>Base</strong>: Configuración base con offset cero · <strong>Vinculado</strong>: Registro vinculado por índice · <strong>Sin parámetros</strong>: Parámetros no disponibles · <strong>Sin métricas</strong>: Métricas no disponibles · <strong>Duplicado</strong>: Identidad duplicada; vínculo no disponible.</p>';
   const table = `${common}<details class="sensitivity-point-details"><summary>Detalle de puntos de sensibilidad</summary><div class="sensitivity-table-region data-table-wrap${evidence.length > 8 ? " sensitivity-table-scroll" : ""}" role="region" aria-label="Detalle de puntos de sensibilidad" tabindex="0"><table class="sensitivity-point-table data-table" data-sortable><caption>Sensibilidad · valores conservados por punto. Importes: ${e(currency || "divisa no documentada")}. Desplazamiento: offset declarado, no porcentaje inferido. ${columns.base ? "Base identificada por su offset cero; ≠ señala un valor distinto de esa base." : "Sin una base única con parámetros: no se infieren diferencias."}</caption><thead><tr>${sortHead("Índice y vínculo")}</th>${columns.varying.map((key) => `${sortHead(e(parameterLabel(key)), ` data-parameter-column="${e(key)}"`)}<small>${e(key)}</small></th>`).join("")}${sortHead("Desplazamiento", ' class="num"')}</th>${fields.map(([, label]) => `${sortHead(label, ' class="num"')}</th>`).join("")}</tr></thead><tbody>${evidence.map(({ id, point, metric, ambiguous }) => `<tr data-point-index="${id}" data-sensitivity-base="${id === columns.base?.id}"><th scope="row"${sortAttr(id)}>${id}${id === columns.base?.id ? '<strong class="sensitivity-base-label">Base</strong>' : ""}<small class="sensitivity-link-status">${ambiguous ? "Duplicado" : !point ? "Sin parámetros" : !metric ? "Sin métricas" : "Vinculado"}</small></th>${columns.varying.map((key) => sensitivityParameterCell(point, key, columns.base)).join("")}<td data-field="offset" ${numericCell(point?.offset ?? metric?.offset)}>${e(n(point?.offset ?? metric?.offset))}</td>${fields.map(([key]) => `<td data-field="${key}" ${numericCell(key === "net_profit" ? net(metric) : metric?.[key])}>${e(key === "max_drawdown_percent" ? n(metric?.[key], " %") : n(key === "net_profit" ? net(metric) : metric?.[key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details><details class="sensitivity-technical"><summary>Detalle técnico</summary><p>La identidad de punto debe ser única para vincular parámetros y métricas; no se asocian por posición. Los registros sin índice válido se conservan solo en la evidencia original. Un dato ausente o no finito no equivale a cero.</p>${legend}</details>`;
-  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} registros de métricas conservados. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency, { baseline: row.baseline_net_profit, headline: { key: "robust_point_fraction", label: "Fracción robusta", value: row.robust_point_fraction } })}</div><p class="muted sensitivity-interpretation-limit">Un dato ausente o no finito no equivale a cero.</p>${table}`;
+  return `${sensitivityMatrix(row, evidence, columns, fields, currency)}<p class="muted sensitivity-interpretation-limit">Un dato ausente o no finito no equivale a cero.</p>${table}`;
+}
+// Fold dates are inclusive at both ends, as in FoldWindow's persisted contract.
+function foldDays(window) {
+  const from = window?.from_date, to = window?.to_date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || "") || !/^\d{4}-\d{2}-\d{2}$/.test(to || "")) return null;
+  const a = Date.parse(`${from}T00:00:00Z`), b = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || new Date(a).toISOString().slice(0, 10) !== from || new Date(b).toISOString().slice(0, 10) !== to || b < a) return null;
+  return (b - a) / 86400000 + 1;
+}
+function foldSummary(folds) {
+  const profits = folds.map(({ metric }) => net(metric)), trades = folds.map(({ metric }) => metric?.total_trades);
+  const complete = profits.length > 0 && profits.every(Number.isFinite);
+  const total = complete ? profits.reduce((a, b) => a + b, 0) : null;
+  const mean = complete ? total / profits.length : null;
+  const cv = mean > 0 && profits.length >= 2 ? Math.sqrt(profits.reduce((sum, value) => sum + (value - mean) ** 2, 0) / profits.length) / mean : null;
+  let cumulative = 0;
+  const series = profits.map((value) => {
+    if (cumulative === null || !Number.isFinite(value)) return cumulative = null;
+    cumulative += value;
+    return Number.isFinite(cumulative) ? cumulative : (cumulative = null);
+  });
+  return { total: Number.isFinite(total) ? total : null, worst: complete ? Math.min(...profits) : null, best: complete ? Math.max(...profits) : null, cv: Number.isFinite(cv) ? cv : null, trades: trades.length && trades.every(Number.isFinite) ? trades.reduce((a, b) => a + b, 0) : null, series };
+}
+function cumulativePlot(series, currency, folds) {
+  const finite = series.filter(Number.isFinite);
+  if (!finite.length) return '<p class="unavailable">Beneficio acumulado no disponible.</p>';
+  const low = Math.min(0, ...finite), high = Math.max(0, ...finite), span = high - low;
+  // Fixed viewBox lanes keep every label bounded as the chart scales to its container.
+  const width = Math.max(360, 85 + series.length * 95), left = 70, right = width - 18;
+  const y = (value) => span ? 100 - (value - low) / span * 55 : 72;
+  const coords = series.map((value, i) => Number.isFinite(value) ? { x: 115 + i * 95, y: y(value), value, i } : null).filter(Boolean);
+  const label = series.map((value, i) => `Ventana ${folds[i].id + 1}: ${money(value, currency)}`).join('; ');
+  const fit = (text, max) => `textLength="${Math.min(max, Math.max(1, text.length * 7))}" lengthAdjust="spacingAndGlyphs"`;
+  // Avoid a near-zero extreme colliding with the mandatory zero tick.
+  const ticks = [0, ...[low, high].filter((value) => value !== 0 && Math.abs(y(value) - y(0)) >= 14)];
+  return `<svg class="wf-cumulative" viewBox="0 0 ${width} 140" role="img" aria-label="Beneficio neto acumulado: ${e(label)}"><line class="wf-axis" x1="${left}" x2="${left}" y1="45" y2="100"/><line class="wf-zero" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/>${ticks.map((value) => { const text = value === 0 ? '0' : money(value); return `<text class="wf-tick" x="65" y="${y(value) + 3}" text-anchor="end" ${fit(text, 60)}>${e(text)}</text>`; }).join('')}<polyline points="${coords.map(({ x, y }) => `${x},${y}`).join(' ')}"/>${coords.map(({ x, y, value, i }) => { const text = money(value, currency); return `<circle cx="${x}" cy="${y}" r="3"><title>Ventana ${folds[i].id + 1}: ${e(text)}</title></circle><text class="wf-value-label" x="${x}" y="19" text-anchor="middle" ${fit(text, 88)}>${e(text)}</text><text class="wf-point-label" x="${x}" y="127" text-anchor="middle" ${fit(`V${folds[i].id + 1}`, 88)}>V${folds[i].id + 1}</text>`; }).join('')}</svg>`;
 }
 function walkForward(row, currency) {
   const metrics = array(row.fold_metrics_json), windows = array(row.fold_windows_json);
-  const entries = metrics.map((m, i) => ({ label: `Ventana ${(m?.index ?? i) + 1}`, note: windowText(windows.find((w) => w?.index === m?.index) || windows[i] || m), value: net(m) }));
-  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward", currency, { headline: { key: "profitable_fold_fraction", label: "Fracción rentable", value: row.profitable_fold_fraction } })}</div>`;
+  const evidence = pointEvidence(windows, metrics).map((item) => ({ ...item, conflict: Boolean(item.point && item.metric && ['from_date', 'to_date'].some((key) => item.point[key] != null && item.metric[key] != null && item.point[key] !== item.metric[key])) }));
+  const unlinked = (rows) => rows.filter((item) => pointIndex(item) === null || evidence.some(({ id, ambiguous }) => ambiguous && id === pointIndex(item)));
+  const unlinkedWindows = [...unlinked(windows), ...evidence.filter(({ ambiguous, point, metric, conflict }) => !ambiguous && point && (!metric || conflict)).map(({ point }) => point)];
+  const folds = [
+    ...evidence.filter(({ ambiguous, metric }) => !ambiguous && metric).map(({ id, point, metric, conflict }) => ({ id: conflict ? null : id, conflict, window: conflict ? metric : point || metric, metric })),
+    ...unlinked(metrics).map((metric) => ({ id: null, window: metric, metric })),
+  ];
+  const incompleteIdentity = unlinkedWindows.length > 0 || folds.some(({ id }) => id === null) || evidence.some(({ ambiguous, point, metric }) => ambiguous || !point || !metric);
+  const foldWindowText = (window) => window?.from_date != null || window?.to_date != null ? (foldDays(window) === null ? 'Fechas no disponibles' : windowText(window)) : windowText(window);
+  const entries = folds.map(({ id, window, metric, conflict }) => ({ label: conflict ? 'Conflicto de fechas' : id === null ? 'Sin vínculo' : `Ventana ${id + 1}`, note: foldWindowText(window), value: net(metric) }));
+  const summary = incompleteIdentity ? { total: null, worst: null, best: null, cv: null, trades: null, series: [] } : foldSummary(folds);
+  const stats = [["total_net_profit", "Beneficio neto total", money(summary.total, currency)], ["worst", "Peor ventana", money(summary.worst, currency)], ["best", "Mejor ventana", money(summary.best, currency)], ["cv", "Dispersión (CV poblacional)", percentage(summary.cv)], ["total_trades", "Operaciones totales", n(summary.trades)]];
+  const fields = [["total_trades", "Ops.", "Operaciones"], ["net_profit", "Beneficio neto", "Beneficio neto"], ["profit_factor", "PF", "Factor de beneficio"], ["expected_payoff", "Expectativa", "Expectativa"], ["max_drawdown", "DD máx.", "DD monetario máximo"], ["max_drawdown_percent", "DD % (en DD máx.)", "DD % (en DD monetario máx.)"]];
+  const caption = `Ventanas · días inclusivos; importes: ${currency || 'divisa no documentada'}`;
+  const table = `<p class="wf-table-caption">${e(caption)}</p><div class="data-table-wrap" role="region" aria-label="Ventanas walk-forward" tabindex="0"><table class="data-table wf-table"><caption class="visually-hidden">${e(caption)}</caption><thead><tr><th title="Número de ventana">N.º</th><th title="Desde → hasta">Desde → hasta</th><th class="num" title="Días en ventana">Días</th>${fields.map(([, label, full]) => `<th class="num" title="${e(full)}">${e(label)}</th>`).join('')}</tr></thead><tbody>${folds.map(({ id, window, metric, conflict }) => `<tr><th scope="row">${conflict ? 'Conflicto de fechas' : id === null ? 'Sin vínculo' : id + 1}</th><td>${e(foldWindowText(window))}</td><td data-field="days" ${numericCell(foldDays(window))}>${e(n(foldDays(window)))}</td>${fields.map(([key]) => { const value = key === 'net_profit' ? net(metric) : metric?.[key]; return `<td data-field="${key}" ${numericCell(value)}>${e(key === 'net_profit' || key === 'max_drawdown' ? money(value, currency) : n(value, key === 'max_drawdown_percent' ? ' %' : ''))}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const stat = ([key, label, value]) => `<div data-wf-stat="${key}"><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`;
+  return `<div class="wf-overview"><h4>Ventanas sucesivas dentro de muestra</h4><p>Walk-forward con parámetros fijos, sin reoptimización por ventana; no hay pares IS/OOS ni estabilidad de parámetros por ventana. Model1 es evidencia de selección, no aprobación.</p><dl class="compact-facts wf-stats"><div><dt>Resultado</dt><dd>${e(result(row.passed))}</dd></div><div data-headline="profitable_fold_fraction"><dt>Fracción rentable</dt><dd>${e(percentage(row.profitable_fold_fraction))}</dd></div><div><dt>Mayor aporte de una ventana</dt><dd>${e(percentage(row.max_fold_profit_share))}</dd></div>${[stats[0], stats[4], stats[3]].map(stat).join('')}</dl><p class="muted wf-explanation">El mayor aporte se calcula sobre la suma de las ventanas rentables, no sobre el beneficio neto total. El CV usa la desviación estándar poblacional dividida por la media positiva. Importes: ${e(currency || 'divisa no documentada')}.</p></div><div class="wf-comparison"><section><h4>Beneficio neto por ventana</h4><p class="muted">Escala común con referencia en cero · ${e(currency || 'divisa no documentada')}</p>${bars(entries, "Beneficio por ventana walk-forward", currency)}<dl class="compact-facts wf-extremes">${[stats[1], stats[2]].map(stat).join('')}</dl></section><section><h4>Resultado acumulado</h4><p class="muted wf-explanation">Suma de ventanas en orden, no curva de capital; deja de estar disponible ante un beneficio ausente.</p>${cumulativePlot(summary.series, currency, folds)}</section></div><h4>Detalle de ventanas</h4>${table}${unlinkedWindows.map((window) => `<p class="unavailable">Ventana declarada sin vínculo: ${e(foldWindowText(window))} · días: ${e(n(foldDays(window)))}</p>`).join('')}`;
 }
 // T5. A ladder is one row on its own axis: a dot per persisted level, a distinct marker for
 // the original sequence and an end marker for the worst observed value. Position is only a
@@ -549,10 +658,16 @@ function monteCarloTradeSummary(row, data, currency) {
   return `<div class="mc-trade-summary" data-measure="trade-risk"><h4>Rachas de pérdidas · operaciones</h4>${facts([["Racha máxima de pérdidas consecutivas", n(data.losing_streak_max)], ["Racha de pérdidas P50", n(data.losing_streak_p50)], ["Racha de pérdidas P90", n(data.losing_streak_p90)]])}<p class="muted">Peor racha observada en las simulaciones registradas; no es un máximo garantizado.</p><h4>Esperanza matemática por operación · ${e(unit)}</h4>${facts([["Esperanza por operación P2,5", money(data.expectancy_ci_low, currency)], ["Esperanza por operación P50", money(data.expectancy_ci_mid, currency)], ["Esperanza por operación P97,5", money(data.expectancy_ci_high, currency)]])}<p class="muted">Resultado medio por operación de cada simulación, resumido por percentiles.</p><h4>Ruina simulada</h4>${facts([["Frecuencia de ruina simulada", percentage(data.risk_of_ruin)]])}<p class="muted" data-ruin-control="${control}">Proporción de simulaciones que alcanzaron el umbral de ruina configurado. ${e(controlText)}</p></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
+// Ordered analytics entries immediately after Resumen.
+const RESULT_ANALYTICS_TABS = [
+  ["equity", "Curva de capital", "IS · OOS · drawdown"],
+  ["breakdowns", "Análisis de resultados", "Año · mes · día · hora · duración"],
+  ["trades", "Operaciones", "Listado ordenable"],
+];
 // The strip lists every journey row in its recorded order and reads the same fields as the
 // journey: a stored `passed`, a recorded run or attempt list, or the row's stated absence.
 export function recordedStages(rows) {
-  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical"><button type="button" role="tab" data-stage-key="summary"><strong>Resumen</strong><small>IS · OOS · comparativo</small></button>${rows.map((row) => {
+  return `<nav class="recorded-stages stage-rail" aria-label="Etapas registradas"><h2 id="stage-rail-heading">Etapas registradas</h2><div class="stage-tablist" role="tablist" aria-labelledby="stage-rail-heading" aria-orientation="vertical"><button type="button" role="tab" data-stage-key="summary"><strong>Resumen</strong><small>IS · OOS · comparativo</small></button>${RESULT_ANALYTICS_TABS.map(([key, label, subtitle]) => `<button type="button" role="tab" data-stage-key="${e(key)}"><strong>${e(label)}</strong><small>${e(subtitle)}</small></button>`).join("")}${rows.map((row) => {
     const recorded = row.kind === "run" ? row.evidence?.available === true : row.available === true || row.attempts?.length > 0;
     // An absent stage is stated, never shown as failed: only the recorded stop is "no alcanzada".
     if (!recorded) return stageLink(row, row.kind === "run" ? "#ejecuciones" : "#recorrido", row.absence_context === "stopped_after_oos_rejection" ? "No alcanzada" : "Sin registro disponible", "stage-absent");
@@ -581,7 +696,7 @@ function stageLink(row, target, text, state = "") {
 export function journeyPresentation(rows, context = {}) {
   const analytical = [], coverage = [];
   rows.filter((row) => row.kind !== "run" && row.key !== "final_oos_m4").forEach((row) => {
-    const available = row.available ?? Boolean(row.attempts?.length);
+    const available = row.kind === "optimization" && Object.hasOwn(row, "screening") ? true : row.available ?? Boolean(row.attempts?.length);
     if (!available || row.key === "professional_attempts" || row.attempts) {
       const attempts = row.attempts || [];
       const text = row.absence_context === "stopped_after_oos_rejection" ? "La evaluación se detuvo tras el rechazo del OOS. No hay un resultado registrado para esta prueba posterior; no se interpreta como una prueba ejecutada y fallida." : attempts.length ? `${attempts.length} ejecuciones registradas; ${attempts.filter((attempt) => attempt.receipt_authentication?.status === "authenticated").length} con recibo autenticado. Estos registros verifican las pruebas IS/OOS; no son una fase analítica adicional.` : row.key === "true_walk_forward" ? "No hay un registro vinculado de reoptimización por ventana. El walk-forward clásico, cuando existe, divide resultados en ventanas y no demuestra esa reoptimización." : row.key === "professional_attempts" ? "No hay un registro de recibos de ejecución en esta fuente. La evidencia histórica disponible se identifica por separado; no se presenta como ejecución autenticada." : "No hay un registro disponible de esta evaluación en la fuente consultada. Esto no permite afirmar si no se configuró, no se ejecutó o no se conservó.";
@@ -589,7 +704,7 @@ export function journeyPresentation(rows, context = {}) {
       coverage.push(`<section data-journey-key="${e(row.key)}"><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
       return;
     }
-    const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined, context.monteCarloRunLabel) : facts([["Resultado", result(row.passed)]]);
+    const content = row.kind === "optimization" ? optimization(row, context.optimizationCurrency) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row, (() => { const currency = fieldValue(row.provenance_json)?.robustness_backtest_kwargs?.currency; return typeof currency === 'string' && currency.trim() ? currency : undefined; })()) : row.key === "monte_carlo" ? monteCarlo(row, context.monteCarloCurrency || undefined, context.monteCarloRunLabel) : facts([["Resultado", result(row.passed)]]);
     analytical.push(`<section class="journey-entry" data-journey-key="${e(row.key)}"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
   });
   return `<section id="recorrido" class="section"><header class="section-heading"><span>03</span><h2>Del hallazgo a la prueba final</h2><p>Evidencia de evaluación</p></header><div class="journey">${analytical.join("")}</div>${coverage.length ? `<details class="stage-coverage panel"><summary>Cobertura y verificación de ejecución · ${coverage.length} registros</summary>${coverage.join("")}</details>` : ""}</section>`;
@@ -644,6 +759,17 @@ export function bindHeatmapNavigation(root) {
         const pool = event.ctrlKey ? rows.flat(2) : line;
         target = event.key === "Home" ? pool[0] : pool[pool.length - 1];
       } else return;
+      if (!target && event.key.startsWith("Arrow")) {
+        const vertical = event.key === "ArrowUp" || event.key === "ArrowDown";
+        const direction = event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1;
+        const candidates = rows.flatMap((row, ri) => row.flatMap((cells, ci) => cells.map((cell) => ({ cell, dr: ri - r, dc: ci - c }))));
+        const eligible = candidates.filter(({ dr, dc }) => (vertical ? dr : dc) * direction > 0);
+        eligible.sort((a, b) => {
+          const distance = ({ dr, dc }) => dr * dr + dc * dc;
+          return distance(a) - distance(b) || Math.abs(vertical ? a.dc : a.dr) - Math.abs(vertical ? b.dc : b.dr);
+        });
+        target = eligible[0]?.cell ?? null;
+      }
       event.preventDefault();
       if (!target || target === current) return;
       makeStop(target);

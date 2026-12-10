@@ -4635,62 +4635,66 @@ def test_profile_bound_mcp_candidate_proves_owned_research_infrastructure(
     assert dossier.status_code == 200
     assert dossier.json()["professional_evidence"]["integrity"] in {"PASS", "INCONCLUSIVE"}
 
-    def test_main_prints_the_approved_document_and_exits_zero(
-        self,
-        fake_mt5,
-        rtb_db_path: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """The same walk through `main()` rather than `_drive()`, so the
-        process-level contract is covered too: EXACTLY one JSON document
-        on stdout, and the exit code carried by `SystemExit`. `_drive()`
-        alone proves neither."""
-        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_main_path")
-        design = _design(strategy_id="main-path-strategy")
-        workspace_root = tmp_path / "generation"
+def test_main_prints_the_approved_document_and_exits_zero(
+    fake_mt5,
+    rtb_db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Exercise the process-level JSON and exit-code contract through main()."""
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    config_path = _write_config_file(tmp_path, professional=True)
+    campaign = _capture_professional_campaign(
+        rtb_db_path, campaign_id="camp_main_path", config_path=config_path, monkeypatch=monkeypatch,
+    )
+    design = _design(strategy_id="main-path-strategy")
+    workspace_root = tmp_path / "generation"
 
-        server, connection = _bootstrap_research_server(
-            monkeypatch,
-            db_path=rtb_db_path,
-            workspace_root=workspace_root,
-            fake_mt5=fake_mt5,
-            campaign_id=campaign.campaign_id,
+    server, connection = _bootstrap_research_server(
+        monkeypatch,
+        db_path=rtb_db_path,
+        workspace_root=workspace_root,
+        fake_mt5=fake_mt5,
+        campaign_id=campaign.campaign_id,
+    )
+    try:
+        mint = _walk_authoring_to_mint(
+            server,
+            design=design,
+            design_id="20260804-design-main-path",
+            campaign=campaign,
+            candidate_id="20260804-cand-main-path",
+            source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
         )
-        try:
-            mint = _walk_authoring_to_mint(
-                server,
-                design=design,
-                design_id="20260804-design-main-path",
-                campaign=campaign,
-                candidate_id="20260804-cand-main-path",
-            )
-        finally:
-            connection.disconnect()
-        assert mint["freeze_and_mint"]["status"] == "minted"
+    finally:
+        connection.disconnect()
+    assert mint["freeze_and_mint"]["status"] == "minted"
 
-        _patch_orchestrator_boundaries(
-            monkeypatch, tester=_full_chain_tester(), compiler=FakeCompiler([Path("fake.ex5")])
+    _patch_orchestrator_boundaries(
+        monkeypatch, tester=_full_chain_tester(professional=True),
+        compiler=FakeCompiler([Path("fake.ex5")]), professional_tmp_path=tmp_path,
+    )
+    capsys.readouterr()  # drop the bootstrap's own stderr chatter
+
+    with pytest.raises(SystemExit) as exc_info:
+        orchestrator_main.main(
+            _orchestrator_argv(
+                candidate_id=str(mint["freeze_and_mint"]["candidate_id"]),
+                db_path=rtb_db_path,
+                config_path=config_path,
+                workspace_root=workspace_root,
+                oos_spend_confirmed=True,
+            )
         )
-        capsys.readouterr()  # drop the bootstrap's own stderr chatter
 
-        with pytest.raises(SystemExit) as exc_info:
-            orchestrator_main.main(
-                _orchestrator_argv(
-                    candidate_id=str(mint["freeze_and_mint"]["candidate_id"]),
-                    db_path=rtb_db_path,
-                    config_path=_write_config_file(tmp_path),
-                    workspace_root=workspace_root,
-                )
-            )
-
-        assert exc_info.value.code == 0
-        stdout_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-        assert len(stdout_lines) == 1
-        document = json.loads(stdout_lines[0])
-        assert document["kind"] == "APPROVED"
-        assert document["final_state"] == CandidateState.APPROVED_FOR_DEMO.value
+    assert exc_info.value.code == 0
+    stdout_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(stdout_lines) == 1
+    document = json.loads(stdout_lines[0])
+    assert document["kind"] == "APPROVED"
+    assert document["final_state"] == CandidateState.APPROVED_FOR_DEMO.value
 
 
 # ---------------------------------------------------------------------------

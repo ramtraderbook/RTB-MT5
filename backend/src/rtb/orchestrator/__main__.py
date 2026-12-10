@@ -320,6 +320,8 @@ from rtb.tester_log_retention import (
     prune_tester_logs,
     rotate_oversized_current_logs,
 )
+from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.folds import generate_fold_windows
 
 __all__ = ["main"]
 
@@ -637,6 +639,27 @@ def _preflight_db_path(path: Path) -> None:
             "reports schema version 0, so it was not created by this project -- refusing to "
             "drive. Point --db at a different path."
         )
+
+
+def _read_campaign_window(path: Path, candidate_id: str) -> tuple[str, str] | None:
+    """Read an available campaign window without migration or journal changes."""
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        row = conn.execute(
+            "SELECT campaign.train_start_utc, campaign.oos_start_utc "
+            "FROM candidates AS candidate JOIN campaigns AS campaign "
+            "ON campaign.id=candidate.campaign_id WHERE candidate.candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        return (row[0], row[1]) if row is not None else None
+    except sqlite3.DatabaseError:
+        # An older or incomplete schema is handled by the existing migrated path.
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _preflight_professional_evidence_authority(path: Path, candidate_id: str) -> None:
@@ -985,6 +1008,10 @@ def _load_configs(config_path: str) -> LoadedPipelineProfile:
     launcher could ever cause, so a broad `except Exception` here is
     deliberate and safe, not a shortcut: by this function's own contract,
     every exception it can raise belongs in the `REFUSED` bucket."""
+    return _read_config_profile(config_path)
+
+
+def _read_config_profile(config_path: str) -> LoadedPipelineProfile:
     try:
         resolve_pipeline_jobs_root(config_path)
         return load_profile_document(Path(config_path))
@@ -1242,9 +1269,29 @@ class _MissionExecutionAuthority:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
+    def require_true_wfo_budget(self, required_dispatches: int = 1) -> None:
+        """Require an explicit frozen WFO budget before creating checkpoint work."""
+        from rtb.mission import MissionExecutionBudgetLimits
+        from rtb.orchestrator.models import OperatorDecisionRequiredError
+        from rtb.storage.missions import MissionRepository
+
+        self._assert_current_attribution()
+        mission = MissionRepository(self.conn).get(self.mission_id)
+        raw = json.loads(mission.authorization_json).get("execution_budget")
+        limits = MissionExecutionBudgetLimits.model_validate(raw) if raw is not None else None
+        expired = self._utc_timestamp(mission.expires_at_utc) <= self._utc_timestamp(_now_utc_iso())
+        if (mission.state.value != "ACTIVE" or expired
+                or limits is None
+                or limits.true_walk_forward_model4_dispatches is None
+                or limits.true_walk_forward_model4_dispatches < required_dispatches):
+            raise OperatorDecisionRequiredError(
+                reason="unattended true walk-forward Model4 budget is not authorized",
+                retry_hint="true-walk-forward-budget-unavailable",
+            )
+
     def validate_before_prepare(self, kind_text: str, attempt_id: str) -> None:
         """Refuse before tick preparation unless this exact claimed attempt remains live."""
-        if kind_text not in {"MODEL4_REVALIDATION", "FINAL_OOS"}:
+        if kind_text not in {"MODEL4_REVALIDATION", "TRUE_WALK_FORWARD_MODEL4", "FINAL_OOS"}:
             raise ValueError("unsupported mission decisive tester budget category")
         if not attempt_id:
             raise ValueError("mission early authority requires an attempt identity")
@@ -1269,6 +1316,8 @@ class _MissionExecutionAuthority:
         authority = self._recovery_authority()
         if authority is None:
             return
+        if kind_text == "TRUE_WALK_FORWARD_MODEL4":
+            raise ValueError("mission technical recovery does not authorize true walk-forward")
         (
             predecessor,
             authority_expiry,
@@ -1372,6 +1421,49 @@ class _MissionExecutionAuthority:
         ).fetchone() is not None:
             raise ValueError("mission technical recovery has exhausted final OOS capacity")
 
+    def reserve_true_wfo_before_claim(self, kind_text: str, subject: str) -> None:
+        digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+        reservation_id = f"mission-{self.job_id}-{kind_text}-{digest[:32]}"
+        if self.conn.execute(
+            "SELECT 1 FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=? AND reservation_id=?", (self.mission_id, reservation_id),
+        ).fetchone() is not None:
+            self.revalidate_true_wfo(kind_text, subject)
+        else:
+            self(kind_text, subject)
+
+    def revalidate_true_wfo(self, kind_text: str, subject: str) -> None:
+        """Recheck a previously reserved dispatch without charging or replaying it."""
+        from rtb.mission import MissionExecutionBudgetLimits
+        from rtb.storage.missions import MissionRepository
+
+        if kind_text != "TRUE_WALK_FORWARD_MODEL4":
+            raise ValueError("unsupported mission revalidation category")
+        self.validate_before_prepare(kind_text, subject.split(";attempt=")[-1].split(";")[0])
+        digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+        reservation_id = f"mission-{self.job_id}-{kind_text}-{digest[:32]}"
+        if self.conn.execute(
+            "SELECT 1 FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=? AND reservation_id=? AND kind=? AND logical_subject=? "
+            "AND intent_sha256=?", (self.mission_id, reservation_id, kind_text, subject, digest),
+        ).fetchone() is None:
+            raise ValueError("mission true walk-forward reservation is absent")
+        mission = MissionRepository(self.conn).get(self.mission_id)
+        raw = json.loads(mission.authorization_json).get("execution_budget")
+        if raw is None:
+            raise ValueError("mission execution budget is absent")
+        limits = MissionExecutionBudgetLimits.model_validate(raw)
+        first = self.conn.execute(
+            "SELECT min(reserved_at_utc) FROM ("
+            "SELECT reserved_at_utc FROM unattended_mission_budget_reservations "
+            "WHERE mission_id=? AND kind IN ('MODEL1','MODEL4_REVALIDATION','FINAL_OOS') "
+            "UNION ALL SELECT reserved_at_utc FROM unattended_mission_true_wfo_budget_reservations "
+            "WHERE mission_id=?)", (self.mission_id, self.mission_id),
+        ).fetchone()[0]
+        if first is None or (self._utc_timestamp(_now_utc_iso()) - self._utc_timestamp(first)
+                             ).total_seconds() >= limits.wall_clock_seconds:
+            raise ValueError("mission execution wall-clock budget has expired")
+
     def __call__(self, kind_text: str, subject: str) -> None:
         from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
 
@@ -1381,6 +1473,7 @@ class _MissionExecutionAuthority:
             raise ValueError("unsupported mission tester budget category") from exc
         if kind in {
             MissionExecutionBudgetKind.MODEL4_REVALIDATION,
+            MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4,
             MissionExecutionBudgetKind.FINAL_OOS,
         }:
             self.validate_before_prepare(kind.value, subject.split(";attempt=")[-1].split(";")[0])
@@ -1422,13 +1515,23 @@ class _MissionExecutionAuthority:
                 )
             return
         digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
-        reservation = MissionCoordinator(self.conn).reserve_execution_budget(
-            self.mission_id,
-            reservation_id=f"mission-{self.job_id}-{kind.value}-{digest[:32]}",
-            kind=kind,
-            logical_subject=subject,
-            intent_sha256=digest,
-        )
+        try:
+            reservation = MissionCoordinator(self.conn).reserve_execution_budget(
+                self.mission_id,
+                reservation_id=f"mission-{self.job_id}-{kind.value}-{digest[:32]}",
+                kind=kind,
+                logical_subject=subject,
+                intent_sha256=digest,
+            )
+        except ValueError as exc:
+            if kind is MissionExecutionBudgetKind.TRUE_WALK_FORWARD_MODEL4 and "budget" in str(exc):
+                from rtb.orchestrator.models import OperatorDecisionRequiredError
+
+                raise OperatorDecisionRequiredError(
+                    reason=f"unattended true walk-forward Model4 budget: {exc}",
+                    retry_hint="true-walk-forward-budget-unavailable",
+                ) from exc
+            raise
         if reservation.replayed:
             raise ValueError(
                 "mission execution budget reservation replayed; refusing duplicate tester dispatch"
@@ -1459,6 +1562,11 @@ def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -
         recorder.begin(
             activity_id="oos-spend-confirmation", phase="COMPLETE",
             unit="Explicit authorization required before OOS expenditure", total_units=1,
+        )
+    elif getattr(outcome, "retry_hint", None) == "true-walk-forward-budget-unavailable":
+        recorder.begin(
+            activity_id="true-walk-forward-budget", phase="COMPLETE",
+            unit="Explicit true walk-forward Model4 budget required", total_units=1,
         )
     elif getattr(outcome, "retry_hint", None) == "confirm-in-sample-checkpoint":
         recorder.begin(
@@ -1834,6 +1942,20 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         _preflight_db_path(db_path)
         registry = _load_registry(args.registry)
         approved = _approve(registry, args.terminal_id)
+        window = _read_campaign_window(db_path, candidate_id)
+        geometry_profile = None
+        if window is not None:
+            geometry_profile = _read_config_profile(args.config)
+            if args.profile_sha256 is not None and geometry_profile.sha256 != args.profile_sha256:
+                raise _Refusal("pipeline profile changed after durable admission")
+            walk_forward = getattr(
+                geometry_profile.profile.to_pipeline_configs(), "walk_forward", None
+            )
+            try:
+                if walk_forward is not None:
+                    generate_fold_windows(*window, walk_forward)
+            except FoldWindowError as exc:
+                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
         _prune_tester_journals(approved)
         _preflight_professional_evidence_authority(db_path, candidate_id)
         conn = _connect_db(db_path)
@@ -1841,6 +1963,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate = _resolve_candidate(conn, candidate_id)
             campaign = _resolve_campaign(conn, candidate)
             campaign_id = campaign.campaign_id
+            fallback_profile = None
+            if geometry_profile is None:
+                fallback_profile = _load_configs(args.config)
+                if (
+                    args.profile_sha256 is not None
+                    and fallback_profile.sha256 != args.profile_sha256
+                ):
+                    raise _Refusal("pipeline profile changed after durable admission")
+                walk_forward = getattr(
+                    fallback_profile.profile.to_pipeline_configs(), "walk_forward", None
+                )
+                try:
+                    if walk_forward is not None:
+                        generate_fold_windows(
+                            campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                        )
+                except FoldWindowError as exc:
+                    raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             _require_exact_mission_for_campaign_drive(
                 conn, campaign=campaign, mission_id=args.mission_id
             )
@@ -1849,13 +1989,24 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_campaign_is_active(campaign)
             design = _resolve_design(conn, candidate)
             _check_entry_state(candidate)
-            loaded_profile = _load_configs(args.config)
+            loaded_profile = fallback_profile or _load_configs(args.config)
             if (
-                args.profile_sha256 is not None
-                and loaded_profile.sha256 != args.profile_sha256
+                (args.profile_sha256 is not None and loaded_profile.sha256 != args.profile_sha256)
+                or (
+                    geometry_profile is not None
+                    and loaded_profile.sha256 != geometry_profile.sha256
+                )
             ):
                 raise _Refusal("pipeline profile changed after durable admission")
             configs = loaded_profile.profile.to_pipeline_configs()
+            walk_forward = getattr(configs, "walk_forward", None)
+            try:
+                if walk_forward is not None:
+                    generate_fold_windows(
+                        campaign.train_start_utc, campaign.oos_start_utc, walk_forward
+                    )
+            except FoldWindowError as exc:
+                raise _Refusal(f"invalid campaign/pipeline fold geometry: {exc}") from exc
             try:
                 persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
             except ValueError as exc:
@@ -1984,11 +2135,17 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             "python -m rtb.orchestrator: unclassified failure driving candidate %r",
             candidate_id,
         )
+        from rtb.tester.attestation import TickAttestationError
+
         return build_result_document(
             LauncherOutcomeKind.FAILED,
             candidate_id=candidate_id,
             campaign_id=campaign_id,
             failure=repr(exc),
+            report_binding=(
+                getattr(exc, "report_binding", None)
+                if isinstance(exc, TickAttestationError) else None
+            ),
         )
 
 
@@ -2070,6 +2227,7 @@ def _build_tester_deps(
         ),
         "true_walk_forward_fn": build_true_walk_forward_producer(
             boundary, validate_before_prepare=validate_before_prepare,
+            reserve_execution_fn=reserve_execution_fn,
         ),
         "final_oos_fn": build_final_oos_producer(
             boundary,
@@ -2084,8 +2242,8 @@ def _build_tester_deps(
         # Carlo only when an unequal-currency stressed input lacks its proof.
         "cost_conversion_capture_fn": build_cost_conversion_capture_producer(boundary),
     }
-    # The ordinary M1 driver seam and decisive producers use the same frozen
-    # campaign profile. Omit the keyword entirely for historical absent roots.
+    # Carry pending custody for ordinary dispatches. The driver binds the
+    # frozen account for every entry point after validating the profile.
     if conn is not None and candidate is not None:
         from functools import partial
 

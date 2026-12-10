@@ -757,11 +757,19 @@ def copy_ticks_range_readonly(symbol, start, end, flags):
 
 
 def _tradable_m1_minutes(copy_rates_range, symbol: str, timeframe: int,
-                          start: datetime, end: datetime) -> tuple[datetime, ...]:
+                          start: datetime, end: datetime, *,
+                          symbol_select=lambda _symbol, _selected: True,
+                          last_error=lambda: (1, "unavailable")) -> tuple[datetime, ...]:
     """Project M1 availability only; no price fields leave this capture boundary."""
-    rows = copy_rates_range(symbol, timeframe, start, end - timedelta(seconds=1))
-    if rows is None:
-        raise CaptureBlocked("owned M1 availability observation is unavailable")
+    try:
+        rows = acquire_market_data_chunk(
+            symbol_select=symbol_select,
+            fetch=lambda: copy_rates_range(symbol, timeframe, start, end - timedelta(seconds=1)),
+            last_error=last_error, symbol=symbol, start_utc=start, end_utc=end,
+            selection_name="timeframe", selection_value=timeframe,
+        )
+    except MarketDataAcquisitionError as exc:
+        raise CaptureBlocked(str(exc)) from exc
     minutes: list[datetime] = []
     try:
         for row in rows:
@@ -806,13 +814,12 @@ def capture_evaluation_manifest(
     try:
         terminal_info = mt5.terminal_info()
         contract = mt5.symbol_info(symbol)
-        if terminal_info is None or contract is None:
+        if terminal_info is None:
             raise CaptureBlocked("owned scoped tick observation is incomplete")
-        if not mt5.symbol_select(symbol, True):
-            safe_symbol = _sanitized_provider_text(symbol, limit=64)
+        if contract is None:
             raise CaptureBlocked(
-                f"owned scoped symbol selection failed (symbol={safe_symbol!r}, "
-                f"{_sanitized_mt5_last_error(mt5.last_error)})"
+                "owned scoped symbol metadata is unavailable "
+                f"({_sanitized_mt5_last_error(mt5.last_error)})"
             )
 
         def raw_copy_ticks(requested_symbol, start, end, flags):
@@ -823,6 +830,7 @@ def capture_evaluation_manifest(
                 start,
                 end,
                 flags,
+                symbol_select=mt5.symbol_select,
             )
 
         if diagnostic is not None:
@@ -863,6 +871,7 @@ def capture_evaluation_manifest(
                 mt5.copy_rates_range, symbol, mt5.TIMEFRAME_M1,
                 datetime.fromisoformat(start.replace("Z", "+00:00")),
                 datetime.fromisoformat(end.replace("Z", "+00:00")),
+                symbol_select=mt5.symbol_select, last_error=mt5.last_error,
             )) for start, end in windows),
             progress=progress,
         )

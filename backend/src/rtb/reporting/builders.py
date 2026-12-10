@@ -304,6 +304,7 @@ def grid_from_walk_forward(result: WalkForwardResult, identity: RunIdentity) -> 
             parameters=(),
             net_profit=fold.net_profit,
             profit_factor=fold.profit_factor,
+            expected_payoff=fold.expected_payoff,
             trade_count=fold.total_trades,
             max_drawdown=fold.max_drawdown,
             return_to_max_drawdown=_ratio(fold.net_profit, fold.max_drawdown),
@@ -360,6 +361,7 @@ def grid_from_sensitivity(result: SensitivityResult, identity: RunIdentity) -> G
                 parameters=_coordinates(grid_point.params, tuple(axes)),
                 net_profit=point_result.net_profit,
                 profit_factor=point_result.profit_factor,
+                expected_payoff=point_result.expected_payoff,
                 trade_count=point_result.total_trades,
                 max_drawdown=point_result.max_drawdown,
                 return_to_max_drawdown=_ratio(

@@ -58,7 +58,35 @@ The distinction is enforced by type, not by convention: the exploratory receipt
 refuses to become decisive, and a decisive profile requires `model == 4`
 (`fidelity.py`). The closed `funnel-v1` policy fixes exploration and robustness at
 Model1, the decisive revalidation and the final out-of-sample run at Model4, and a
-two-point ordered shortlist.
+two-point ordered shortlist (one finalist is valid when the frozen minimum is one).
+
+Promotion v1 uses the frozen radius, epsilon and minimum-neighbour plateau filter;
+its first finalist ranks by worst, median, objective and canonical parameters, and
+its second is the farthest eligible point. Existing pins retain that rule. An
+explicit automatic-profile configuration may pin `promotion_rule: "zone-median-v2"`
+and `promotion_plateau_radius: "0.5"`: every selectable point is eligible, and its
+zone score is the median quantized objective within normalized Euclidean radius 0.5,
+including itself. If any selectable point has a selectable neighbour within that radius,
+the first finalist is chosen only among such supported points; otherwise all selectable
+points compete. It maximizes zone score, then its own objective, then canonical
+parameters. The second is farthest among points at least 50% of
+its positive objective, with ties by zone score, objective and parameters; for a
+non-positive first objective the floor is disabled. A floor that excludes all
+other points leaves one finalist. Persisted `plateau_worst` is the minimum in the
+zone and `plateau_median` is its score. To use v2, a new campaign must declare
+`promotion_rule: "zone-median-v2"` and `promotion_plateau_radius: "0.5"` in
+**both** its creation request and its pipeline profile. V2 fixes the radius and
+floor at 0.5, and requires the unused v1 epsilon and minimum-neighbour controls
+to remain at zero. An absent rule means v1; there is no automatic new-campaign
+default.
+V2 was unreleased before commit 1769f472; no database contains earlier v2 promotions, which do not reconstruct under the supported-first rule.
+
+For profile-bound campaigns, ordinary Model1 runs
+from every driver entry point and the owned exploration grid use the frozen
+execution profile's deposit, currency and leverage. New classic walk-forward provenance records these
+account values; historical evidence is not rewritten. Campaigns without a
+profile retain the ordinary tester defaults or their explicitly supplied tester
+settings, which new walk-forward provenance records.
 
 **`Model = 1` is not the EA's chart timeframe.** The Explorer is a one-minute OHLC
 simulation; the chart timeframe (`H1`, `D1`, ...) is a property of the Expert and
@@ -183,8 +211,10 @@ result. Section 8 gives the per-metric policy.
 
 A missing clock, window or currency is `unavailable` with a machine-readable
 reason. It is never filled with a plausible default. Final-results charts use the
-run's evidenced account currency and observed clock, otherwise explicitly name
-them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
+run's evidenced account currency and the balance samples' own clock, otherwise
+explicitly name them undocumented. The legacy `deals.time_utc` column and its
+projection fields preserve tester server-calendar values, not UTC instants; their
+clock is `broker_server_naive_unknown_offset`. Naive
 broker-server or historical timestamps retain their reported calendar components
 without conversion. Catalogue entries carry no account-currency/observed-clock
 fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
@@ -195,6 +225,9 @@ one monetary and calendar axis only if both report the same evidenced currency
 and an explicitly supported common clock (currently UTC); an unknown clock on
 both sides is not proof of compatibility. Otherwise each run gets its own panel,
 scale, clock label and dates without silently aligning broker-server wall time.
+Portfolio return series retain their clock provenance; aligning multiple monthly
+series requires a verified UTC basis. Unknown broker clocks are not evidence of
+a shared calendar, even when both use the same unknown-clock label.
 
 The primary completed-trade count is shown only when the retained run proves
 `completed_trade_count` on `completed_round_trip`. Without that proof, native
@@ -260,13 +293,25 @@ existing limits, and Model4 keeps its existing supervision.
 | Smoke | M1 OHLC | No | No |
 | Semantic verification | M1 OHLC | No | No |
 | Initial in-sample | M1 OHLC | No | Yes — `initial_is` |
-| Optimization grid exploration | M1 OHLC | No | No (per-point enrichment is deferred) |
+| Optimization grid exploration | M1 OHLC | No | No |
 | Robustness (sensitivity, classic walk-forward) | M1 OHLC | No | No |
 | Monte Carlo | None — resamples persisted deals | No | No |
 | Decisive revalidation (ordered shortlist) | Model4 real ticks | **Yes** | Yes — `selected_is` |
 | Causal evidence (funnel) | The accepted revalidation execution | Yes | Supplied by that run, not a separate role |
+| Opt-in funnel true walk-forward (after revalidation, before OOS) | Model4 | Yes | No |
 | Final out-of-sample | Model4 real ticks | **Yes** | Yes — `final_oos` |
 | Legacy true walk-forward, legacy causality | Model4 | Yes | No |
+
+New Model1 screening outcomes retain available profit factor, maximum drawdown
+percent, expected payoff and balance stagnation days from the same parsed report.
+Unavailable metrics are omitted; historical outcomes are not changed. These
+additional descriptions do not alter the objective or shortlist.
+
+For new pins, `GET /walk-forward-policy` recommends `classic-wf-policy-v1` from timeframe and in-sample geometry only, never candidate metrics. Targets are 6 folds for M1/M5/M15, 5 for M30/H1 and 3 for H2 and above, reduced to fit 230 days per fold (at least two); shorter ranges are refused. The recommendation uses 10 trades per fold, 0.66 profitable fraction and maximum profit share 0.65/0.60/0.50/0.45/0.40 for 2/3/4/5/6 folds. Explicit valid configurations remain accepted.
+
+The optional `true_walk_forward.funnel_stage` defaults to false and is omitted from canonical JSON when false, preserving historical pins. The recommendation, only for M15/M30/H1 with sufficient in-sample history, is ANCHORED with 545 training days and four 182-day validation windows stepped by 182 days, 0.75 profitable fraction and 0.50 maximum share. Creation refuses opt-in outside M15–H1 or geometry beyond in-sample. After winner revalidation the stage trains on the frozen shortlist and validates in Model4; FAIL rejects with `true_walk_forward:rejected:...`, while INCONCLUSIVE is a terminal technical stop without spending OOS. Approval binds the authenticated evidence. Unattended execution requires `true_walk_forward_model4_dispatches` covering `n_windows * (shortlist size + 1)`; unavailable budget pauses with `true-walk-forward-budget-unavailable`.
+
+`funnel_search_cost` reports measured funnel trial count in the dossier and reports index/API alongside approximate undeflated and deflated significance. It is report-only, never a gate, and does not change the OOS promotion `search_cost` input.
 
 Eligibility is determined by persisted state, the pinned policy and gate outcomes —
 not by this document. A candidate may legitimately never reach the later stages, and
@@ -624,12 +669,11 @@ These points about the orphan family each have a way of being misread:
   maximum hold, or derived as a robust multiple (five) of the sample's **median**
   hold. The median rather than the mean, because the marked slices themselves would
   drag a mean upward and hide behind it.
-- **`concurrent_same_side_closes` is a detection, not a correction.** A tester report
-  carries no position identity, so pairing attributes each close to the oldest leg on
-  its side. With two same-side legs open, a close targeting the newer leg lands on the
-  older one. Resolving that needs data the report does not have; *detecting* it does
-  not. Zero is a real guarantee: with one leg per side, FIFO and a position-targeted
-  close cannot disagree.
+- **Native reports do not supply position identity.** Their Order column identifies an
+  order, not a position. Pairing fails closed when unidentified same-side entries
+  overlap; an explicitly requested FIFO fallback is flagged. Every emitted slice
+  exposes its attribution basis, including FIFO matches with only one available entry.
+  When a source supplies position IDs, closes match their own position instead.
 - **The exposure denominator is the declared measured window** when a positive one was
   supplied. Falling back to the observed first-entry-to-last-exit span understates the
   window whenever the strategy waited before entering, and the fallback is reported as
@@ -774,7 +818,8 @@ and canonicalized inputs; it is not authentication of the underlying evidence. A
 existing row is never overwritten. Missing or ambiguous inputs remain unavailable,
 not zero. The final-results API and summary presentation expose these metrics.
 
-The calculation pairs persisted deals FIFO and uses profit plus commission and swap as
+The calculation pairs persisted deals using available position identity or flagged FIFO
+when identity is unavailable, and uses profit plus commission and swap as
 net. It stores trade count, monthly realized net changes and annualized monthly Sharpe
 (risk-free rate zero; monthly change divided by initial capital), expectancy R (mean net
 per trade divided by evidenced `InpRiskPerTrade`), SQN (`sqrt(min(N,100))` times mean
@@ -994,7 +1039,7 @@ This comparison does not pool runs or decide which strategy wins.
 — is the strategy-level surface. It works without Vite and reads the same configured
 database (plus any explicitly declared, confined read-only sources).
 
-**Step 1 — the catalogue.** Filters for free text, verdict (approved / rejected),
+**Step 1 — the catalogue.** Filters for free text, verdict (including approved, rejected and positive-inconclusive),
 symbol and timeframe, with counters for total evaluations, approved and rejected, and
 a per-source coverage line that states which declared sources were available and which
 were not, with the cause. Cards are grouped by instrument. A card shows the final
@@ -1024,23 +1069,43 @@ populations do not change: a positive opening count does not establish approval 
 explain a rejection by itself.
 
 **Step 2 — the candidate report.** The detail view has a breadcrumb back to the
-catalogue, a section navigation bar, a notice carrying the recorded verdict and reason
-(and the contamination warning when the campaign declares one), and then:
+catalogue, a stage rail and a notice carrying the recorded verdict and reason
+(and the contamination warning when the campaign declares one). The rail selects
+one stage at a time; missing evidence is shown as unavailable or not reached, not
+as a failed gate. Its Resumen stage offers IS, OOS, Comparativo, Sensibilidad and
+Monte Carlo tabs with ARIA tab semantics and keyboard navigation. Per-run summaries
+show recorded metrics, monthly results, methods and provenance; reference panels
+identify their source and remain descriptive. The rail also provides a realized
+balance terminal, results breakdowns and a trade list. The terminal includes
+balance, drawdown and per-trade P/L panes when supported, sample/direction/axis
+controls, ruler, PNG export, fullscreen, scale and keyboard controls, and ranked
+stagnation periods. Its visible-range figures are derived for visualization, not
+new pipeline evidence. See [report presentation assets](../frontend/report/README.md)
+for controls, responsive layout and browser probes.
+
+The selected phase and journey panels contain:
 
 | View element | What it is |
 | --- | --- |
 | Phase selector | Three buttons in the `.selector` control **above** `#runview`, one per view: the final OOS run, the selected/main IS run, and a combined "IS + OOS" period view. Selecting one **replaces the contents of** the `#runview` container below it; the selected button is the one whose `aria-pressed` is true. The selected IS/OOS view places its retained summary and category headings beneath that run's curve; individual metric groups and technical context use keyboard-accessible collapsible disclosures. The `#ejecuciones` cards further down are a separate reference block, not part of this control |
-| `#ejecuciones` — "Ejecuciones documentadas" | **Three grouped phase cards** in a fixed order: the initial exploratory M1 IS, the selected/revalidated IS, and the final OOS. Cards remain visible when a phase is unavailable and state that absence. They keep compact headline metrics and links to the full selected IS/OOS view; they do not duplicate the retained metric blocks. The initial M1 metrics remain available in its documented card only |
+| `#ejecuciones` — "Ejecuciones documentadas" | Three phase cards in a fixed order: initial exploratory M1 IS, selected/revalidated IS, and final OOS. The exploratory stage shows an absence message when that evidence is unavailable; otherwise its own card can expand retained metrics. Selected IS/OOS have links to their full views |
 | `#como-opera` — "Cómo opera" | The strategy's entry, exit and risk rules from the persisted design, plus the selected configuration and its origin |
-| `#recorrido` — "Del hallazgo a la prueba final" | The evaluation journey: optimization, sensitivity, classic walk-forward, Monte Carlo, plus a collapsed execution-coverage block listing recorded professional attempts with their verdicts and receipt authentication |
+| `#recorrido` — "Del hallazgo a la prueba final" | Stage panels for the recorded evaluation journey, including optimization, sensitivity, classic walk-forward and Monte Carlo |
 | `#evidencia` — "Evidencia y límites de lectura" | Identity and traceability, the recorded summary, the raw technical evidence, and the read limitations |
 
 Note the deliberate asymmetry: the **phase selector** above `#runview` chooses between
 the two decisive runs and their combined view, and it changes only what `#runview`
 contains, while the **three cards** in `#ejecuciones` are a separate block that presents
-all three roles in a fixed order. The initial exploratory run has its own card
-there; it never occupies a selected-IS column and it is not part of the combined
-IS + OOS view.
+all three roles in a fixed order. The initial exploratory run has its own card when available; it never occupies a
+selected-IS column and it is not part of the combined IS + OOS view.
+
+Optimization presents retained measured points as a plateau surface, per-axis
+profiles and a decision dossier, distinguishing measured from unmeasured
+combinations. Sensitivity presents a KPI header, stability matrix and grouped
+Original/Median reference table. Classic walk-forward adds fold rows,
+consistency and cumulative evidence; Monte Carlo reference views show retained
+percentile bands. These displays do not introduce a gate or reconstruct missing
+measurements. The separately generated Monte Carlo report remains aggregate-only.
 
 **Step 3 — finding initial versus selected IS without substituting one for the other.**
 Use the documented cards for the initial M1 headline and run reference, then use the

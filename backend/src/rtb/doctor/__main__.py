@@ -11,11 +11,42 @@ from rtb.doctor.professional_capture import (
     prepare_professional_profile,
 )
 from rtb.doctor.service import diagnose
+from rtb.optimization.budget_advisory import budget_advisory, render_budget_advisory
+from rtb.optimization.errors import OptimizationError
+from rtb.optimization.profile_config import AutomaticProfileConfig, parse_optimization_config
+from rtb.optimization.profile_plan import build_profile_plan
 from rtb.orchestrator.bootstrap import load_pipeline_config_file, resolve_pipeline_jobs_root
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.registry import load_registry
 from rtb.storage import db
 from rtb.tester.profile_probe import capture_profile
+from rtb.walkforward.folds import generate_fold_windows
+
+
+def _budget_advisory(path: Path, seconds: float | None) -> str | None:
+    # The candidate baseline is unavailable here. The declared eligible baseline is
+    # only a preview; the actual plan still validates it against the candidate.
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        section = raw.get("optimization", {})
+        if not isinstance(section, dict) or section.get("mode") != "automatic-profile-v1":
+            return None
+        budget = section.get("max_grid_points")
+        try:
+            config = parse_optimization_config(section)
+            if not isinstance(config, AutomaticProfileConfig) or not config.axes:
+                raise OptimizationError("axis levels unavailable")
+            base = {item.name: item.baseline for item in config.eligible_parameters}
+            domains = build_profile_plan(base, config).envelope()["domains"]
+            counts = [len(axis["values"]) for axis in domains]
+            return (render_budget_advisory(budget_advisory(counts, config.max_grid_points,
+                                                           seconds_per_pass=seconds))
+                    + "\nPreview uses declared baselines; candidate baseline is not verified.")
+        except (OptimizationError, ValueError, TypeError, OverflowError):
+            return (f"Optimization budget advisory: declared budget {budget}; "
+                    "grid levels or duration unavailable.")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def main() -> int:
@@ -43,6 +74,10 @@ def main() -> int:
         help="opt into the pre-Model4 screening checkpoint for professional capture",
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--seconds-per-pass", type=float,
+        help="optional observed seconds per optimization pass for an advisory duration estimate",
+    )
     args = parser.parse_args()
     profile_id = None
     professional_capture = None
@@ -62,6 +97,7 @@ def main() -> int:
         terminal = load_registry(args.registry).get(args.terminal_id)
         resolve_pipeline_jobs_root(args.pipeline)
         configs = load_pipeline_config_file(args.pipeline)
+        generate_fold_windows(request.train_start_utc, request.oos_start_utc, configs.walk_forward)
         conn = db.connect(args.database)
         try:
             captured = capture_professional_campaign(
@@ -87,6 +123,7 @@ def main() -> int:
         terminal = load_registry(args.registry).get(args.terminal_id)
         resolve_pipeline_jobs_root(args.pipeline)
         configs = load_pipeline_config_file(args.pipeline)
+        generate_fold_windows(request.train_start_utc, request.oos_start_utc, configs.walk_forward)
         conn = db.connect(args.database)
         try:
             professional_preparation = prepare_professional_profile(
@@ -124,6 +161,9 @@ def main() -> int:
         result["real_tick_admission_policy"] = professional_preparation.real_tick_admission_policy
         result["real_tick_coverage"] = professional_preparation.real_tick_coverage
     blockers = cast(list[str], result["blockers"])
+    advisory = _budget_advisory(args.pipeline, args.seconds_per_pass)
+    if args.json and advisory is not None:
+        result["optimization_budget_advisory"] = advisory
     if args.json:
         output = json.dumps(result, sort_keys=True)
     elif professional_preparation is not None:
@@ -132,6 +172,8 @@ def main() -> int:
     else:
         output = "READY" if result["ready"] else "BLOCKED: " + "; ".join(blockers)
     print(output)
+    if not args.json and advisory is not None:
+        print(advisory)
     return 0 if professional_preparation is not None or result["ready"] else 1
 
 

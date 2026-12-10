@@ -221,6 +221,11 @@ describe("CampaignCreatePage", () => {
       if (url.endsWith("/campaigns/creation-schema"))
         return Promise.resolve(response({ schema_version: 1, fields: [] }));
       if (url.endsWith("/execution-profiles")) return Promise.resolve(response(profiles));
+      if (url.includes("/walk-forward-policy?")) return Promise.resolve(response({
+        policy_version: "classic-wf-policy-v1",
+        walk_forward: { n_folds: 5, min_fold_days: 230, min_trades_per_fold: 10,
+          min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      }));
       return new Promise<Response>((resolve) => pending.push(resolve));
     }));
     const user = userEvent.setup();
@@ -518,6 +523,60 @@ describe("CampaignCreatePage", () => {
 });
 
 describe("CampaignCreatePage advanced raw robustness JSON", () => {
+  it("applies true walk-forward to raw JSON while retaining precise unrelated literals", async () => {
+    const config = { mode: "ANCHORED", n_windows: 4, train_days: 545, validation_days: 182,
+      step_days: 182, min_trades_per_forward_window: 10, min_profitable_fold_fraction: 0.75,
+      max_fold_profit_share: 0.5, funnel_stage: true };
+    const policy = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      true_walk_forward: { config, reason: null } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("walk-forward-policy") ? policy :
+        String(input).endsWith("/campaigns/creation-schema") ? { schema_version: 1, fields: [] } : []))));
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Guided immutable configuration");
+    await user.type(screen.getByLabelText("Timeframe"), "H1");
+    await user.type(screen.getByLabelText("Train start (UTC)"), "2020-01-01");
+    await user.type(screen.getByLabelText("OOS start (UTC)"), "2025-01-01");
+    const raw = '{"true_walk_forward":{"n_windows":1,"custom":17},"monte_carlo":{"precise":0.1234567890123456789}}';
+    await pasteInto(user, "Robustness config (JSON)", raw);
+    expect((screen.getByLabelText("Robustness config (JSON)") as HTMLTextAreaElement).value).toBe(raw);
+    await user.click(await screen.findByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" }));
+    const result = (screen.getByLabelText("Robustness config (JSON)") as HTMLTextAreaElement).value;
+    expect(result).toContain('0.1234567890123456789');
+    expect(JSON.parse(result).true_walk_forward).toEqual({ ...config, custom: 17 });
+    expect(JSON.parse(result).monte_carlo).toEqual(JSON.parse(raw).monte_carlo);
+  });
+  it("applies only the recommended walk-forward values to an edited raw config", async () => {
+    const policy = { policy_version: "classic-wf-policy-v1", walk_forward: {
+      n_folds: 5, min_fold_days: 230, min_trades_per_fold: 10,
+      min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45,
+    } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("walk-forward-policy") ? policy :
+        url.endsWith("/campaigns/creation-schema") ? { schema_version: 1, fields: [
+          { path: "robustness_config.walk_forward.n_folds", kind: "integer", required: false,
+            nullable: false, collection: false, write_once: true, default: 3 },
+        ] } : [];
+      return new Response(JSON.stringify(body));
+    }));
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("robustness_config.walk_forward.n_folds");
+    await user.type(screen.getByLabelText("Timeframe"), "H1");
+    await user.type(screen.getByLabelText("Train start (UTC)"), "2020-01-01");
+    await user.type(screen.getByLabelText("OOS start (UTC)"), "2025-01-01");
+    const raw = '{"walk_forward":{"n_folds":4,"custom":17},"monte_carlo":{"precise":0.1234567890123456789}}';
+    await pasteInto(user, "Robustness config (JSON)", raw);
+    await user.click(await screen.findByRole("button", { name: "Apply recommended walk-forward policy (classic-wf-policy-v1)" }));
+    const result = (screen.getByLabelText("Robustness config (JSON)") as HTMLTextAreaElement).value;
+    expect(result).toContain('0.1234567890123456789');
+    expect(JSON.parse(result)).toEqual({ walk_forward: { ...policy.walk_forward, custom: 17 },
+      monte_carlo: { precise: 0.1234567890123456789 } });
+  });
+
   // TEST-ONLY operator values for a declared risk policy.
   const RAW_POLICY_JSON = JSON.stringify({
     ...JSON.parse(ROBUSTNESS_JSON),

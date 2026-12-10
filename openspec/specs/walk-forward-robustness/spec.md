@@ -249,6 +249,26 @@ An invalid `WalkForwardConfig` MUST NOT be constructible, so no invalid config c
 - WHEN a config is constructed with it
 - THEN construction fails, so the per-fold evidence floor can never silently accept every fold
 
+### Requirement: Recommended Walk-Forward Policies
+
+`GET /walk-forward-policy` MUST recommend `classic-wf-policy-v1` using only timeframe and in-sample geometry, never candidate results. The targets are 6 folds for M1/M5/M15, 5 for M30/H1, and 3 for H2 and above, reduced to fit at least two 230-day folds; shorter geometry is refused. The recommendation uses 10 trades per fold, 0.66 profitable fraction and maximum share 0.65/0.60/0.50/0.45/0.40 for 2/3/4/5/6 folds. Explicit valid configurations remain accepted.
+
+#### Scenario: History constrains a recommendation
+- GIVEN a timeframe target exceeding available 230-day folds
+- WHEN the policy is resolved
+- THEN it recommends the number that fits, or refuses fewer than two
+
+### Requirement: Opt-in Funnel True Walk-Forward
+
+A new campaign MAY pin `true_walk_forward.funnel_stage=true` only for M15, M30 or H1 and geometry contained in in-sample. False is the default and MUST be omitted from canonical JSON, preserving historical pins. The recommendation for sufficient history is ANCHORED, 545 training days, four 182-day validation windows stepped by 182 days, 10 trades per forward window, 0.75 profitable fraction and 0.50 maximum profit share.
+
+The opted-in stage MUST execute on the frozen shortlist in Model4 after winner revalidation and before final OOS. FAIL rejects with `true_walk_forward:rejected:...`; INCONCLUSIVE is a terminal technical stop without OOS spending. Approval MUST bind authenticated true walk-forward evidence. An unattended mission MUST have `true_walk_forward_model4_dispatches` covering `n_windows * (shortlist size + 1)`; unavailable budget pauses with `true-walk-forward-budget-unavailable` before OOS. Migrations 102–103 preserve the durable budget authority.
+
+#### Scenario: Opted-in stage fails
+- GIVEN a funnel candidate with a frozen shortlist and true walk-forward enabled
+- WHEN authenticated true walk-forward fails
+- THEN the candidate is rejected without spending OOS
+
 ### Requirement: True Rolling or Anchored Walk-Forward Optimization
 
 The production driver MUST persist and freeze a campaign-pinned rolling or anchored plan before trials. Every fold MUST use the exact frozen professional shortlist as its complete training search space, execute all training selection attempts and its next validation entirely in Model 4, charge every training dispatch/retry/failure as search cost, and report validation executions separately. Selection MUST use training only and freeze before validation. Every attempt MUST bind staged-plan/shortlist roots, plan/fold, authority, profiles, parameters, scoped tick identity, period, and window. Approval MUST stitch only authenticated forward validation. Resume MUST reuse committed points, refuse ambiguous claims without authenticated recovery, and MUST NOT repeat validation.

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from rtb.analytics.pairing import pair_deals
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 
-FORMULA_VERSION = "trade-metrics-v3"
+FORMULA_VERSION = "trade-metrics-v4"
 
 
 def _available(value, **metadata):
@@ -40,9 +40,14 @@ def _dt(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _window(start_value, end_value):
+def _window(start_value, end_value, window_clock=None):
     try:
         start, end = _dt(start_value), _dt(end_value)
+        if window_clock == 'utc':
+            start = start.replace(tzinfo=UTC) if start.tzinfo is None else start.astimezone(UTC)
+            end = end.replace(tzinfo=UTC) if end.tzinfo is None else end.astimezone(UTC)
+        elif window_clock is not None:
+            raise ValueError
         if re.fullmatch(r'\d{4}-\d{2}-\d{2}', end_value):
             end += timedelta(days=1)
             end = end.replace(tzinfo=start.tzinfo)
@@ -501,14 +506,14 @@ def _bars(trades, sessions, timezone, chart_period, broker_clock, clip_to_exit=F
 def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
                           chart_period, planned_risk=None, sessions=None, timezone=None,
                           broker_clock=None, capital_conflict=False, provenance=None,
-                          native_trade_count=None, context_identity=None):
+                          native_trade_count=None, context_identity=None, window_clock=None):
     """Compute availability-tagged results from chronological deal mappings."""
     inputs = dict(deals=deals, window_start=window_start, window_end=window_end,
                   initial_capital=initial_capital, chart_period=chart_period,
                   planned_risk=planned_risk, sessions=sessions, timezone=timezone,
                   broker_clock=broker_clock, capital_conflict=capital_conflict,
                   native_trade_count=native_trade_count, context_identity=context_identity,
-                  provenance=provenance)
+                  provenance=provenance, window_clock=window_clock)
     fingerprint = hashlib.sha256(json.dumps(
         {"formula_version": FORMULA_VERSION, "inputs": inputs},
         sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -625,7 +630,9 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
             result["runs_z"] = _unavailable("insufficient win/loss variance")
             result["runs_probability_two_sided"] = _unavailable("insufficient win/loss variance")
         try:
-            start, end = _window(window_start, window_end)
+            start, end = _window(window_start, window_end, window_clock)
+            if start.tzinfo is not None and not broker_clock:
+                raise ValueError('broker clock not evidenced')
             intervals = sorted(
                 (max(start, window_time(t.entry_time, start)),
                  min(end, window_time(t.exit_time, end))) for t in trades
@@ -652,7 +659,9 @@ def compute_trade_metrics(*, deals, window_start, window_end, initial_capital,
         except (ValueError, TypeError) as exc:
             result["mean_bars_per_trade"] = _unavailable(str(exc), approximate=True)
     try:
-        start, end = _window(window_start, window_end)
+        start, end = _window(window_start, window_end, window_clock)
+        if start.tzinfo is not None and not broker_clock:
+            raise ValueError('broker clock not evidenced')
         def broker_month_time(value):
             if value.tzinfo is None or not broker_clock:
                 return value.replace(tzinfo=None)

@@ -504,6 +504,29 @@ def test_command_requires_explicit_authorization_and_json() -> None:
     assert parsed.authorize_execution is parsed.json is True
 
 
+@pytest.mark.parametrize("missing", [
+    "--candidate-id", "--dispatch-id", "--db", "--registry", "--terminal-id",
+    "--config", "--profile-sha256", "--symbol", "--period", "--tick-pin-terminal-dir",
+    "--wall-clock-seconds",
+])
+def test_exact_command_requires_every_identity_argument(missing, capsys) -> None:
+    args = [
+        "--candidate-id", "c", "--dispatch-id", "d", "--db", "isolated.db",
+        "--registry", "registry", "--terminal-id", "t", "--config", "config",
+        "--profile-sha256", "a" * 64, "--symbol", "EURUSD", "--period", "H1",
+        "--tick-pin-terminal-dir", "terminal", "--wall-clock-seconds", "60",
+        "--authorize-execution", "--json",
+    ]
+    index = args.index(missing)
+    del args[index:index + 2]
+    with pytest.raises(SystemExit) as error:
+        _parser().parse_args(args)
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert missing in captured.err
+
+
 def test_worker_refuses_missing_durable_operator_binding(monkeypatch) -> None:
     monkeypatch.delenv("RTB_OPERATOR_JOB_ID", raising=False)
     monkeypatch.delenv("RTB_OPERATOR_JOB_OWNER", raising=False)

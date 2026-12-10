@@ -67,7 +67,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
-from rtb.dependency_timeframes import has_relative_declarations
+from rtb.dependency_timeframes import has_relative_declarations, mql_code_views
 from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
@@ -94,6 +94,7 @@ from rtb.flow.workspace_paths import (
     reject_reserved_windows_device_name,
     reject_symlinked_design_root,
 )
+from rtb.mql_lifecycle import has_complete_lifecycle
 from rtb.tester.errors import CompileError, CompileLaunchError
 
 __all__ = [
@@ -717,6 +718,9 @@ def _structural_check(source: object, design: StrategyDesign) -> tuple[str, ...]
         return ("generated source is not a non-empty string",)
 
     messages: list[str] = []
+    code_view, _, _ = mql_code_views(source)
+    if not has_complete_lifecycle(source, code_view=code_view):
+        messages.append("generated source requires one complete lifecycle")
     for filename in _KERNEL_FILENAMES:
         if filename not in source:
             messages.append(f"missing kernel #include for {filename!r}")
@@ -825,6 +829,9 @@ def _certified_success_resume(
             f"certified source {mq5_path} is missing or is no longer the bytes its "
             f"persisted seed records; refusing to reuse attempt {prior.attempt_id}"
         )
+    code_view, _, _ = mql_code_views(seed.source_text)
+    if not has_complete_lifecycle(seed.source_text, code_view=code_view):
+        raise GenerationConfigError("certified source requires one complete lifecycle")
     if not ex5_path.is_file():
         raise GenerationConfigError(
             f"certified binary {ex5_path} is missing; refusing to reuse attempt "

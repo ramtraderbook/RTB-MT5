@@ -365,6 +365,7 @@ def run_resumable_true_walk_forward(
     recovery_fn: Callable[[str], str] | None = None,
     attempt_repository: ProfessionalAttemptRepository | None = None,
     plan_binding: Mapping[str, object] | None = None,
+    before_claim_fn: Callable[[str, ForwardWindow, int, Mapping[str, object]], None] | None = None,
 ) -> TrueWalkForwardResult:
     """Persist train/select/freeze/next-window work and resume without redispatch."""
     _validate_forward_plan(windows)
@@ -452,6 +453,8 @@ def run_resumable_true_walk_forward(
                     fold_index=window.index, work_ordinal=ordinal,
                 )
                 if claim is None:
+                    if before_claim_fn is not None:
+                        before_claim_fn("TRIAL", window, ordinal, parameters)
                     claim = _claim_external_dispatch(
                         checkpoint_repo,
                         candidate_id=candidate_id,
@@ -565,6 +568,12 @@ def run_resumable_true_walk_forward(
 
         validation = checkpoint_repo.get(candidate_id, "VALIDATION", window.index, 0)
         if validation is None:
+            existing_claim = _existing_external_claim(
+                checkpoint_repo, candidate_id=candidate_id, stage="VALIDATION",
+                fold_index=window.index, work_ordinal=0,
+            )
+            if before_claim_fn is not None and existing_claim is None:
+                before_claim_fn("VALIDATION", window, 1, selection.parameters)
             claim = _claim_external_dispatch(
                 checkpoint_repo,
                 candidate_id=candidate_id,
@@ -793,6 +802,84 @@ def _rehash_completed_result(
     return expected
 
 
+def _require_funnel_plan_authority(conn, *, campaign_id, candidate_id, config, result) -> None:
+    from rtb.walkforward.windows import build_forward_windows
+
+    campaign = conn.execute(
+        "SELECT train_start_utc,oos_start_utc FROM campaigns WHERE id=?", (campaign_id,)
+    ).fetchone()
+    plan = TrueWalkForwardCheckpointRepository(conn).get(candidate_id, "PLAN", -1, 0)
+    promotion = conn.execute(
+        "SELECT plan_sha256,shortlist_json,promotion_sha256 FROM staged_promotions "
+        "WHERE candidate_id=?", (candidate_id,),
+    ).fetchone()
+    try:
+        if campaign is None or plan is None or promotion is None:
+            raise ValueError("funnel true walk-forward plan authority is absent")
+        shortlist = [json.loads(point["parameters_json"])
+                     for point in json.loads(promotion[1])["shortlist"]]
+        binding = {"promotion_sha256": promotion[2], "shortlist": shortlist,
+                   "staged_plan_sha256": promotion[0]}
+        if (plan.payload.get("staged_shortlist_binding") != binding
+                or any(fold.get("trials") != shortlist for fold in plan.payload["folds"])
+                or tuple(fold.window for fold in result.folds) != build_forward_windows(
+                    campaign[0][:10], campaign[1][:10], config)):
+            raise ValueError("funnel true walk-forward geometry or shortlist differs")
+        selected = conn.execute(
+            "SELECT d.professional_attempt_id FROM funnel_calibration_results f "
+            "JOIN decisive_revalidation_attempts d ON d.candidate_id=f.candidate_id "
+            "AND d.shortlist_position=f.selected_shortlist_position "
+            "WHERE f.candidate_id=? AND f.campaign_id=? AND d.verdict='PASS'",
+            (candidate_id, campaign_id),
+        ).fetchone()
+        if selected is None:
+            raise ValueError("funnel selected attempt is absent")
+        snapshots = ProfessionalAttemptSnapshotRepository(conn)
+        winner = snapshots.require_passing_attempt_snapshot(
+            attempt_id=selected[0], candidate_id=candidate_id, stage="winner-revalidation",
+        )
+        expected = json.loads(winner.identity_json)
+        identity_fields = (
+            "candidate_id", "campaign_id", "code_sha256", "design_sha256",
+            "campaign_profile_sha256", "requested_profile_sha256", "causal_authority_sha256",
+            "terminal_id", "terminal_build", "dataset_sha256", "model", "requested_period",
+            "generation_attempt_id", "generation_seed_sha256", "attestation_plan_sha256",
+        )
+        checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(candidate_id)
+        for kind, prefix in (("TRIAL", "wfo-train-%"), ("VALIDATION", "wfo-validate-%")):
+            checkpoint_ids = [checkpoint.payload["attempt_id"] for checkpoint in checkpoints
+                              if checkpoint.kind == kind]
+            executions = conn.execute(
+                "SELECT attempt_id FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage LIKE ?", (candidate_id, prefix),
+            ).fetchall()
+            if (len(executions) != len(checkpoint_ids)
+                    or {row[0] for row in executions} != set(checkpoint_ids)):
+                raise ValueError("funnel true walk-forward executions differ")
+        for checkpoint in checkpoints:
+            if checkpoint.kind not in {"TRIAL", "VALIDATION"}:
+                continue
+            fold = result.folds[checkpoint.fold_index]
+            training = checkpoint.kind == "TRIAL"
+            stage = f"wfo-{'train' if training else 'validate'}-{checkpoint.fold_index}"
+            attempt = snapshots.require_passing_attempt_snapshot(
+                attempt_id=checkpoint.payload["attempt_id"], candidate_id=candidate_id, stage=stage,
+            )
+            identity = json.loads(attempt.identity_json)
+            parameters = checkpoint.payload["parameters"] if training else fold.selection.parameters
+            start = fold.window.train_from if training else fold.window.validation_from
+            end = fold.window.train_to if training else fold.window.validation_to
+            if (any(identity.get(name) != expected.get(name) for name in identity_fields)
+                    or identity.get("model") != 4
+                    or identity.get("requested_parameters_json") != json.dumps(
+                        dict(parameters), sort_keys=True, separators=(",", ":"), allow_nan=False)
+                    or identity.get("requested_window_from_utc") != f"{start}T00:00:00Z"
+                    or identity.get("requested_window_to_utc") != f"{end}T00:00:00Z"):
+                raise ValueError("funnel true walk-forward attempt binding differs")
+    except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise FoldExecutionError("funnel true walk-forward authority is incomplete") from exc
+
+
 def require_authenticated_true_walk_forward_result(
     conn: sqlite3.Connection,
     *,
@@ -821,6 +908,10 @@ def require_authenticated_true_walk_forward_result(
     )
     if true_walk_forward_verdict(result, config) != "PASS":
         raise FoldExecutionError("completed true walk-forward PASS disagrees with its evidence")
+    if config.funnel_stage:
+        _require_funnel_plan_authority(
+            conn, campaign_id=campaign_id, candidate_id=candidate_id, config=config, result=result,
+        )
     return result
 
 
@@ -858,6 +949,10 @@ def require_authenticated_true_walk_forward_failure(
     )
     if true_walk_forward_verdict(result, config) != "FAIL":
         raise FoldExecutionError("completed true walk-forward FAIL disagrees with its evidence")
+    if config.funnel_stage:
+        _require_funnel_plan_authority(
+            conn, campaign_id=campaign_id, candidate_id=candidate_id, config=config, result=result,
+        )
     return result
 
 

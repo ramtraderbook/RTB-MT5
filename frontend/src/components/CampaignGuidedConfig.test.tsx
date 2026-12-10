@@ -35,11 +35,119 @@ const schema = {
 };
 
 describe("CampaignGuidedConfig", () => {
+  it("offers true walk-forward without applying it until requested", async () => {
+    const config = { mode: "ANCHORED", train_days: 545, validation_days: 182, step_days: 182,
+      n_windows: 4, min_trades_per_forward_window: 10, min_profitable_fold_fraction: 0.75,
+      max_fold_profit_share: 0.5, funnel_stage: true };
+    const fields = Object.entries(config).map(([name, value]) => ({
+      path: `robustness_config.true_walk_forward.${name}`,
+      kind: typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "string",
+      required: false, nullable: false, collection: false, write_once: true,
+    }));
+    const policy = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      true_walk_forward: { config, reason: null } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("walk-forward-policy") ? policy : { ...schema, fields: [...schema.fields, ...fields] }))));
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness}
+      timeframe="H1" trainStart="2020-01-01" oosStart="2025-01-01" />);
+    const apply = await screen.findByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" });
+    expect(screen.getByText(/4 windows × \(shortlist \+ 1\) Model4 runs/)).toBeInTheDocument();
+    expect(screen.getByText("Mode").nextElementSibling).toHaveTextContent("Anchored");
+    expect(screen.getByText("Profitable windows required").nextElementSibling).toHaveTextContent("75 %");
+    expect(screen.getByText("Funnel stage").nextElementSibling).toHaveTextContent("Enabled");
+    expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).not.toBeChecked();
+    await user.click(apply);
+    expect(screen.getByLabelText("robustness_config.true_walk_forward.funnel_stage")).toBeChecked();
+    expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).true_walk_forward).toEqual(config);
+  });
+
+  it("shows the backend reason when true walk-forward is unavailable", async () => {
+    const policy = { policy_version: "v1", walk_forward: { n_folds: 3, min_fold_days: 230,
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.6 },
+      true_walk_forward: { config: null, reason: "timeframe not supported" } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("walk-forward-policy") ? policy : schema))));
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={vi.fn()}
+      timeframe="H4" trainStart="2020-01-01" oosStart="2025-01-01" />);
+    expect(await screen.findByText(/timeframe not supported/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" })).not.toBeInTheDocument();
+  });
+  it("offers the resolved policy without overwriting edited folds until applied", async () => {
+    const policy = { policy_version: "classic-wf-policy-v1", walk_forward: {
+      n_folds: 6, min_fold_days: 230, min_trades_per_fold: 10,
+      min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.4,
+    } };
+    const fullSchema = { ...schema, fields: [...schema.fields, ...[
+      "min_fold_days", "min_trades_per_fold", "min_profitable_fold_fraction", "max_fold_profit_share",
+    ].map((name) => ({ path: `robustness_config.walk_forward.${name}`, kind: "number",
+      required: false, nullable: false, collection: false, write_once: true }))] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
+      JSON.stringify(String(input).includes("walk-forward-policy") ? policy : fullSchema),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    const onRobustness = vi.fn();
+    const user = userEvent.setup();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness}
+      timeframe="M15" trainStart="2020-01-01" oosStart="2025-01-01" />);
+    const folds = await screen.findByLabelText("robustness_config.walk_forward.n_folds");
+    await user.clear(folds);
+    await user.type(folds, "4");
+    expect(folds).toHaveValue(4);
+    const apply = await screen.findByRole("button", { name: "Apply recommended walk-forward policy (classic-wf-policy-v1)" });
+    expect(String(vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("walk-forward-policy"))?.[0]))
+      .toContain("train_end=2025-01-01");
+    expect(screen.getByText("Minimum days per fold").nextElementSibling).toHaveTextContent("230");
+    expect(screen.getByText("Profitable folds required").nextElementSibling).toHaveTextContent("66 %");
+    expect(screen.getByText("Maximum profit share in one fold").nextElementSibling).toHaveTextContent("40 %");
+    await user.click(apply);
+    expect(folds).toHaveValue(6);
+    expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).walk_forward).toEqual(policy.walk_forward);
+  });
+
+  it("shows the backend refusal and preserves the explicit config", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const policy = String(input).includes("walk-forward-policy");
+      return new Response(JSON.stringify(policy ? { detail: "Insufficient history" } : schema),
+        { status: policy ? 422 : 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const onRobustness = vi.fn();
+    render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness}
+      timeframe="M15" trainStart="2020-01-01" oosStart="2021-01-01" />);
+    expect(await screen.findByText("Insufficient history")).toBeInTheDocument();
+    expect(screen.getByLabelText("robustness_config.walk_forward.n_folds")).toHaveValue(5);
+    expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).walk_forward.n_folds).toBe(5);
+  });
+  it("ignores an outdated policy response after timeframe and dates change", async () => {
+    const pending: Array<(value: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      if (String(input).includes("walk-forward-policy")) return new Promise<Response>((resolve) => pending.push(resolve));
+      return Promise.resolve(new Response(JSON.stringify(schema)));
+    }));
+    const policy = (n: number) => new Response(JSON.stringify({ policy_version: "classic-wf-policy-v1",
+      walk_forward: { n_folds: n, min_fold_days: 230, min_trades_per_fold: 10,
+        min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 } }));
+    const callbacks = { onLimits: vi.fn(), onRobustness: vi.fn() };
+    const { rerender } = render(<CampaignGuidedConfig {...callbacks} timeframe="M15"
+      trainStart="2020-01-01" oosStart="2025-01-01" />);
+    await screen.findByLabelText("robustness_config.walk_forward.n_folds");
+    rerender(<CampaignGuidedConfig {...callbacks} timeframe="H1"
+      trainStart="2019-01-01" oosStart="2024-01-01" />);
+    expect(pending).toHaveLength(2);
+    pending[1](policy(5));
+    expect((await screen.findByText("Folds")).nextElementSibling).toHaveTextContent("5");
+    pending[0](policy(6));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("Folds").nextElementSibling).toHaveTextContent("5");
+  });
+
   it("publishes the mandatory distribution policy for step-based sensitivity", async () => {
     mockFetch(200, schema);
     const onRobustness = vi.fn();
     render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={onRobustness} />);
-    await screen.findByText("Distribución de vecinos: ≥80% rentables, mediana ≥50% del elegido, percentil 25 > 0; el peor vecino se informa pero no veta.");
+    await screen.findByText("Neighbor distribution: ≥80% profitable, median ≥50% of the selected point, 25th percentile > 0; the worst neighbor is reported but does not veto.");
     const sensitivity = JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).sensitivity;
     expect(sensitivity.criterion).toEqual({ version: "distribution-v1" });
     expect(sensitivity.mode).toBe("distribution-oat-v1");

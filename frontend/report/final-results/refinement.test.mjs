@@ -60,7 +60,7 @@ describe("report refinement reader contracts", () => {
     expect(excludedNet.textContent).not.toContain("USD");
     expect(host.querySelector(".heatmap-legend").textContent).toContain("divisa no documentada");
     expect(host.querySelector('.heatmap-cell[data-state="scored"] strong').textContent).toContain("×");
-    expect([...host.querySelectorAll(".optimization-heatmap .heatmap-axis-value")].map(el => el.textContent)).toContain("1.5");
+    expect([...host.querySelectorAll(".optimization-heatmap .heatmap-axis-value")].map(el => el.textContent)).toContain("1,5");
   });
   it("keeps genuine zero scores and measured zero-valid grids distinct", () => {
     const pass = gridPass();

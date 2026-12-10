@@ -9,7 +9,12 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
-from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import (
+    OptimizationAxis,
+    OptimizationConfig,
+    ZoneOptimizationConfig,
+    validate_zone_controls,
+)
 from rtb.optimization.errors import OptimizationError
 
 MODE = "automatic-profile-v1"
@@ -136,6 +141,17 @@ class AutomaticProfileConfig:
             object.__setattr__(self, name, getattr(legacy, name))
 
 
+@dataclass(frozen=True, slots=True)
+class ZoneAutomaticProfileConfig(AutomaticProfileConfig):
+    promotion_rule: str = "zone-median-v2"
+
+    def __post_init__(self) -> None:
+        super(ZoneAutomaticProfileConfig, self).__post_init__()
+        validate_zone_controls(self.promotion_plateau_epsilon, self.promotion_minimum_neighbours)
+        if self.promotion_rule != "zone-median-v2" or self.promotion_plateau_radius != "0.5":
+            raise OptimizationError("unsupported promotion rule or radius")
+
+
 def parse_optimization_config(
     raw: Mapping[str, object],
 ) -> OptimizationConfig | AutomaticProfileConfig:
@@ -143,7 +159,8 @@ def parse_optimization_config(
     values = dict(raw)
     if "mode" not in values:
         values["axes"] = tuple(OptimizationAxis(**axis) for axis in values["axes"])
-        return OptimizationConfig(**values)
+        cls = ZoneOptimizationConfig if "promotion_rule" in values else OptimizationConfig
+        return cls(**values)
     if values["mode"] != MODE:
         raise OptimizationError("unsupported optimization mode")
     try:
@@ -151,6 +168,7 @@ def parse_optimization_config(
         values["eligible_parameters"] = tuple(
             EligibleParameter(**item) for item in values["eligible_parameters"]
         )
-        return AutomaticProfileConfig(**values)
+        cls = ZoneAutomaticProfileConfig if "promotion_rule" in values else AutomaticProfileConfig
+        return cls(**values)
     except (KeyError, TypeError) as error:
         raise OptimizationError("automatic profile declaration is incomplete or unknown") from error

@@ -32,6 +32,30 @@ def require_funnel_approval_authority(
     conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
 ) -> FunnelSelectionResult:
     """Reconstruct policy, selection, and selected decisive receipt; never trust a PASS label."""
+    from rtb.storage.campaigns import CampaignTrueWalkForwardConfigRepository
+    from rtb.walkforward.config import ProfessionalWalkForwardConfig
+    from rtb.walkforward.errors import WalkForwardError
+    from rtb.walkforward.professional import (
+        TrueWalkForwardEvidenceRepository,
+        require_authenticated_true_walk_forward_result,
+    )
+
+    pin = CampaignTrueWalkForwardConfigRepository(conn).get(campaign.id)
+    if pin is not None:
+        try:
+            config = ProfessionalWalkForwardConfig.from_persisted_json(pin.config_json)
+            if not config.matches_persisted_json(pin.config_json):
+                raise ValueError("true walk-forward pin is not canonical")
+            if config.funnel_stage:
+                saved = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+                if saved is None or not config.matches_persisted_json(saved.config_json):
+                    raise ValueError("funnel true walk-forward pin or evidence differs")
+                require_authenticated_true_walk_forward_result(
+                    conn, campaign_id=campaign.id, candidate_id=candidate.id,
+                    attempt_repository=ProfessionalAttemptRepository(conn),
+                )
+        except WalkForwardError as exc:
+            raise ValueError("funnel true walk-forward authority is incomplete") from exc
     policy = ExecutionFidelityRepository(conn).require(campaign.id)
     selection = require_funnel_selection_authority(conn, candidate.id)
     calibration = FunnelCalibrationRepository(conn)

@@ -2170,12 +2170,13 @@ def copy_ticks_range_chunked(
     last_error=None,
     timeframe: str | None = None,
     retry_policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
-    sleep=time.sleep, recover_session=None, on_progress=None,
+    sleep=time.sleep, recover_session=None, on_progress=None, owned_segments=None,
 ):
     """Read and hash an inclusive MT5 tick range without retaining its union."""
     from rtb.tester.attestation import (
         CanonicalNumpyTickAccumulator,
         TickAttestationError,
+        TickSegmentDivergence,
     )
 
     if chunk_days <= 0:
@@ -2190,7 +2191,22 @@ def copy_ticks_range_chunked(
             end_utc=end_utc + timedelta(milliseconds=1))
     from rtb.tester.provider_diagnostics import balanced_tick_windows
 
-    for cursor, chunk_end in balanced_tick_windows(start_utc, end_utc, chunk_days=chunk_days):
+    if owned_segments is None:
+        windows = balanced_tick_windows(start_utc, end_utc, chunk_days=chunk_days)
+    else:
+        from rtb.tester.tick_divergence import compare_tick_segment_evidence
+
+        compare_tick_segment_evidence(owned_segments, owned_segments)
+        segments = accumulator._segments
+        if (segments is None or owned_segments.symbol != symbol
+                or owned_segments.timeframe != timeframe
+                or owned_segments.start_utc != start_utc.isoformat().replace("+00:00", "Z")
+                or owned_segments.end_utc != (end_utc + timedelta(milliseconds=1))
+                .isoformat().replace("+00:00", "Z")):
+            raise TickAttestationError("owned tick segment scope differs")
+        windows = ((start, end - timedelta(milliseconds=1)) for start, end in segments.bounds)
+
+    for index, (cursor, chunk_end) in enumerate(windows):
         if symbol_select is None:
             leaves = ((cursor, chunk_end, copy_ticks_range(
                 symbol, cursor, chunk_end, selection_flags,
@@ -2233,6 +2249,19 @@ def copy_ticks_range_chunked(
                     ) from exc
         except MarketDataAcquisitionError as exc:
             raise TickAttestationError(str(exc)) from exc
+        if owned_segments is not None:
+            import dataclasses
+
+            actual = segments.accumulators[index].finish(*segments.bounds[index])
+            expected = owned_segments.segments[index]
+            left = dataclasses.replace(owned_segments, start_utc=expected.start_utc,
+                                       end_utc=expected.end_utc, segments=(expected,))
+            right = dataclasses.replace(left, segments=(actual,))
+            difference = compare_tick_segment_evidence(left, right)
+            if difference.classification != "MATCH":
+                fields = difference.segments[0].differing_fields
+                classification = "ORDER" if difference.classification == "REORDER" else "CONTENT"
+                raise TickSegmentDivergence(index, classification, fields)
     return accumulator.evidence()
 
 
@@ -2247,7 +2276,7 @@ def _sanitized_tick_context_symbol(value: object) -> str:
 def _read_owned_tick_stream_in_process(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
     selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
-    on_progress=None,
+    on_progress=None, owned_segments=None,
 ):
     """Child-only MT5 reader; never call this from the supervising process."""
     return _read_owned_market_data(
@@ -2256,7 +2285,7 @@ def _read_owned_tick_stream_in_process(
             mt5.copy_ticks_range, symbol, start_utc, end_utc, selection_flags,
             symbol_select=mt5.symbol_select, last_error=mt5.last_error,
             recover_session=recover_session, timeframe=timeframe,
-            on_progress=on_progress,
+            on_progress=on_progress, owned_segments=owned_segments,
         ), owner_prefix="tick-rows", timeout=timeout,
     )
 
@@ -2336,6 +2365,16 @@ def _parse_tick_probe_error(item: dict[str, object]) -> dict[str, object]:
 
     phase = item.get("phase")
     reason_code = item.get("reason_code")
+    if phase == "reader" and reason_code == "segment_diverged":
+        from rtb.tester.attestation import CANONICAL_TICK_FIELDS
+
+        fields = item.get("fields")
+        if (set(item) == {"kind", "phase", "reason_code", "index", "classification", "fields"}
+                and item.get("kind") == "error" and type(item.get("index")) is int
+                and 0 <= item["index"] < 2048 and item.get("classification") in {"ORDER", "CONTENT"}
+                and isinstance(fields, list) and all(f in CANONICAL_TICK_FIELDS for f in fields)
+                and fields == [f for f in CANONICAL_TICK_FIELDS if f in fields]):
+            return item
     if phase == "result" and reason_code == "result_oversized":
         if (
             item.get("kind") == "error"
@@ -2510,7 +2549,7 @@ def _tick_probe_progress_values(output: str) -> tuple[int, ...]:
 def read_owned_tick_stream(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
     selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
-    on_progress=None,
+    on_progress=None, owned_segments=None,
 ):
     """Supervise an isolated, Job-owned canonical tick-evidence worker."""
     from rtb.owned_process import OwnedProcessLauncher
@@ -2518,6 +2557,17 @@ def read_owned_tick_stream(
     request, request_id = _canonical_tick_probe_request(
         terminal_path, symbol, start_utc, end_utc, selection_flags, timeframe, timeout,
     )
+    payload = None
+    if owned_segments is not None:
+        from rtb.tester.tick_divergence import compare_tick_segment_evidence
+
+        compare_tick_segment_evidence(owned_segments, owned_segments)
+        payload = owned_segments.canonical_json().encode()
+        if len(payload) > 2 * 1024 * 1024:
+            raise TickAttestationError("owned tick segment evidence is oversized")
+        request.update(owned_sha256=hashlib.sha256(payload).hexdigest(), owned_bytes=len(payload))
+        canonical = json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        request_id = hashlib.sha256(canonical.encode()).hexdigest()
     encoded = base64.urlsafe_b64encode(json.dumps(
         request, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     ).encode()).decode()
@@ -2527,6 +2577,7 @@ def read_owned_tick_stream(
         owned = OwnedProcessLauncher().start(
             owner, (sys.executable, "-m", "rtb.tester.independent_tick_probe", encoded),
             environment=_sanitized_child_environment(),
+            **({"stdin_pipe": True} if payload is not None else {}),
         )
     except Exception as exc:
         raise _tick_probe_failure("spawn", started, float(timeout), request_id) from exc
@@ -2549,6 +2600,18 @@ def read_owned_tick_stream(
         timer.start()
         waiter = threading.Thread(target=communicate, name="tick-probe-wait", daemon=True)
         waiter.start()
+        sender = None
+        send_failure = []
+        if payload is not None:
+            def send() -> None:
+                try:
+                    owned.send_stdin(payload)
+                except Exception as exc:
+                    send_failure.append(exc)
+                    owned.request_termination()
+
+            sender = threading.Thread(target=send, name="tick-probe-input", daemon=True)
+            sender.start()
         snapshot = getattr(owned, "stdout_snapshot", None)
         from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES
 
@@ -2579,6 +2642,10 @@ def read_owned_tick_stream(
             consumed = complete
         waiter.join()
         waiter_drained = True
+        if sender is not None:
+            sender.join(timeout=10.0)
+            if sender.is_alive() or send_failure:
+                raise _tick_probe_failure("input", started, float(timeout), request_id)
         if failure:
             raise _tick_probe_failure("drain", started, float(timeout), request_id) from failure[0]
         if timed_out.is_set():
@@ -2591,6 +2658,13 @@ def read_owned_tick_stream(
                 child_error = _parse_tick_probe_error_output(output)
             except TickAttestationError as exc:
                 raise _tick_probe_failure("exit", started, float(timeout), request_id) from exc
+            if child_error["reason_code"] == "segment_diverged":
+                from rtb.tester.attestation import TickSegmentDivergence
+
+                raise TickSegmentDivergence(
+                    child_error["index"], child_error["classification"],
+                    tuple(child_error["fields"])
+                )
             detail = f" child_phase={child_error['phase']} reason_code={child_error['reason_code']}"
             if child_error["reason_code"] == "result_oversized":
                 detail += (
@@ -2913,7 +2987,7 @@ def read_owned_m1_bars(
             start_utc=start_utc, end_utc=end_utc,
             selection_name="timeframe", selection_value=mt5.TIMEFRAME_M1,
             boundary_step=timedelta(seconds=1), end_inclusive=False,
-            policy=MarketDataRetryPolicy(attempts=20),
+            policy=DEFAULT_MARKET_DATA_RETRY_POLICY,
             recover_session=recover_session,
         )
         mapped: list[dict[str, object]] = []
@@ -2948,7 +3022,8 @@ def _m1_mapping(row: object) -> dict[str, object]:
 
 def copy_m1_identity_chunked(
     copy_rates_range, last_error, symbol: str, timeframe: int,
-    start_utc: datetime, end_utc: datetime, *, attempts: int = 20,
+    start_utc: datetime, end_utc: datetime, *,
+    attempts: int = DEFAULT_MARKET_DATA_RETRY_POLICY.attempts,
     sleep=time.sleep, symbol_select=lambda _symbol, _selected: True,
     recover_session=None,
 ) -> M1OhlcDatasetIdentity:

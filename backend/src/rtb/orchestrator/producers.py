@@ -571,6 +571,10 @@ def build_optimization_producer(
             config.promotion_shortlist_k,
             config.promotion_minimum_k,
             DEFAULT_OBJECTIVE_NAME,
+            **({"plateau_version": "zone-median-v2",
+                "diversity_version": "normalized-farthest-floor-v2",
+                "second_floor_fraction": "0.5"}
+               if getattr(config, "promotion_rule", None) == "zone-median-v2" else {}),
         )
         selected_generation = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
         explore = getattr(boundary, "execute_exploratory", None)
@@ -605,6 +609,8 @@ def build_optimization_producer(
                     ),
                 )
                 execution.receipt.require_non_decisive()
+                from rtb.orchestrator.staged_screening_metrics import screening_report_metrics
+
                 metrics = execution.report.metrics
                 score = objective(OptimizationPointResult(
                     point.index, point.offsets, metrics.total_net_profit,
@@ -616,6 +622,7 @@ def build_optimization_producer(
                      "objective": score if score is not None else "0",
                      "selectable": score is not None,
                      "total_trades": metrics.total_trades,
+                     **screening_report_metrics(execution.report),
                      **({"report_metric_causes": _report_causes(metrics.max_drawdown, score)}
                         if isinstance(config, AutomaticProfileConfig) else {})},
                     json.loads(execution.receipt.canonical_json()),
@@ -753,8 +760,8 @@ class OwnedMt5ProfessionalBoundary:
             from rtb.tester.attestation import IndependentTickEvidenceReader
 
             terminal_path = self.terminal_data_dir / "terminal64.exe"
-            self.copy_ticks_range = IndependentTickEvidenceReader(
-                lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
+            def read_ticks(symbol, start, end, flags, timeframe=None, *, owned_segments=None):
+                return read_owned_tick_stream(
                     terminal_path,
                     symbol,
                     start,
@@ -762,8 +769,12 @@ class OwnedMt5ProfessionalBoundary:
                     flags,
                     timeout=self._independent_tick_timeout_seconds(),
                     **({"timeframe": timeframe} if timeframe is not None else {}),
+                    **({"owned_segments": owned_segments} if owned_segments is not None else {}),
                     **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )
+
+            self.copy_ticks_range = IndependentTickEvidenceReader(
+                read_ticks, supports_segment_comparison=True,
             )
         else:
             self.copy_ticks_range = copy_ticks_range
@@ -879,6 +890,9 @@ class OwnedMt5ProfessionalBoundary:
                 to_date=to_date,
                 inputs=parameters,
                 model=1,
+                deposit=float(professional_profile.deposit),
+                currency=professional_profile.currency,
+                leverage=professional_profile.leverage,
                 runner=runner,
                 timeout=self._m1_tester_timeout_seconds,
                 cwd=work_root / "exploratory" / dispatch.dispatch_id,
@@ -1149,6 +1163,21 @@ class OwnedMt5ProfessionalBoundary:
         )
 
 
+def _attempt_nonce(candidate_id: str, stage: str, ordinal: int) -> str:
+    """Derive the stable per-stage reservation nonce."""
+    return hashlib.sha256(f"{candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+
+
+def _retry_reservation_identity(
+    reservation: ReservationIdentity, *, stage: str, ordinal: int,
+) -> ReservationIdentity:
+    """Derive a retry from frozen authority using the canonical reservation nonce."""
+    reservation.require_complete()
+    return dataclasses.replace(
+        reservation, attempt_nonce=_attempt_nonce(reservation.candidate_id, stage, ordinal),
+    )
+
+
 def _reservation(
     conn, campaign, candidate, artifacts, parameters, *, stage, ordinal, from_date, to_date,
     oos_spend_confirmed: bool = False,
@@ -1166,7 +1195,7 @@ def _reservation(
     assert selected.seed is not None
     if GenerationAttemptRepository(conn).code_sha256(selected.attempt_id) != artifacts.code_sha256:
         raise ValueError("selected generation code authority differs from candidate artifact")
-    nonce = hashlib.sha256(f"{candidate.candidate_id}:{stage}:{ordinal}".encode()).hexdigest()[:32]
+    nonce = _attempt_nonce(candidate.candidate_id, stage, ordinal)
     return ReservationIdentity(
         candidate_id=candidate.candidate_id,
         campaign_id=campaign.campaign_id,
@@ -1603,6 +1632,8 @@ def _execute_attempt(
     professional_profile,
     now_fn,
     before_prepare: Callable[[], None] | None = None,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
+    validate_budget_before_prepare: Callable[[str, str], None] | None = None,
 ) -> tuple[str, TesterExecutionReceipt, ForwardMetrics]:
     attempt = attempts.reserve_durable(
         candidate_id=candidate.id,
@@ -1629,25 +1660,44 @@ def _execute_attempt(
             receipt,
             ForwardMetrics(outcome["net_profit"], outcome["total_trades"]),
         )
+    from rtb.operator_jobs.claim_context import consume_claim, remember_claim
+
+    subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
+               f"stage={stage};attempt={attempt.attempt_id}")
     if attempt.execution_claim_token is not None:
-        raise ValueError("claimed-uncommitted professional execution requires recovery")
-    claim = secrets.token_hex(32)
-    job_id, owner_name = claim_attribution_from_environment()
-    attempts.claim_execution_durable(
-        attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
-        operator_job_id=job_id, owner_name=owner_name,
-    )
+        claim = consume_claim(conn, attempt.attempt_id)
+        if claim is None or not attempts.claim_not_entered(attempt.attempt_id, claim):
+            raise ValueError("claimed-uncommitted professional execution requires recovery")
+    else:
+        claim = secrets.token_hex(32)
+        job_id, owner_name = claim_attribution_from_environment()
+        attempts.claim_execution_durable(
+            attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
+            operator_job_id=job_id, owner_name=owner_name,
+        )
+        remember_claim(conn, attempt.attempt_id, claim)
+    evaluation_mode = _persisted_evaluation_mode(conn, candidate)
+    attempts.mark_boundary_entered(attempt.attempt_id, claim)
     execution = boundary(
         approved=approved,
         artifacts=artifacts,
         reservation=reservation,
         stage=stage,
         ordinal=ordinal,
-        evaluation_mode=_persisted_evaluation_mode(conn, candidate),
+        evaluation_mode=evaluation_mode,
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,
-        before_prepare=before_prepare,
+        before_prepare=(
+            (lambda: validate_budget_before_prepare("TRUE_WALK_FORWARD_MODEL4", attempt.attempt_id))
+            if validate_budget_before_prepare is not None else before_prepare
+        ),
+        before_dispatch=(
+            None if getattr(reserve_execution_fn, "revalidate_true_wfo", None) is None
+            else lambda: reserve_execution_fn.revalidate_true_wfo(
+                "TRUE_WALK_FORWARD_MODEL4", subject
+            )
+        ),
     )
     if execution.receipt is None:
         raise ValueError("professional boundary receipt is absent")
@@ -2017,6 +2067,7 @@ def build_final_oos_producer(
 
 def build_true_walk_forward_producer(
     boundary: ProfessionalBoundary, *, validate_before_prepare: Callable[[], None] | None = None,
+    unattended: bool = False, reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> Callable[..., object]:
     def produce(
         *,
@@ -2030,7 +2081,22 @@ def build_true_walk_forward_producer(
         optimization_config: OptimizationConfig,
         now_fn,
     ):
-        require_staged_decisive_authority(conn, candidate.id)
+        if config.funnel_stage:
+            if unattended:
+                raise OperatorDecisionRequiredError(
+                    reason="unattended true walk-forward Model4 budget is not authorized",
+                    retry_hint="true-walk-forward-budget-unavailable",
+                )
+            require_funnel_selection_authority(conn, candidate.id)
+            revalidation = FunnelCalibrationRepository(conn).outcome(candidate.id)
+            expected = json.dumps(
+                dict(parameters), sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            if (revalidation is None or revalidation.verdict != "PASS"
+                    or revalidation.selected_parameters_json != expected):
+                raise ValueError("true walk-forward requires the accepted Model4 winner")
+        else:
+            require_staged_decisive_authority(conn, candidate.id)
         windows = build_forward_windows(
             campaign.train_start_utc[:10], campaign.oos_start_utc[:10], config
         )
@@ -2054,6 +2120,9 @@ def build_true_walk_forward_producer(
         shortlist = tuple(json.loads(point["parameters_json"]) for point in promotion["shortlist"])
         if not shortlist:
             raise ValueError("walk-forward frozen shortlist is empty")
+        budget_preflight = getattr(reserve_execution_fn, "require_true_wfo_budget", None)
+        if config.funnel_stage and budget_preflight is not None:
+            budget_preflight(config.n_windows * (len(shortlist) + 1))
         plan_binding = {
             "promotion_sha256": promotion_row[2],
             "shortlist": list(shortlist),
@@ -2182,7 +2251,15 @@ def build_true_walk_forward_producer(
                 ordinal=effective_ordinal,
                 professional_profile=profile,
                 now_fn=now_fn,
-                before_prepare=validate_before_prepare,
+                before_prepare=(
+                    validate_before_prepare
+                    if not config.funnel_stage or reserve_execution_fn is None else None
+                ),
+                reserve_execution_fn=reserve_execution_fn if config.funnel_stage else None,
+                validate_budget_before_prepare=(
+                    validate_before_prepare
+                    if config.funnel_stage and reserve_execution_fn is not None else None
+                ),
             )
             saved_attempt = attempts.require_passing_attempt(
                 attempt_id=attempt_id, candidate_id=candidate.id,
@@ -2264,9 +2341,37 @@ def build_true_walk_forward_producer(
                 ordinal=1,
                 professional_profile=profile,
                 now_fn=now_fn,
-                before_prepare=validate_before_prepare,
+                before_prepare=(
+                    validate_before_prepare
+                    if not config.funnel_stage or reserve_execution_fn is None else None
+                ),
+                reserve_execution_fn=reserve_execution_fn if config.funnel_stage else None,
+                validate_budget_before_prepare=(
+                    validate_before_prepare
+                    if config.funnel_stage and reserve_execution_fn is not None else None
+                ),
             )
             return ForwardValidationOutcome(metrics, receipt.canonical_sha256(), attempt_id)
+
+        def reserve_before_claim(kind, window, ordinal, point):
+            from rtb.storage.evidence import _attempt_material
+
+            training = kind == "TRIAL"
+            stage = f"wfo-{'train' if training else 'validate'}-{window.index}"
+            reservation = _reservation(
+                conn, campaign, candidate, artifacts, point, stage=stage, ordinal=ordinal,
+                from_date=date.fromisoformat(
+                    window.train_from if training else window.validation_from),
+                to_date=date.fromisoformat(window.train_to if training else window.validation_to),
+            )
+            attempt_id, _ = _attempt_material(
+                candidate_id=candidate.id, stage=stage, ordinal=ordinal, identity=reservation,
+            )
+            subject = (f"true-walk-forward;candidate={reservation.candidate_id};"
+                       f"stage={stage};attempt={attempt_id}")
+            getattr(reserve_execution_fn, "reserve_true_wfo_before_claim", reserve_execution_fn)(
+                "TRUE_WALK_FORWARD_MODEL4", subject
+            )
 
         return run_resumable_true_walk_forward(
             conn,
@@ -2281,6 +2386,8 @@ def build_true_walk_forward_producer(
             now_fn=now_fn,
             attempt_repository=attempts,
             plan_binding=plan_binding,
+            before_claim_fn=(reserve_before_claim
+                             if config.funnel_stage and reserve_execution_fn is not None else None),
         )
 
     return produce

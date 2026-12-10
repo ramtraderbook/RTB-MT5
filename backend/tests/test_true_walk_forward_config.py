@@ -5,6 +5,7 @@ import json
 import pytest
 
 from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
+from rtb.walkforward.errors import FoldWindowError
 
 
 def _config() -> ProfessionalWalkForwardConfig:
@@ -23,6 +24,40 @@ def _numeric_spelling(config: ProfessionalWalkForwardConfig) -> str:
     return config.canonical_json().replace(
         '"min_profitable_fold_fraction":1.0', '"min_profitable_fold_fraction":1'
     )
+
+
+@pytest.mark.parametrize("threshold", ["1.0", "1"])
+def test_historical_full_pin_stays_byte_identical_and_matches(threshold: str) -> None:
+    historical = (f'{{"max_fold_profit_share":{threshold},'
+                  f'"min_profitable_fold_fraction":{threshold},'
+                  '"min_trades_per_forward_window":10,"mode":"ANCHORED",'
+                  '"n_windows":1,"step_days":365,"train_days":730,"validation_days":365}')
+    config = ProfessionalWalkForwardConfig.from_persisted_json(historical)
+    assert config.funnel_stage is False
+    assert config.canonical_json() == historical
+    assert config.matches_persisted_json(historical)
+
+
+def test_campaign_request_and_schema_keep_opt_in_optional() -> None:
+    from rtb.api.models import ProfessionalWalkForwardConfigRequest
+    from rtb.campaign_schema import campaign_creation_schema
+
+    raw = {"mode": "ANCHORED", "n_windows": 1, "train_days": 545,
+           "validation_days": 182, "step_days": 182}
+    assert ProfessionalWalkForwardConfigRequest(**raw).to_config().funnel_stage is False
+    assert ProfessionalWalkForwardConfigRequest(**raw, funnel_stage=True).to_config().funnel_stage
+    with pytest.raises(ValueError):
+        ProfessionalWalkForwardConfigRequest(**raw, funnel_stage=1)
+    field = next(field for field in campaign_creation_schema()["fields"]
+                 if field["path"] == "robustness_config.true_walk_forward.funnel_stage")
+    assert field["required"] is False
+    assert field["default"] is False
+    assert field["kind"] == "boolean"
+
+
+def test_funnel_stage_requires_boolean() -> None:
+    with pytest.raises(FoldWindowError, match="funnel_stage"):
+        ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5, funnel_stage=1)
 
 
 def test_current_full_config_accepts_equivalent_finite_numeric_spelling() -> None:
