@@ -1,0 +1,200 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261207-eurusd-m15-ea31337-ma-001",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M15"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "On each new chart bar evaluate the three most recently closed chart bars using weighted-price LWMA. Buy when MA1 >= Open1 + OpenLevelPips*pip, MA2 < Open2 or MA3 < Open3, MA1 > MA2 and MA2 > MA3. Sell symmetrically. Close on the opposite signal with CloseLevelPips, or time limit, broker stop or target. Reverse only after confirmed close. Skip invalid data and invalid risk sizing.",
+  "signals": {
+    "entry_description": "Closed-bar weighted LWMA relative to bar opens and strictly increasing or decreasing over three bars.",
+    "exit_description": "Opposite close-level signal, opposite entry reversal, time limit, broker stop or target."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50,
+    "min_lot": 0.01,
+    "max_lot": 100
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bars."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel sizing."
+    }
+  ],
+  "assumptions": [
+    "The market is an example binding, not a source restriction. The account deposit currency must be USD. Entry bar age is instance-local: an owned position whose age is unknown after restart is closed on the first new bar. Stop fills and reversal execution are not guaranteed; costs and slippage are outside the quoted risk."
+  ],
+  "parameters": [
+    {
+      "name": "MaPeriod",
+      "type": "int",
+      "default": 26,
+      "minimum": 14,
+      "maximum": 38,
+      "step": 6,
+      "optimizable": true
+    },
+    {
+      "name": "OpenLevelPips",
+      "type": "double",
+      "default": 0.2,
+      "minimum": 0,
+      "maximum": 0.4,
+      "step": 0.1,
+      "optimizable": true
+    },
+    {
+      "name": "CloseLossPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 20,
+      "maximum": 140,
+      "step": 20,
+      "optimizable": true
+    },
+    {
+      "name": "CloseTimeBars",
+      "type": "int",
+      "default": 30,
+      "minimum": 10,
+      "maximum": 50,
+      "step": 10,
+      "optimizable": true
+    },
+    {
+      "name": "MaMethod",
+      "type": "int",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "AppliedPrice",
+      "type": "int",
+      "default": 7,
+      "minimum": 7,
+      "maximum": 7,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "OpenMethod",
+      "type": "int",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "CloseMethod",
+      "type": "int",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "CloseLevelPips",
+      "type": "double",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 0,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "CloseProfitPips",
+      "type": "int",
+      "default": 80,
+      "minimum": 80,
+      "maximum": 80,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "MaxSpreadPips",
+      "type": "double",
+      "default": 4,
+      "minimum": 4,
+      "maximum": 4,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "RiskUsd",
+      "type": "double",
+      "default": 50,
+      "minimum": 50,
+      "maximum": 50,
+      "step": 1,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long",
+      "given": "EURUSD: Open[1]=1.10000, MA[1]=1.10003, Open[2]=1.09990, MA[2]=1.09985, MA[3]=1.09980; flat and entry preparation succeeds.",
+      "expect": "long",
+      "conditions": {
+        "raw_buy": 1,
+        "raw_sell": 0,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "eligible-short",
+      "given": "A valid falling weighted MA setup meets the sell rule; flat and entry preparation succeeds.",
+      "expect": "short",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 1,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "no-raw-long",
+      "given": "Neither raw MA entry signal is present.",
+      "expect": "no long entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "no-raw-short",
+      "given": "Neither raw MA entry signal is present.",
+      "expect": "no short entry",
+      "conditions": {
+        "raw_buy": 0,
+        "raw_sell": 0
+      },
+      "expected_short_signal": false
+    }
+  ]
+}
