@@ -149,3 +149,20 @@ it('renders currency and CSP-safe bars without style attributes', () => {
   expect(host.textContent).not.toContain('serializadas en UTC');
   panel.dispose();
 });
+
+it('renders Completa with a visible notice when IS and OOS share broker server clock', () => {
+  const doc = new JSDOM('<div></div>').window.document; const host = doc.querySelector('div');
+  const serverLedger = (net, day) => ({
+    status: 'available',
+    clock: 'broker_server_naive_unknown_offset',
+    initial_balance: 100,
+    trades: [{ net, direction: 'long', open_time: `2024-01-0${day}T09:00:00`, close_time: `2024-01-0${day}T10:00:00`, duration_seconds: 3600 }],
+  });
+  const panel = mountBreakdowns(host, {
+    selected_model4_is: { trade_ledger: serverLedger(10, 1) },
+    final_oos: { trade_ledger: serverLedger(5, 2) },
+  });
+  expect(host.querySelector('table')).not.toBeNull();
+  expect(host.textContent).toContain('IS y OOS combinados sobre reloj del servidor del bróker; desfase UTC desconocido.');
+  panel.dispose();
+});

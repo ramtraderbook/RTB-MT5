@@ -41,6 +41,16 @@ it('visibly identifies naive tester ledger times as server calendar time', () =>
   expect(host.textContent).toContain('reloj del servidor');
   expect(host.textContent).toContain('desfase desconocido');
 });
+it('renders Completa with a visible notice when IS and OOS share broker server clock', () => {
+  const data = {
+    selected_model4_is: { trade_ledger: { ...ledger([{ ...trade(1, 10), close_time: '2024-01-01T23:00:00' }]), clock: 'broker_server_naive_unknown_offset' } },
+    final_oos: { trade_ledger: { ...ledger([{ ...trade(3, 15), close_time: '2024-01-03T23:00:00' }]), clock: 'broker_server_naive_unknown_offset' } },
+  };
+  const { host, chart } = setup(data);
+  expect(host.querySelector('.equity-chart__empty').hidden).toBe(true);
+  expect(chart.series[0].data.length).toBeGreaterThan(1);
+  expect(host.querySelector('.equity-chart__details').textContent).toContain('IS y OOS combinados sobre reloj del servidor del bróker; desfase UTC desconocido.');
+});
 it('shows the opening anchor without an invented date, trade number or negative zero', () => {
   const { host, chart } = setup();
   chart.moveCrosshair(Date.UTC(2023, 11, 31) / 1000);

@@ -389,6 +389,7 @@ export function mountEquityChart(container, payload, { chartLib = vendor } = {})
     if (sample.cumulative) { const p = doc.createElement('span'); p.textContent = 'Saldo inicial no disponible: drawdown porcentual no disponible.'; details.append(p); }
     if (sample.reconstructed) { const p = doc.createElement('span'); p.textContent = 'Balance reconstruido a partir del resultado neto de la dirección seleccionada.'; details.append(p); }
     if (sample.fifoAssumed) { const p = doc.createElement('span'); p.textContent = 'La atribución de algunas operaciones supone FIFO.'; details.append(p); }
+    if (sample.sharedServerClock) { const p = doc.createElement('span'); p.textContent = 'IS y OOS combinados sobre reloj del servidor del bróker; desfase UTC desconocido.'; details.append(p); }
     if (state.axis === 'time') { const p = doc.createElement('span'); p.textContent = 'Eje Tiempo: un punto por día (balance al último cierre; drawdown = peor del día)'; details.append(p); }
     const month = new Intl.DateTimeFormat('es', { month: 'short', year: 'numeric', timeZone: 'UTC' });
     const indexLabel = time => time === 0 ? 'Saldo inicial' : `#${time}`;
