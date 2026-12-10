@@ -6,13 +6,17 @@ const ledger = (initial_balance, trades) => { let balance = initial_balance ?? 0
 const payload = { selected_model4_is: { trade_ledger: ledger(100, [trade(1, 10), trade(3, -20, 'short'), trade(6, 5)]) }, final_oos: { trade_ledger: ledger(500, [trade(8, 30)]) } };
 
 describe('trade ledger samples', () => {
-  it('refuses to combine server calendars without evidenced common clock', () => {
-    const left = { ...ledger(100, [trade(1, 10)]), clock: 'broker_server_naive_unknown_offset' };
-    const right = { ...ledger(100, [trade(2, 5)]), clock: 'broker_server_naive_unknown_offset' };
-    const data = { selected_model4_is: { trade_ledger: left }, final_oos: { trade_ledger: right } };
-    expect(buildSample(data, 'complete').available).toBe(false);
-    expect(buildSample(data, 'complete').reason).toContain('reloj');
-    expect(buildSample(data, 'is').available).toBe(true);
+  it('allows complete on matching broker server clock with notice, and refuses mixed or undocumented clocks', () => {
+    const left = { ...ledger(100, [{ ...trade(1, 10), close_time: '2024-01-01T12:00:00' }]), clock: 'broker_server_naive_unknown_offset' };
+    const right = { ...ledger(100, [{ ...trade(2, 5), close_time: '2024-01-02T12:00:00' }]), clock: 'broker_server_naive_unknown_offset' };
+    const shared = buildSample({ selected_model4_is: { trade_ledger: left }, final_oos: { trade_ledger: right } }, 'complete');
+    expect(shared.available).toBe(true);
+    expect(shared.sharedServerClock).toBe(true);
+    expect(shared.points.map(p => p.balance)).toEqual([110, 115]);
+    expect(buildSample({ selected_model4_is: { trade_ledger: left }, final_oos: { trade_ledger: right } }, 'is').sharedServerClock).toBe(false);
+    const mixed = buildSample({ selected_model4_is: { trade_ledger: left }, final_oos: { trade_ledger: { ...ledger(100, [trade(2, 5)]), clock: 'utc' } } }, 'complete');
+    expect(mixed.available).toBe(false);
+    expect(mixed.reason).toContain('reloj');
     const legacy = { selected_model4_is: { trade_ledger: ledger(100, [{ ...trade(1, 10), close_time: '2024-01-01T00:00:00' }]) }, final_oos: { trade_ledger: ledger(100, [{ ...trade(2, 5), close_time: '2024-01-02T00:00:00' }]) } };
     expect(buildSample(legacy, 'complete').available).toBe(false);
   });

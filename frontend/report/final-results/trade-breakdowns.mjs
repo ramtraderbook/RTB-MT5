@@ -39,7 +39,7 @@ export function buildBreakdowns(payload, sample = 'complete') {
     win = point.net > 0 ? win + 1 : 0; loss = point.net < 0 ? loss + 1 : 0;
     winners = Math.max(winners, win); losers = Math.max(losers, loss);
   }
-  return { available: true, fifoAssumed: source.fifoAssumed,
+  return { available: true, fifoAssumed: source.fifoAssumed, sharedServerClock: source.sharedServerClock,
     years: [...years].sort(([a], [b]) => a - b).map(([year, rows]) => ({ year, ...stats(rows), sample: rows.some(p => p.phase === 'is') && rows.some(p => p.phase === 'oos') ? 'IS/OOS' : rows[0].phase.toUpperCase() })),
     months, weekdays, hours, durations,
     directions: { long: stats(points.filter(p => p.direction === 'long')), short: stats(points.filter(p => p.direction === 'short')) },

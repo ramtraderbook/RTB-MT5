@@ -130,6 +130,7 @@ export function mountBreakdowns(container, payload) {
     const result = buildBreakdowns(payload, selected);
     if (!result.available) { content.append(node('p', `No disponible: ${result.reason}`, 'unavailable')); return; }
     if (result.fifoAssumed) content.append(node('p', 'La atribución de algunas operaciones supone FIFO.', 'breakdowns__caption'));
+    if (result.sharedServerClock) content.append(node('p', 'IS y OOS combinados sobre reloj del servidor del bróker; desfase UTC desconocido.', 'breakdowns__caption'));
     if (!result.years.length) { content.append(node('p', 'Sin operaciones en la muestra.')); return; }
     const grid = node('div', null, 'breakdowns__grid');
     const years = table('Por año', ['Año', 'Neto', 'Factor de beneficio (neto)', 'Operaciones', '% ganadoras', 'Muestra'], result.years.map(r => [r.year, r.net, fmt(r.profitFactor), r.trades, fmt(r.winPercent), r.sample]), 1, 5); years.classList.add('breakdowns__years');
