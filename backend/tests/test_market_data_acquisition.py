@@ -5,7 +5,12 @@ import pytest
 
 from rtb.tester import process
 from rtb.tester.profile_probe import CaptureBlocked, _tradable_m1_minutes
-from rtb.tester.provider_diagnostics import DEFAULT_MARKET_DATA_RETRY_POLICY
+from rtb.tester.provider_diagnostics import (
+    DEFAULT_MARKET_DATA_RETRY_POLICY,
+    MarketDataRetryPolicy,
+    acquire_market_data_chunk,
+    acquire_market_data_range,
+)
 
 START = datetime(2024, 1, 1, tzinfo=UTC)
 END = START + timedelta(minutes=1)
@@ -80,3 +85,64 @@ def test_profile_bar_success_preserves_minute_projection():
         lambda *_: [{"time": int(START.timestamp())}], "EURUSD", 1, START, END,
         symbol_select=lambda *_: True, last_error=lambda: (1, "ok"),
     ) == (START,)
+
+
+@pytest.mark.parametrize("bad_allow_empty", [1, "true", None])
+def test_acquire_market_data_rejects_non_bool_allow_empty(bad_allow_empty):
+    with pytest.raises(ValueError, match="arguments are invalid"):
+        acquire_market_data_chunk(
+            symbol_select=lambda *_: True,
+            fetch=lambda: [],
+            last_error=lambda: (1, "Success"),
+            symbol="USDJPY",
+            start_utc=START,
+            end_utc=END,
+            selection_name="flags",
+            selection_value=-1,
+            allow_empty=bad_allow_empty,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="subdivision arguments are invalid"):
+        acquire_market_data_range(
+            symbol_select=lambda *_: True,
+            fetch=lambda *_: [],
+            last_error=lambda: (1, "Success"),
+            symbol="USDJPY",
+            start_utc=START,
+            end_utc=END,
+            selection_name="flags",
+            selection_value=-1,
+            boundary_step=timedelta(minutes=1),
+            end_inclusive=False,
+            allow_empty=bad_allow_empty,  # type: ignore[arg-type]
+        )
+
+
+def test_allow_empty_retries_transient_error_on_zero_rows_and_succeeds_on_ok():
+    attempts = []
+
+    def fetch(*_args):
+        attempts.append(1)
+        return []
+
+    errors = [(-10002, "IPC failed"), (1, "Success")]
+    policy = MarketDataRetryPolicy(attempts=2, reconnect_attempts=1, delay_seconds=0)
+    leaves = list(
+        acquire_market_data_range(
+            symbol_select=lambda *_: True,
+            fetch=fetch,
+            last_error=lambda: errors[len(attempts) - 1],
+            symbol="USDJPY",
+            start_utc=START,
+            end_utc=END,
+            selection_name="flags",
+            selection_value=-1,
+            boundary_step=timedelta(minutes=1),
+            end_inclusive=False,
+            policy=policy,
+            sleep=lambda *_: None,
+            allow_empty=True,
+        )
+    )
+    assert attempts == [1, 1]
+    assert leaves == [(START, END, [])]
+

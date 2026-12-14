@@ -163,14 +163,16 @@ def acquire_market_data_chunk(
     policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
     recover_session: Callable[[], object] | None = None,
+    allow_empty: bool = False,
 ) -> object:
-    """Select a symbol and acquire one non-empty range, retrying transient IPC only."""
+    """Select a symbol and acquire a range, requiring non-empty rows unless allowed."""
     if (
         not isinstance(symbol, str) or not symbol or symbol != symbol.strip()
         or not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime)
         or start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc
         or not isinstance(selection_name, str) or not selection_name
         or type(selection_value) is not int
+        or type(allow_empty) is not bool
         or not isinstance(policy, MarketDataRetryPolicy)
     ):
         raise ValueError("market-data acquisition arguments are invalid")
@@ -194,23 +196,30 @@ def acquire_market_data_chunk(
             rows = fetch()
             if rows is not None:
                 try:
-                    if len(rows) > 0:  # type: ignore[arg-type]
-                        return rows
+                    row_count = len(rows)  # type: ignore[arg-type]
                 except TypeError as exc:
                     raise MarketDataAcquisitionError(
                         f"owned market-data provider returned malformed rows ({context})"
                     ) from exc
-                raise MarketDataAcquisitionError(
-                    f"owned market-data window contains no rows ({context}, attempts={attempt}, "
-                    f"{_error_detail(_read_last_error(last_error))})"
-                )
-            error = _read_last_error(last_error)
-            if not _is_transient_mt5_error(error):
-                raise MarketDataAcquisitionError(
-                    f"owned market-data provider failure ({context}, attempts={attempt}, "
-                    f"{_error_detail(error)})"
-                )
-            operation = "provider"
+                if row_count > 0:
+                    return rows
+                error = _read_last_error(last_error)
+                if allow_empty and _last_error_code(error) == 1:
+                    return rows
+                if not allow_empty or not _is_transient_mt5_error(error):
+                    raise MarketDataAcquisitionError(
+                        f"owned market-data window contains no rows ({context}, attempts={attempt}, "
+                        f"{_error_detail(error)})"
+                    )
+                operation = "provider"
+            else:
+                error = _read_last_error(last_error)
+                if not _is_transient_mt5_error(error):
+                    raise MarketDataAcquisitionError(
+                        f"owned market-data provider failure ({context}, attempts={attempt}, "
+                        f"{_error_detail(error)})"
+                    )
+                operation = "provider"
         if attempt == policy.attempts:
             raise MarketDataAcquisitionError(
                 f"owned market-data transient {operation} failure exhausted "
@@ -267,6 +276,7 @@ def acquire_market_data_range(
     policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
     recover_session: Callable[[], object] | None = None,
+    allow_empty: bool = False,
 ) -> Iterator[tuple[datetime, datetime, object]]:
     """Acquire an interval, subdividing only exhausted transient provider failures."""
     if (
@@ -276,6 +286,7 @@ def acquire_market_data_range(
         or boundary_step <= timedelta(0)
         or (end_utc - start_utc) % boundary_step != timedelta(0)
         or type(end_inclusive) is not bool
+        or type(allow_empty) is not bool
         or not isinstance(policy, MarketDataRetryPolicy)
     ):
         raise ValueError("market-data subdivision arguments are invalid")
@@ -290,6 +301,7 @@ def acquire_market_data_range(
                 last_error=last_error, symbol=symbol, start_utc=start, end_utc=end,
                 selection_name=selection_name, selection_value=selection_value,
                 policy=policy, sleep=sleep, recover_session=recover_session,
+                allow_empty=allow_empty,
             )
         except MarketDataAcquisitionError as exc:
             if not exc.transient_exhausted:
