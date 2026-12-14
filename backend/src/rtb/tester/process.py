@@ -2228,6 +2228,7 @@ def copy_ticks_range_chunked(
                 policy=retry_policy,
                 sleep=sleep,
                 recover_session=recover_session,
+                allow_empty=owned_segments is not None,
             )
         try:
             for leaf_start, leaf_end, rows in leaves:

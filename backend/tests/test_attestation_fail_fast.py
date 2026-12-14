@@ -138,3 +138,77 @@ def test_probe_authenticates_stdin_evidence_before_reader(monkeypatch, capsys, c
         assert code == 2 and result["reason_code"] == "reader_failed" and not calls
     else:
         assert code == 0 and result["kind"] == "result" and calls == [segments]
+
+
+def test_copy_ticks_range_chunked_allows_empty_closed_day_only_for_owned_segments():
+    from rtb.tester.attestation import TickSegmentDivergence
+
+    start = datetime(2022, 1, 1, tzinfo=UTC)  # Saturday (closed day, 0 ticks)
+    end = datetime(2022, 1, 3, tzinfo=UTC)  # Exclusive -> segments: Jan 1 (0), Jan 2 (>0)
+    trade_tick = TickRecord(
+        int(datetime(2022, 1, 2, 22, 5, tzinfo=UTC).timestamp()),
+        int(datetime(2022, 1, 2, 22, 5, tzinfo=UTC).timestamp() * 1000),
+        115.10, 115.12, 0.0, 1, 1.0, 0xFE,
+    )
+    segments = build_tick_segment_evidence(
+        [trade_tick], symbol="USDJPY", timeframe="H1", start_utc=start, end_utc=end,
+    )
+    assert segments.segments[0].count == 0
+    assert segments.segments[1].count == 1
+    window_end = end - timedelta(milliseconds=1)
+
+    def provider(_symbol, lower, upper, _flags):
+        return [
+            dataclasses.asdict(trade_tick)
+            for _ in (0,)
+            if lower.timestamp() * 1000 <= trade_tick.time_msc <= upper.timestamp() * 1000
+        ]
+
+    # Case 1: Closed day (0 rows, last_error=(1, "Success")) + trading day succeeds with owned_segments.
+    attested = copy_ticks_range_chunked(
+        provider, "USDJPY", start, window_end, -1,
+        symbol_select=lambda *_args: True,
+        last_error=lambda: (1, "Success"),
+        timeframe="H1",
+        owned_segments=segments,
+    )
+    baseline = copy_ticks_range_chunked(
+        provider, "USDJPY", start, window_end, -1,
+        symbol_select=lambda *_args: True,
+        last_error=lambda: (1, "Success"),
+        timeframe="H1",
+    )
+    assert attested == baseline
+
+    # Case 2: Unexpected empty trading day (expected count=1) still fails with TickSegmentDivergence at segment 1.
+    with pytest.raises(TickSegmentDivergence) as div_exc:
+        copy_ticks_range_chunked(
+            lambda *_args: [], "USDJPY", start, window_end, -1,
+            symbol_select=lambda *_args: True,
+            last_error=lambda: (1, "Success"),
+            timeframe="H1",
+            owned_segments=segments,
+        )
+    assert div_exc.value.index == 1
+    assert div_exc.value.classification == "CONTENT"
+
+    # Case 3: Non-OK last_error on empty closed day does NOT pass allow_empty.
+    with pytest.raises(TickAttestationError, match="window contains no rows"):
+        copy_ticks_range_chunked(
+            lambda *_args: [], "USDJPY", start, window_end, -1,
+            symbol_select=lambda *_args: True,
+            last_error=lambda: (4401, "no history"),
+            timeframe="H1",
+            owned_segments=segments,
+        )
+
+    # Case 4: owned_segments=None with empty window STILL fails closed even when last_error=(1, "Success").
+    with pytest.raises(TickAttestationError, match="window contains no rows"):
+        copy_ticks_range_chunked(
+            lambda *_args: [], "USDJPY", start, window_end, -1,
+            symbol_select=lambda *_args: True,
+            last_error=lambda: (1, "Success"),
+            timeframe="H1",
+            owned_segments=None,
+        )
+
