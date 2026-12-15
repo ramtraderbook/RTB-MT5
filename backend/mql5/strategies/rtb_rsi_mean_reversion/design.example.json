@@ -1,0 +1,171 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20261213-eurusd-m5-rsi-meanrev-002",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "M5"
+  },
+  "declared_directions": [
+    "long",
+    "short"
+  ],
+  "behavior": "On each new chart bar evaluate the most recently closed chart bar (shift 1) and the prior closed bar (shift 2). Buy when RSI(InpRsiPeriod)[2] < InpRsiOversold, RSI(InpRsiPeriod)[1] >= InpRsiOversold, and Close[1] > EMA(InpTrendEmaPeriod)[1]. Sell when RSI(InpRsiPeriod)[2] > InpRsiOverbought, RSI(InpRsiPeriod)[1] <= InpRsiOverbought, and Close[1] < EMA(InpTrendEmaPeriod)[1]. Fix buy SL at max(min(Low[1..InpSwingPeriod]), Close[1] - InpMaxStopPips * 10 * tick_size) and sell SL at min(max(High[1..InpSwingPeriod]), Close[1] + InpMaxStopPips * 10 * tick_size), with no fixed TP, no trailing stop, and no breakeven. Close an open long at market on the next bar open when Close[1] >= EMA(InpExitEmaPeriod)[1], and close an open short when Close[1] <= EMA(InpExitEmaPeriod)[1]. Allow reversal on a valid opposite entry signal after confirmed close.",
+  "signals": {
+    "entry_description": "Closed-bar RSI recovery cross above oversold with close above trend EMA for long, or downward cross below overbought with close below trend EMA for short.",
+    "exit_description": "Fixed swing/capped stop loss, market close on closed-bar close reaching exit EMA, or confirmed opposite entry signal reversal."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "min_lot": 0.01,
+    "max_lot": 100.0
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [
+    {
+      "name": "closed_bar_signal",
+      "tier": "native",
+      "rationale": "Closed chart bar evaluation for RSI, EMAs, and swing extremes."
+    },
+    {
+      "name": "fixed_cash_risk",
+      "tier": "audited",
+      "rationale": "Audited kernel fixed cash risk sizing."
+    }
+  ],
+  "assumptions": [
+    "Market and timeframe are campaign bindings, not source restrictions; the EA uses _Symbol and PERIOD_CURRENT.",
+    "Pip unit is 10 * SYMBOL_TRADE_TICK_SIZE; entries whose fixed SL violates current executable prices or broker stops level are skipped.",
+    "Projected initial price-stop risk is USD 50 before commissions, swaps, slippage, and gaps."
+  ],
+  "parameters": [
+    {
+      "name": "InpRsiPeriod",
+      "type": "int",
+      "default": 14,
+      "minimum": 6,
+      "maximum": 22,
+      "step": 4,
+      "optimizable": true
+    },
+    {
+      "name": "InpRsiOversold",
+      "type": "double",
+      "default": 30.0,
+      "minimum": 20.0,
+      "maximum": 40.0,
+      "step": 5.0,
+      "optimizable": true
+    },
+    {
+      "name": "InpRsiOverbought",
+      "type": "double",
+      "default": 70.0,
+      "minimum": 60.0,
+      "maximum": 80.0,
+      "step": 5.0,
+      "optimizable": true
+    },
+    {
+      "name": "InpTrendEmaPeriod",
+      "type": "int",
+      "default": 100,
+      "minimum": 100,
+      "maximum": 100,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpExitEmaPeriod",
+      "type": "int",
+      "default": 21,
+      "minimum": 7,
+      "maximum": 35,
+      "step": 7,
+      "optimizable": true
+    },
+    {
+      "name": "InpSwingPeriod",
+      "type": "int",
+      "default": 10,
+      "minimum": 10,
+      "maximum": 10,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpMaxStopPips",
+      "type": "double",
+      "default": 40.0,
+      "minimum": 40.0,
+      "maximum": 40.0,
+      "step": 1.0,
+      "optimizable": false
+    }
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-long",
+      "given": "Closed bar has RSI recovering from below oversold to >= oversold with close above trend EMA; flat and valid stop/sizing.",
+      "expect": "long",
+      "conditions": {
+        "buy_cross": 1,
+        "above_trend": 1,
+        "buy_signal": 1,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "eligible-short",
+      "given": "Closed bar has RSI falling from above overbought to <= overbought with close below trend EMA; flat and valid stop/sizing.",
+      "expect": "short",
+      "conditions": {
+        "sell_cross": 1,
+        "below_trend": 1,
+        "sell_signal": 1,
+        "flat": 1,
+        "entry_ready": 1
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": true
+    },
+    {
+      "example_id": "blocked-long-by-trend-ema",
+      "given": "RSI recovers across oversold on closed bar, but close is not above trend EMA.",
+      "expect": "no long entry",
+      "conditions": {
+        "buy_cross": 1,
+        "above_trend": 0,
+        "buy_signal": 0
+      },
+      "expected_long_signal": false
+    },
+    {
+      "example_id": "blocked-short-by-trend-ema",
+      "given": "RSI falls across overbought on closed bar, but close is not below trend EMA.",
+      "expect": "no short entry",
+      "conditions": {
+        "sell_cross": 1,
+        "below_trend": 0,
+        "sell_signal": 0
+      },
+      "expected_short_signal": false
+    },
+    {
+      "example_id": "ema21-exit-close",
+      "given": "Open position closes at market on next bar open when signal bar close reaches exit EMA without opposite reversal signal.",
+      "expect": "exit",
+      "conditions": {
+        "ema_exit_close": 1,
+        "flat": 1
+      },
+      "expected_exit": true
+    }
+  ]
+}
