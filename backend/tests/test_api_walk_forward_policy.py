@@ -18,7 +18,7 @@ def test_recommendation_is_read_only_and_returns_config(tmp_path):
         "policy_version": "classic-wf-policy-v1",
         "walk_forward": {
             "n_folds": 6, "min_fold_days": 230, "min_trades_per_fold": 10,
-            "min_profitable_fold_fraction": 0.66, "max_fold_profit_share": 0.40,
+            "min_profitable_fold_fraction": 0.60, "max_fold_profit_share": 0.50,
         },
         "true_walk_forward": {
             "config": {
@@ -36,6 +36,9 @@ def test_recommendation_is_read_only_and_returns_config(tmp_path):
         "timeframe": "H4", "train_start": "2022-01-01", "train_end": "2025-10-31",
     })
     assert disabled.status_code == 200
+    assert disabled.json()["walk_forward"]["n_folds"] == 3
+    assert disabled.json()["walk_forward"]["min_profitable_fold_fraction"] == 0.60
+    assert disabled.json()["walk_forward"]["max_fold_profit_share"] == 0.60
     assert disabled.json()["true_walk_forward"]["config"] is None
     assert disabled.json()["true_walk_forward"]["reason"]
 

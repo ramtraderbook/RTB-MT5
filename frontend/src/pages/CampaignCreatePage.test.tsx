@@ -224,7 +224,7 @@ describe("CampaignCreatePage", () => {
       if (url.includes("/walk-forward-policy?")) return Promise.resolve(response({
         policy_version: "classic-wf-policy-v1",
         walk_forward: { n_folds: 5, min_fold_days: 230, min_trades_per_fold: 10,
-          min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+          min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50 },
       }));
       return new Promise<Response>((resolve) => pending.push(resolve));
     }));
@@ -528,7 +528,7 @@ describe("CampaignCreatePage advanced raw robustness JSON", () => {
       step_days: 182, min_trades_per_forward_window: 10, min_profitable_fold_fraction: 0.75,
       max_fold_profit_share: 0.5, funnel_stage: true };
     const policy = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
-      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50 },
       true_walk_forward: { config, reason: null } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("walk-forward-policy") ? policy :
@@ -551,7 +551,7 @@ describe("CampaignCreatePage advanced raw robustness JSON", () => {
   it("applies only the recommended walk-forward values to an edited raw config", async () => {
     const policy = { policy_version: "classic-wf-policy-v1", walk_forward: {
       n_folds: 5, min_fold_days: 230, min_trades_per_fold: 10,
-      min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45,
+      min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50,
     } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

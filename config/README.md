@@ -44,6 +44,22 @@ checks it before journal pruning or a migration-capable connection. If the
 campaign window cannot be read from the existing schema, the driver falls back
 to checking after connection; that connection can apply pending migrations.
 
+## Robustness recommendations and sensitivity criterion
+
+`GET /walk-forward-policy` recommends the classic walk-forward thresholds from
+timeframe and in-sample geometry only: 0.60 minimum profitable fold fraction and
+maximum fold profit share 50% (65%/60% for 2/3 folds, never stricter than the
+previous table), aligned to the TradeStation walk-forward defaults from four folds
+on (no run carrying 50% or more of profit, at least 50% of runs profitable). The
+optional true walk-forward recommendation stays at 0.75 profitable windows and 0.50
+maximum share. Recommendations are advisory; each campaign's persisted pin is
+authoritative and historical pins are unchanged.
+
+Every new campaign declares the `distribution-v1` sensitivity criterion, whose
+default `min_profitable_neighbor_fraction` is 0.80 (neighbourhood tools warn below
+about 75%); new mission templates should omit the legacy `min_robust_point_fraction`
+pin rather than declaring 1.0. Existing campaign pins keep their stored thresholds.
+
 ## Execution fidelity funnel
 
 The current professional pipeline declares the closed `funnel-v1`

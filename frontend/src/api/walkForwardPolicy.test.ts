@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getWalkForwardPolicy } from "./walkForwardPolicy";
 
 const classic = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
-  min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 } };
+  min_trades_per_fold: 10, min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50 } };
 const config = { mode: "ANCHORED", n_windows: 4, train_days: 545, validation_days: 182,
   step_days: 182, min_trades_per_forward_window: 10, min_profitable_fold_fraction: 0.75,
   max_fold_profit_share: 0.5, funnel_stage: true };

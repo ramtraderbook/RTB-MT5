@@ -269,7 +269,7 @@ export function CampaignGuidedConfig({ onLimits, onRobustness, timeframe = "", t
   return <section>
     <h3>Guided immutable configuration</h3>
     {resolved?.kind === "ok" && <div>
-      <p>Folds depend on timeframe; minimum 230 days per fold, ≥66% profitable folds, and maximum profit share scales with fold count.</p>
+      <p>Folds depend on timeframe; minimum 230 days per fold, ≥60% profitable folds, and maximum profit share is 50% (65%/60% for 2/3 folds).</p>
       <dl className="policy-recommendation">
         <div><dt>Folds</dt><dd>{resolved.data.walk_forward.n_folds}</dd></div>
         <div><dt>Minimum days per fold</dt><dd>{resolved.data.walk_forward.min_fold_days}</dd></div>
