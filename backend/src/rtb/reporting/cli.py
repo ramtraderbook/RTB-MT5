@@ -202,6 +202,7 @@ def format_measurement(
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
+    family_search_cost: dict[str, object] | None = None,
 ) -> str:
     """The operator's terminal block for one backtest.
 
@@ -323,6 +324,7 @@ def format_measurement(
             search_cost or search_cost_of(analysis, trial_count=trial_count)
         )
     )
+    lines.extend(_family_search_cost_lines(family_search_cost))
 
     if cost_model is not None and not cost_model.is_free:
         lines.extend(_cost_lines(analysis, cost_model))
@@ -603,6 +605,37 @@ def _significance_lines(significance: SignificanceReport) -> list[str]:
     lines.append(f"  {marker} {_label(f'cli_sig_{verdict.value}')}")
     if significance.normal_approximation_adequate is False:
         lines.extend(_wrap(_label("sig_approximation_thin"), indent=6))
+    return lines
+
+
+def _family_search_cost_lines(payload: dict[str, object] | None) -> list[str]:
+    """Informational family-level search cost beside the campaign-only block."""
+    if payload is None:
+        return []
+    lines = ["", _rule(_label("cli_family_search_cost"))]
+    family_trials = payload.get("trial_count")
+    campaign_trials = payload.get("campaign_trial_count")
+    deflated = payload.get("deflated_confidence")
+    pairs = [
+        (
+            _label("family_trials"),
+            _number(family_trials, 0) if isinstance(family_trials, int) else _DASH,
+        ),
+        (
+            _label("family_campaign_trials"),
+            _number(campaign_trials, 0) if isinstance(campaign_trials, int) else _DASH,
+        ),
+        (
+            _label("family_deflated"),
+            _percent(_as_percent(deflated), 1) if isinstance(deflated, (int, float)) else _DASH,
+        ),
+    ]
+    lines.extend(_rows(pairs))
+    if payload.get("status") == "partial":
+        lines.extend(_wrap(
+            _label("family_partial") + ": " + str(payload.get("reason") or ""), indent=6
+        ))
+    lines.extend(_wrap(_label("family_caveat"), indent=6))
     return lines
 
 

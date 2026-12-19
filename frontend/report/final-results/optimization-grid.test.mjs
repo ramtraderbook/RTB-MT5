@@ -230,6 +230,21 @@ describe("optimization screening", () => {
     strip=render(); expect(strip.textContent).toContain('desglose de selección incompleto'); expect(strip.textContent).toContain('estado: incompleto'); expect(strip.textContent).toContain('desglose de validación incompleto'); expect(strip.textContent).toContain('Sharpe ajustada por búsqueda: no disponible');
     row.funnel_search_cost.status='unavailable'; row.funnel_search_cost.validation_counts=null; strip=render(); expect(strip.textContent).toContain('estado: no disponible'); expect(strip.textContent).toContain('Validación fuera del recuento: no disponible');
   });
+  it("renders family search-cost evidence beside the campaign-only figures", () => {
+    const row={key:'optimization',kind:'optimization',screening:screening(),passes:[],family_search_cost:{source:'strategy-family',status:'complete',reason:null,library_strategy_id:'strategy-20261215-eurusd-m15-sd-zone-fvg-bos-002',trial_count:42,campaign_trial_count:14,measured_campaigns:3,unmeasured_campaigns:0,deflated_confidence:0.61,campaign_deflated_confidence:0.83}};
+    const host=document.createElement('div'), render=()=>{host.innerHTML=journeyPresentation([row]); return host.querySelector('.optimization-family-cost');};
+    let family=render();
+    expect(family.textContent).toContain('Familia strategy-20261215-eurusd-m15-sd-zone-fvg-bos-002');
+    expect(family.textContent).toContain('42 intentos en 3 campaña(s)');
+    expect(family.textContent).toContain('confianza deflactada por familia 0,61');
+    expect(family.textContent).toContain('campaña sola 14 intentos / 0,83');
+    expect(family.textContent).toContain('no un criterio de aprobación');
+    row.family_search_cost.status='partial'; row.family_search_cost.reason='1 source(s) unverified';
+    family=render();
+    expect(family.textContent).toContain('parcial: 1 source(s) unverified');
+    delete row.family_search_cost;
+    expect(render()).toBeNull();
+  });
   it("links heatmap hover to the corresponding dossier row", () => {
     const s=screening(); s.plan.axes=s.plan.axes.slice(0,2); const root=document.createElement('div'); root.innerHTML=renderOptimizationGrid(s); bindOptimizationGrid(root); const cell=root.querySelector('.og-heat-cell'); cell.dispatchEvent(new MouseEvent('mouseover',{bubbles:true})); expect(root.querySelector('tr[data-grid-point="'+cell.dataset.gridPoint+'"]').classList.contains('is-active')).toBe(true);
   });

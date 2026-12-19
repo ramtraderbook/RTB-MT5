@@ -86,6 +86,7 @@ class ReportEntry:
     metrics: Mapping[str, float | int] | None = None
     search_cost: Mapping[str, object] | None = None
     funnel_search_cost: Mapping[str, object] | None = None
+    family_search_cost: Mapping[str, object] | None = None
     monte_carlo: Mapping[str, object] | None = None
     """The `.monte-carlo.json` sidecar as `rtb.reports_root.read_report_monte_carlo`
     reads it (`status` recorded or malformed), or `None` when there is none."""
@@ -161,6 +162,8 @@ def _row(entry: ReportEntry) -> dict[str, object]:
     )
     if entry.funnel_search_cost is not None:
         row["funnel_search_cost"] = dict(entry.funnel_search_cost)
+    if entry.family_search_cost is not None:
+        row["family_search_cost"] = dict(entry.family_search_cost)
     # ADDITIVE ONLY WHEN PRESENT: every other row keeps its exact old shape,
     # and `GET /reports` omits the same key under the same condition.
     if entry.monte_carlo is not None:

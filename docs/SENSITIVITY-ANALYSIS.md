@@ -105,11 +105,15 @@ those write-once rows are not rewritten.
 
 These thresholds follow the neighbourhood-distribution practice of StrategyQuant's
 optimization profile and Build Alpha's parameter permutation test. They are
-conventions, not calibrated statistics. With the default fraction, a non-positive
-P25 is already implied by a failing fraction, so P25 decides alone only when a lower
-fraction is declared. Existing pinned campaigns keep their exact canonical bytes,
-including the legacy all-neighbour rule, and drive unchanged. A second ±20%
-informative sweep was deferred because it would double the Model1 cost.
+conventions, not calibrated statistics. Neighbourhood-distribution tools generally
+warn below about 75% profitable neighbours; the default 0.80 stays in force for new
+campaigns (0.75 and 0.80 give identical verdicts on a 7-point OAT grid), and new
+mission templates should not pin the legacy `min_robust_point_fraction` 1.0. With
+the default fraction, a non-positive P25 is already implied by a failing fraction,
+so P25 decides alone only when a lower fraction is declared. Existing pinned
+campaigns keep their exact canonical bytes, including the legacy all-neighbour rule,
+and drive unchanged. A second ±20% informative sweep was deferred because it would
+double the Model1 cost.
 
 ## Ranges, nominal steps and effective levels
 

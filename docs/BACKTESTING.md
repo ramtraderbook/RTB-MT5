@@ -307,11 +307,44 @@ percent, expected payoff and balance stagnation days from the same parsed report
 Unavailable metrics are omitted; historical outcomes are not changed. These
 additional descriptions do not alter the objective or shortlist.
 
-For new pins, `GET /walk-forward-policy` recommends `classic-wf-policy-v1` from timeframe and in-sample geometry only, never candidate metrics. Targets are 6 folds for M1/M5/M15, 5 for M30/H1 and 3 for H2 and above, reduced to fit 230 days per fold (at least two); shorter ranges are refused. The recommendation uses 10 trades per fold, 0.66 profitable fraction and maximum profit share 0.65/0.60/0.50/0.45/0.40 for 2/3/4/5/6 folds. Explicit valid configurations remain accepted.
+For new pins, `GET /walk-forward-policy` recommends `classic-wf-policy-v1` from timeframe and in-sample geometry only, never candidate metrics. Targets are 6 folds for M1/M5/M15, 5 for M30/H1 and 3 for H2 and above, reduced to fit 230 days per fold (at least two); shorter ranges are refused. The recommendation uses 10 trades per fold, 0.60 profitable fraction and maximum profit share 50% (65%/60% for 2/3 folds, never stricter than the previous table), aligned to the TradeStation walk-forward defaults from four folds on (no run carrying 50% or more of profit; at least 50% of runs profitable). Recommendations are advisory: explicit valid configurations remain accepted and persisted campaign pins keep their thresholds.
 
 The optional `true_walk_forward.funnel_stage` defaults to false and is omitted from canonical JSON when false, preserving historical pins. The recommendation, only for M15/M30/H1 with sufficient in-sample history, is ANCHORED with 545 training days and four 182-day validation windows stepped by 182 days, 0.75 profitable fraction and 0.50 maximum share. Creation refuses opt-in outside M15–H1 or geometry beyond in-sample. After winner revalidation the stage trains on the frozen shortlist and validates in Model4; FAIL rejects with `true_walk_forward:rejected:...`, while INCONCLUSIVE is a terminal technical stop without spending OOS. Approval binds the authenticated evidence. Unattended execution requires `true_walk_forward_model4_dispatches` covering `n_windows * (shortlist size + 1)`; unavailable budget pauses with `true-walk-forward-budget-unavailable`.
 
 `funnel_search_cost` reports measured funnel trial count in the dossier and reports index/API alongside approximate undeflated and deflated significance. It is report-only, never a gate, and does not change the OOS promotion `search_cost` input.
+
+`family_search_cost` adds the informational deflated Sharpe computed with the
+whole strategy family's trial total next to the campaign-only figure. The family
+is every campaign sharing the same strategy-library entry
+(`library_strategy_id`, spanning authored revisions and published versions), the
+same symbol, the same timeframe and the same in-sample train/validation window.
+The trial total sums the same funnel trial-count notion `funnel_search_cost`
+uses across the read-only final-results/prior-sources registry
+(`config/final-results-sources.json`), plus the current campaign, counting each
+campaign once by public id even when two sources hold copies. It reads other
+isolated databases strictly read-only (`mode=ro`, `PRAGMA query_only=ON`) and
+never migrates or writes them. An unreadable source, an unverified discovery
+root, a declared operational `api` source whose database path is unresolved (for
+example the report sink has no operational database path) or a family campaign
+without a verified funnel trial count makes the figure `partial` and is never
+counted as zero; without a measurable total it is `unavailable`. The unresolved
+operational source is still not opened as a source, but it is reported unverified
+rather than silently skipped, so incomplete coverage is never labelled complete.
+Ordinary non-family source loading is unchanged and still requires the
+operational path for an `api` entry. No deflated figure is invented when the
+trial total is absent.
+
+The deflated number uses the same `deflated_sharpe_ratio` function as the
+existing campaign-only `search_cost` / `funnel_search_cost` block and carries
+both trial counts, the undeflated baseline and the approximate-search-cost
+caveat. It appears in the generated backtest report (payload paragraph and
+metric sidecar key `family_search_cost`), the reports index/API response
+(additive field, absent when there is no family evidence), the approval page
+when its out-of-sample report carried the block, and the standalone final-results
+page/API projection (optimization stage row, computed from the campaign's own
+trade ledger). It is informational only: it never changes a verdict, candidate
+state, OOS decision or promotion `search_cost` input, and it is not a gate. It
+requires no schema change.
 
 Eligibility is determined by persisted state, the pinned policy and gate outcomes —
 not by this document. A candidate may legitimately never reach the later stages, and

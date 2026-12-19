@@ -17,7 +17,8 @@ _TARGETS = {
     "H2": 3, "H3": 3, "H4": 3, "H6": 3, "H8": 3,
     "H12": 3, "D1": 3, "W1": 3, "MN1": 3,
 }
-_MAX_SHARES = {2: 0.65, 3: 0.60, 4: 0.50, 5: 0.45, 6: 0.40}
+_MAX_SHARES = {2: 0.65, 3: 0.60, 4: 0.50, 5: 0.50, 6: 0.50}
+"""Never stricter than the previous table; 50% reference from four folds."""
 
 
 def resolve_true_walk_forward_policy(
@@ -57,6 +58,6 @@ def resolve_classic_walk_forward(
         n_folds=folds,
         min_fold_days=_MIN_FOLD_DAYS,
         min_trades_per_fold=10,
-        min_profitable_fold_fraction=0.66,
+        min_profitable_fold_fraction=0.60,
         max_fold_profit_share=_MAX_SHARES[folds],
     )

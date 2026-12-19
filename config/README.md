@@ -1,7 +1,7 @@
 # Configuration ownership
 
 - [terminals.yaml](terminals.yaml) is the terminal registry. The API, doctor, MCP and orchestrator accept it as a registry path; `rtb.registry.loader` validates its schema. Entries contain only `id`, `path` and `mode`; the loader fails closed on any credential-shaped field (`login`, `password`, `server`, ...) and on any unknown `mode`. The file currently declares four terminals; consult it for their identities and modes.
-- [final-results-sources.json](final-results-sources.json) declares final-results sources. The API and development launcher use `rtb.final_results_sources` to load and validate it.
+- [final-results-sources.json](final-results-sources.json) declares final-results sources. The API, development launcher and read-only family search-cost aggregation use `rtb.final_results_sources` to load and validate it. The family aggregation reports a declared `api` source as unverified when no operational database path is supplied, while ordinary non-family loading keeps requiring that path.
 - `active-research.json` is a per-machine, next-start binding, created by explicit binding rather than shipped as a required file. The research MCP reads it; the development launcher and API binding workflow can update it.
 - Top-level `strategy-*.json` files are research strategy declarations; `scripts/research_boundary.mjs` recognizes those paths. The `research-*` directories contain source, design, pipeline or preparation material for individual research work; their files are supplied explicitly to the relevant workflows rather than being a global policy.
 - [archive/](archive/) holds finished campaign declarations as historical inputs, not current templates.
@@ -43,6 +43,22 @@ The driver reads the persisted campaign through a read-only connection and
 checks it before journal pruning or a migration-capable connection. If the
 campaign window cannot be read from the existing schema, the driver falls back
 to checking after connection; that connection can apply pending migrations.
+
+## Robustness recommendations and sensitivity criterion
+
+`GET /walk-forward-policy` recommends the classic walk-forward thresholds from
+timeframe and in-sample geometry only: 0.60 minimum profitable fold fraction and
+maximum fold profit share 50% (65%/60% for 2/3 folds, never stricter than the
+previous table), aligned to the TradeStation walk-forward defaults from four folds
+on (no run carrying 50% or more of profit, at least 50% of runs profitable). The
+optional true walk-forward recommendation stays at 0.75 profitable windows and 0.50
+maximum share. Recommendations are advisory; each campaign's persisted pin is
+authoritative and historical pins are unchanged.
+
+Every new campaign declares the `distribution-v1` sensitivity criterion, whose
+default `min_profitable_neighbor_fraction` is 0.80 (neighbourhood tools warn below
+about 75%); new mission templates should omit the legacy `min_robust_point_fraction`
+pin rather than declaring 1.0. Existing campaign pins keep their stored thresholds.
 
 ## Execution fidelity funnel
 

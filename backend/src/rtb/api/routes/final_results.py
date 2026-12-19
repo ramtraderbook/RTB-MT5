@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from rtb.api.deps import _REPO_ROOT, get_conn, get_settings
+from rtb.api.family_search_cost import attach_family_search_cost
 from rtb.api.models import (
     FinalResultArtifactResponse,
     FinalResultAssetCountResponse,
@@ -192,7 +193,14 @@ def get_source_visual_result(
     detail = get_multi_source_report_detail(sources, source_id, candidate_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    return detail
+    source = next(entry for entry in sources if entry.source_id == source_id)
+    return attach_family_search_cost(
+        detail,
+        sources=sources,
+        repo_root=_REPO_ROOT,
+        source_db_path=source.path,
+        registry_path=getattr(settings, "final_results_sources_path", None),
+    )
 
 
 @router.get("/final-results-report/{candidate_id}")
@@ -212,7 +220,13 @@ def get_visual_result(
     detail = get_multi_source_report_detail((root,), "operational", candidate_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    return detail
+    return attach_family_search_cost(
+        detail,
+        sources=_report_sources(settings),
+        repo_root=_REPO_ROOT,
+        source_db_path=root.path,
+        registry_path=getattr(settings, "final_results_sources_path", None),
+    )
 
 
 @router.get(

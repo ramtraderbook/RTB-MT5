@@ -49,6 +49,32 @@ def test_registry_requires_version_exact_keys_labels_and_scoped_api_campaign(
         raise AssertionError("incomplete schema v2 registry was accepted")
 
 
+def test_ordinary_loader_keeps_requiring_an_operational_path_for_api_source(
+    tmp_path: Path,
+) -> None:
+    from rtb.final_results_sources import FinalResultsSourceError, load_final_results_sources
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = root / "config" / "sources.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({
+        "schema_version": 1,
+        "sources": [{"id": "operational", "label": "Operational", "database": "api"}],
+    }), encoding="utf-8")
+    operational = root / "research.db"
+    sources = load_final_results_sources(config, api_db_path=operational, repo_root=root)
+    assert [(source.source_id, source.path) for source in sources] == [
+        ("operational", operational.resolve()),
+    ]
+    try:
+        load_final_results_sources(config, api_db_path=None, repo_root=root)
+    except FinalResultsSourceError as exc:
+        assert "operational database path is unknown" in str(exc)
+    else:
+        raise AssertionError("unresolved operational api source was accepted by ordinary loading")
+
+
 def test_multi_source_catalogue_keeps_candidate_collisions_distinct_and_read_only(
     tmp_path: Path,
 ) -> None:

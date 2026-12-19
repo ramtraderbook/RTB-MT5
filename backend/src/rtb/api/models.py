@@ -557,6 +557,15 @@ class ReportResponse(BaseModel):
     funnel_search_cost: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    family_search_cost: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """Informational family-level search-cost evidence, additive and optional.
+
+    Carried beside the campaign-only `search_cost` / `funnel_search_cost` fields;
+    never a gate and never an input to a verdict. Omitted when the report has no
+    family evidence, so every existing response keeps its exact old shape.
+    """
     monte_carlo: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     """The Monte Carlo distribution sidecar, as `rtb.reports_root.read_report_monte_carlo`
     validates it (`status` recorded or malformed). OMITTED, not null, when a

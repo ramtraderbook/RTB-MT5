@@ -45,7 +45,7 @@ describe("CampaignGuidedConfig", () => {
       required: false, nullable: false, collection: false, write_once: true,
     }));
     const policy = { policy_version: "v1", walk_forward: { n_folds: 5, min_fold_days: 230,
-      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 },
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50 },
       true_walk_forward: { config, reason: null } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("walk-forward-policy") ? policy : { ...schema, fields: [...schema.fields, ...fields] }))));
@@ -66,19 +66,20 @@ describe("CampaignGuidedConfig", () => {
 
   it("shows the backend reason when true walk-forward is unavailable", async () => {
     const policy = { policy_version: "v1", walk_forward: { n_folds: 3, min_fold_days: 230,
-      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.6 },
+      min_trades_per_fold: 10, min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.60 },
       true_walk_forward: { config: null, reason: "timeframe not supported" } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("walk-forward-policy") ? policy : schema))));
     render(<CampaignGuidedConfig onLimits={vi.fn()} onRobustness={vi.fn()}
       timeframe="H4" trainStart="2020-01-01" oosStart="2025-01-01" />);
     expect(await screen.findByText(/timeframe not supported/)).toBeInTheDocument();
+    expect(screen.getByText("Maximum profit share in one fold").nextElementSibling).toHaveTextContent("60 %");
     expect(screen.queryByRole("button", { name: "Apply recommended true walk-forward (funnel stage)" })).not.toBeInTheDocument();
   });
   it("offers the resolved policy without overwriting edited folds until applied", async () => {
     const policy = { policy_version: "classic-wf-policy-v1", walk_forward: {
       n_folds: 6, min_fold_days: 230, min_trades_per_fold: 10,
-      min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.4,
+      min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50,
     } };
     const fullSchema = { ...schema, fields: [...schema.fields, ...[
       "min_fold_days", "min_trades_per_fold", "min_profitable_fold_fraction", "max_fold_profit_share",
@@ -99,9 +100,10 @@ describe("CampaignGuidedConfig", () => {
     const apply = await screen.findByRole("button", { name: "Apply recommended walk-forward policy (classic-wf-policy-v1)" });
     expect(String(vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("walk-forward-policy"))?.[0]))
       .toContain("train_end=2025-01-01");
+    expect(screen.getByText(/50% \(65%\/60% for 2\/3 folds\)/)).toBeInTheDocument();
     expect(screen.getByText("Minimum days per fold").nextElementSibling).toHaveTextContent("230");
-    expect(screen.getByText("Profitable folds required").nextElementSibling).toHaveTextContent("66 %");
-    expect(screen.getByText("Maximum profit share in one fold").nextElementSibling).toHaveTextContent("40 %");
+    expect(screen.getByText("Profitable folds required").nextElementSibling).toHaveTextContent("60 %");
+    expect(screen.getByText("Maximum profit share in one fold").nextElementSibling).toHaveTextContent("50 %");
     await user.click(apply);
     expect(folds).toHaveValue(6);
     expect(JSON.parse(onRobustness.mock.calls.at(-1)?.[0] as string).walk_forward).toEqual(policy.walk_forward);
@@ -128,7 +130,7 @@ describe("CampaignGuidedConfig", () => {
     }));
     const policy = (n: number) => new Response(JSON.stringify({ policy_version: "classic-wf-policy-v1",
       walk_forward: { n_folds: n, min_fold_days: 230, min_trades_per_fold: 10,
-        min_profitable_fold_fraction: 0.66, max_fold_profit_share: 0.45 } }));
+        min_profitable_fold_fraction: 0.60, max_fold_profit_share: 0.50 } }));
     const callbacks = { onLimits: vi.fn(), onRobustness: vi.fn() };
     const { rerender } = render(<CampaignGuidedConfig {...callbacks} timeframe="M15"
       trainStart="2020-01-01" oosStart="2025-01-01" />);

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rtb.campaign.walk_forward_gate import walk_forward_criterion_from_config
 from rtb.walkforward import policy
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.policy import CLASSIC_WF_POLICY_VERSION, resolve_classic_walk_forward
@@ -20,20 +21,50 @@ def test_timeframes_and_buildable_windows(timeframe, expected):
     assert config.n_folds == expected
     assert config.min_fold_days == 230
     assert config.min_trades_per_fold == 10
-    assert config.min_profitable_fold_fraction == 0.66
-    assert config.max_fold_profit_share == {3: 0.60, 5: 0.45, 6: 0.40}[expected]
+    assert config.min_profitable_fold_fraction == 0.60
+    assert config.max_fold_profit_share == {3: 0.60, 5: 0.50, 6: 0.50}[expected]
     assert len(generate_fold_windows("2022-01-01", "2025-10-31", config)) == expected
 
 
 @pytest.mark.parametrize("days,folds,share", [
     (460, 2, 0.65), (689, 2, 0.65), (690, 3, 0.60),
-    (920, 4, 0.50), (1150, 5, 0.45), (1380, 6, 0.40),
+    (920, 4, 0.50), (1150, 5, 0.50), (1380, 6, 0.50),
 ])
 def test_range_boundaries(days, folds, share):
     end = (date(2020, 1, 1) + timedelta(days=days)).isoformat()
     config = resolve_classic_walk_forward("M15", "2020-01-01", end)
-    assert (config.n_folds, config.max_fold_profit_share) == (folds, share)
+    assert (config.n_folds, config.max_fold_profit_share, config.min_profitable_fold_fraction) == (
+        folds, share, 0.60
+    )
     assert len(generate_fold_windows("2020-01-01", end, config)) == folds
+
+
+_DAYS_FOR_FOLDS = {2: 460, 3: 690, 4: 920, 5: 1150, 6: 1380}
+_PREVIOUS_MAX_SHARES = {2: 0.65, 3: 0.60, 4: 0.50, 5: 0.45, 6: 0.40}
+
+
+@pytest.mark.parametrize("folds", [2, 3, 4, 5, 6])
+def test_even_profitable_split_passes_recommended_share_cap(folds):
+    end = (date(2020, 1, 1) + timedelta(days=_DAYS_FOR_FOLDS[folds])).isoformat()
+    config = resolve_classic_walk_forward("M15", "2020-01-01", end)
+    assert config.n_folds == folds
+    even_share = 1 / folds
+    assert even_share <= config.max_fold_profit_share
+    result = SimpleNamespace(
+        profitable_fold_fraction=1.0,
+        total_net_profit=100.0,
+        max_fold_profit_share=even_share,
+    )
+    assert walk_forward_criterion_from_config(config)(result) is True
+
+
+@pytest.mark.parametrize("folds", [2, 3, 4, 5, 6])
+def test_recommended_share_never_stricter_than_previous_table(folds):
+    end = (date(2020, 1, 1) + timedelta(days=_DAYS_FOR_FOLDS[folds])).isoformat()
+    config = resolve_classic_walk_forward("M15", "2020-01-01", end)
+    assert config.n_folds == folds
+    assert config.max_fold_profit_share >= _PREVIOUS_MAX_SHARES[folds]
+    assert config.max_fold_profit_share <= 0.65
 
 
 def test_refuses_short_range_and_unknown_timeframe():

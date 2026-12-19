@@ -1368,6 +1368,10 @@ def test_api_projects_both_actual_captured_archives_through_readonly_get(
                 if value.get("key") == "optimization":
                     assert value["funnel_search_cost"] is None
                     additive.add("funnel_search_cost")
+                    # Additive family search-cost projection (feature
+                    # family-search-cost): informational only, old fields intact.
+                    assert value["family_search_cost"]["source"] == "strategy-family"
+                    additive.add("family_search_cost")
                 if value.get("key") == "monte_carlo":
                     # T4.2 additive projection: these archives predate the stored
                     # distribution, so it reads as not recorded -- never recomputed.
