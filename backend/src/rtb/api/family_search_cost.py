@@ -15,6 +15,7 @@ from typing import Any
 
 from rtb.analytics.family_search_cost import (
     campaign_family_key_from_path,
+    campaign_trial_total_from_path,
     family_search_cost_payload,
     summarize_family_trials,
 )
@@ -91,16 +92,12 @@ def attach_family_search_cost(
         campaign_family_key_from_path(source_db_path, current_campaign_id)
         if current_campaign_id is not None else None
     )
-    funnel = optimization.get("funnel_search_cost")
     campaign_trial_count: int | None = None
     campaign_trial_reason: str | None = None
-    if isinstance(funnel, dict):
-        raw_count = funnel.get("trial_count")
-        if funnel.get("status") == "complete" and type(raw_count) is int and raw_count >= 1:
-            campaign_trial_count = raw_count
-        else:
-            reason = funnel.get("reason")
-            campaign_trial_reason = reason if isinstance(reason, str) and reason else None
+    if current_campaign_id is not None:
+        campaign_total = campaign_trial_total_from_path(source_db_path, current_campaign_id)
+        campaign_trial_count = campaign_total.trial_count
+        campaign_trial_reason = campaign_total.reason
     unverified: tuple[dict[str, str], ...] = ()
     if registry_path is not None:
         try:
@@ -113,6 +110,7 @@ def attach_family_search_cost(
         current_key=current_key,
         current_trial_count=campaign_trial_count,
         current_trial_reason=campaign_trial_reason,
+        current_resolved=current_campaign_id is not None,
         unverified_sources=unverified,
     )
     optimization["family_search_cost"] = family_search_cost_payload(
