@@ -94,6 +94,7 @@ def build_approval_payload(
     *,
     significance: dict[str, object] | None = None,
     search_cost: SearchCostReport | None = None,
+    family_search_cost: dict[str, object] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> dict[str, object]:
     identity = view.identity
@@ -116,6 +117,7 @@ def build_approval_payload(
         "approved_at": view.approved_at,
         "significance": significance,
         "search_cost": search_cost_payload(search_cost) if search_cost else None,
+        **({"family_search_cost": family_search_cost} if family_search_cost is not None else {}),
         "code_sha256": view.code_sha256,
         "metric_fields": list(_SUMMARY_FIELDS),
         "in_sample": _window(view.in_sample),
@@ -152,6 +154,7 @@ def render_approval_page(
     generated_at: datetime,
     significance: dict[str, object] | None = None,
     search_cost: SearchCostReport | None = None,
+    family_search_cost: dict[str, object] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> str:
     assets = load_page_assets("approval")
@@ -187,6 +190,15 @@ def render_approval_page(
         foot_generated=escape_html(_label("foot_generated")),
         foot_note=escape_html(_label("foot_note")),
     )
+    if family_search_cost is not None:
+        from rtb.reporting.html import family_search_cost_text
+
+        document = document.replace(
+            '<p class="note" id="sc-caveat"></p>',
+            '<p class="note" id="sc-caveat"></p>\n    <p id="family-search-cost">'
+            + escape_html(family_search_cost_text(family_search_cost)) + '</p>',
+            1,
+        )
     return inject_assets(
         document,
         css=assets.css,
@@ -197,6 +209,7 @@ def render_approval_page(
                 generated_at,
                 significance=significance,
                 search_cost=search_cost,
+                family_search_cost=family_search_cost,
                 oos_outcome=oos_outcome,
             )
         ),

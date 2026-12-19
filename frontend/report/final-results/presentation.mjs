@@ -168,7 +168,22 @@ function optimization(row, currency) {
   const sharpe = Number.isFinite(cost?.undeflated_confidence) && Number.isFinite(cost?.deflated_confidence)
     ? `sin ajustar ${n(cost.undeflated_confidence)} · ajustada ${n(cost.deflated_confidence)} · ${count === null ? "recuento de ensayos no disponible" : n(count) + " ensayos de selección"}`
     : "no disponible";
-  const searchCost = `<section class="optimization-search-cost"><h4>Coste de búsqueda</h4><p>${e(trialText + status)}</p><p>Validación fuera del recuento: ${e(validationText.length ? validationText.join(" · ") + (validationIncomplete ? " · desglose de validación incompleto" : "") : "no disponible")}</p><p>Confianza de Sharpe ajustada por búsqueda: ${e(sharpe)} · es una estimación del coste de búsqueda, no un criterio de aprobación.</p></section>`;
+  const family = row.family_search_cost;
+  const positiveCount = (value) => Number.isSafeInteger(value) && value > 0 ? value : null;
+  const familyCount = positiveCount(family?.trial_count);
+  const familyCampaignCount = positiveCount(family?.campaign_trial_count);
+  const familyDeflated = familyCount !== null && Number.isFinite(family?.deflated_confidence)
+    ? n(family.deflated_confidence) : "no disponible";
+  const campaignDeflated = familyCampaignCount !== null && Number.isFinite(family?.campaign_deflated_confidence)
+    ? n(family.campaign_deflated_confidence) : "no disponible";
+  const familyReason = typeof family?.reason === "string" && family.reason ? ": " + family.reason : "";
+  const familyState = family?.status === "partial" ? " · parcial" + familyReason
+    : family?.status === "unavailable" ? " · no disponible" + familyReason : "";
+  const familyText = family
+    ? `Familia ${family.library_strategy_id || "sin identificar"}: ${familyCount === null ? "intentos no disponibles" : n(familyCount) + " intentos en " + n(positiveCount(family.measured_campaigns) || 0) + " campaña(s)"} · confianza deflactada por familia ${familyDeflated} · campaña sola ${familyCampaignCount === null ? "sin recuento" : n(familyCampaignCount) + " intentos / " + campaignDeflated}${familyState} · evidencia aproximada del coste de búsqueda, no un criterio de aprobación.`
+    : "";
+  const familyCost = familyText ? `<p class="optimization-family-cost">${e(familyText)}</p>` : "";
+  const searchCost = `<section class="optimization-search-cost"><h4>Coste de búsqueda</h4><p>${e(trialText + status)}</p><p>Validación fuera del recuento: ${e(validationText.length ? validationText.join(" · ") + (validationIncomplete ? " · desglose de validación incompleto" : "") : "no disponible")}</p><p>Confianza de Sharpe ajustada por búsqueda: ${e(sharpe)} · es una estimación del coste de búsqueda, no un criterio de aprobación.</p>${familyCost}</section>`;
   const screening = searchCost + (Object.hasOwn(row, "screening") ? renderOptimizationGrid(row.screening, currency) : "");
   if (screening && !(row.passes || []).length) return screening;
   return screening + ((row.passes || []).map((pass) => {

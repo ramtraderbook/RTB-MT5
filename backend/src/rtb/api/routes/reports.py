@@ -70,6 +70,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
+from rtb.analytics.family_search_cost import read_family_search_cost_sidecar
 from rtb.api.deps import get_settings
 from rtb.api.final_results_report import FINAL_RESULTS_ASSETS, final_results_html, report_asset
 from rtb.api.models import ReportResponse
@@ -187,6 +188,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     kind=kind,
                     search_cost=read_report_search_cost(report),
                     funnel_search_cost=read_report_funnel_search_cost(report),
+                    family_search_cost=read_family_search_cost_sidecar(report),
                     monte_carlo=read_report_monte_carlo(report),
                     **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )

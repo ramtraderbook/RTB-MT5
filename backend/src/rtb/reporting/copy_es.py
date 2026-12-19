@@ -931,6 +931,15 @@ COPY: dict[str, object] = {
         "Hacen falta al menos dos operaciones con resultados distintos entre sí. Sin "
         "dispersión el cociente no está definido, y un número igual sería inventado."
     ),
+    "cli_family_search_cost": "Costo de búsqueda de la familia de estrategias",
+    "family_trials": "Intentos en la familia",
+    "family_campaign_trials": "Intentos de esta campaña",
+    "family_deflated": "Confianza descontando la familia",
+    "family_partial": "Parcial",
+    "family_caveat": (
+        "Evidencia aproximada del costo de búsqueda de la familia, nunca una "
+        "compuerta ni un criterio de aprobación."
+    ),
     "sc_caveat": (
         "Aproximación, no el estadístico canónico: la dispersión entre intentos se "
         "estima bajo la hipótesis nula en vez de medirse, y la corrida evaluada aporta "

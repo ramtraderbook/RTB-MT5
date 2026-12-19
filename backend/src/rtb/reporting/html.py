@@ -51,6 +51,7 @@ __all__ = [
     "ROLE_FOR_STAGE",
     "RoleSnapshotScopeError",
     "build_payload",
+    "family_search_cost_text",
     "render_backtest_page",
     "role_snapshot_payload",
 ]
@@ -417,6 +418,7 @@ def build_payload(
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
     funnel_search_cost: dict[str, object] | None = None,
+    family_search_cost: dict[str, object] | None = None,
     role_snapshot: dict[str, Any] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> dict[str, object]:
@@ -465,6 +467,7 @@ def build_payload(
             search_cost or search_cost_of(analysis, trial_count=trial_count)
         ),
         **({"funnel_search_cost": funnel_search_cost} if funnel_search_cost is not None else {}),
+        **({"family_search_cost": family_search_cost} if family_search_cost is not None else {}),
         "costs": (
             adjustment_payload(adjust_for_costs(analysis.trades, cost_model))
             if cost_model is not None and not cost_model.is_free
@@ -564,6 +567,7 @@ def render_backtest_page(
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
     funnel_search_cost: dict[str, object] | None = None,
+    family_search_cost: dict[str, object] | None = None,
     role_snapshot: dict[str, Any] | None = None,
     oos_outcome: dict[str, object] | None = None,
 ) -> str:
@@ -594,6 +598,7 @@ def render_backtest_page(
             trial_count=trial_count,
             search_cost=search_cost,
             funnel_search_cost=funnel_search_cost,
+            family_search_cost=family_search_cost,
             role_snapshot=role_snapshot,
             oos_outcome=oos_outcome,
         )
@@ -660,7 +665,49 @@ def render_backtest_page(
             '<div class="verdict" id="sc-verdict">',
             1,
         )
+    if family_search_cost is not None:
+        document = document.replace(
+            '<div class="verdict" id="sc-verdict">',
+            '<p id="family-search-cost">'
+            + escape_html(family_search_cost_text(family_search_cost))
+            + '</p><div class="verdict" id="sc-verdict">',
+            1,
+        )
     return inject_assets(document, css=assets.css, js=assets.js, payload=payload)
+
+
+def family_search_cost_text(payload: dict[str, object]) -> str:
+    """One informational paragraph beside the campaign-only search-cost block."""
+    library = payload.get("library_strategy_id")
+    family_count = payload.get("trial_count")
+    campaign_count = payload.get("campaign_trial_count")
+    measured = payload.get("measured_campaigns")
+    deflated = payload.get("deflated_confidence")
+    undeflated = payload.get("undeflated_confidence")
+    status = payload.get("status")
+    parts = [f"strategy-family ({library or 'unknown library'})"]
+    if isinstance(family_count, int) and family_count > 0:
+        parts.append(
+            f"{family_count} family trials across {measured if isinstance(measured, int) else 0} "
+            "campaign(s)"
+        )
+        if isinstance(deflated, (int, float)) and isinstance(undeflated, (int, float)):
+            parts.append(
+                f"undeflated confidence {float(undeflated):.4f}; "
+                f"deflated confidence {float(deflated):.4f}"
+            )
+        else:
+            parts.append("insufficient significance evidence for a deflated figure")
+    else:
+        parts.append("family trials unavailable")
+    if isinstance(campaign_count, int) and campaign_count > 0:
+        parts.append(f"this campaign alone {campaign_count} trials")
+    if status == "partial":
+        parts.append("partial: " + str(payload.get("reason") or "partial family evidence"))
+    elif status == "unavailable" and isinstance(payload.get("reason"), str):
+        parts.append(str(payload["reason"]))
+    parts.append("Approximate search-cost evidence; not a gate")
+    return "; ".join(parts) + "."
 
 
 

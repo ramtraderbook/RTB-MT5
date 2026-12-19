@@ -51,6 +51,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from rtb.analytics.family_search_cost import (
+    family_search_cost_payload,
+    load_family_sources,
+    parse_family_search_cost,
+    read_family_search_cost_sidecar,
+    summarize_family_trials,
+    unavailable_family_search_cost_payload,
+)
 from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
 from rtb.report_archive_binding import encode_binding, make_binding
@@ -297,6 +305,20 @@ class ReportWriter:
     root: Path = field(default_factory=default_reports_root)
     clock: object = datetime.now
     public_base_url: str | None = None
+    repo_root: Path | None = None
+    """Repository root used to resolve the default family source registry.
+
+    `None` resolves from this module's own location, matching the way
+    `default_reports_root()` avoids depending on the working directory.
+    """
+    family_registry_path: str | Path | None = None
+    """Optional explicit read-only source registry for family search cost.
+
+    `None` uses `config/final-results-sources.json` under `repo_root`. The
+    family block is computed only for a DRIVEN pipeline report that names a
+    campaign, so hand-driven runs and loose backtests keep the exact payload
+    they always had.
+    """
     """Base URL of a running `rtb.api`, for the CLI's web link.
 
     `None` prints only the `file://` path. Supplied, the terminal block
@@ -483,6 +505,7 @@ class ReportWriter:
                 count = None
             funnel_report = search_cost_of(analysis, trial_count=count)
             funnel_payload = {**funnel_search_cost, **search_cost_payload(funnel_report)}
+        family_payload = self._family_search_cost(identity, funnel_search_cost, analysis)
         document = render_backtest_page(
             analysis,
             generated_at=generated_at,
@@ -490,6 +513,7 @@ class ReportWriter:
             trial_count=trial_count,
             search_cost=search_cost,
             funnel_search_cost=funnel_payload,
+            family_search_cost=family_payload,
             role_snapshot=role_snapshot,
         )
         path = self._write_new_backtest(
@@ -502,6 +526,7 @@ class ReportWriter:
             driven=bool(identity.driven),
             search_cost=search_cost,
             funnel_search_cost=funnel_payload,
+            family_search_cost=family_payload,
         )
         self._refresh_index(generated_at)
         return ReportOutcome(
@@ -513,9 +538,67 @@ class ReportWriter:
                 cost_model=cost_model,
                 trial_count=trial_count,
                 search_cost=search_cost,
+                family_search_cost=family_payload,
             ),
             analysis=analysis,
         )
+
+    def _family_search_cost(
+        self,
+        identity: RunIdentity,
+        funnel_search_cost: dict[str, object] | None,
+        analysis: BacktestAnalysis,
+    ) -> dict[str, object] | None:
+        """Informational family deflated Sharpe, computed read-only at report time.
+
+        `None` for every report that is not a driven pipeline emission naming a
+        campaign: loose, smoke and test reports keep their exact prior payload.
+        Failures degrade to an explicit unavailable payload rather than failing
+        the measured run or silently omitting the block.
+        """
+        if not identity.driven or not identity.campaign_id:
+            return None
+        try:
+            from rtb.final_results_sources import default_final_results_sources_path
+
+            repo_root = (
+                Path(self.repo_root) if self.repo_root is not None
+                else Path(__file__).resolve().parents[4]
+            )
+            registry = (
+                Path(self.family_registry_path)
+                if self.family_registry_path is not None
+                else default_final_results_sources_path(repo_root)
+            )
+            sources, unverified = load_family_sources(registry, repo_root=repo_root)
+            campaign_trial_count: int | None = None
+            campaign_trial_reason: str | None = None
+            if isinstance(funnel_search_cost, dict):
+                raw_count = funnel_search_cost.get("trial_count")
+                if (funnel_search_cost.get("status") == "complete"
+                        and type(raw_count) is int and raw_count >= 1):
+                    campaign_trial_count = raw_count
+                else:
+                    reason = funnel_search_cost.get("reason")
+                    campaign_trial_reason = reason if isinstance(reason, str) and reason else None
+            summary = summarize_family_trials(
+                sources,
+                current_campaign_id=identity.campaign_id,
+                current_trial_count=campaign_trial_count,
+                current_trial_reason=campaign_trial_reason,
+                unverified_sources=unverified,
+            )
+            return family_search_cost_payload(
+                summary, [trade.net for trade in analysis.trades]
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "family search-cost evidence is unavailable for %s",
+                identity.campaign_id, exc_info=True,
+            )
+            return unavailable_family_search_cost_payload(
+                "family search-cost evidence is unavailable"
+            )
 
     def emit_comparison(
         self,
@@ -607,7 +690,7 @@ class ReportWriter:
 
         generated_at = self._stamp()
         identity = getattr(view, "identity", RunIdentity())
-        significance, search_cost = self._approval_oos_evidence(identity)
+        significance, search_cost, family_cost = self._approval_oos_evidence(identity)
         path = self._write(
             self._target(identity, generated_at, "approved-for-demo"),
             render_approval_page(  # type: ignore[arg-type]
@@ -615,6 +698,7 @@ class ReportWriter:
                 generated_at=generated_at,
                 significance=significance,
                 search_cost=search_cost,
+                family_search_cost=family_cost,
             ),
         )
         window = getattr(view, "out_of_sample", None)
@@ -629,6 +713,7 @@ class ReportWriter:
                 summary,
                 driven=bool(identity.driven),
                 search_cost=search_cost,
+                family_search_cost=family_cost,
             )
         self._refresh_index(generated_at)
         return ReportOutcome(
@@ -639,7 +724,7 @@ class ReportWriter:
     def _approval_oos_evidence(
         self,
         identity: RunIdentity,
-    ) -> tuple[dict[str, object] | None, SearchCostReport | None]:
+    ) -> tuple[dict[str, object] | None, SearchCostReport | None, dict[str, object] | None]:
         """Reuse the newest bound pipeline OOS evidence, never gross summary proxies.
 
         The pipeline OOS backtest writer already computed and persisted this
@@ -663,7 +748,7 @@ class ReportWriter:
                     recorded.get(key) != getattr(identity, key)
                     for key in _APPROVAL_OOS_IDENTITY_FIELDS
                 ):
-                    return None, None
+                    return None, None, None
                 # The native OOS report records date-only tester bounds, while
                 # the campaign stores UTC timestamps. Compare their dates, as
                 # driver._report_identity does; do not shift the inclusive ToDate
@@ -672,15 +757,21 @@ class ReportWriter:
                     measured = _parse_bound(recorded.get(f"window_{side}"))
                     expected = _parse_bound(getattr(identity, f"out_of_sample_{side}"))
                     if measured is None or expected is None or measured.date() != expected.date():
-                        return None, None
+                        return None, None, None
             except OSError, ValueError, TypeError, KeyError, AttributeError:
-                return None, None
+                return None, None, None
             search_cost = _search_cost_report(read_report_search_cost(report_path))
             if (
                 search_cost is not None
                 and search_cost_payload(search_cost) != data.get("search_cost")
             ):
                 search_cost = None
+            family_cost = parse_family_search_cost(data.get("family_search_cost"))
+            if (
+                family_cost is not None
+                and family_cost != read_family_search_cost_sidecar(report_path)
+            ):
+                family_cost = None
             # Validate the retained significance against its own paired NET trades
             # using the existing assessor. Do not replace damaged evidence with a
             # fresh result, or silently use StageWindow's gross closing profits.
@@ -694,8 +785,8 @@ class ReportWriter:
                     significance = data["significance"]
             except ValueError, TypeError, KeyError, OverflowError:
                 pass
-            return significance, search_cost
-        return None, None
+            return significance, search_cost, family_cost
+        return None, None, None
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
         """Write the Monte Carlo page and, for a T4.2 result, its distribution sidecar."""
@@ -918,6 +1009,7 @@ class ReportWriter:
         driven: bool,
         search_cost: SearchCostReport | None,
         funnel_search_cost: dict[str, object] | None = None,
+        family_search_cost: dict[str, object] | None = None,
     ) -> None:
         """Write the headline-metric sidecar beside a written report.
 
@@ -949,6 +1041,7 @@ class ReportWriter:
             trade_count=summary.trade_count,
             search_cost=search_cost,
             funnel_search_cost=funnel_search_cost,
+            family_search_cost=family_search_cost,
         )
 
     def _write_metric_payload(
@@ -963,6 +1056,7 @@ class ReportWriter:
         trade_count: int | None,
         search_cost: SearchCostReport | None = None,
         funnel_search_cost: dict[str, object] | None = None,
+        family_search_cost: dict[str, object] | None = None,
     ) -> None:
         """Serialise the five headline numbers beside a written report.
 
@@ -992,6 +1086,8 @@ class ReportWriter:
                 payload[SEARCH_COST_KEY] = search_cost_payload(search_cost)
             if funnel_search_cost is not None:
                 payload["funnel_search_cost"] = funnel_search_cost
+            if family_search_cost is not None:
+                payload["family_search_cost"] = family_search_cost
             self._write(
                 metrics_path_for(report_path),
                 json.dumps(payload, indent=2, sort_keys=True) + "\n",
@@ -1151,6 +1247,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     metrics=read_report_metrics(report),
                     search_cost=read_report_search_cost(report),
                     funnel_search_cost=read_report_funnel_search_cost(report),
+                    family_search_cost=read_family_search_cost_sidecar(report),
                     monte_carlo=read_report_monte_carlo(report),
                     kind=classify_report(stage, read_report_provenance(report)),
                 )

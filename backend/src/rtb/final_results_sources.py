@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,11 +132,112 @@ def _discover_sources(
     return result
 
 
+def unverified_discovery_roots(
+    registry_path: str | Path, *, repo_root: Path
+) -> tuple[dict[str, str], ...]:
+    """Declared discovery roots that cannot be read, for fail-closed readers.
+
+    `load_final_results_sources()` silently skips an absent discovery root,
+    which is safe for a catalogue that reports coverage per source. Family
+    search cost distinguishes "no campaign there" from "that root could not be
+    read" and never counts the latter as zero, so this companion reports the
+    absent or non-directory roots explicitly.
+    """
+    parsed = json.loads(Path(registry_path).read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict) or parsed.get("schema_version") != 2:
+        return ()
+    missing: list[dict[str, str]] = []
+    for discovery_root, _database_name in _discovery_roots(
+        parsed["discovery_roots"], repo_root=repo_root.resolve()
+    ):
+        try:
+            mode = discovery_root.stat().st_mode
+        except FileNotFoundError:
+            missing.append({"path": str(discovery_root), "reason": "discovery root missing"})
+            continue
+        if not stat.S_ISDIR(mode):
+            missing.append({
+                "path": str(discovery_root), "reason": "discovery root is not a directory"
+            })
+    return tuple(missing)
+
+
+def unresolved_operational_sources(
+    registry_path: str | Path,
+    *,
+    api_db_path: str | Path | None = None,
+) -> tuple[dict[str, str], ...]:
+    """Declared ``api`` sources left unresolved because no operational path was supplied.
+
+    Family search-cost aggregation must never claim complete coverage after
+    silently skipping a declared operational source. The report sink has no
+    operational database path, so it still skips the source entry (there is no
+    path to open) but records it here as unverified, turning the family figure
+    ``partial``. Callers that know the operational path (the API) pass it and
+    resolve the source normally; ordinary ``load_final_results_sources`` loading
+    is unchanged and keeps requiring that path.
+    """
+    if api_db_path is not None:
+        return ()
+    parsed = json.loads(Path(registry_path).read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict) or parsed.get("schema_version") not in {1, 2}:
+        return ()
+    entries = parsed.get("sources")
+    if not isinstance(entries, list):
+        return ()
+    unresolved: list[dict[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("database") != "api":
+            continue
+        item = {
+            "path": "api",
+            "reason": "declared operational api source has no database path",
+        }
+        source_id = entry.get("id")
+        if isinstance(source_id, str) and source_id:
+            item["source_id"] = source_id
+        unresolved.append(item)
+    return tuple(unresolved)
+
+
 def load_final_results_sources(
     path: str | Path,
     *,
     api_db_path: str | Path,
     repo_root: Path,
+) -> tuple[FinalResultsSource, ...]:
+    return _load_final_results_sources(
+        path, api_db_path=api_db_path, repo_root=repo_root,
+    )
+
+
+def load_family_registry_sources(
+    path: str | Path,
+    *,
+    api_db_path: str | Path | None,
+    repo_root: Path,
+) -> tuple[FinalResultsSource, ...]:
+    """Load the same registry, skipping an operational source without a path.
+
+    A report writer knows its report root but not the API's operational
+    database, so an ``api`` source entry is left out rather than opened at a
+    fabricated location. Callers that do know the operational path (the API)
+    supply it and get the full declared set. The family loader pairs this with
+    ``unresolved_operational_sources`` so the skipped entry is reported
+    unverified rather than silently treated as complete coverage.
+    """
+    return _load_final_results_sources(
+        path, api_db_path=api_db_path, repo_root=repo_root,
+        skip_unknown_operational=api_db_path is None,
+    )
+
+
+def _load_final_results_sources(
+    path: str | Path,
+    *,
+    api_db_path: str | Path | None,
+    repo_root: Path,
+    skip_unknown_operational: bool = False,
 ) -> tuple[FinalResultsSource, ...]:
     """Load manual sources and bounded, repository-confined discovered databases."""
     registry_path = Path(path)
@@ -177,11 +279,14 @@ def load_final_results_sources(
         if not isinstance(label, str) or not label.strip():
             raise FinalResultsSourceError("source label must be a non-empty string")
         database = entry.get("database")
-        resolved = (
-            Path(api_db_path).resolve()
-            if database == "api"
-            else _confined_path(database, repo_root=root)
-        )
+        if database == "api":
+            if api_db_path is None:
+                if skip_unknown_operational:
+                    continue
+                raise FinalResultsSourceError("operational database path is unknown")
+            resolved = Path(api_db_path).resolve()
+        else:
+            resolved = _confined_path(database, repo_root=root)
         if resolved in paths:
             raise FinalResultsSourceError(f"duplicate final-results source path '{resolved}'")
         campaign_id = entry.get("campaign_id")
