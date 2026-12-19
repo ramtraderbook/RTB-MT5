@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from rtb.analytics.family_search_cost import (
+    CampaignTrialTotal,
+    FamilyKey,
     family_search_cost_payload,
     load_family_sources,
     parse_family_search_cost,
@@ -200,6 +202,9 @@ class ReportSink(Protocol):
         cost_model: CostModel | None = ...,
         trial_count: int | None = ...,
         funnel_search_cost: dict[str, object] | None = ...,
+        family_key: FamilyKey | None = ...,
+        family_campaign_trials: CampaignTrialTotal | None = ...,
+        family_identity_resolved: bool = ...,
         role_snapshot: dict[str, Any] | None = ...,
     ) -> ReportOutcome: ...
 
@@ -457,6 +462,9 @@ class ReportWriter:
         cost_model: CostModel | None = None,
         trial_count: int | None = None,
         funnel_search_cost: dict[str, object] | None = None,
+        family_key: FamilyKey | None = None,
+        family_campaign_trials: CampaignTrialTotal | None = None,
+        family_identity_resolved: bool = False,
         role_snapshot: dict[str, Any] | None = None,
     ) -> ReportOutcome:
         """`trial_count` is how many designs sharing this candidate's
@@ -505,7 +513,11 @@ class ReportWriter:
                 count = None
             funnel_report = search_cost_of(analysis, trial_count=count)
             funnel_payload = {**funnel_search_cost, **search_cost_payload(funnel_report)}
-        family_payload = self._family_search_cost(identity, funnel_search_cost, analysis)
+        family_payload = self._family_search_cost(
+            identity, analysis, family_key=family_key,
+            family_campaign_trials=family_campaign_trials,
+            family_identity_resolved=family_identity_resolved,
+        )
         document = render_backtest_page(
             analysis,
             generated_at=generated_at,
@@ -546,8 +558,11 @@ class ReportWriter:
     def _family_search_cost(
         self,
         identity: RunIdentity,
-        funnel_search_cost: dict[str, object] | None,
         analysis: BacktestAnalysis,
+        *,
+        family_key: FamilyKey | None = None,
+        family_campaign_trials: CampaignTrialTotal | None = None,
+        family_identity_resolved: bool = False,
     ) -> dict[str, object] | None:
         """Informational family deflated Sharpe, computed read-only at report time.
 
@@ -573,21 +588,26 @@ class ReportWriter:
             sources, unverified = load_family_sources(registry, repo_root=repo_root)
             campaign_trial_count: int | None = None
             campaign_trial_reason: str | None = None
-            if isinstance(funnel_search_cost, dict):
-                raw_count = funnel_search_cost.get("trial_count")
-                if (funnel_search_cost.get("status") == "complete"
-                        and type(raw_count) is int and raw_count >= 1):
-                    campaign_trial_count = raw_count
-                else:
-                    reason = funnel_search_cost.get("reason")
-                    campaign_trial_reason = reason if isinstance(reason, str) and reason else None
-            summary = summarize_family_trials(
-                sources,
-                current_campaign_id=identity.campaign_id,
-                current_trial_count=campaign_trial_count,
-                current_trial_reason=campaign_trial_reason,
-                unverified_sources=unverified,
-            )
+            if family_campaign_trials is not None:
+                campaign_trial_count = family_campaign_trials.trial_count
+                campaign_trial_reason = family_campaign_trials.reason
+            resolved = family_identity_resolved or family_campaign_trials is not None
+            if resolved:
+                summary = summarize_family_trials(
+                    sources,
+                    current_campaign_id=identity.campaign_id,
+                    current_key=family_key,
+                    current_trial_count=campaign_trial_count,
+                    current_trial_reason=campaign_trial_reason,
+                    current_resolved=True,
+                    unverified_sources=unverified,
+                )
+            else:
+                summary = summarize_family_trials(
+                    sources,
+                    current_campaign_id=identity.campaign_id,
+                    unverified_sources=unverified,
+                )
             return family_search_cost_payload(
                 summary, [trade.net for trade in analysis.trades]
             )

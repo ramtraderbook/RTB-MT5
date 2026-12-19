@@ -2140,6 +2140,44 @@ def _emit_backtest_report(
         )
         trial_count = _search_trial_count(conn, artifacts)
         extra: dict[str, object] = {}
+        campaign_public_id = getattr(campaign, "campaign_id", None)
+        if (
+            isinstance(campaign_public_id, str)
+            and campaign_public_id
+            and (
+                _sink_accepts_family_key(sink)
+                or _sink_accepts_family_identity_resolved(sink)
+            )
+        ):
+            resolved_key = None
+            try:
+                from rtb.analytics.family_search_cost import resolve_campaign_family_key
+
+                resolved_key = resolve_campaign_family_key(conn, campaign_public_id)
+            except Exception:
+                _LOG.exception(
+                    "family identity is unavailable for campaign %s", campaign_public_id
+                )
+            if _sink_accepts_family_key(sink):
+                extra["family_key"] = resolved_key
+            if _sink_accepts_family_identity_resolved(sink):
+                extra["family_identity_resolved"] = True
+        if (
+            _sink_accepts_family_campaign_trials(sink)
+            and isinstance(campaign_public_id, str)
+            and campaign_public_id
+        ):
+            try:
+                from rtb.analytics.family_search_cost import resolve_campaign_trial_total
+
+                extra["family_campaign_trials"] = resolve_campaign_trial_total(
+                    conn, campaign_public_id
+                )
+            except Exception:
+                _LOG.exception(
+                    "family campaign trial total is unavailable for campaign %s",
+                    campaign_public_id,
+                )
         if role_snapshot is not None and _sink_accepts_role_snapshot(sink):
             extra["role_snapshot"] = role_snapshot
         elif role_snapshot is not None:
@@ -2180,6 +2218,42 @@ def _sink_accepts_funnel_search_cost(sink: object) -> bool:
             inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
         ))
         for item in parameters
+    )
+
+
+def _sink_accepts_family_key(sink: object) -> bool:
+    """Whether this sink's `emit_backtest()` can be handed `family_key=`."""
+    return _sink_accepts_keyword(sink, "family_key")
+
+
+def _sink_accepts_family_campaign_trials(sink: object) -> bool:
+    """Whether this sink's `emit_backtest()` accepts `family_campaign_trials=`."""
+    return _sink_accepts_keyword(sink, "family_campaign_trials")
+
+
+def _sink_accepts_family_identity_resolved(sink: object) -> bool:
+    """Whether this sink's `emit_backtest()` accepts `family_identity_resolved=`."""
+    return _sink_accepts_keyword(sink, "family_identity_resolved")
+
+
+def _sink_accepts_keyword(sink: object, keyword: str) -> bool:
+    import inspect
+
+    try:
+        signature = inspect.signature(sink.emit_backtest)  # type: ignore[attr-defined]
+    except Exception:
+        return False
+    keyword_capable_kinds = (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == keyword
+            and parameter.kind in keyword_capable_kinds
+        )
+        for parameter in signature.parameters.values()
     )
 
 

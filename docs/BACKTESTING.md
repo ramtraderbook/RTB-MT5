@@ -318,10 +318,29 @@ whole strategy family's trial total next to the campaign-only figure. The family
 is every campaign sharing the same strategy-library entry
 (`library_strategy_id`, spanning authored revisions and published versions), the
 same symbol, the same timeframe and the same in-sample train/validation window.
-The trial total sums the same funnel trial-count notion `funnel_search_cost`
+The family trial total sums the same funnel trial-count notion `funnel_search_cost`
 uses across the read-only final-results/prior-sources registry
 (`config/final-results-sources.json`), plus the current campaign, counting each
-campaign once by public id even when two sources hold copies. It reads other
+campaign once by public id even when two sources hold copies. Copies of the
+same campaign id are merged by candidate id and evidence: a copy that names an
+additional candidate without verified funnel evidence is never overridden by a
+stale subset copy that lacks that candidate, verified candidate evidence is
+preferred over missing evidence, and duplicate candidate counts are never
+summed twice. An explicitly resolved live current-campaign identity that is
+unresolved (for example an ambiguous library binding) is authoritative and is
+never replaced by an older archive copy from the registry. A campaign's entry
+in the library is resolved from its persisted evidence, including
+authored-revision bindings, evaluation-link reuse, registration-pending records
+and the authentic first-publication chain
+`strategy_library_technical_evidence` -> `strategy_library_versions` ->
+`library_strategy_id`; multiple differing library entries remain ambiguous and
+the campaign is excluded. For the current campaign and every peer campaign the
+campaign trial total is the verified native funnel total over ALL of that
+campaign's candidates, never the per-candidate `funnel_search_cost` projection
+of one candidate; if any candidate lacks verified funnel evidence the whole
+campaign is unmeasured (`partial`) and its measured candidate count is never
+substituted for the campaign total. The per-candidate `funnel_search_cost`
+payload and OOS promotion `search_cost` input are unchanged. It reads other
 isolated databases strictly read-only (`mode=ro`, `PRAGMA query_only=ON`) and
 never migrates or writes them. An unreadable source, an unverified discovery
 root, a declared operational `api` source whose database path is unresolved (for

@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,21 +44,32 @@ from rtb.final_results_sources import (
 )
 
 __all__ = [
+    "CampaignTrialTotal",
     "FamilyCampaign",
     "FamilyKey",
     "FamilyTrialSummary",
     "campaign_family_key_from_path",
+    "campaign_trial_total_from_path",
     "family_search_cost_payload",
     "load_family_sources",
     "parse_family_search_cost",
     "read_family_search_cost_sidecar",
     "resolve_campaign_family_key",
+    "resolve_campaign_trial_total",
     "summarize_family_trials",
     "unavailable_family_search_cost_payload",
 ]
 
 _STATUSES = frozenset({"complete", "partial", "unavailable"})
 _SQLITE_HEADER = b"SQLite format 3\x00"
+_UNREADABLE_CANDIDATES = "\x00unreadable-candidates"
+
+
+class _UnsetFamilyKey:
+    __slots__ = ()
+
+
+_UNSET_FAMILY_KEY = _UnsetFamilyKey()
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +91,20 @@ class FamilyCampaign:
 
     campaign_id: str
     source_id: str
+    trial_count: int | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignTrialTotal:
+    """Verified funnel trial total across every candidate of one campaign."""
+
+    trial_count: int | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateTrial:
     trial_count: int | None
     reason: str | None
 
@@ -196,6 +221,13 @@ def _library_ids(
             (campaign_db_id,),
         ),
         (
+            "SELECT v.library_strategy_id FROM strategy_library_technical_evidence e "
+            "JOIN strategy_library_versions v ON v.version_id=e.version_id "
+            "JOIN strategy_designs d ON d.design_id=e.design_id AND d.campaign_id=? "
+            "WHERE e.campaign_id=?",
+            (campaign_db_id, campaign_public_id),
+        ),
+        (
             "SELECT library_strategy_id FROM strategy_library_registration_pending "
             "WHERE campaign_id=?",
             (campaign_public_id,),
@@ -297,39 +329,135 @@ def campaign_family_key_from_path(
         conn.close()
 
 
-def _campaign_trial_count(
+def _candidate_trial_map(
     conn: sqlite3.Connection, campaign_db_id: object
-) -> tuple[int | None, str | None]:
+) -> tuple[dict[str, _CandidateTrial] | None, str | None]:
+    """Per-candidate verified funnel evidence for one campaign copy."""
     try:
         candidates = conn.execute(
-            "SELECT id FROM candidates WHERE campaign_id=? ORDER BY id", (campaign_db_id,)
+            "SELECT id, candidate_id FROM candidates WHERE campaign_id=? ORDER BY id",
+            (campaign_db_id,),
         ).fetchall()
     except sqlite3.Error:
         return None, "campaign candidates could not be read"
-    if not candidates:
-        return None, "campaign has no candidate"
     # Local import keeps the module's import graph pure and avoids a storage
     # dependency at import time for the analytics package's other consumers.
     from rtb.storage.evidence import StagedOptimizationRepository
 
     repository = StagedOptimizationRepository(conn)
-    total = 0
-    for (candidate_db_id,) in candidates:
+    evidence_by_candidate: dict[str, _CandidateTrial] = {}
+    for candidate_db_id, candidate_public in candidates:
+        candidate_key = (
+            candidate_public
+            if isinstance(candidate_public, str) and candidate_public
+            else f"#{candidate_db_id}"
+        )
         try:
             evidence = repository.funnel_search_cost(candidate_db_id)
         except Exception as exc:  # fail closed: never count an unreadable trial set as zero
-            return None, f"funnel trial count is unavailable: {type(exc).__name__}"
+            evidence_by_candidate[candidate_key] = _CandidateTrial(
+                None, f"funnel trial count is unavailable: {type(exc).__name__}"
+            )
+            continue
         count = evidence.get("trial_count")
         if evidence.get("status") != "complete" or type(count) is not int or count < 1:
             reason = evidence.get("reason")
-            return None, (
+            evidence_by_candidate[candidate_key] = _CandidateTrial(
+                None,
                 reason if isinstance(reason, str) and reason
-                else "funnel search evidence is unavailable"
+                else "funnel search evidence is unavailable",
             )
-        total += count
+            continue
+        evidence_by_candidate[candidate_key] = _CandidateTrial(count, None)
+    return evidence_by_candidate, None
+
+
+def _aggregate_candidate_trials(
+    candidates: Mapping[str, _CandidateTrial]
+) -> CampaignTrialTotal:
+    if not candidates:
+        return CampaignTrialTotal(None, "campaign has no candidate")
+    total = 0
+    for candidate_key in sorted(candidates):
+        trial = candidates[candidate_key]
+        if trial.trial_count is None:
+            return CampaignTrialTotal(
+                None, trial.reason or "funnel search evidence is unavailable"
+            )
+        total += trial.trial_count
     if total < 1:
-        return None, "funnel trial count is unavailable"
-    return total, None
+        return CampaignTrialTotal(None, "funnel trial count is unavailable")
+    return CampaignTrialTotal(total, None)
+
+
+def _preferred_candidate_trial(
+    first: _CandidateTrial, second: _CandidateTrial
+) -> _CandidateTrial:
+    """Prefer verified evidence, and the larger count when both are verified."""
+    if first.trial_count is None:
+        return second if second.trial_count is not None else first
+    if second.trial_count is None:
+        return first
+    return second if second.trial_count > first.trial_count else first
+
+
+def _merge_candidate_maps(
+    current: Mapping[str, _CandidateTrial],
+    incoming: Mapping[str, _CandidateTrial],
+) -> tuple[dict[str, _CandidateTrial], bool]:
+    merged = dict(current)
+    changed = False
+    for candidate_key, incoming_trial in incoming.items():
+        existing = merged.get(candidate_key)
+        if existing is None:
+            merged[candidate_key] = incoming_trial
+            changed = True
+            continue
+        preferred = _preferred_candidate_trial(existing, incoming_trial)
+        if preferred != existing:
+            merged[candidate_key] = preferred
+            changed = True
+    return merged, changed
+
+
+def _campaign_trial_count(
+    conn: sqlite3.Connection, campaign_db_id: object
+) -> CampaignTrialTotal:
+    candidates, failure = _candidate_trial_map(conn, campaign_db_id)
+    if failure is not None or candidates is None:
+        return CampaignTrialTotal(None, failure or "campaign candidates could not be read")
+    return _aggregate_candidate_trials(candidates)
+
+
+def resolve_campaign_trial_total(
+    conn: sqlite3.Connection, campaign_public_id: str
+) -> CampaignTrialTotal:
+    """Sum verified funnel trial counts over every candidate of one campaign."""
+    try:
+        row = conn.execute(
+            "SELECT id FROM campaigns WHERE campaign_id=?", (campaign_public_id,)
+        ).fetchone()
+    except sqlite3.Error:
+        return CampaignTrialTotal(None, "campaign candidates could not be read")
+    if row is None:
+        return CampaignTrialTotal(None, "campaign is unavailable")
+    return _campaign_trial_count(conn, row[0])
+
+
+def campaign_trial_total_from_path(
+    database_path: str | Path, campaign_public_id: str
+) -> CampaignTrialTotal:
+    """Read one campaign's cross-candidate trial total read-only."""
+    try:
+        conn = _connect_readonly(Path(database_path))
+    except Exception as exc:
+        return CampaignTrialTotal(
+            None, f"current campaign database is unreadable: {type(exc).__name__}"
+        )
+    try:
+        return resolve_campaign_trial_total(conn, campaign_public_id)
+    finally:
+        conn.close()
 
 
 def _probe_current_key(
@@ -363,12 +491,22 @@ def summarize_family_trials(
     sources: Sequence[FinalResultsSource],
     *,
     current_campaign_id: str | None,
-    current_key: FamilyKey | None = None,
+    current_key: FamilyKey | None | _UnsetFamilyKey = _UNSET_FAMILY_KEY,
     current_trial_count: int | None = None,
     current_trial_reason: str | None = None,
+    current_resolved: bool = False,
     unverified_sources: Sequence[dict[str, str]] = (),
 ) -> FamilyTrialSummary:
-    """Sum funnel trial counts for every campaign in the current family."""
+    """Sum funnel trial counts for every campaign in the current family.
+
+    An explicit ``current_key=None`` (or ``current_resolved=True``) is an
+    authoritative live resolution of the current campaign: it never falls back
+    to an archive copy found in ``sources``. Omission keeps the legacy probe of
+    the registered sources for callers that did not resolve the campaign.
+    """
+    identity_resolved = not isinstance(current_key, _UnsetFamilyKey)
+    if isinstance(current_key, _UnsetFamilyKey):
+        current_key = None
     if current_trial_count is not None and (
         type(current_trial_count) is not int or current_trial_count < 1
     ):
@@ -380,6 +518,12 @@ def summarize_family_trials(
                 "unavailable", "campaign family identity is unavailable", None, None, None,
                 0, 0, (), merged,
             )
+        if identity_resolved or current_resolved:
+            merged = _merge_unverified(unverified_sources)
+            return FamilyTrialSummary(
+                "unavailable", "current campaign family identity is unavailable", None, None,
+                None, 0, 0, (), merged,
+            )
         current_key, probe_failures = _probe_current_key(sources, current_campaign_id)
         if current_key is None:
             merged = _merge_unverified(unverified_sources, probe_failures)
@@ -388,8 +532,8 @@ def summarize_family_trials(
                 None, 0, 0, (), merged,
             )
     key = current_key
-    records: dict[str, FamilyCampaign] = {}
-    seen_campaign_ids: set[str] = set()
+    candidate_maps: dict[str, dict[str, _CandidateTrial]] = {}
+    candidate_sources: dict[str, str] = {}
     source_failures: list[dict[str, str]] = []
     for source in sources:
         try:
@@ -423,28 +567,56 @@ def summarize_family_trials(
                     key.validation_start_utc, key.validation_end_utc,
                 ):
                     continue
-                if campaign_public in seen_campaign_ids:
-                    continue
-                seen_campaign_ids.add(campaign_public)
                 identifiers = _library_ids(conn, row[0], campaign_public)
                 if identifiers != {key.library_strategy_id}:
                     continue
-                count, reason = _campaign_trial_count(conn, row[0])
-                records[campaign_public] = FamilyCampaign(
-                    campaign_public, source.source_id, count, reason
-                )
+                copy_map, failure = _candidate_trial_map(conn, row[0])
+                if failure is not None or copy_map is None:
+                    copy_map = {
+                        _UNREADABLE_CANDIDATES: _CandidateTrial(
+                            None, failure or "campaign candidates could not be read"
+                        )
+                    }
+                existing_map = candidate_maps.get(campaign_public)
+                if existing_map is None:
+                    candidate_maps[campaign_public] = dict(copy_map)
+                    candidate_sources[campaign_public] = source.source_id
+                    continue
+                merged_map, changed = _merge_candidate_maps(existing_map, copy_map)
+                candidate_maps[campaign_public] = merged_map
+                if changed:
+                    candidate_sources[campaign_public] = source.source_id
         finally:
             conn.close()
+    records: dict[str, FamilyCampaign] = {}
+    for campaign_public, candidate_map in candidate_maps.items():
+        total = _aggregate_candidate_trials(candidate_map)
+        records[campaign_public] = FamilyCampaign(
+            campaign_public,
+            candidate_sources[campaign_public],
+            total.trial_count,
+            total.reason,
+        )
     if current_campaign_id:
         existing = records.get(current_campaign_id)
-        count = current_trial_count if current_trial_count is not None else (
-            existing.trial_count if existing is not None else None
-        )
-        reason = None if count is not None else (
-            current_trial_reason
-            or (existing.reason if existing is not None else None)
-            or "current campaign trial count is unavailable"
-        )
+        explicit_trials = current_resolved or current_trial_reason is not None
+        if explicit_trials:
+            count = current_trial_count
+        else:
+            count = current_trial_count if current_trial_count is not None else (
+                existing.trial_count if existing is not None else None
+            )
+        if count is not None:
+            reason = None
+        elif current_trial_reason is not None:
+            reason = current_trial_reason
+        elif current_resolved:
+            reason = "current campaign trial count is unavailable"
+        else:
+            reason = (
+                (existing.reason if existing is not None else None)
+                or "current campaign trial count is unavailable"
+            )
         records[current_campaign_id] = FamilyCampaign(
             current_campaign_id,
             existing.source_id if existing is not None else "current",
