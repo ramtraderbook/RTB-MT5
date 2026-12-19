@@ -47,7 +47,7 @@ Approved interpretation rtb-sd-zone-fvg-bos v1 (Log L2). Mode: desatendido. This
 ## Log
 
 - L1 (user, 2026-12-15, verbatim):
-  > Hola, vamos a lanzar el pipeline/campana/ flujo completo, para la estrategia en lenguaje natural/codigo que te voy a compartir mas adelante... 
+  > Hola, vamos a lanzar el pipeline/campana/ flujo completo, para la estrategia en lenguaje natural/codigo que te voy a compartir mas adelante...
   > El objetivo del RUN es buscar EDGE.
   > Periodo IS 2022-01-01 a 2025-10-31, OOS 2025-11-01 a 2026-08-30
   > TimeFrame:  M15, 1 hora
