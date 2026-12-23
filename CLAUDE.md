@@ -272,6 +272,14 @@ declares `funnel-v1`, and every other pin fixed; verify the persisted
 `funnel-v1` pin right after creation. `screening_opt_in` is immutable: a campaign
 created without it can never be opted in, and recovery is a new campaign.
 
+Standing RUN defaults are recorded in [docs/RUN_DEFAULTS.md](docs/RUN_DEFAULTS.md);
+invoking them in a launch message is what selects `desatendido` and authorizes
+the single OOS look of each mission, never the document alone. Native gates and
+stop policies remain. At closure of every RUN, show the cumulative table printed
+by `scripts/ea_runs_summary.py --campaign-id <id>` plus 2-3 lines of reading,
+without choosing parameters from the table; the script does not write those
+lines.
+
 The four operator decisions are:
 
 1. A write-once robustness pin, including the campaign's optimization axes.
