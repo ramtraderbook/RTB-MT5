@@ -62,6 +62,29 @@ capital over the whole evaluated period. The derived
 [BACKTESTING §11.1](BACKTESTING.md#111-declared-monte-carlo-risk-policy-partial-slice)
 for the policy contract and evidenced-capital rule.
 
+## Optimization grid
+
+Operator decision of 2026-12-27, a standing default for new campaigns launched
+under these defaults:
+
+- Exactly 2 optimization axes with 3 levels each (baseline and one step either
+  side): `n_steps = 1` on absolute axes, `requested_levels = 3` on `percent-v1`
+  axes (one level at the baseline, the others `percent` below and above it).
+- `max_grid_points = 9`: the full 9-point Cartesian product, no sampling. The
+  automatic profile plan reports `selection = "full"`, `N = 9`, `P = 9`.
+- Before launch, check that each axis yields 3 distinct in-bounds levels. An
+  out-of-bounds absolute level is refused; a `percent-v1` axis instead drops
+  out-of-bounds levels and merges rounding collisions, leaving fewer levels.
+- Reason: `zone-median-v2` scores the median of neighbouring points, so a partly
+  sampled grid (such as 12 of 27) leaves incomplete neighbourhoods.
+- The session chooses the two axes from the strategy logic before any result is
+  seen, discloses them, and keeps the other parameters at baseline. This adds no
+  extra pause to `desatendido`.
+
+An explicit value in the launch instruction overrides this default. Existing
+campaigns keep their persisted pins, and closed campaigns are not re-run to
+apply it.
+
 ## Windows and data coverage
 
 - `2022-01-01` is the operator's explicit choice of in-sample start.
@@ -145,9 +168,10 @@ described above.
 - **Other required pins/declarations:** the sensitivity criterion
   (`criterion: {"version": "distribution-v1"}` is required for a new campaign;
   axis percent `10` is only recommended), and the remaining
-  `robustness_config` pins not listed above (optimization, walk-forward,
-  Monte Carlo simulation settings). Existing repository rules still apply where
-  documented.
+  `robustness_config` pins not listed above (axis selection and the other
+  optimization settings outside [Optimization grid](#optimization-grid),
+  walk-forward, Monte Carlo simulation settings). Existing repository rules
+  still apply where documented.
 - **Binding inputs:** `min_trades` and `staging_root`, plus the RUN's terminal
   identity and paths, have no standing value here and are supplied per RUN.
 - **Large risk:** no numeric threshold is defined in these defaults; do not
